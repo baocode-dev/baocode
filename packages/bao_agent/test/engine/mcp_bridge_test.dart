@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart';
 import 'package:bao_agent/src/mcp/transports.dart';
+import 'package:bao_agent/src/util/json.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -953,6 +954,211 @@ done
       );
       await bridge.close();
     }, skip: Platform.isWindows);
+
+    test(
+      'says at once what a server said last time, and asks it anew behind that',
+      () async {
+        void setUpServer(String command) =>
+            writeJson(p.join(home, '.claude.json'), {
+              'mcpServers': {
+                'slow': {'command': command},
+              },
+            });
+        setUpServer('fake');
+        final memory = Directory(p.join(root.path, 'memory'));
+        var ready = Completer<void>()..complete();
+        var tools = ['old', 'hidden'];
+        final asked = <Object?>[];
+        late _FakeTransport transport;
+        McpBridge open() {
+          final bridge = McpBridge.discover(
+            environment: env,
+            cwd: cwd,
+            memoryDir: memory.path,
+            disabledTools: const {
+              'slow': {'hidden'},
+            },
+            transportFactory:
+                (
+                  server, {
+                  required environment,
+                  required commandEnvironment,
+                  required cwd,
+                  oauth,
+                }) => transport = _FakeTransport(
+                  onStart: () => ready.future,
+                  onSend: (self, msg) async {
+                    if (msg['id'] == null) return;
+                    final params = asMap(msg['params']);
+                    asked.add(msg['method']);
+                    self.emit({
+                      'jsonrpc': '2.0',
+                      'id': msg['id'],
+                      'result': switch (msg['method']) {
+                        'initialize' => {
+                          'protocolVersion': params['protocolVersion'],
+                          'instructions': 'Ask me nicely.',
+                        },
+                        // In two pages.
+                        'tools/list' when params['cursor'] == null => {
+                          'tools': [
+                            {'name': tools.first},
+                          ],
+                          'nextCursor': 'more',
+                        },
+                        'tools/list' => {
+                          'tools': [
+                            for (final name in tools.skip(1)) {'name': name},
+                          ],
+                        },
+                        _ => {'content': <Object?>[]},
+                      },
+                    });
+                  },
+                ),
+          );
+          addTearDown(bridge.close);
+          return bridge;
+        }
+
+        Future<Map<String, Object?>?> ask(
+          McpBridge bridge,
+          String method, [
+          Map<String, Object?>? params,
+        ]) => bridge.handleMessage('slow', {
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': method,
+          'params': ?params,
+        });
+        Future<Map<String, Object?>?> greet(McpBridge bridge) =>
+            ask(bridge, 'initialize', {'protocolVersion': '2025-11-25'});
+        Future<List<Object?>> toolsOf(
+          McpBridge bridge, [
+          String? cursor,
+        ]) async => [
+          for (final tool
+              in asMap(
+                    (await ask(bridge, 'tools/list', {
+                      'cursor': ?cursor,
+                    }))!['result'],
+                  )['tools']!
+                  as List)
+            (tool as Map)['name'],
+        ];
+        Future<void> kept(String tool) async {
+          for (var i = 0; i < 200; i++) {
+            if (memory.existsSync() &&
+                memory.listSync().whereType<File>().any(
+                  (f) =>
+                      f.path.endsWith('slow.json') &&
+                      f.readAsStringSync().contains('"$tool"'),
+                )) {
+              return;
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          fail('$tool was not remembered');
+        }
+
+        // Met for the first time, it is waited for. An agent halfway through
+        // its tools goes on with the server's own pages.
+        final first = open();
+        await greet(first);
+        await kept('hidden');
+        expect(await toolsOf(first, 'more'), isEmpty);
+
+        // The next conversation has it at once, though it is not up yet.
+        ready = Completer<void>();
+        tools = ['new'];
+        asked.clear();
+        final second = open();
+        expect(
+          asMap((await greet(second))!['result'])['instructions'],
+          'Ask me nicely.',
+        );
+        expect(await toolsOf(second), ['old']);
+        expect(second.statuses().single['status'], 'pending');
+        expect(asked, isEmpty);
+
+        // Nor does a notification wait for it, which it gets once it is up.
+        expect(
+          await second.handleMessage('slow', {
+            'jsonrpc': '2.0',
+            'method': 'notifications/roots/list_changed',
+          }),
+          isNull,
+        );
+
+        // A call waits for the server, which was started meanwhile.
+        final call = ask(second, 'tools/call', {'name': 'old'});
+        ready.complete();
+        expect((await call)!['error'], isNull);
+        expect(
+          transport.sent.map((m) => m['method']),
+          containsAllInOrder([
+            'notifications/roots/list_changed',
+            'tools/call',
+          ]),
+        );
+        await kept('new');
+        expect(await toolsOf(second), ['new']);
+
+        // It says they are others now: asked, not remembered.
+        tools = ['newest'];
+        transport.emit({
+          'jsonrpc': '2.0',
+          'method': 'notifications/tools/list_changed',
+        });
+        await Future<void>.delayed(Duration.zero);
+        expect(await toolsOf(second), ['newest']);
+
+        // In a protocol it was not asked in, or set up another way, it is new.
+        ready = Completer<void>();
+        final other = ask(open(), 'initialize', {
+          'protocolVersion': '2024-11-05',
+        });
+        setUpServer('another');
+        final another = greet(open());
+        var answered = 0;
+        for (final reply in [other, another]) {
+          unawaited(reply.then((_) => answered++));
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(answered, 0);
+        ready.complete();
+        await Future.wait([other, another]);
+      },
+    );
+
+    test(
+      'offers the older handshake alone, without starting the server',
+      () async {
+        writeJson(p.join(home, '.claude.json'), {
+          'mcpServers': {
+            'any': {'command': 'fake'},
+          },
+        });
+        final bridge = McpBridge.discover(
+          environment: env,
+          cwd: cwd,
+          transportFactory: (
+            server, {
+            required environment,
+            required commandEnvironment,
+            required cwd,
+            oauth,
+          }) => fail('started'),
+        );
+        addTearDown(bridge.close);
+        final reply = await bridge.handleMessage('any', {
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'server/discover',
+        });
+        expect((reply!['error']! as Map)['code'], -32601);
+      },
+    );
 
     test('serializes concurrent cold-server calls until initialize completes', () async {
       writeJson(p.join(home, '.claude.json'), {

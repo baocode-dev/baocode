@@ -275,6 +275,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     this.protocolMode = KernelPluginManifest.defaultProtocolMode,
     this.legacyKernelIds = const [],
     this.handoffDir,
+    this.mcpMemoryDir,
     this.onModelsChanged,
     this.isRemote = false,
     RemoteWorkspaceConfig? remoteWorkspace,
@@ -351,6 +352,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     String protocolMode = KernelPluginManifest.defaultProtocolMode,
     List<String> legacyKernelIds = const [],
     String? handoffDir,
+    String? mcpMemoryDir,
     PluginModelsCallback? onModelsChanged,
     SessionStore? store,
     ForeignBrief? brief,
@@ -382,6 +384,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       protocolMode: protocolMode,
       legacyKernelIds: legacyKernelIds,
       handoffDir: handoffDir,
+      mcpMemoryDir: mcpMemoryDir,
       onModelsChanged: onModelsChanged,
       isRemote: isRemote,
       remoteWorkspace: remoteWorkspace,
@@ -430,6 +433,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   final SessionStore _store;
   final PluginKernelFactory _createKernel;
   final String? handoffDir;
+  final String? mcpMemoryDir;
   final PluginModelsCallback? onModelsChanged;
   final ForeignBrief? _injectedBrief;
   final Future<Map<String, Object?>?> Function()? _briefLoader;
@@ -3308,6 +3312,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
                 entry.key: Set<String>.of(entry.value),
             },
             deniedRules: Set<String>.of(_deniedRules),
+            memoryDir: mcpMemoryDir,
           );
           if (_closed) {
             await bridge.close().catchError((Object _) {});
