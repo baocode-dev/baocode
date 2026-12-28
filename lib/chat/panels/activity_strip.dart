@@ -28,6 +28,7 @@ import 'panel_card.dart' show DockBar, DockRadius;
 class _ActivityMemory {
   bool filesExpanded = false;
   bool tasksExpanded = true;
+  bool handedExpanded = true;
   double? treeHeight;
 }
 
@@ -60,6 +61,9 @@ class ActivityStrip extends StatefulWidget {
     this.detailOf,
     this.handed = const [],
     this.onOpenHanded,
+    this.onArchiveHanded,
+    this.onArchiveManyHanded,
+    this.onDeleteHanded,
   });
 
   final List<KernelTask> tasks;
@@ -73,6 +77,15 @@ class ActivityStrip extends StatefulWidget {
 
   /// Opens one of [handed].
   final ValueChanged<HandedConversation>? onOpenHanded;
+
+  /// Archives one of [handed].
+  final ValueChanged<HandedConversation>? onArchiveHanded;
+
+  /// Archives several of [handed] together (e.g. finished ones or all).
+  final ValueChanged<List<HandedConversation>>? onArchiveManyHanded;
+
+  /// Deletes one of [handed].
+  final ValueChanged<HandedConversation>? onDeleteHanded;
   final List<FileChange> changes;
 
   /// The project's directory, which [changes]' paths are in.
@@ -139,6 +152,7 @@ class _ActivityStripState extends State<ActivityStrip> {
 
   bool _filesExpanded = false;
   bool _tasksExpanded = true;
+  bool _handedExpanded = true;
   final _pillHovered = ValueNotifier<bool>(false);
   Timer? _ticker;
 
@@ -227,6 +241,7 @@ class _ActivityStripState extends State<ActivityStrip> {
     };
     _filesExpanded = saved?.filesExpanded ?? false;
     _tasksExpanded = saved?.tasksExpanded ?? true;
+    _handedExpanded = saved?.handedExpanded ?? true;
     _treeHeight = saved?.treeHeight;
   }
 
@@ -236,6 +251,7 @@ class _ActivityStripState extends State<ActivityStrip> {
       mem
         ..filesExpanded = _filesExpanded
         ..tasksExpanded = _tasksExpanded
+        ..handedExpanded = _handedExpanded
         ..treeHeight = _treeHeight;
     }
   }
@@ -287,12 +303,27 @@ class _ActivityStripState extends State<ActivityStrip> {
   Widget build(BuildContext context) {
     final changes = widget.changes;
     final showsHanded = ActivityStrip.showsHanded(widget.handed);
+    final handed = showsHanded
+        ? prioritizeHanded(widget.handed)
+        : const <HandedConversation>[];
+    final showHandedHeader = showsHanded && handed.length > 1;
+    final showHandedRows =
+        showsHanded && (handed.length <= 1 || _handedExpanded);
+    final settledHanded = showsHanded
+        ? [
+            for (final conversation in handed)
+              if (conversation.status == HandedStatus.done ||
+                  conversation.status == HandedStatus.failed)
+                conversation,
+          ]
+        : const <HandedConversation>[];
     final showTasksHeader = widget.tasks.length > _maxUnfoldedTasks;
     final showTaskRows =
         widget.tasks.isNotEmpty &&
         (widget.tasks.length <= _maxUnfoldedTasks || _tasksExpanded);
     final visibleRows =
-        (showsHanded ? widget.handed.length : 0) +
+        (showHandedHeader ? 1 : 0) +
+        (showHandedRows ? handed.length : 0) +
         (showTasksHeader ? 1 : 0) +
         (showTaskRows ? widget.tasks.length : 0) +
         (changes.isNotEmpty ? 1 : 0);
@@ -346,7 +377,19 @@ class _ActivityStripState extends State<ActivityStrip> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (showsHanded)
+                  if (showHandedHeader)
+                    _HandedHeader(
+                      handed: handed,
+                      settled: settledHanded,
+                      expanded: _handedExpanded,
+                      onToggle: () => setState(() {
+                        _pillHovered.value = false;
+                        _handedExpanded = !_handedExpanded;
+                        _saveMemory();
+                      }),
+                      onArchiveMany: widget.onArchiveManyHanded,
+                    ),
+                  if (showHandedRows)
                     ConstrainedBox(
                       constraints: const BoxConstraints(
                         maxHeight: _StripRow.height * _maxTaskRows,
@@ -355,12 +398,20 @@ class _ActivityStripState extends State<ActivityStrip> {
                         shrinkWrap: true,
                         padding: EdgeInsets.zero,
                         children: [
-                          for (final conversation in widget.handed)
+                          for (final conversation in handed)
                             _HandedRow(
                               key: ValueKey(conversation.id),
                               conversation: conversation,
                               onOpen: switch (widget.onOpenHanded) {
                                 final open? => () => open(conversation),
+                                null => null,
+                              },
+                              onArchive: switch (widget.onArchiveHanded) {
+                                final archive? => () => archive(conversation),
+                                null => null,
+                              },
+                              onDelete: switch (widget.onDeleteHanded) {
+                                final delete? => () => delete(conversation),
                                 null => null,
                               },
                             ),
@@ -715,13 +766,172 @@ class _TaskRow extends StatelessWidget {
   }
 }
 
+/// Compact header over the handed conversations once there are several,
+/// folding them away or showing them, with batch archive in its context menu.
+class _HandedHeader extends StatelessWidget {
+  const _HandedHeader({
+    required this.handed,
+    required this.settled,
+    required this.expanded,
+    required this.onToggle,
+    this.onArchiveMany,
+  });
+
+  final List<HandedConversation> handed;
+  final List<HandedConversation> settled;
+  final bool expanded;
+  final VoidCallback onToggle;
+  final ValueChanged<List<HandedConversation>>? onArchiveMany;
+
+  void _showMenu(BuildContext context, Offset position) {
+    final archiveMany = onArchiveMany;
+    if (archiveMany == null) return;
+    final l10n = context.l10n;
+    unawaited(
+      showIdeMenu(
+        context,
+        position: position,
+        entries: ideMenuGroups([
+          [
+            if (settled.isNotEmpty)
+              IdeMenuAction(
+                l10n.stripArchiveFinished,
+                onSelected: () => archiveMany(settled),
+              ),
+            IdeMenuAction(
+              l10n.sidebarArchiveAll,
+              onSelected: () => archiveMany(handed),
+            ),
+          ],
+        ]),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    var waiting = 0;
+    var running = 0;
+    for (final conversation in handed) {
+      if (conversation.status == HandedStatus.waiting) {
+        waiting++;
+      } else if (conversation.status == HandedStatus.running) {
+        running++;
+      }
+    }
+    final summary = [
+      if (waiting > 0) l10n.stripHandedWaiting(waiting),
+      if (running > 0) l10n.stripHandedRunning(running),
+    ].join(' · ');
+    return _StripRow(
+      onTap: onToggle,
+      onContextMenu: onArchiveMany == null
+          ? null
+          : (position) => _showMenu(context, position),
+      children: [
+        AnimatedRotation(
+          turns: expanded ? 0.25 : 0,
+          duration: const Duration(milliseconds: 150),
+          child: Icon(
+            Icons.chevron_right_rounded,
+            size: 16,
+            color: AppColors.textMuted,
+          ),
+        ),
+        const SizedBox(width: 4),
+        SizedBox.square(
+          dimension: 14,
+          child: waiting > 0
+              ? Icon(Codicons.question, size: 14, color: AppColors.accent)
+              : const PixelLoader.subagent(),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: LayoutBuilder(
+            builder: (context, constraints) => Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    l10n.stripHandedCount(handed.length),
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: AppColors.text,
+                      fontSize: DockBar.fontSize,
+                    ),
+                  ),
+                ),
+                if (summary.isNotEmpty && constraints.maxWidth > 8) ...[
+                  const SizedBox(width: 8),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: (constraints.maxWidth - 8) * 0.55,
+                    ),
+                    child: Text(
+                      summary,
+                      maxLines: 1,
+                      softWrap: false,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: waiting > 0
+                            ? AppColors.accent
+                            : AppColors.textMuted,
+                        fontSize: DockBar.fontSize,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 /// A conversation handed work: how it stands, by its title; the one
 /// waiting on the user stands out, offering to answer it.
 class _HandedRow extends StatelessWidget {
-  const _HandedRow({super.key, required this.conversation, this.onOpen});
+  const _HandedRow({
+    super.key,
+    required this.conversation,
+    this.onOpen,
+    this.onArchive,
+    this.onDelete,
+  });
 
   final HandedConversation conversation;
   final VoidCallback? onOpen;
+  final VoidCallback? onArchive;
+  final VoidCallback? onDelete;
+
+  bool get _hasMenu => onOpen != null || onArchive != null || onDelete != null;
+
+  void _showMenu(BuildContext context, Offset position) {
+    final l10n = context.l10n;
+    unawaited(
+      showIdeMenu(
+        context,
+        position: position,
+        entries: ideMenuGroups([
+          [
+            if (onOpen case final open?)
+              IdeMenuAction(l10n.chatOpenLink, onSelected: open),
+            if (onArchive case final archive?)
+              IdeMenuAction(l10n.sidebarArchive, onSelected: archive),
+          ],
+          [
+            if (onDelete case final delete?)
+              IdeMenuAction(l10n.commonDelete, onSelected: delete),
+          ],
+        ]),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -730,6 +940,9 @@ class _HandedRow extends StatelessWidget {
     final waiting = status == HandedStatus.waiting;
     return _StripRow(
       onTap: onOpen,
+      onContextMenu: _hasMenu
+          ? (position) => _showMenu(context, position)
+          : null,
       semanticLabel: onOpen == null ? null : l10n.stripOpen(conversation.title),
       children: [
         SizedBox.square(

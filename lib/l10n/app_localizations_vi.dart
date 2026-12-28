@@ -3404,6 +3404,30 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
+  String stripHandedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count cuộc trò chuyện phụ',
+      one: '1 cuộc trò chuyện phụ',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stripHandedWaiting(int count) {
+    return '$count đang chờ bạn';
+  }
+
+  @override
+  String stripHandedRunning(int count) {
+    return '$count đang làm việc';
+  }
+
+  @override
+  String get stripArchiveFinished => 'Lưu trữ mục đã kết thúc';
+
+  @override
   String get stripUndoAll => 'Hoàn tác tất cả';
 
   @override

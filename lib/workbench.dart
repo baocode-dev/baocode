@@ -408,6 +408,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   late final _sessionLinks = WorkspaceSessionLinks(
     _workspace,
     onOpen: _openLinkedAgent,
+    onDelete: _deleteThread,
   );
 
   /// A conversation named in another's steps or cards, opened as the
