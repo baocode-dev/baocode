@@ -19,6 +19,7 @@ import 'package:baocode/swarm/swarm_panel.dart';
 import 'package:baocode/swarm/swarm_policy.dart';
 import 'package:baocode/swarm/swarm_runtime.dart';
 import 'package:baocode/swarm/swarm_tools.dart';
+import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/workspace/session_tools.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
@@ -699,6 +700,83 @@ void main() {
     await until(() => agentOf(lead).heard.length == 2);
   });
 
+  test('one paused alone: the others go on and are told so, nothing wakes it; '
+      'it goes on as the user has it, or writes to it', () async {
+    final (lead, [parser, docs]) = await swarmOf(['parser', 'docs']);
+    final it = runtime.swarms[lead.id]!;
+    final member = it.board.members['parser']!;
+    runtime.pause(it, 'parser');
+    await until(() => !parser.session.isStreaming);
+    expect(docs.session.isStreaming, isTrue);
+    expect(
+      await post(docs.id, '@parser @coordinator look'),
+      'Posted as #3. @coordinator will read it. @parser will not read it '
+      'until the user, who paused them, has them go on: do not wait for it.',
+    );
+    expect(
+      await swarm(docs.id, {'action': 'status'}),
+      contains('@parser | paused by the user |'),
+    );
+    // On another model meanwhile, it stays paused.
+    runtime.switchWorkerModel(
+      it,
+      'parser',
+      parser.session.models!.options.firstWhere((o) => o.id == 'haiku'),
+    );
+    await while_();
+    expect(agentOf(parser).heard, hasLength(1));
+    expect(parser.session.selected(KernelChoiceKind.model), 'haiku');
+
+    runtime.goOn(it, only: 'parser');
+    await until(() => agentOf(parser).heard.length == 2);
+    expect(
+      agentOf(parser).heard.last,
+      allOf(contains('from where you left off'), contains('board is at #3')),
+    );
+
+    runtime.pause(it, 'parser');
+    await until(() => !parser.session.isStreaming);
+    expect(member.held, isTrue);
+    // Its CLI has said that it stopped.
+    await while_();
+    parser.session.send(const ComposerMessage(text: 'only the lexer'));
+    await until(() => agentOf(parser).heard.length == 3);
+    expect(member.held, isFalse);
+  });
+
+  test('one stopped does not go on by itself, as a command it left running is '
+      'over', () async {
+    final (lead, [parser, docs]) = await swarmOf(['parser', 'docs']);
+    final it = runtime.swarms[lead.id]!;
+    for (final (stop, worker) in [
+      (() => runtime.pause(it, 'parser'), parser),
+      (() => runtime.stopAll(it), docs),
+    ]) {
+      stop();
+      await until(() => !worker.session.isStreaming);
+      final stopped = agentOf(worker).interrupted;
+      agentOf(worker).wakesItself();
+      await until(() => agentOf(worker).interrupted == stopped + 1);
+      await until(() => !worker.session.isStreaming);
+      expect(agentOf(worker).heard, hasLength(1));
+    }
+    expect(it.board.members['parser']!.held, isTrue);
+  });
+
+  test('what its workers take is counted with the lead\'s, those ended or '
+      'deleted since too', () async {
+    final (lead, [parser, docs]) = await swarmOf(['parser', 'docs']);
+    expect(UsageLedger.withWorkers(lead.id!), {lead.id, parser.id, docs.id});
+    expect(UsageLedger.withWorkers(parser.id!), {parser.id});
+    final gone = docs.id;
+    await swarm(lead.id, {'action': 'kill', 'name': 'docs'});
+    workspace.delete(docs);
+    expect(UsageLedger.withWorkers(lead.id!), contains(gone));
+    runtime.dispose();
+    expect(UsageLedger.withWorkers(lead.id!), {lead.id});
+    await begin();
+  });
+
   test('ended: its turn stopped, not written to again; its helpers are the '
       'others\' to see', () async {
     final (lead, [parser, docs]) = await swarmOf(['parser', 'docs']);
@@ -1087,6 +1165,23 @@ void main() {
     );
     await tester.pump();
     expect(find.text('Working · $model'), findsNWidgets(2));
+
+    // One alone, from its own menu.
+    await tester.tap(find.byKey(const ValueKey('swarm-menu-parser')));
+    await tester.pump();
+    final pause = find.byKey(const ValueKey('swarm-pause-parser'));
+    await tester.tap(pause);
+    await tester.runAsync(() => until(() => !parser.session.isStreaming));
+    await tester.pump();
+    expect(find.text('Paused · $model'), findsOneWidget);
+    expect(find.text('Working · $model'), findsOneWidget);
+    expect(find.text('1 paused'), findsOneWidget);
+    expect(find.text('Stop all'), findsOneWidget);
+    await tester.tap(find.descendant(of: pause, matching: find.text('Go on')));
+    await tester.runAsync(() => until(() => parser.session.isStreaming));
+    await tester.pump();
+    expect(find.text('1 paused'), findsNothing);
+    expect(find.text('Working · $model'), findsNWidgets(2));
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -1212,6 +1307,9 @@ class _Agent implements ClaudeCodeTransport {
   /// How many of what it asked ([ask]) it was let do.
   int allowed = 0;
 
+  /// How many of its turns it was made to stop.
+  int interrupted = 0;
+
   final _out = StreamController<Map<String, Object?>>.broadcast();
   bool _running = false;
   int _count = 0;
@@ -1272,6 +1370,7 @@ class _Agent implements ClaudeCodeTransport {
           }
           when _running:
         _running = false;
+        interrupted++;
         _emit({
           'type': 'control_response',
           'response': {
@@ -1311,6 +1410,12 @@ class _Agent implements ClaudeCodeTransport {
       default:
         _mock.write(message);
     }
+  }
+
+  /// Begins a turn nobody gave it: a command it had left running is over.
+  void wakesItself() {
+    _running = true;
+    _emit({'type': 'system', 'subtype': 'status', 'status': 'requesting'});
   }
 
   /// Ends its turn with [text].

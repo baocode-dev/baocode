@@ -13706,6 +13706,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get ustatByConversation => 'By conversation';
 
   @override
+  String get ustatWithWorkers => 'With its workers';
+
+  @override
+  String ustatWithWorkersDetail(String tokens, int count) {
+    return '$tokens tokens · $count conversations';
+  }
+
+  @override
   String get ustatByTurn => 'By turn';
 
   @override
@@ -15595,6 +15603,17 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get swarmSwitchModel => 'Switch model';
+
+  @override
+  String get swarmPause => 'Pause';
+
+  @override
+  String get swarmPaused => 'Paused';
+
+  @override
+  String swarmPausedCount(int count) {
+    return '$count paused';
+  }
 
   @override
   String get swarmEndWorker => 'End worker';

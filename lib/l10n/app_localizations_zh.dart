@@ -12991,6 +12991,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String get ustatByConversation => '按对话';
 
   @override
+  String get ustatWithWorkers => '连同工人合计';
+
+  @override
+  String ustatWithWorkersDetail(String tokens, int count) {
+    return '$tokens token · $count 个对话';
+  }
+
+  @override
   String get ustatByTurn => '按轮次';
 
   @override
@@ -14719,6 +14727,17 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get swarmSwitchModel => '切换模型';
+
+  @override
+  String get swarmPause => '暂停';
+
+  @override
+  String get swarmPaused => '已暂停';
+
+  @override
+  String swarmPausedCount(int count) {
+    return '$count 个已暂停';
+  }
 
   @override
   String get swarmEndWorker => '结束这个工人';

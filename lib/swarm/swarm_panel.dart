@@ -78,6 +78,10 @@ class _SwarmPanelState extends State<SwarmPanel> {
     setState(() => _models = options);
   }
 
+  void _togglePause(Swarm swarm, String name) => swarm.board.members[name]!.held
+      ? widget.runtime.goOn(swarm, only: name)
+      : widget.runtime.pause(swarm, name);
+
   void _submitBossPost(Swarm swarm) {
     final text = _bossController.text.trim();
     if (text.isEmpty) return;
@@ -192,6 +196,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
                           widget.runtime.switchWorkerModel(swarm, name, option);
                           setState(() => _menuMember = null);
                         },
+                        onTogglePause: (name) => _togglePause(swarm, name),
                         onKillWorker: (name) {
                           widget.runtime.kill(swarm, name);
                           setState(() => _menuMember = null);
@@ -226,6 +231,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
                             );
                             setState(() => _menuMember = null);
                           },
+                          onTogglePause: (name) => _togglePause(swarm, name),
                           onKillWorker: (name) {
                             widget.runtime.kill(swarm, name);
                             setState(() => _menuMember = null);
@@ -250,6 +256,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
     final waiting = board.live
         .where((member) => widget.runtime.waitsOnUser(swarm, member.name))
         .length;
+    final paused = workers.where((member) => member.held).length;
 
     return Row(
       children: [
@@ -284,6 +291,12 @@ class _SwarmPanelState extends State<SwarmPanel> {
                       label: l10n.swarmWaitingCount(waiting),
                       color: AppColors.caution,
                       icon: Codicons.warning,
+                    ),
+                  if (paused > 0)
+                    _TagPill(
+                      label: l10n.swarmPausedCount(paused),
+                      color: AppColors.caution,
+                      icon: Codicons.debugPause,
                     ),
                 ],
               ),
@@ -345,6 +358,7 @@ class _SwarmPanelState extends State<SwarmPanel> {
 ) => switch (member) {
   SwarmBoardMember(killed: true) => (l10n.swarmEnded, AppColors.textFaint),
   _ when thread == null => (l10n.swarmGone, AppColors.removed),
+  SwarmBoardMember(held: true) => (l10n.swarmPaused, AppColors.caution),
   _ when runtime.waitsOnUser(swarm, member.name) => (
     l10n.swarmWaitsOnYou,
     AppColors.caution,
@@ -411,6 +425,7 @@ class _MembersRail extends StatelessWidget {
     required this.onOpen,
     required this.onToggleMenu,
     required this.onSwitchModel,
+    required this.onTogglePause,
     required this.onKillWorker,
   });
 
@@ -423,7 +438,7 @@ class _MembersRail extends StatelessWidget {
   final ValueChanged<AgentThread> onOpen;
   final ValueChanged<String> onToggleMenu;
   final void Function(String name, KernelOption option) onSwitchModel;
-  final ValueChanged<String> onKillWorker;
+  final ValueChanged<String> onTogglePause, onKillWorker;
 
   @override
   Widget build(BuildContext context) {
@@ -474,6 +489,10 @@ class _MembersRail extends StatelessWidget {
               models: models,
               canSwitchModel: thread != null && !board.held,
               onSwitchModel: (option) => onSwitchModel(member.name, option),
+              paused: member.held,
+              onTogglePause: thread == null
+                  ? null
+                  : () => onTogglePause(member.name),
               onKill: () => onKillWorker(member.name),
             ),
         ],
@@ -816,6 +835,7 @@ class _MemberRibbon extends StatelessWidget {
     required this.onOpen,
     required this.onToggleMenu,
     required this.onSwitchModel,
+    required this.onTogglePause,
     required this.onKillWorker,
   });
 
@@ -828,7 +848,7 @@ class _MemberRibbon extends StatelessWidget {
   final ValueChanged<AgentThread> onOpen;
   final ValueChanged<String> onToggleMenu;
   final void Function(String name, KernelOption option) onSwitchModel;
-  final ValueChanged<String> onKillWorker;
+  final ValueChanged<String> onTogglePause, onKillWorker;
 
   @override
   Widget build(BuildContext context) {
@@ -961,6 +981,10 @@ class _MemberRibbon extends StatelessWidget {
                           canSwitchModel: activeThread != null && !board.held,
                           onSwitchModel: (option) =>
                               onSwitchModel(active.name, option),
+                          paused: active.held,
+                          onTogglePause: activeThread == null
+                              ? null
+                              : () => onTogglePause(active.name),
                           onKill: () => onKillWorker(active.name),
                         ),
                     ],
@@ -1794,6 +1818,8 @@ class _WorkerControlDrawer extends StatelessWidget {
     required this.models,
     required this.canSwitchModel,
     required this.onSwitchModel,
+    required this.paused,
+    required this.onTogglePause,
     required this.onKill,
   });
 
@@ -1802,6 +1828,8 @@ class _WorkerControlDrawer extends StatelessWidget {
   final List<({KernelOption option, String? refusal})> models;
   final bool canSwitchModel;
   final ValueChanged<KernelOption> onSwitchModel;
+  final bool paused;
+  final VoidCallback? onTogglePause;
   final VoidCallback onKill;
 
   @override
@@ -1895,15 +1923,27 @@ class _WorkerControlDrawer extends StatelessWidget {
             ),
             const SizedBox(height: 6),
           ],
-          Align(
-            alignment: Alignment.centerRight,
-            child: _CompactAction(
-              key: ValueKey('swarm-kill-$name'),
-              label: l10n.swarmEndWorker,
-              icon: Codicons.trash,
-              color: AppColors.removed,
-              onTap: onKill,
-            ),
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              if (onTogglePause case final onTogglePause?)
+                _CompactAction(
+                  key: ValueKey('swarm-pause-$name'),
+                  label: paused ? l10n.swarmGoOn : l10n.swarmPause,
+                  icon: paused ? Codicons.debugContinue : Codicons.debugPause,
+                  color: AppColors.accent,
+                  onTap: onTogglePause,
+                ),
+              _CompactAction(
+                key: ValueKey('swarm-kill-$name'),
+                label: l10n.swarmEndWorker,
+                icon: Codicons.trash,
+                color: AppColors.removed,
+                onTap: onKill,
+              ),
+            ],
           ),
         ],
       ),

@@ -169,6 +169,27 @@ void main() {
       expect(none['error'], isNotNull);
     });
 
+    test('those that work for a conversation, all together and each', () async {
+      UsageLedger.workersOf['test'] = (session) => [if (session == 's1') 's2'];
+      addTearDown(() => UsageLedger.workersOf.remove('test'));
+      Future<Map<String, Object?>> report(String session) =>
+          UsageTools.reportOf(
+            {'session': session},
+            current: null,
+            ledger: ledger,
+            prices: UsagePrices(),
+            now: now,
+          );
+      final lead = await report('s1');
+      expect((lead['totals']! as Map)['calls'], 2);
+      final whole = lead['withItsWorkers']! as Map;
+      expect((whole['totals']! as Map)['calls'], 3);
+      expect([
+        for (final it in whole['byConversation']! as List) it['title'],
+      ], unorderedEquals(['Title of s1', 'Title of s2']));
+      expect((await report('s2')).containsKey('withItsWorkers'), isFalse);
+    });
+
     test("a Claude plan's limits reported with its calls", () async {
       for (final (hour, week) in [(13, 0.2), (14, 0.25)]) {
         ledger.record(
@@ -286,7 +307,10 @@ void main() {
     expect(decoded.costUsd, 0.042);
     expect(decoded.brief.costUsd, 0.042);
     expect(decoded.labeled(sessionTitle: 'Hi').costUsd, 0.042);
-    expect(decoded.withQuota(const {'five_hour': 0.2}, const {}).costUsd, 0.042);
+    expect(
+      decoded.withQuota(const {'five_hour': 0.2}, const {}).costUsd,
+      0.042,
+    );
 
     final unpriced = UsageCall(
       at: now.add(const Duration(seconds: 10)),

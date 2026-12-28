@@ -455,6 +455,17 @@ abstract final class UsageTools {
     );
     final latest = summary.calls.lastOrNull;
     final title = session == null ? null : UsageLedger.titleOf?.call(session);
+    final together = session == null
+        ? const <String>{}
+        : UsageLedger.withWorkers(session);
+    List<Map<String, Object?>> byConversation(UsageSummary summary) => [
+      for (final group in UsageSummary.ranked(summary.bySession).take(20))
+        {
+          'session': group.key,
+          'title': ?(UsageLedger.titleOf?.call(group.key) ?? group.label),
+          ..._totals(group.totals),
+        },
+    ];
     return {
       'scope': all
           ? 'all conversations, last $days days'
@@ -480,15 +491,20 @@ abstract final class UsageTools {
               ..._totals(group.totals),
             },
         ],
-      if (all)
-        'byConversation': [
-          for (final group in UsageSummary.ranked(summary.bySession).take(20))
-            {
-              'session': group.key,
-              'title': ?(UsageLedger.titleOf?.call(group.key) ?? group.label),
-              ..._totals(group.totals),
-            },
-        ],
+      if (all) 'byConversation': byConversation(summary),
+      // The totals above are its own alone.
+      if (together.length > 1)
+        'withItsWorkers': switch (UsageSummary.of(
+          await ledger.ofSessions(together),
+          const UsageFilter(),
+          now: at,
+          prices: prices,
+        )) {
+          final whole => {
+            'totals': _totals(whole.totals),
+            'byConversation': byConversation(whole),
+          },
+        },
       if (latest?.context case final context? when !all)
         'latestContext': {
           'promptTokens': latest!.prompt,

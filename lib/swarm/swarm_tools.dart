@@ -461,14 +461,21 @@ abstract final class SwarmTools {
           );
           final called = [
             for (final member in swarm.board.live)
-              if (swarm.board.callsOn(post, member.name)) '@${member.name}',
+              if (swarm.board.callsOn(post, member.name)) member,
           ];
+          String names(bool held) => [
+            for (final member in called)
+              if (member.held == held) '@${member.name}',
+          ].join(', ');
           return [
             'Posted as #${post.seq}.',
-            if (called.isNotEmpty)
-              '${called.join(', ')} will read it.'
-            else
+            if (called.isEmpty)
               'It calls on nobody, so nobody is woken for it.',
+            if (names(false) case final reading when reading.isNotEmpty)
+              '$reading will read it.',
+            if (names(true) case final paused when paused.isNotEmpty)
+              '$paused will not read it until the user, who paused them, has '
+                  'them go on: do not wait for it.',
             ...warnings,
           ].join(' ');
         },
@@ -641,6 +648,7 @@ abstract final class SwarmTools {
     Swarm swarm,
     SwarmBoardMember member,
   ) {
+    if (member.held) return 'paused by the user';
     if (runtime.waitsOnUser(swarm, member.name)) return 'waits on the user';
     if (!member.asleep) return 'works';
     return switch (member) {
