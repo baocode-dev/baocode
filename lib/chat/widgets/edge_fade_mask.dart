@@ -283,19 +283,49 @@ class RenderEdgeFadeMask extends RenderProxyBox {
     double atTop(double opacity) => 1 - amount * (1 - opacity);
     final hasTop = hasCover || top;
     final coverStep = hasCover && amount < 1.0;
+    final topEnd = hidden + topLength;
+    final coverY = hasCover ? _overshoot + cover : 0.0;
+    // When a cover retreats into the viewport's top edge fade, keep the top
+    // edge fade active below the cover so exposed content does not snap opaque
+    // before the cover clears.
+    final coverInTopFade = hasCover && top && topLength > 0 && coverY < topEnd;
+    double combinedTopOpacity(double y) {
+      final topT = ((y - hidden) / topLength).clamp(0.0, 1.0);
+      final topOp = Curves.easeInOut.transform(topT);
+      final coverT = _coverFade > 0
+          ? ((y - coverY) / _coverFade).clamp(0.0, 1.0)
+          : 1.0;
+      return topOp * atTop(Curves.easeInOut.transform(coverT));
+    }
 
     if (hasTop && bottom) {
       // Two-sided mask: keep total stops strictly <= 8 (4 top + 4 bottom).
-      if (coverStep) {
-        final y0 = _overshoot + cover;
-        stop(y0, 0);
-        stop(y0, atTop(0));
-        stop(y0 + 0.5 * _coverFade, atTop(0.5));
-        stop(y0 + _coverFade, 1);
+      if (coverInTopFade) {
+        final yStart = math.max(coverY, hidden);
+        final yEnd = amount > 0
+            ? math.max(topEnd, coverY + _coverFade)
+            : topEnd;
+        final startOp = combinedTopOpacity(yStart);
+        if (coverY > hidden && startOp > 0) {
+          stop(yStart, 0);
+          stop(yStart, startOp);
+          final mid = (yStart + yEnd) / 2;
+          stop(mid, combinedTopOpacity(mid));
+          stop(yEnd, 1);
+        } else {
+          for (final (t, _) in easedFade4) {
+            final y = yStart + t * (yEnd - yStart);
+            stop(y, combinedTopOpacity(y));
+          }
+        }
+      } else if (coverStep) {
+        stop(coverY, 0);
+        stop(coverY, atTop(0));
+        stop(coverY + 0.5 * _coverFade, atTop(0.5));
+        stop(coverY + _coverFade, 1);
       } else if (hasCover) {
-        final y0 = _overshoot + cover;
         for (final (t, opacity) in easedFade4) {
-          stop(y0 + t * _coverFade, atTop(opacity));
+          stop(coverY + t * _coverFade, atTop(opacity));
         }
       } else {
         for (final (t, opacity) in easedFade4) {
@@ -308,16 +338,36 @@ class RenderEdgeFadeMask extends RenderProxyBox {
       }
     } else if (hasTop) {
       // Top-only mask: <= 7 stops (TileMode.clamp holds 0 above and 1 below).
-      final y0 = hasCover ? _overshoot + cover : hidden;
-      final span = hasCover ? _coverFade : topLength;
-      if (coverStep) {
-        stop(y0, 0);
-        for (final (t, opacity) in easedFade(samples: 5)) {
-          stop(y0 + t * span, atTop(opacity));
+      if (coverInTopFade) {
+        final yStart = math.max(coverY, hidden);
+        final yEnd = amount > 0
+            ? math.max(topEnd, coverY + _coverFade)
+            : topEnd;
+        final startOp = combinedTopOpacity(yStart);
+        if (coverY > hidden && startOp > 0) {
+          stop(yStart, 0);
+          for (final (t, _) in easedFade(samples: 5)) {
+            final y = yStart + t * (yEnd - yStart);
+            stop(y, combinedTopOpacity(y));
+          }
+        } else {
+          for (final (t, _) in easedFade(samples: 6)) {
+            final y = yStart + t * (yEnd - yStart);
+            stop(y, combinedTopOpacity(y));
+          }
         }
       } else {
-        for (final (t, opacity) in easedFade(samples: 6)) {
-          stop(y0 + t * span, atTop(opacity));
+        final y0 = hasCover ? coverY : hidden;
+        final span = hasCover ? _coverFade : topLength;
+        if (coverStep) {
+          stop(y0, 0);
+          for (final (t, opacity) in easedFade(samples: 5)) {
+            stop(y0 + t * span, atTop(opacity));
+          }
+        } else {
+          for (final (t, opacity) in easedFade(samples: 6)) {
+            stop(y0 + t * span, atTop(opacity));
+          }
         }
       }
     } else {

@@ -1225,7 +1225,11 @@ void main() {
       Future<AgentThread> run() async {
         final agent = workspace.startAgent(workspace.projectAt(app));
         agent.session.send(const ComposerMessage(text: 'build it'));
-        for (var i = 0; i < 300 && !agent.session.isStreaming; i++) {
+        for (
+          var i = 0;
+          i < 300 && (!agent.session.isStreaming || agent.id == null);
+          i++
+        ) {
           await Future<void>.delayed(const Duration(milliseconds: 10));
         }
         workspace.notifyListeners();
@@ -1257,6 +1261,7 @@ void main() {
       expect(notes(mia), isEmpty);
       expect(notes(assistant).last, contains('done: "${second.title}"'));
       await pumpEventQueue();
+      expect(second.id, isNotNull);
       expect(store.preferences['watching'], {
         mia.id: [second.id],
       });
