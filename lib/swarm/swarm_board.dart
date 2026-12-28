@@ -130,6 +130,7 @@ class SwarmBoardMember {
         lastBlocked: at('last_park_blocked_seq'),
         killed: json['killed'] == true,
       )
+      ..held = json['held'] == true
       ..cutOff =
           json['cut_off'] == true ||
           json['wake_mode'] == SwarmWake.working.name;
@@ -180,6 +181,10 @@ class SwarmBoardMember {
   /// at is not finished, and nothing but a post or the user moves it.
   bool cutOff = false;
 
+  /// The user paused it alone: the others go on, and it is woken for nothing
+  /// until they have it go on, or write to it.
+  bool held = false;
+
   bool _posted = false;
   SwarmWake? _asked;
 
@@ -197,6 +202,7 @@ class SwarmBoardMember {
     'branch': ?branch,
     'wake_mode': wake.name,
     if (cutOff) 'cut_off': true,
+    if (held) 'held': true,
     'wait_since': waitSince,
     'last_read_seq': lastRead,
     'last_nudged_seq': lastNudged,
@@ -505,6 +511,7 @@ class SwarmBoard {
 
   bool _wakes(SwarmBoardMember member, SwarmPost post) =>
       !held &&
+      !member.held &&
       post.agent != member.name &&
       post.seq > member.waitSince &&
       switch (member.wake) {
@@ -654,7 +661,11 @@ class SwarmBoard {
   /// post; null for none.
   SwarmPost? ringsNow(String name) {
     final member = members[name]!;
-    if (held || member.killed || !member.asleep || member.lastBlocked >= head) {
+    if (held ||
+        member.held ||
+        member.killed ||
+        !member.asleep ||
+        member.lastBlocked >= head) {
       return null;
     }
     final post = _waitingFor(member, member.wake).lastOrNull;
@@ -670,14 +681,22 @@ class SwarmBoard {
   bool get paused =>
       held ||
       live.every((member) => member.asleep) &&
-          live.any((member) => member.cutOff);
+          live.any((member) => member.cutOff && !member.held);
 
-  /// The user has them go on: whom to ring and for which post, none for
-  /// those stopped in the middle of something, to resume it.
-  List<({String name, SwarmPost? post})> goOn() {
-    held = false;
+  /// The user has them go on, or [only] the one they had paused: whom to ring
+  /// and for which post, none for those stopped in the middle of something,
+  /// to resume it. One paused alone goes on only as it is the one asked for.
+  List<({String name, SwarmPost? post})> goOn({String? only}) {
+    if (only == null) {
+      held = false;
+    } else {
+      alive(only).held = false;
+      // All are stopped: it goes on with the others.
+      if (held) return const [];
+    }
     final going = <({String name, SwarmPost? post})>[];
     for (final member in live) {
+      if (member.held || only != null && member.name != only) continue;
       member.lastBlocked = 0;
       if (member.cutOff) {
         member.wake = SwarmWake.working;
@@ -726,7 +745,8 @@ class SwarmBoard {
           '@${member.name} stopped on $failure'
         else if (member.unposted case final said?)
           '@${member.name} ended its turn without posting. It said: $said'
-        else if (member.cutOff)
+        // One paused alone is the user's to have go on.
+        else if (member.cutOff && !member.held)
           '@${member.name} was stopped before it was finished',
       if (unread.isNotEmpty)
         '${unread.join(', ')} called on nobody, and you have not read '

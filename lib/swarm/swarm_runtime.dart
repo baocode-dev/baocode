@@ -752,7 +752,8 @@ class SwarmRuntime extends ChangeNotifier {
     if (!member.asleep || _streams(thread)) {
       throw SwarmRefusal('@$name is in a turn: switch it once it sleeps.');
     }
-    final unfinished = member.failure != null || member.cutOff;
+    final unfinished =
+        !member.held && (member.failure != null || member.cutOff);
     choice.onSelected(model);
     member.model = model.label;
     if (unfinished) {
@@ -783,20 +784,36 @@ class SwarmRuntime extends ChangeNotifier {
   /// Stops them all, and wakes none until [goOn].
   void stopAll(Swarm swarm) {
     swarm.board.held = true;
-    // Not told yet of what they were woken for: theirs to go on with after.
-    for (final told in _toTell.where((told) => told.swarm == swarm).toList()) {
-      _toTell.remove(told);
-      swarm.board.turnEnded(told.name, SwarmTurnEnd.stopped);
-    }
-    for (final member in swarm.board.live) {
-      final thread = threadOf(swarm, member.name);
-      if (_streams(thread)) thread!.session.stop();
+    for (final member in [...swarm.board.live]) {
+      _stop(swarm, member.name);
     }
     _changed(swarm);
   }
 
-  void goOn(Swarm swarm) {
-    for (final (:name, :post) in swarm.board.goOn()) {
+  /// Stops the worker [name] alone, and wakes it for nothing until the user
+  /// has it go on ([goOn]) or writes to it.
+  void pause(Swarm swarm, String name) {
+    swarm.board.alive(name).held = true;
+    _stop(swarm, name);
+    _changed(swarm);
+  }
+
+  void _stop(Swarm swarm, String name) {
+    // Not told yet of what it was woken for: its to go on with after.
+    for (final told
+        in _toTell
+            .where((told) => told.swarm == swarm && told.name == name)
+            .toList()) {
+      _toTell.remove(told);
+      swarm.board.turnEnded(name, SwarmTurnEnd.stopped);
+    }
+    final thread = threadOf(swarm, name);
+    if (_streams(thread)) thread!.session.stop();
+  }
+
+  /// Has them go on, or [only] the one the user had paused.
+  void goOn(Swarm swarm, {String? only}) {
+    for (final (:name, :post) in swarm.board.goOn(only: only)) {
       if (post != null) {
         _ring(swarm, name, post);
       } else {
@@ -834,6 +851,9 @@ class SwarmRuntime extends ChangeNotifier {
         if (_streams(thread)) {
           if (!swarm._running.add(name)) continue;
           board.turnStarted(name);
+          if (board.held || member.held) {
+            _runsStopped(swarm, member, thread!.session);
+          }
         } else {
           if (!swarm._running.remove(name)) continue;
           _ended(swarm, name, thread);
@@ -855,6 +875,22 @@ class SwarmRuntime extends ChangeNotifier {
       _changed(swarm);
     }
     if (_toTell.isNotEmpty) scheduleMicrotask(_deliver);
+  }
+
+  /// [member], stopped by the user, is in a turn all the same. One it took up
+  /// by itself (a command it had left running is over) is stopped too; what
+  /// the user writes to it has one they paused go on.
+  void _runsStopped(Swarm swarm, SwarmBoardMember member, ChatSession session) {
+    // Its beginning is being told: what it is on comes next.
+    scheduleMicrotask(() {
+      if (_disposed || !session.isStreaming) return;
+      if (session.isUnprompted) {
+        session.stop();
+      } else if (member.held && _askedByUser(session)) {
+        member.held = false;
+        _changed(swarm);
+      }
+    });
   }
 
   void _ended(Swarm swarm, String name, AgentThread? thread) {
@@ -946,7 +982,12 @@ class SwarmRuntime extends ChangeNotifier {
     if (_disposed) return;
     for (final told in [..._toTell]) {
       final (:swarm, :name, :text, :starter, :from, :seq) = told;
-      if (_disposed || swarm.board.held || !_toTell.contains(told)) continue;
+      if (_disposed ||
+          swarm.board.held ||
+          swarm.board.members[name]!.held ||
+          !_toTell.contains(told)) {
+        continue;
+      }
       final thread = threadOf(swarm, name);
       if (thread == null || thread.archived) {
         _toTell.remove(told);

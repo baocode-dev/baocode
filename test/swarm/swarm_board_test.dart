@@ -366,6 +366,75 @@ void main() {
     });
   });
 
+  group('one paused alone by the user', () {
+    setUp(() {
+      of('docs').held = true;
+      sleeps('docs', SwarmTurnEnd.stopped);
+      board
+        ..post('parser', '@coordinator [done] parser')
+        ..read(SwarmBoard.coordinator)
+        ..turnEnded(SwarmBoard.coordinator, SwarmTurnEnd.replied);
+      sleeps('parser');
+    });
+
+    test('is woken for nothing, the others as ever; then it resumes', () {
+      expect(board.post(SwarmBoard.coordinator, '@docs go').rings, isEmpty);
+      expect(board.post(SwarmBoard.coordinator, '@all go').rings, ['parser']);
+      expect(board.goOn(only: 'docs'), [(name: 'docs', post: null)]);
+      expect(of('docs').held, isFalse);
+      expect(of('docs').wake, SwarmWake.working);
+    });
+
+    test('at rest as it was paused, is rung for what came meanwhile', () {
+      board
+        ..goOn(only: 'docs')
+        ..turnStarted('docs');
+      sleeps('docs');
+      of('docs').held = true;
+      final (:post, :rings, warnings: _) = board.post('parser', '@docs look');
+      expect(rings, isEmpty);
+      expect(board.goOn(only: 'docs'), [(name: 'docs', post: post)]);
+      // Nothing came: there is nothing to wake it for.
+      board.read('docs');
+      sleeps('docs');
+      of('docs').held = true;
+      expect(board.goOn(only: 'docs'), isEmpty);
+      expect(of('docs').asleep, isTrue);
+    });
+
+    test('stays so as all go on, and goes on with them where all stopped', () {
+      expect(board.paused, isFalse, reason: 'it alone is not');
+      board.held = true;
+      sleeps('parser', SwarmTurnEnd.stopped);
+      expect(board.goOn(), [(name: 'parser', post: null)]);
+      expect(of('docs').held, isTrue);
+
+      board.held = true;
+      sleeps('parser', SwarmTurnEnd.stopped);
+      expect(board.goOn(only: 'docs'), isEmpty);
+      expect(board.goOn(), [
+        (name: 'parser', post: null),
+        (name: 'docs', post: null),
+      ]);
+    });
+
+    test('is no stall: the user\'s to have go on, not the coordinator\'s', () {
+      expect(board.stall(), isNull);
+      of('docs').held = false;
+      expect(board.stall(), '@docs was stopped before it was finished');
+    });
+
+    test('is so still as the app starts again', () {
+      final again = SwarmBoard.fromJson(board.toJson(), [
+        for (final post in board.posts) jsonEncode(post.toJson()),
+      ]);
+      expect(again.members['docs']!.held, isTrue);
+      expect(again.members['parser']!.held, isFalse);
+      expect(again.goOn(), isEmpty);
+      expect(again.goOn(only: 'docs'), [(name: 'docs', post: null)]);
+    });
+  });
+
   test('closed on in the middle of it: theirs to have go on, and nobody by '
       'itself', () {
     sleeps('docs');

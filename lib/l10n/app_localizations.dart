@@ -25303,6 +25303,24 @@ abstract class AppLocalizations {
   /// **'Switch model'**
   String get swarmSwitchModel;
 
+  /// No description provided for @swarmPause.
+  ///
+  /// In en, this message translates to:
+  /// **'Pause'**
+  String get swarmPause;
+
+  /// No description provided for @swarmPaused.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused'**
+  String get swarmPaused;
+
+  /// No description provided for @swarmPausedCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} paused'**
+  String swarmPausedCount(int count);
+
   /// No description provided for @swarmEndWorker.
   ///
   /// In en, this message translates to:

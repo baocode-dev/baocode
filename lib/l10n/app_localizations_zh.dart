@@ -14721,6 +14721,17 @@ class AppLocalizationsZh extends AppLocalizations {
   String get swarmSwitchModel => '切换模型';
 
   @override
+  String get swarmPause => '暂停';
+
+  @override
+  String get swarmPaused => '已暂停';
+
+  @override
+  String swarmPausedCount(int count) {
+    return '$count 个已暂停';
+  }
+
+  @override
   String get swarmEndWorker => '结束这个工人';
 
   @override

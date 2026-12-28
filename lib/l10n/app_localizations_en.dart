@@ -15597,6 +15597,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get swarmSwitchModel => 'Switch model';
 
   @override
+  String get swarmPause => 'Pause';
+
+  @override
+  String get swarmPaused => 'Paused';
+
+  @override
+  String swarmPausedCount(int count) {
+    return '$count paused';
+  }
+
+  @override
   String get swarmEndWorker => 'End worker';
 
   @override
