@@ -4,22 +4,22 @@
 
 Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-dev/baocode) are scored by **Value × Taste × Craftsmanship** — never by LOC or raw PR count. See [`docs/contributor-scoring.md`](docs/contributor-scoring.md) for the full rubric and anti-gaming rules.
 
-> **Snapshot (2026-12-28)**: **94** community contributors · **160** credited PRs · **157** accepted issues (**39** root-cause) · **11815.4** total points · Tiers: S=8, A=15, B=19, C=52
+> **Snapshot (2026-12-28)**: **94** community contributors · **164** credited PRs · **157** accepted issues (**39** root-cause) · **12082.9** total points · Tiers: S=9, A=14, B=19, C=52
 
 ## Community Leaderboard
 
 | Rank | Contributor | Tier | Points | PRs | Issues | Avg Q | Avg Design | Clean | Specialties | Top Highlight |
 | ---: | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- | :--- |
-| 1 | [@bestK](https://github.com/bestK) | **A** | **3839.5** | 55 | 1 | 77.2 | 15.7 | 53% | `l10n`, `editor`, `chat` | [#1656](https://github.com/baocode-dev/baocode/pull/1656) feat(browser): identify profiles with zero perm… |
+| 1 | [@bestK](https://github.com/bestK) | **A** | **3909.7** | 56 | 1 | 77.2 | 15.7 | 52% | `l10n`, `editor`, `chat` | [#1656](https://github.com/baocode-dev/baocode/pull/1656) feat(browser): identify profiles with zero perm… |
 | 2 | [@calonye](https://github.com/calonye) | **A** | **690** | 8 | 2 | 73.8 | 14.6 | 50% | `chat`, `editor`, `l10n` | [#1476](https://github.com/baocode-dev/baocode/pull/1476) fix(usage): disambiguate duplicate row keys tha… |
 | 3 | [@Hr-byte-art](https://github.com/Hr-byte-art) | **S** | **606** | 7 | 3 | 81.7 | 16.4 | 43% | `l10n`, `workbench`, `settings` | [#441](https://github.com/baocode-dev/baocode/pull/441) fix(models): A provider's key read once, a fail… |
 | 4 | [@timerring](https://github.com/timerring) | **A** | **567.7** | 7 | 4 | 76.4 | 16 | 71% | `l10n`, `remote`, `editor` | [#1799](https://github.com/baocode-dev/baocode/pull/1799) fix(ide): preserve local files when SSH downloa… |
-| 5 | [@miyling](https://github.com/miyling) | **S** | **505.2** | 5 | 1 | 80.4 | 16.2 | 80% | `kernels`, `remote` | [#1700](https://github.com/baocode-dev/baocode/pull/1700) fix(antigravity): fix hydrateStore failure latc… |
-| 6 | [@DedSecer](https://github.com/DedSecer) | **S** | **461.9** | 6 | 6 | 79.3 | 16.8 | 50% | `editor`, `l10n`, `workbench` | [#806](https://github.com/baocode-dev/baocode/pull/806) fix(macos): ignore notifications from closed Fl… |
-| 7 | [@zhanpoint](https://github.com/zhanpoint) | **S** | **409.4** | 5 | 8 | 78 | 15.4 | 40% | `chat`, `settings`, `kernels` | [#1495](https://github.com/baocode-dev/baocode/pull/1495) feat(theme): add theme customization overlays a… |
-| 8 | [@clddup](https://github.com/clddup) | **S** | **340** | 6 | 3 | 82.8 | 16.7 | 67% | `chat`, `l10n`, `kernels` | [#1716](https://github.com/baocode-dev/baocode/pull/1716) fix(plugins): preserve inline diffs for plugin … |
-| 9 | [@ShutUpAI](https://github.com/ShutUpAI) | **S** | **323.8** | 4 | 1 | 86 | 17.5 | 25% | `editor`, `l10n`, `platform` | [#1346](https://github.com/baocode-dev/baocode/pull/1346) fix(terminal): use installed UTF-8 locales on m… |
-| 10 | [@zkldwxz](https://github.com/zkldwxz) | **A** | **319.6** | 5 | 2 | 77.8 | 15.6 | 60% | `chat`, `l10n`, `workbench` | [#1790](https://github.com/baocode-dev/baocode/pull/1790) feat(models): support session Fast toggle for M… |
+| 5 | [@zkldwxz](https://github.com/zkldwxz) | **S** | **516.9** | 8 | 2 | 78.5 | 15.8 | 63% | `chat`, `workbench`, `l10n` | [#1790](https://github.com/baocode-dev/baocode/pull/1790) feat(models): support session Fast toggle for M… |
+| 6 | [@miyling](https://github.com/miyling) | **S** | **505.2** | 5 | 1 | 80.4 | 16.2 | 80% | `kernels`, `remote` | [#1700](https://github.com/baocode-dev/baocode/pull/1700) fix(antigravity): fix hydrateStore failure latc… |
+| 7 | [@DedSecer](https://github.com/DedSecer) | **S** | **461.9** | 6 | 6 | 79.3 | 16.8 | 50% | `editor`, `l10n`, `workbench` | [#806](https://github.com/baocode-dev/baocode/pull/806) fix(macos): ignore notifications from closed Fl… |
+| 8 | [@zhanpoint](https://github.com/zhanpoint) | **S** | **409.4** | 5 | 8 | 78 | 15.4 | 40% | `chat`, `settings`, `kernels` | [#1495](https://github.com/baocode-dev/baocode/pull/1495) feat(theme): add theme customization overlays a… |
+| 9 | [@clddup](https://github.com/clddup) | **S** | **340** | 6 | 3 | 82.8 | 16.7 | 67% | `chat`, `l10n`, `kernels` | [#1716](https://github.com/baocode-dev/baocode/pull/1716) fix(plugins): preserve inline diffs for plugin … |
+| 10 | [@ShutUpAI](https://github.com/ShutUpAI) | **S** | **323.8** | 4 | 1 | 86 | 17.5 | 25% | `editor`, `l10n`, `platform` | [#1346](https://github.com/baocode-dev/baocode/pull/1346) fix(terminal): use installed UTF-8 locales on m… |
 | 11 | [@xhdyycx](https://github.com/xhdyycx) | **S** | **298.7** | 3 | 5 | 81.3 | 16.3 | 0% | `workbench`, `kernels`, `orchestrator` | [#1786](https://github.com/baocode-dev/baocode/pull/1786) fix(plugins): prevent cold-start enabledPlugins… |
 | 12 | [@cniu6](https://github.com/cniu6) | **B** | **221.7** | 6 | 0 | 56.3 | 12.7 | 50% | `settings`, `docs`, `l10n` | [#21](https://github.com/baocode-dev/baocode/pull/21) feat(models): native streaming tests with compa… |
 | 13 | [@hatricks-s](https://github.com/hatricks-s) | **S** | **194.9** | 3 | 1 | 79 | 16.3 | 33% | `browser`, `l10n`, `platform` | [#1440](https://github.com/baocode-dev/baocode/pull/1440) fix(proxy): give a reply whose upstream repeats… |
