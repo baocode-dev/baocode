@@ -3969,6 +3969,103 @@ void main() {
       kernel.dispose();
     });
 
+    for (final mode in QueuedMessages.values) {
+      test('what is queued as the CLI does not start goes after the next '
+          'message, in order ($mode)', () async {
+        QueuedMessages.current = () => mode;
+        addTearDown(
+          () => QueuedMessages.current = () => QueuedMessages.fallback,
+        );
+        final cli = FakeCli();
+        final launch = Completer<ClaudeCodeTransport>();
+        var starts = 0;
+        final kernel = ClaudeCodeKernel(
+          MockKernels.claudeCode,
+          const KernelContext(cwd: 'ssh://dev/project'),
+          start: (_) => ++starts == 1 ? launch.future : Future.value(cli),
+        );
+        addTearDown(kernel.dispose);
+        final transcript = Transcript();
+        kernel.events.listen(transcript.apply);
+        List<String> queued() => [for (final (id, _) in transcript.queued) id];
+        List<Object?> sent() => [for (final user in cli.users) user['uuid']];
+
+        kernel
+          ..send(const KernelTurn(id: 'a', text: 'first'))
+          ..send(const KernelTurn(id: 'b', text: 'second'))
+          ..send(const KernelTurn(id: 'c', text: 'third'));
+        await pumpEventQueue();
+        launch.completeError(const ClaudeUnavailable('Could not start'));
+        await pumpEventQueue();
+        expect(kernel.health.status, KernelHealthStatus.failed);
+        expect(transcript.activeTurn, isNull);
+        // Kept, and not started again for each of them.
+        expect(queued(), ['b', 'c']);
+        expect(starts, 1);
+
+        // Retry starts the CLI alone; the next message has them follow.
+        kernel.restart();
+        await pumpEventQueue();
+        expect(kernel.health.status, KernelHealthStatus.ready);
+        expect(sent(), isEmpty);
+        kernel.send(const KernelTurn(id: 'd', text: 'fourth'));
+        await pumpEventQueue();
+        kernel.send(const KernelTurn(id: 'e', text: 'fifth'));
+        await pumpEventQueue();
+        for (final id in ['b', 'c', 'e']) {
+          expect(queued().first, id);
+          cli.push({
+            'type': 'command_lifecycle',
+            'command_uuid': id,
+            'state': 'started',
+          });
+          await pumpEventQueue();
+        }
+        expect(sent(), ['d', 'b', 'c', 'e']);
+        expect(queued(), isEmpty);
+      });
+    }
+
+    test('a CLI gone before it is ready leaves the queue, but for what was '
+        'taken back', () async {
+      final cli = _SilentCli();
+      final (:kernel, :transcript, events: _) = claude(cli);
+      addTearDown(kernel.dispose);
+      kernel
+        ..send(const KernelTurn(id: 'a', text: 'first'))
+        ..send(const KernelTurn(id: 'b', text: 'take this back'))
+        ..send(const KernelTurn(id: 'c', text: 'keep this'));
+      await pumpEventQueue();
+      expect(kernel.health.status, KernelHealthStatus.starting);
+      expect(await kernel.cancelQueued('b'), isTrue);
+      cli.push(ClaudeExit.message(1, 'Start failed'));
+      await pumpEventQueue();
+      expect(kernel.health.status, KernelHealthStatus.failed);
+      expect([for (final (id, _) in transcript.queued) id], ['c']);
+      expect(await kernel.cancelQueued('c'), isTrue);
+      expect(transcript.queued, isEmpty);
+      expect(cli.users, isEmpty);
+    });
+
+    test('a message stopped while the CLI starts is not sent', () async {
+      final cli = FakeCli();
+      final started = Completer<ClaudeCodeTransport>();
+      final kernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: '/p'),
+        start: (_) => started.future,
+      );
+      addTearDown(kernel.dispose);
+      kernel.send(const KernelTurn(id: 'a', text: 'stop this'));
+      await pumpEventQueue();
+      kernel
+        ..cancel()
+        ..send(const KernelTurn(id: 'b', text: 'do this'));
+      started.complete(cli);
+      await pumpEventQueue();
+      expect([for (final user in cli.users) user['uuid']], ['b']);
+    });
+
     test(
       'a queued message sent now while the process starts is not lost',
       () async {
