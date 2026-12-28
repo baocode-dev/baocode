@@ -721,7 +721,7 @@ void main() {
     ]);
   });
 
-  test('forwards total_tokens-only plugin result to TurnEnded without recording input in UsageLedger', () async {
+  test('preserves total_tokens-only plugin result as unclassifiedTokens in UsageLedger and forwards to TurnEnded', () async {
     late _StubTransport transport;
     final kernel = ClaudeCodeKernel(
       KernelRegistry.claudeCode,

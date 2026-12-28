@@ -746,6 +746,7 @@ void main() {
       );
 
       final bridge = _FakeRemoteBridge();
+      final localRpcCalls = <(String method, Map<String, Object?> params)>[];
       final manager = IoKernelPluginManager(
         secrets: MemorySecretStore(),
         kernelsDir: kernelsDir,
@@ -753,6 +754,28 @@ void main() {
         dataDir: temp.path,
         runtimeAssets: _NoopRuntimeAssets(),
         environment: () async => const {},
+        // Keep the test offline/hermetic on CI where Bun is not installed.
+        channelFactoryFor: (_) =>
+            (_) async => _FakeChannel((method, params) {
+              localRpcCalls.add((method, params));
+              return switch (method) {
+                'plugin/restoreSwarm' => {
+                  'snapshot': {'swarmId': 'sw-local', 'title': 'Local'},
+                },
+                'plugin/readSwarmTranscript' => {
+                  'steps': [
+                    {'index': 1, 'kind': 'thought', 'summary': 'Local step'},
+                  ],
+                },
+                'plugin/auxiliaryPrompt' => {'text': 'Local answer'},
+                'plugin/models' => {
+                  'models': [
+                    {'id': 'gemini-3-pro', 'label': 'Gemini 3 Pro'},
+                  ],
+                },
+                _ => const {},
+              };
+            }),
       )..remoteBridge = bridge;
       addTearDown(() async {
         await manager.disposeAll();
@@ -767,14 +790,14 @@ void main() {
         remoteSessionId: 'agy-1',
         cwd: remoteCwd,
       );
-      expect(snap, isNull);
+      expect(snap?['title'], 'Local');
 
       final steps = await manager.readSwarmTranscript(
         'antigravity',
         conversationId: 'c1',
         cwd: remoteCwd,
       );
-      expect(steps, isEmpty);
+      expect(steps, hasLength(1));
 
       await manager.forgetSession(
         'antigravity',
@@ -788,15 +811,28 @@ void main() {
         prompt: 'hi',
         cwd: remoteCwd,
       );
-      expect(aux, isNull);
+      expect(aux, 'Local answer');
 
       await manager.warmPlugin('antigravity', cwd: remoteCwd);
       await manager.refreshPluginModels('antigravity', cwd: remoteCwd);
 
       expect(bridge.opened, isEmpty);
       expect(bridge.rpcCalls, isEmpty);
+      expect(localRpcCalls.map((c) => c.$1).toList(), [
+        'plugin/restoreSwarm',
+        'plugin/readSwarmTranscript',
+        'plugin/forgetSession',
+        'plugin/auxiliaryPrompt',
+        'plugin/warm',
+        'plugin/models',
+      ]);
+      for (final call in localRpcCalls.take(5)) {
+        expect(call.$2['cwd'], isNull, reason: call.$1);
+      }
+      expect(manager.cachedModelsOf('antigravity').map((m) => m.id).toList(), [
+        'gemini-3-pro',
+      ]);
       expect(manager.cachedModelsOf('antigravity', host: 'dev'), isEmpty);
-      expect(manager.cachedModelsOf('antigravity'), isEmpty);
     });
   });
 }
