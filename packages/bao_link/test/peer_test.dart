@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:bao_link/bao_link.dart';
@@ -910,4 +911,170 @@ void main() {
       expect(serverChannel.isClosed, isTrue);
     });
   });
+
+  group('m0 protocol quick wins', () {
+    test('ping measures RTT against minimal ok/ts reply', () async {
+      final (phone, desktop, _) = await pair(
+        onRequest: (method, params) => switch (method) {
+          LinkMethods.ping => linkPingReply(ts: 123456),
+          _ => 'ok',
+        },
+      );
+      expect(await phone.call(LinkMethods.ping), {'ok': true, 'ts': 123456});
+      final rtt = await phone.ping();
+      expect(rtt, isA<Duration>());
+      await desktop.close();
+    });
+
+    test('shouldSendRawPiece detects compressed/binary without flagging UTF-8 CJK text', () {
+      expect(
+        shouldSendRawPiece(
+          Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+        ),
+        isTrue,
+      );
+      expect(
+        shouldSendRawPiece(Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0])),
+        isTrue,
+      );
+      expect(
+        shouldSendRawPiece(Uint8List.fromList([0x1F, 0x8B, 0x08, 0x00])),
+        isTrue,
+      );
+      expect(
+        shouldSendRawPiece(Uint8List.fromList([0x28, 0xB5, 0x2F, 0xFD])),
+        isTrue,
+      );
+      expect(
+        shouldSendRawPiece(Uint8List.fromList([0x50, 0x4B, 0x03, 0x04])),
+        isTrue,
+      );
+      expect(
+        shouldSendRawPiece(Uint8List.fromList([0x25, 0x50, 0x44, 0x46])),
+        isTrue,
+      );
+      expect(
+        shouldSendRawPiece(Uint8List.fromList([0x61, 0x00, 0x62])),
+        isTrue,
+      );
+      // UTF-8 Chinese text must stay compressible.
+      final cjk = Uint8List.fromList(utf8.encode('你好世界，这是一段普通中文文本。\n'));
+      expect(shouldSendRawPiece(cjk), isFalse);
+      final utf8Cjk = Uint8List.fromList([0xE4, 0xBD, 0xA0, 0xE5, 0xA5, 0xBD]);
+      expect(shouldSendRawPiece(utf8Cjk), isFalse);
+    });
+
+    test(
+      'LinkPieces and callWithPieces route binary payloads through sendRaw',
+      () async {
+        final (a, b) = MemoryLinkConnection.pair(a: 'phone', b: 'desktop');
+        final recorded = _RecordingConnection(a);
+        final accepting = LinkPeer.accept(
+          b,
+          onRequest: (method, params) {
+            switch (method) {
+              case LinkMethods.download:
+                final png = Uint8List.fromList([
+                  0x89,
+                  0x50,
+                  0x4E,
+                  0x47,
+                  0x0D,
+                  0x0A,
+                  0x1A,
+                  0x0A,
+                  1,
+                  2,
+                  3,
+                  4,
+                ]);
+                return LinkPieces(png.length, Stream.value(png), raw: true);
+              case LinkMethods.uploadPieces:
+                final pieces = LinkPeer.piecesOf(params)!;
+                return pieces.bytes.toList().then(
+                  (list) => {'count': list.length},
+                );
+            }
+            return 'ok';
+          },
+        );
+        final phone = await LinkPeer.connect(recorded);
+        unawaited(phone.call('warmup').catchError((Object _) => null));
+        final desktop = await accepting;
+
+        final down = await phone.fetch(LinkMethods.download) as LinkPieces;
+        final downBytes = await down.bytes.toList();
+        expect(downBytes.single.length, 12);
+
+        final beforeRaw = recorded.rawSends;
+        final payload = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]);
+        final up = await phone.callWithPieces(
+          LinkMethods.uploadPieces,
+          const {},
+          payload.length,
+          Stream.value(payload),
+        );
+        expect(up, {'count': 1});
+        expect(recorded.rawSends, beforeRaw + 1);
+        await desktop.close();
+      },
+    );
+  });
+}
+
+class _RecordingConnection implements LinkConnection {
+  _RecordingConnection(this._inner);
+
+  final LinkConnection _inner;
+  int rawSends = 0;
+
+  @override
+  String get remote => _inner.remote;
+
+  @override
+  Future<LinkStream> open() async =>
+      _RecordingStream(await _inner.open(), () => rawSends++);
+
+  @override
+  Stream<LinkStream> get incoming => _inner.incoming;
+
+  @override
+  Future<String> get closed => _inner.closed;
+
+  @override
+  bool get isClosed => _inner.isClosed;
+
+  @override
+  Future<LinkPath> path() => _inner.path();
+
+  @override
+  Stream<LinkPath> get paths => _inner.paths;
+
+  @override
+  void close([int code = 0]) => _inner.close(code);
+}
+
+class _RecordingStream implements LinkStream {
+  _RecordingStream(this._inner, this._onRaw);
+
+  final LinkStream _inner;
+  final void Function() _onRaw;
+
+  @override
+  Stream<Uint8List> get messages => _inner.messages;
+
+  @override
+  Future<void> send(Uint8List message) => _inner.send(message);
+
+  @override
+  Future<void> sendRaw(Uint8List message) {
+    _onRaw();
+    return _inner.sendRaw(message);
+  }
+
+  @override
+  Future<void> finish() => _inner.finish();
+
+  @override
+  void reset() => _inner.reset();
 }

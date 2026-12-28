@@ -154,12 +154,138 @@ class LinkChannel {
   }
 }
 
+/// Canonical payload for answering [LinkMethods.ping].
+Map<String, Object?> linkPingReply({int? ts}) => {
+  'ok': true,
+  'ts': ts ?? DateTime.now().millisecondsSinceEpoch,
+};
+
+/// Returns `true` when [bytes] looks like already-compressed or binary data
+/// (magic headers for common media/archive formats, or a NUL byte in the first
+/// 512 bytes) so piece transfers can skip wasted deflate work via `sendRaw`.
+bool shouldSendRawPiece(Uint8List bytes) {
+  if (bytes.isEmpty) return false;
+  final n = bytes.length;
+  // JPEG
+  if (n >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
+    return true;
+  }
+  // PNG
+  if (n >= 8 &&
+      bytes[0] == 0x89 &&
+      bytes[1] == 0x50 &&
+      bytes[2] == 0x4E &&
+      bytes[3] == 0x47 &&
+      bytes[4] == 0x0D &&
+      bytes[5] == 0x0A &&
+      bytes[6] == 0x1A &&
+      bytes[7] == 0x0A) {
+    return true;
+  }
+  // GIF
+  if (n >= 4 &&
+      bytes[0] == 0x47 &&
+      bytes[1] == 0x49 &&
+      bytes[2] == 0x46 &&
+      bytes[3] == 0x38) {
+    return true;
+  }
+  // RIFF / WebP / WAV / AVI
+  if (n >= 4 &&
+      bytes[0] == 0x52 &&
+      bytes[1] == 0x49 &&
+      bytes[2] == 0x46 &&
+      bytes[3] == 0x46) {
+    return true;
+  }
+  // ZIP / DOCX / APK / JAR
+  if (n >= 4 &&
+      bytes[0] == 0x50 &&
+      bytes[1] == 0x4B &&
+      (bytes[2] == 0x03 || bytes[2] == 0x05 || bytes[2] == 0x07) &&
+      (bytes[3] == 0x04 || bytes[3] == 0x06 || bytes[3] == 0x08)) {
+    return true;
+  }
+  // GZIP
+  if (n >= 2 && bytes[0] == 0x1F && bytes[1] == 0x8B) return true;
+  // ZSTD
+  if (n >= 4 &&
+      bytes[0] == 0x28 &&
+      bytes[1] == 0xB5 &&
+      bytes[2] == 0x2F &&
+      bytes[3] == 0xFD) {
+    return true;
+  }
+  // PDF
+  if (n >= 4 &&
+      bytes[0] == 0x25 &&
+      bytes[1] == 0x50 &&
+      bytes[2] == 0x44 &&
+      bytes[3] == 0x46) {
+    return true;
+  }
+  // MP4 / MOV / HEIC (`ftyp`)
+  if (n >= 8 &&
+      bytes[4] == 0x66 &&
+      bytes[5] == 0x74 &&
+      bytes[6] == 0x79 &&
+      bytes[7] == 0x70) {
+    return true;
+  }
+  // 7z / XZ / BZip2 / RAR / SQLite / WOFF2 / WebM
+  if (n >= 4 &&
+      bytes[0] == 0x37 &&
+      bytes[1] == 0x7A &&
+      bytes[2] == 0xBC &&
+      bytes[3] == 0xAF) {
+    return true;
+  }
+  if (n >= 6 &&
+      bytes[0] == 0xFD &&
+      bytes[1] == 0x37 &&
+      bytes[2] == 0x7A &&
+      bytes[3] == 0x58 &&
+      bytes[4] == 0x5A &&
+      bytes[5] == 0x00) {
+    return true;
+  }
+  if (n >= 3 && bytes[0] == 0x42 && bytes[1] == 0x5A && bytes[2] == 0x68) {
+    return true;
+  }
+  if (n >= 4 &&
+      bytes[0] == 0x52 &&
+      bytes[1] == 0x61 &&
+      bytes[2] == 0x72 &&
+      bytes[3] == 0x21) {
+    return true;
+  }
+  if (n >= 4 &&
+      bytes[0] == 0x1A &&
+      bytes[1] == 0x45 &&
+      bytes[2] == 0xDF &&
+      bytes[3] == 0xA3) {
+    return true;
+  }
+  // NUL byte in prefix (never appears in UTF-8 text, including CJK/emoji).
+  final probe = n < 512 ? n : 512;
+  for (var i = 0; i < probe; i++) {
+    if (bytes[i] == 0) return true;
+  }
+  return false;
+}
+
 /// A file's bytes, of any size, on a stream of their own: after the
 /// request ([LinkPeer.callWithPieces]), or after the answer, `{"size",
 /// "pieces": true}` ([LinkPeer.fetch]); one message a piece, of at most
 /// [LinkLimits.piece], till the stream is finished.
 class LinkPieces {
-  const LinkPieces(this.size, this.bytes, {this.offset = 0, this.totalSize});
+  const LinkPieces(
+    this.size,
+    this.bytes, {
+    this.offset = 0,
+    this.totalSize,
+    this.raw,
+  });
 
   /// All the bytes in this stream, as said beforehand.
   final int size;
@@ -170,6 +296,10 @@ class LinkPieces {
 
   /// Full file size in bytes when reported by the sender.
   final int? totalSize;
+
+  /// Whether pieces bypass transport compression via [LinkStream.sendRaw].
+  /// When `null` (default), the first piece is sniffed with [shouldSendRawPiece].
+  final bool? raw;
 
   /// The bytes, in pieces as they come; an error if fewer than [size]
   /// came. Listened to once; cancelled, the stream is given up.
@@ -316,6 +446,19 @@ class LinkPeer {
     );
   }
 
+  /// Lightweight liveness probe over the control stream; returns measured RTT.
+  /// Expects the peer to respond with `{"ok": true, "ts": ...}` (see
+  /// [linkPingReply]).
+  Future<Duration> ping({Duration timeout = const Duration(seconds: 3)}) async {
+    final watch = Stopwatch()..start();
+    final reply = await call(LinkMethods.ping, const {}, timeout);
+    watch.stop();
+    if (reply is Map && reply['ok'] == true) {
+      return watch.elapsed;
+    }
+    throw const LinkRemoteException('failed', 'Bad ping answer');
+  }
+
   Future<Object?> _callOnStream(
     String method,
     Map<String, Object?> params,
@@ -393,6 +536,10 @@ class LinkPeer {
   /// file's bytes, [size] of them, in any pieces) sent after the request,
   /// waiting [idle] at most for the other end to take each; its result.
   /// The other end gets them as [piecesOf] its params.
+  ///
+  /// When [raw] is `true`, pieces are sent via [LinkStream.sendRaw] to skip
+  /// deflate. When `null` (default), the first piece is sniffed with
+  /// [shouldSendRawPiece].
   Future<Object?> callWithPieces(
     String method,
     Map<String, Object?> params,
@@ -400,6 +547,7 @@ class LinkPeer {
     Stream<Uint8List> pieces, {
     Duration timeout = const Duration(seconds: 30),
     Duration idle = const Duration(seconds: 30),
+    bool? raw,
   }) async {
     if (isClosed) throw const LinkClosedException('closed');
     final stream = await connection.open();
@@ -420,10 +568,13 @@ class LinkPeer {
         'pieces': true,
       });
       var sent = 0;
+      var sendRawMode = raw;
       await for (final piece in pieces) {
+        sendRawMode ??= shouldSendRawPiece(piece);
         for (final part in _parts(piece)) {
           if (done) break;
-          final send = stream.send(part)..catchError((Object _) {});
+          final send = (sendRawMode ? stream.sendRaw(part) : stream.send(part))
+            ..catchError((Object _) {});
           await Future.any([send, settled]).timeout(idle);
           if (done) break;
           sent += part.length;
@@ -747,9 +898,15 @@ class LinkPeer {
           },
         });
         var sent = 0;
+        var sendRawMode = pieces.raw;
         await for (final piece in pieces.bytes) {
+          sendRawMode ??= shouldSendRawPiece(piece);
           for (final part in _parts(piece)) {
-            await stream.send(part);
+            if (sendRawMode) {
+              await stream.sendRaw(part);
+            } else {
+              await stream.send(part);
+            }
             sent += part.length;
           }
         }

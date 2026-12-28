@@ -14,6 +14,7 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+mod adaptive_cc;
 #[cfg(any(target_os = "android", test))]
 mod dns;
 mod frame;
@@ -25,7 +26,7 @@ use std::{
     panic::AssertUnwindSafe,
     sync::{
         Arc, LazyLock, Mutex, OnceLock,
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
     },
     time::Duration,
 };
@@ -41,7 +42,7 @@ use iroh::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 /// Done: `value` and `data` as the call says.
 pub const OK: i32 = 0;
@@ -55,31 +56,215 @@ pub const LOG: i32 = 3;
 /// How a call is answered (see the module's doc).
 pub type Callback = extern "C" fn(req: i64, status: i32, data: *mut u8, len: usize, value: i64);
 
+/// Bounded outbound queue high-water mark per stream.
+const STREAM_OUT_CAPACITY: usize = 256;
+
+/// Write chunk size so priority changes and resets take effect promptly even
+/// while sending multi-megabyte messages.
+const WRITE_CHUNK_SIZE: usize = 64 * 1024;
+
+/// Default read buffer size for raw byte streams when `max_len == 0`.
+const DEFAULT_RAW_READ_LEN: usize = 64 * 1024;
+/// Upper bound on a single raw byte stream read allocation.
+const MAX_RAW_READ_LEN: usize = 4 << 20;
+
+/// Tuned QUIC defaults (see #1711 and #1130).
+const TUNED_INITIAL_RTT: Duration = Duration::from_millis(120);
+const TUNED_MAX_CONCURRENT_BIDI_STREAMS: u32 = 512;
+
 #[derive(Clone)]
 enum Obj {
     Endpoint(Arc<EndpointObj>),
-    Connection(Connection),
+    Connection(Arc<ConnectionObj>),
     Stream(Arc<StreamObj>),
+    RawStream(Arc<RawStreamObj>),
 }
 
 struct EndpointObj {
     endpoint: Endpoint,
     alpn: Vec<u8>,
     /// Connections handshaken, as they come (if it takes them).
-    incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Connection>>,
+    incoming: tokio::sync::Mutex<mpsc::UnboundedReceiver<Arc<ConnectionObj>>>,
     /// What [endpoint_info] says, and how many times that changed: kept
     /// so by [watch_info], waited on by [bi_endpoint_watch].
     info: watch::Receiver<(i64, Value)>,
 }
 
+struct ConnectionObj {
+    connection: Connection,
+    /// Whether `hold_open` is permitted for this connection.
+    hold_open_allowed: Arc<AtomicBool>,
+    /// Ensures `hold_open` is spawned at most once per connection.
+    hold_open_started: AtomicBool,
+    /// Present for accepted connections so `hold_open` can be enabled later
+    /// (after authentication).
+    accept_ctx: Option<(Endpoint, Connected)>,
+}
+
+impl ConnectionObj {
+    fn outbound(connection: Connection) -> Arc<Self> {
+        Arc::new(Self {
+            connection,
+            hold_open_allowed: Arc::new(AtomicBool::new(false)),
+            hold_open_started: AtomicBool::new(false),
+            accept_ctx: None,
+        })
+    }
+
+    fn accepted(
+        connection: Connection,
+        endpoint: Endpoint,
+        connected: Connected,
+        allow_hold_open: bool,
+    ) -> Arc<Self> {
+        let obj = Arc::new(Self {
+            connection,
+            hold_open_allowed: Arc::new(AtomicBool::new(allow_hold_open)),
+            hold_open_started: AtomicBool::new(false),
+            accept_ctx: Some((endpoint, connected)),
+        });
+        if allow_hold_open {
+            obj.ensure_hold_open_started();
+        }
+        obj
+    }
+
+    fn ensure_hold_open_started(&self) {
+        let Some((endpoint, connected)) = self.accept_ctx.as_ref() else {
+            return;
+        };
+        if self.hold_open_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let alpn = self.connection.alpn().to_vec();
+        runtime().spawn(hold_open(
+            endpoint.clone(),
+            alpn,
+            connected.clone(),
+            self.hold_open_allowed.clone(),
+            &self.connection,
+        ));
+    }
+
+    fn set_hold_open(&self, enabled: bool) {
+        self.hold_open_allowed.store(enabled, Ordering::Release);
+        if enabled {
+            self.ensure_hold_open_started();
+        }
+    }
+}
+
+/// Strictly-ordered bounded outbound sender that never blocks leaf FFI calls.
+///
+/// Fast path uses `mpsc::Sender::try_send` directly. When the bounded channel
+/// hits its high-water mark, overflow items are chained via `oneshot` tickets
+/// so strict FIFO ordering is preserved without blocking Dart's thread.
+struct OrderedOut<T: Send + 'static> {
+    tx: mpsc::Sender<T>,
+    tail: Mutex<Option<oneshot::Receiver<()>>>,
+    reset: watch::Receiver<bool>,
+}
+
+impl<T: Send + 'static> OrderedOut<T> {
+    fn new(tx: mpsc::Sender<T>, reset: watch::Receiver<bool>) -> Self {
+        Self {
+            tx,
+            tail: Mutex::new(None),
+            reset,
+        }
+    }
+
+    fn enqueue(&self, item: T, on_closed: impl FnOnce(T) + Send + 'static) {
+        let mut tail = self.tail.lock().unwrap_or_else(|e| e.into_inner());
+        if tail.is_none() {
+            match self.tx.try_send(item) {
+                Ok(()) => return,
+                Err(mpsc::error::TrySendError::Closed(item)) => {
+                    drop(tail);
+                    on_closed(item);
+                    return;
+                }
+                Err(mpsc::error::TrySendError::Full(item)) => {
+                    let (done_tx, done_rx) = oneshot::channel();
+                    *tail = Some(done_rx);
+                    drop(tail);
+                    let tx = self.tx.clone();
+                    let mut reset = self.reset.clone();
+                    runtime().spawn(async move {
+                        let send = tokio::select! {
+                            biased;
+                            _ = reset_asked(&mut reset) => Err(item),
+                            res = tx.reserve() => match res {
+                                Ok(permit) => {
+                                    permit.send(item);
+                                    Ok(())
+                                }
+                                Err(_) => Err(item),
+                            },
+                        };
+                        drop(done_tx);
+                        if let Err(item) = send {
+                            on_closed(item);
+                        }
+                    });
+                    return;
+                }
+            }
+        }
+        let (done_tx, done_rx) = oneshot::channel();
+        let prev = tail.replace(done_rx);
+        drop(tail);
+        let tx = self.tx.clone();
+        let mut reset = self.reset.clone();
+        runtime().spawn(async move {
+            if let Some(prev) = prev {
+                tokio::select! {
+                    biased;
+                    _ = reset_asked(&mut reset) => {
+                        drop(done_tx);
+                        on_closed(item);
+                        return;
+                    }
+                    _ = prev => {}
+                }
+            }
+            let send = tokio::select! {
+                biased;
+                _ = reset_asked(&mut reset) => Err(item),
+                res = tx.reserve() => match res {
+                    Ok(permit) => {
+                        permit.send(item);
+                        Ok(())
+                    }
+                    Err(_) => Err(item),
+                },
+            };
+            drop(done_tx);
+            if let Err(item) = send {
+                on_closed(item);
+            }
+        });
+    }
+}
+
 struct StreamObj {
     /// What is to be written, in the order asked: one task writes it.
-    out: mpsc::UnboundedSender<Out>,
+    out: OrderedOut<Out>,
     recv: tokio::sync::Mutex<RecvStream>,
     /// Set: a read under way, or asked for, gives up.
     stop_reading: watch::Sender<bool>,
     /// Set: what is not written yet is given up, and the stream reset.
     reset: watch::Sender<bool>,
+    /// Desired QUIC send stream priority (applied by `write_loop`).
+    priority: watch::Sender<i32>,
+}
+
+struct RawStreamObj {
+    out: OrderedOut<RawOut>,
+    recv: tokio::sync::Mutex<RecvStream>,
+    stop_reading: watch::Sender<bool>,
+    reset: watch::Sender<bool>,
+    priority: watch::Sender<i32>,
 }
 
 /// A message to write (and the call to answer once written), or the end.
@@ -87,6 +272,31 @@ enum Out {
     Message(Vec<u8>, i64, u64),
     RawMessage(Vec<u8>, i64, u64),
     Finish(i64, u64),
+}
+
+enum RawOut {
+    Bytes(Vec<u8>, i64, u64),
+    Finish(i64, u64),
+}
+
+impl Out {
+    fn req(self) -> (i64, u64) {
+        match self {
+            Out::Message(_, req, generation)
+            | Out::RawMessage(_, req, generation)
+            | Out::Finish(req, generation) => (req, generation),
+        }
+    }
+}
+
+impl RawOut {
+    fn req(self) -> (i64, u64) {
+        match self {
+            RawOut::Bytes(_, req, generation) | RawOut::Finish(req, generation) => {
+                (req, generation)
+            }
+        }
+    }
 }
 
 struct Shared {
@@ -109,11 +319,18 @@ fn shared() -> std::sync::MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn worker_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .clamp(2, 8)
+}
+
 fn runtime() -> &'static tokio::runtime::Runtime {
     static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
     RUNTIME.get_or_init(|| {
         tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(worker_threads())
             .thread_name("bao-iroh")
             .enable_all()
             .build()
@@ -154,6 +371,7 @@ fn leak(data: Vec<u8>) -> (*mut u8, usize) {
 }
 
 /// How a call ends, when not done.
+#[derive(Debug)]
 enum Fail {
     Err(String),
     End(String),
@@ -197,16 +415,27 @@ fn endpoint_of(handle: i64) -> Result<Arc<EndpointObj>, Fail> {
     }
 }
 
-fn connection_of(handle: i64) -> Result<Connection, Fail> {
+fn connection_obj_of(handle: i64) -> Result<Arc<ConnectionObj>, Fail> {
     match get(handle) {
         Some(Obj::Connection(connection)) => Ok(connection),
         _ => Err(Fail::End("no such connection".into())),
     }
 }
 
+fn connection_of(handle: i64) -> Result<Connection, Fail> {
+    connection_obj_of(handle).map(|obj| obj.connection.clone())
+}
+
 fn stream_of(handle: i64) -> Result<Arc<StreamObj>, Fail> {
     match get(handle) {
         Some(Obj::Stream(stream)) => Ok(stream),
+        _ => Err(Fail::End("no such stream".into())),
+    }
+}
+
+fn raw_stream_of(handle: i64) -> Result<Arc<RawStreamObj>, Fail> {
+    match get(handle) {
+        Some(Obj::RawStream(stream)) => Ok(stream),
         _ => Err(Fail::End("no such stream".into())),
     }
 }
@@ -284,9 +513,12 @@ pub extern "C" fn bi_release(handle: i64) {
             runtime().spawn(async move { endpoint.endpoint.close().await });
         }
         // Calls still under way keep it: closed, it is let go with them.
-        Some(Obj::Connection(connection)) => connection.close(VarInt::from_u32(0), b"released"),
+        Some(Obj::Connection(obj)) => obj.connection.close(VarInt::from_u32(0), b"released"),
         // Written to the end, then finished: only the reading stops.
         Some(Obj::Stream(stream)) => {
+            stream.stop_reading.send_replace(true);
+        }
+        Some(Obj::RawStream(stream)) => {
             stream.stop_reading.send_replace(true);
         }
         None => {}
@@ -298,7 +530,20 @@ pub extern "C" fn bi_release(handle: i64) {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BindConfig {
+    /// Legacy single ALPN string (used when `alpns` is absent or empty).
+    #[serde(default)]
     alpn: String,
+    /// Optional list of ALPNs to advertise and accept (preferred over `alpn`).
+    #[serde(default)]
+    alpns: Option<Vec<String>>,
+    /// Optional HTTP/HTTPS/SOCKS5 proxy URL forwarded to `Endpoint::builder().proxy_url(...)`.
+    #[serde(default)]
+    proxy_url: Option<String>,
+    /// Whether accepted connections immediately register `hold_open` NAT keepalive
+    /// probes on timeout. Defaults to `true` for backward compatibility; set `false`
+    /// to delay enabling until after peer authentication via `bi_connection_set_hold_open`.
+    #[serde(default = "yes")]
+    hold_open: bool,
     #[serde(default)]
     relays: Vec<String>,
     /// The UDP port wanted (both IPv4 and IPv6); any free one if taken, or 0.
@@ -327,6 +572,53 @@ struct BindConfig {
     idle_timeout_ms: u64,
 }
 
+fn effective_alpns(config: &BindConfig) -> Result<Vec<Vec<u8>>, Fail> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(list) = config.alpns.as_ref() {
+        for raw in list {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                out.push(trimmed.as_bytes().to_vec());
+            }
+        }
+    }
+    if out.is_empty() {
+        let legacy = config.alpn.trim();
+        if !legacy.is_empty() {
+            out.push(legacy.as_bytes().to_vec());
+        }
+    }
+    if out.is_empty() {
+        return Err(Fail::Err("no alpn configured".into()));
+    }
+    Ok(out)
+}
+
+fn parse_proxy_url(raw: &str) -> Result<url::Url, Fail> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(Fail::Err("empty proxyUrl".into()));
+    }
+    let Some((_, after_scheme)) = trimmed.split_once("://") else {
+        return Err(Fail::Err("proxyUrl missing scheme".into()));
+    };
+    if after_scheme.is_empty() || after_scheme.starts_with('/') || after_scheme.starts_with(':') {
+        return Err(Fail::Err("proxyUrl missing host".into()));
+    }
+    let url = url::Url::parse(trimmed).map_err(|e| Fail::Err(format!("invalid proxyUrl: {e}")))?;
+    match url.scheme() {
+        "http" | "https" | "socks5" | "socks5h" => {}
+        other => {
+            return Err(Fail::Err(format!("unsupported proxyUrl scheme: {other}")));
+        }
+    }
+    if url.host_str().is_none() {
+        return Err(Fail::Err("proxyUrl missing host".into()));
+    }
+    Ok(url)
+}
+
 fn yes() -> bool {
     true
 }
@@ -352,15 +644,19 @@ pub unsafe extern "C" fn bi_endpoint_bind(
     spawn(req, async move {
         let secret: [u8; 32] = secret.try_into().map_err(|_| Fail::Err("no key".into()))?;
         let config: BindConfig = serde_json::from_slice(&config).map_err(err)?;
-        let endpoint = match bind(&secret, &config, config.port).await {
+        let alpns = effective_alpns(&config)?;
+        let primary_alpn = alpns[0].clone();
+        let endpoint = match bind(&secret, &config, &alpns, config.port).await {
             Ok(endpoint) => endpoint,
             // The port wanted is taken: any other, unless it was insisted on.
-            Err(_) if config.port != 0 && !config.strict_port => bind(&secret, &config, 0).await?,
+            Err(_) if config.port != 0 && !config.strict_port => {
+                bind(&secret, &config, &alpns, 0).await?
+            }
             Err(e) => return Err(e),
         };
         let (sender, receiver) = mpsc::unbounded_channel();
         if config.accept {
-            runtime().spawn(accept_loop(endpoint.clone(), config.alpn.clone(), sender));
+            runtime().spawn(accept_loop(endpoint.clone(), config.hold_open, sender));
         }
         if !config.relays.is_empty() {
             runtime().spawn(relay_watchdog(endpoint.clone()));
@@ -370,7 +666,7 @@ pub unsafe extern "C" fn bi_endpoint_bind(
         let id = hex(endpoint.id().as_bytes());
         let obj = Arc::new(EndpointObj {
             endpoint,
-            alpn: config.alpn.into_bytes(),
+            alpn: primary_alpn,
             incoming: tokio::sync::Mutex::new(receiver),
             info,
         });
@@ -383,7 +679,12 @@ pub unsafe extern "C" fn bi_endpoint_bind(
     });
 }
 
-async fn bind(secret: &[u8; 32], config: &BindConfig, port: u16) -> Result<Endpoint, Fail> {
+async fn bind(
+    secret: &[u8; 32],
+    config: &BindConfig,
+    alpns: &[Vec<u8>],
+    port: u16,
+) -> Result<Endpoint, Fail> {
     let relays: RelayMap = config
         .relays
         .iter()
@@ -398,15 +699,23 @@ async fn bind(secret: &[u8; 32], config: &BindConfig, port: u16) -> Result<Endpo
     let transport = QuicTransportConfig::builder()
         .keep_alive_interval(Duration::from_millis(config.keep_alive_ms))
         .max_idle_timeout(Some(idle))
+        .initial_rtt(TUNED_INITIAL_RTT)
+        .max_concurrent_bidi_streams(VarInt::from_u32(TUNED_MAX_CONCURRENT_BIDI_STREAMS))
+        .congestion_controller_factory(Arc::new(adaptive_cc::AdaptiveControllerConfig::default()))
         .build();
     let mut net_report = NetReportConfig::default();
     net_report.captive_portal_check = false;
     let mut builder = Endpoint::builder(presets::Minimal)
         .secret_key(SecretKey::from_bytes(secret))
-        .alpns(vec![config.alpn.clone().into_bytes()])
+        .alpns(alpns.to_vec())
         .relay_mode(relay_mode)
         .net_report_config(net_report)
         .transport_config(transport);
+    if let Some(proxy_raw) = config.proxy_url.as_deref()
+        && !proxy_raw.trim().is_empty()
+    {
+        builder = builder.proxy_url(parse_proxy_url(proxy_raw)?);
+    }
     #[cfg(target_os = "android")]
     {
         builder = builder.dns_resolver(dns::system());
@@ -435,18 +744,23 @@ async fn bind(secret: &[u8; 32], config: &BindConfig, port: u16) -> Result<Endpo
     builder.bind().await.map_err(err)
 }
 
-async fn accept_loop(endpoint: Endpoint, alpn: String, sender: mpsc::UnboundedSender<Connection>) {
+async fn accept_loop(
+    endpoint: Endpoint,
+    default_hold_open: bool,
+    sender: mpsc::UnboundedSender<Arc<ConnectionObj>>,
+) {
     let connected = Connected::default();
     while let Some(incoming) = endpoint.accept().await {
         let sender = sender.clone();
-        let (endpoint, alpn, connected) = (endpoint.clone(), alpn.clone(), connected.clone());
+        let (endpoint, connected) = (endpoint.clone(), connected.clone());
         runtime().spawn(async move {
             // One that never finishes its handshake holds up no other.
             if let Ok(Ok(connection)) =
                 tokio::time::timeout(Duration::from_secs(20), incoming).await
             {
-                runtime().spawn(hold_open(endpoint, alpn, connected, &connection));
-                let _ = sender.send(connection);
+                let obj =
+                    ConnectionObj::accepted(connection, endpoint, connected, default_hold_open);
+                let _ = sender.send(obj);
             }
         });
     }
@@ -510,8 +824,9 @@ fn selected_direct(connection: &Connection) -> Option<Option<SocketAddr>> {
 /// none, and one that takes no connections neither.
 fn hold_open(
     endpoint: Endpoint,
-    alpn: String,
+    alpn: Vec<u8>,
     connected: Connected,
+    allowed: Arc<AtomicBool>,
     connection: &Connection,
 ) -> impl Future<Output = ()> + Send + use<> {
     let remote = connection.remote_id();
@@ -540,27 +855,27 @@ fn hold_open(
             }
         };
         let lost = closed.is_some_and(|closed| matches!(closed.reason, ConnectionError::TimedOut));
-        connected
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .close(remote, id, peer_generation, lost);
+        connected.lock().unwrap_or_else(|e| e.into_inner()).close(
+            remote,
+            id,
+            peer_generation,
+            lost,
+        );
         let Some(addr) = last.filter(|_| lost) else {
             return;
         };
         let until = tokio::time::Instant::now() + HOLD_FOR;
         while tokio::time::Instant::now() < until
             && !endpoint.is_closed()
+            && allowed.load(Ordering::Acquire)
             && connected
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .should_hold(remote, peer_generation)
         {
             let to = EndpointAddr::from_parts(remote, [TransportAddr::Ip(addr)]);
-            let _ = tokio::time::timeout(
-                Duration::from_millis(300),
-                endpoint.connect(to, alpn.as_bytes()),
-            )
-            .await;
+            let _ =
+                tokio::time::timeout(Duration::from_millis(300), endpoint.connect(to, &alpn)).await;
             tokio::select! {
                 _ = tokio::time::sleep(HOLD_EVERY) => {}
                 _ = endpoint.closed() => return,
@@ -694,22 +1009,26 @@ pub extern "C" fn bi_endpoint_watch(req: i64, handle: i64, seen: i64) {
 }
 
 /// The next connection taken (its handshake done): its handle, and
-/// `{"remote"}`. [END] once the endpoint is closed.
+/// `{"remote", "alpn"}`. [END] once the endpoint is closed.
 #[unsafe(no_mangle)]
 pub extern "C" fn bi_endpoint_accept(req: i64, handle: i64) {
     spawn(req, async move {
         let obj = endpoint_of(handle)?;
-        let connection = obj
+        let conn_obj = obj
             .incoming
             .lock()
             .await
             .recv()
             .await
             .ok_or_else(|| Fail::End("closed".into()))?;
-        let remote = hex(connection.remote_id().as_bytes());
-        let handle = keep(generation(), Obj::Connection(connection))
+        let remote = hex(conn_obj.connection.remote_id().as_bytes());
+        let alpn = String::from_utf8_lossy(conn_obj.connection.alpn()).into_owned();
+        let handle = keep(generation(), Obj::Connection(conn_obj))
             .ok_or_else(|| Fail::End("restarted".into()))?;
-        Ok((json_bytes(json!({ "remote": remote })), handle))
+        Ok((
+            json_bytes(json!({ "remote": remote, "alpn": alpn })),
+            handle,
+        ))
     });
 }
 
@@ -717,6 +1036,8 @@ pub extern "C" fn bi_endpoint_accept(req: i64, handle: i64) {
 #[serde(rename_all = "camelCase")]
 struct ConnectArgs {
     id: String,
+    #[serde(default)]
+    alpn: Option<String>,
     #[serde(default)]
     relays: Vec<String>,
     #[serde(default)]
@@ -729,9 +1050,9 @@ fn connect_timeout() -> u64 {
     15_000
 }
 
-/// Connects to the endpoint the JSON at [args] says: `{"id", "relays",
+/// Connects to the endpoint the JSON at [args] says: `{"id", "alpn"?, "relays",
 /// "addrs", "timeoutMs"}`, every relay and address tried at once. Its
-/// handle, and `{"remote"}`.
+/// handle, and `{"remote", "alpn"}`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn bi_endpoint_connect(req: i64, handle: i64, args: *const u8, len: usize) {
     let args = unsafe { bytes(args, len) }.to_vec();
@@ -753,18 +1074,34 @@ pub unsafe extern "C" fn bi_endpoint_connect(req: i64, handle: i64, args: *const
         if parts.is_empty() {
             return Err(Fail::Err("nowhere to reach it".into()));
         }
+        let alpn = match args
+            .alpn
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(s) => s.as_bytes().to_vec(),
+            None => obj.alpn.clone(),
+        };
         let addr = EndpointAddr::from_parts(id, parts);
         let connection = tokio::time::timeout(
             Duration::from_millis(args.timeout_ms),
-            obj.endpoint.connect(addr, &obj.alpn),
+            obj.endpoint.connect(addr, &alpn),
         )
         .await
         .map_err(|_| Fail::Err("timed out".into()))?
         .map_err(err)?;
         let remote = hex(connection.remote_id().as_bytes());
-        let handle = keep(generation(), Obj::Connection(connection))
-            .ok_or_else(|| Fail::End("restarted".into()))?;
-        Ok((json_bytes(json!({ "remote": remote })), handle))
+        let negotiated = String::from_utf8_lossy(connection.alpn()).into_owned();
+        let handle = keep(
+            generation(),
+            Obj::Connection(ConnectionObj::outbound(connection)),
+        )
+        .ok_or_else(|| Fail::End("restarted".into()))?;
+        Ok((
+            json_bytes(json!({ "remote": remote, "alpn": negotiated })),
+            handle,
+        ))
     });
 }
 
@@ -790,23 +1127,79 @@ pub extern "C" fn bi_endpoint_close(req: i64, handle: i64) {
 // --- Connections ------------------------------------------------------------------
 
 fn stream_obj(send: SendStream, recv: RecvStream) -> Obj {
-    let (out, queue) = mpsc::unbounded_channel();
+    let (tx, queue) = mpsc::channel(STREAM_OUT_CAPACITY);
     let (reset, reset_seen) = watch::channel(false);
-    runtime().spawn(write_loop(send, queue, reset_seen));
+    let (priority, priority_seen) = watch::channel(0);
+    let out = OrderedOut::new(tx, reset_seen.clone());
+    runtime().spawn(write_loop(send, queue, reset_seen, priority_seen));
     Obj::Stream(Arc::new(StreamObj {
         out,
         recv: tokio::sync::Mutex::new(recv),
         stop_reading: watch::channel(false).0,
         reset,
+        priority,
     }))
 }
 
-/// Writes [queue] to [send] in order, each message once deflated (here,
-/// not on Dart's thread); finishes the stream once let go of.
+fn raw_stream_obj(send: SendStream, recv: RecvStream) -> Obj {
+    let (tx, queue) = mpsc::channel(STREAM_OUT_CAPACITY);
+    let (reset, reset_seen) = watch::channel(false);
+    let (priority, priority_seen) = watch::channel(0);
+    let out = OrderedOut::new(tx, reset_seen.clone());
+    runtime().spawn(raw_write_loop(send, queue, reset_seen, priority_seen));
+    Obj::RawStream(Arc::new(RawStreamObj {
+        out,
+        recv: tokio::sync::Mutex::new(recv),
+        stop_reading: watch::channel(false).0,
+        reset,
+        priority,
+    }))
+}
+
+fn apply_priority_if_changed(send: &SendStream, priority: &mut watch::Receiver<i32>) {
+    if priority.has_changed().unwrap_or(false) {
+        let _ = send.set_priority(*priority.borrow_and_update());
+    }
+}
+
+async fn write_chunked(
+    send: &mut SendStream,
+    data: &[u8],
+    priority: &mut watch::Receiver<i32>,
+    reset: &mut watch::Receiver<bool>,
+) -> Result<(), Fail> {
+    apply_priority_if_changed(send, priority);
+    let mut offset = 0;
+    while offset < data.len() {
+        apply_priority_if_changed(send, priority);
+        let end = (offset + WRITE_CHUNK_SIZE).min(data.len());
+        let written = tokio::select! {
+            biased;
+            _ = reset_asked(reset) => return Err(Fail::End("reset".into())),
+            res = send.write(&data[offset..end]) => res.map_err(|e| Fail::End(e.to_string()))?,
+        };
+        if written == 0 {
+            break;
+        }
+        offset += written;
+    }
+    Ok(())
+}
+
+async fn priority_changed(priority: &mut watch::Receiver<i32>) {
+    if priority.changed().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// Writes [queue] to [send] in order, each message once deflated (offloaded
+/// to the blocking pool above [frame::BLOCKING_THRESHOLD]); finishes the
+/// stream once let go of.
 async fn write_loop(
     mut send: SendStream,
-    mut queue: mpsc::UnboundedReceiver<Out>,
+    mut queue: mpsc::Receiver<Out>,
     mut reset: watch::Receiver<bool>,
+    mut priority: watch::Receiver<i32>,
 ) {
     loop {
         let next = tokio::select! {
@@ -815,30 +1208,37 @@ async fn write_loop(
                 let _ = send.reset(VarInt::from_u32(0));
                 break;
             }
+            _ = priority_changed(&mut priority) => {
+                let _ = send.set_priority(*priority.borrow_and_update());
+                continue;
+            }
             next = queue.recv() => next,
         };
+        apply_priority_if_changed(&send, &mut priority);
         match next {
             None => {
                 let _ = send.finish();
                 return;
             }
             Some(Out::Message(message, req, generation)) => {
-                let written = match frame::encode(&message) {
+                let encoded = if message.len() > frame::BLOCKING_THRESHOLD {
+                    match tokio::task::spawn_blocking(move || frame::encode(&message)).await {
+                        Ok(res) => res,
+                        Err(e) => Err(format!("encode task failed: {e}")),
+                    }
+                } else {
+                    frame::encode(&message)
+                };
+                let written = match encoded {
                     Err(e) => Err(Fail::Err(e)),
-                    Ok(frame) => tokio::select! {
-                        written = send.write_all(&frame) => written.map_err(|e| Fail::End(e.to_string())),
-                        _ = reset_asked(&mut reset) => Err(Fail::End("reset".into())),
-                    },
+                    Ok(frame) => write_chunked(&mut send, &frame, &mut priority, &mut reset).await,
                 };
                 answer(generation, req, written.map(|()| (Vec::new(), 0)));
             }
             Some(Out::RawMessage(message, req, generation)) => {
                 let written = match frame::encode_raw(&message) {
                     Err(e) => Err(Fail::Err(e)),
-                    Ok(frame) => tokio::select! {
-                        written = send.write_all(&frame) => written.map_err(|e| Fail::End(e.to_string())),
-                        _ = reset_asked(&mut reset) => Err(Fail::End("reset".into())),
-                    },
+                    Ok(frame) => write_chunked(&mut send, &frame, &mut priority, &mut reset).await,
                 };
                 answer(generation, req, written.map(|()| (Vec::new(), 0)));
             }
@@ -851,9 +1251,50 @@ async fn write_loop(
     // Reset: what was asked to be written never will be.
     queue.close();
     while let Some(out) = queue.recv().await {
-        let (Out::Message(_, req, generation)
-        | Out::RawMessage(_, req, generation)
-        | Out::Finish(req, generation)) = out;
+        let (req, generation) = out.req();
+        answer(generation, req, Err(Fail::End("reset".into())));
+    }
+}
+
+/// Writes raw bytes directly to [send] without framing headers or compression.
+async fn raw_write_loop(
+    mut send: SendStream,
+    mut queue: mpsc::Receiver<RawOut>,
+    mut reset: watch::Receiver<bool>,
+    mut priority: watch::Receiver<i32>,
+) {
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = reset_asked(&mut reset) => {
+                let _ = send.reset(VarInt::from_u32(0));
+                break;
+            }
+            _ = priority_changed(&mut priority) => {
+                let _ = send.set_priority(*priority.borrow_and_update());
+                continue;
+            }
+            next = queue.recv() => next,
+        };
+        apply_priority_if_changed(&send, &mut priority);
+        match next {
+            None => {
+                let _ = send.finish();
+                return;
+            }
+            Some(RawOut::Bytes(bytes, req, generation)) => {
+                let written = write_chunked(&mut send, &bytes, &mut priority, &mut reset).await;
+                answer(generation, req, written.map(|()| (Vec::new(), 0)));
+            }
+            Some(RawOut::Finish(req, generation)) => {
+                let _ = send.finish();
+                answer(generation, req, Ok((Vec::new(), 0)));
+            }
+        }
+    }
+    queue.close();
+    while let Some(out) = queue.recv().await {
+        let (req, generation) = out.req();
         answer(generation, req, Err(Fail::End("reset".into())));
     }
 }
@@ -972,15 +1413,172 @@ pub extern "C" fn bi_connection_closed(req: i64, handle: i64) {
     });
 }
 
+/// Enables or disables `hold_open` NAT keepalive probes for an accepted
+/// connection. Returns [OK] if the connection exists, [END] otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn bi_connection_set_hold_open(handle: i64, enabled: i32) -> i32 {
+    let Ok(obj) = connection_obj_of(handle) else {
+        return END;
+    };
+    obj.set_hold_open(enabled != 0);
+    OK
+}
+
+/// A new unframed raw stream both ways: its handle.
+#[unsafe(no_mangle)]
+pub extern "C" fn bi_connection_open_raw(req: i64, handle: i64) {
+    spawn(req, async move {
+        let connection = connection_of(handle)?;
+        let (send, recv) = connection
+            .open_bi()
+            .await
+            .map_err(|e| Fail::End(e.to_string()))?;
+        let handle = keep(generation(), raw_stream_obj(send, recv))
+            .ok_or_else(|| Fail::End("restarted".into()))?;
+        Ok((Vec::new(), handle))
+    });
+}
+
+/// The next stream the other end opened, wrapped as an unframed raw byte
+/// stream: its handle. [END] once the connection is closed.
+#[unsafe(no_mangle)]
+pub extern "C" fn bi_connection_accept_raw(req: i64, handle: i64) {
+    spawn(req, async move {
+        let connection = connection_of(handle)?;
+        let (send, recv) = connection
+            .accept_bi()
+            .await
+            .map_err(|e| Fail::End(e.to_string()))?;
+        let handle = keep(generation(), raw_stream_obj(send, recv))
+            .ok_or_else(|| Fail::End("restarted".into()))?;
+        Ok((Vec::new(), handle))
+    });
+}
+
 /// Closes it now, with [code].
 #[unsafe(no_mangle)]
 pub extern "C" fn bi_connection_close(handle: i64, code: u32) {
-    if let Some(Obj::Connection(connection)) = get(handle) {
-        connection.close(VarInt::from_u32(code), b"");
+    if let Some(Obj::Connection(obj)) = get(handle) {
+        obj.connection.close(VarInt::from_u32(code), b"");
     }
 }
 
+fn connection_stats_json(connection: &Connection) -> Value {
+    let stats = connection.stats();
+    let loss_rate = if stats.sent_packets == 0 {
+        0.0
+    } else {
+        stats.lost_packets as f64 / stats.sent_packets as f64
+    };
+    let mut selected_path = Value::Null;
+    for path in connection.paths().iter() {
+        if !path.is_selected() {
+            continue;
+        }
+        let ps = path.stats();
+        let cc = connection.congestion_state(path.id()).and_then(|c| {
+            c.into_any()
+                .downcast::<adaptive_cc::AdaptiveController>()
+                .ok()
+        });
+        selected_path = json!({
+            "kind": if path.is_relay() { "relay" } else { "ip" },
+            "rttMs": ps.rtt.as_millis() as u64,
+            "cwnd": ps.cwnd,
+            "currentMtu": ps.current_mtu,
+            "congestionEvents": ps.congestion_events,
+            "spuriousCongestionEvents": ps.spurious_congestion_events,
+            "blackHolesDetected": ps.black_holes_detected,
+            "bandwidthEstimate": ps.bandwidth_estimate,
+            "sentPackets": ps.sent_packets,
+            "sentBytes": ps.sent_bytes,
+            "lostPackets": ps.lost_packets,
+            "lostBytes": ps.lost_bytes,
+            "ccMode": cc.as_ref().map(|c| c.active_mode().as_str()),
+            "ccLossRate": cc.as_ref().map(|c| c.loss_rate()),
+            "ccSwitches": cc.as_ref().map(|c| c.switch_count()),
+        });
+        break;
+    }
+    json!({
+        "remote": hex(connection.remote_id().as_bytes()),
+        "alpn": String::from_utf8_lossy(connection.alpn()).into_owned(),
+        "sentPackets": stats.sent_packets,
+        "sentBytes": stats.sent_bytes,
+        "lostPackets": stats.lost_packets,
+        "lostBytes": stats.lost_bytes,
+        "lossRate": loss_rate,
+        "udpTx": {
+            "datagrams": stats.udp_tx.datagrams,
+            "bytes": stats.udp_tx.bytes,
+        },
+        "udpRx": {
+            "datagrams": stats.udp_rx.datagrams,
+            "bytes": stats.udp_rx.bytes,
+        },
+        "frameTx": {
+            "acks": stats.frame_tx.acks,
+            "crypto": stats.frame_tx.crypto,
+            "ping": stats.frame_tx.ping,
+            "resetStream": stats.frame_tx.reset_stream,
+            "stopSending": stats.frame_tx.stop_sending,
+            "dataBlocked": stats.frame_tx.data_blocked,
+            "streamDataBlocked": stats.frame_tx.stream_data_blocked,
+            "streamsBlockedBidi": stats.frame_tx.streams_blocked_bidi,
+            "streamsBlockedUni": stats.frame_tx.streams_blocked_uni,
+        },
+        "frameRx": {
+            "acks": stats.frame_rx.acks,
+            "crypto": stats.frame_rx.crypto,
+            "ping": stats.frame_rx.ping,
+            "resetStream": stats.frame_rx.reset_stream,
+            "stopSending": stats.frame_rx.stop_sending,
+            "dataBlocked": stats.frame_rx.data_blocked,
+            "streamDataBlocked": stats.frame_rx.stream_data_blocked,
+            "streamsBlockedBidi": stats.frame_rx.streams_blocked_bidi,
+            "streamsBlockedUni": stats.frame_rx.streams_blocked_uni,
+        },
+        "selected": selected_path,
+    })
+}
+
+/// Connection and selected-path transport statistics (loss, cwnd, RTT,
+/// active congestion controller mode, UDP/frame counters).
+#[unsafe(no_mangle)]
+pub extern "C" fn bi_connection_stats(req: i64, handle: i64) {
+    spawn(req, async move {
+        let connection = connection_of(handle)?;
+        Ok((json_bytes(connection_stats_json(&connection)), 0))
+    });
+}
+
+/// Cumulative frame codec byte/compression statistics.
+#[unsafe(no_mangle)]
+pub extern "C" fn bi_frame_stats(req: i64) {
+    spawn(req, async move {
+        let stats = frame::stats();
+        Ok((serde_json::to_vec(&stats).unwrap_or_default(), 0))
+    });
+}
+
 // --- Streams ----------------------------------------------------------------------
+
+/// Sets the QUIC send stream priority (higher transmits first) on either a
+/// framed stream or a raw byte stream. Returns [OK] if found, [END] otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn bi_stream_set_priority(handle: i64, priority: i32) -> i32 {
+    match get(handle) {
+        Some(Obj::Stream(stream)) => {
+            stream.priority.send_replace(priority);
+            OK
+        }
+        Some(Obj::RawStream(stream)) => {
+            stream.priority.send_replace(priority);
+            OK
+        }
+        _ => END,
+    }
+}
 
 /// Sends the [len] bytes at [data] as one message, after those asked for
 /// before; done once written.
@@ -990,11 +1588,12 @@ pub unsafe extern "C" fn bi_stream_send(req: i64, handle: i64, data: *const u8, 
     let message = unsafe { bytes(data, len) }.to_vec();
     match stream_of(handle) {
         Ok(stream) => {
-            if let Err(mpsc::error::SendError(Out::Message(_, req, generation))) =
-                stream.out.send(Out::Message(message, req, generation))
-            {
-                answer(generation, req, Err(Fail::End("reset".into())));
-            }
+            stream
+                .out
+                .enqueue(Out::Message(message, req, generation), |out| {
+                    let (req, generation) = out.req();
+                    answer(generation, req, Err(Fail::End("reset".into())));
+                });
         }
         Err(fail) => answer(generation, req, Err(fail)),
     }
@@ -1008,11 +1607,12 @@ pub unsafe extern "C" fn bi_stream_send_raw(req: i64, handle: i64, data: *const 
     let message = unsafe { bytes(data, len) }.to_vec();
     match stream_of(handle) {
         Ok(stream) => {
-            if let Err(mpsc::error::SendError(Out::RawMessage(_, req, generation))) =
-                stream.out.send(Out::RawMessage(message, req, generation))
-            {
-                answer(generation, req, Err(Fail::End("reset".into())));
-            }
+            stream
+                .out
+                .enqueue(Out::RawMessage(message, req, generation), |out| {
+                    let (req, generation) = out.req();
+                    answer(generation, req, Err(Fail::End("reset".into())));
+                });
         }
         Err(fail) => answer(generation, req, Err(fail)),
     }
@@ -1041,7 +1641,14 @@ pub extern "C" fn bi_stream_recv(req: i64, handle: i64) {
                 ReadExactError::ReadError(e) => Fail::End(e.to_string()),
                 other => Fail::Err(other.to_string()),
             })?;
-            frame::decode(flags, body).map_err(Fail::Err)
+            if flags & frame::DEFLATED != 0 && body.len() > frame::BLOCKING_THRESHOLD {
+                match tokio::task::spawn_blocking(move || frame::decode(flags, body)).await {
+                    Ok(res) => res.map_err(Fail::Err),
+                    Err(e) => Err(Fail::Err(format!("decode task failed: {e}"))),
+                }
+            } else {
+                frame::decode(flags, body).map_err(Fail::Err)
+            }
         };
         let mut stop = stream.stop_reading.subscribe();
         if *stop.borrow_and_update() {
@@ -1061,9 +1668,10 @@ pub extern "C" fn bi_stream_finish(req: i64, handle: i64) {
     let generation = generation();
     match stream_of(handle) {
         Ok(stream) => {
-            if stream.out.send(Out::Finish(req, generation)).is_err() {
+            stream.out.enqueue(Out::Finish(req, generation), |out| {
+                let (req, generation) = out.req();
                 answer(generation, req, Ok((Vec::new(), 0)));
-            }
+            });
         }
         Err(fail) => answer(generation, req, Err(fail)),
     }
@@ -1074,6 +1682,84 @@ pub extern "C" fn bi_stream_finish(req: i64, handle: i64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn bi_stream_reset(handle: i64) {
     let Ok(stream) = stream_of(handle) else {
+        return;
+    };
+    stream.stop_reading.send_replace(true);
+    stream.reset.send_replace(true);
+    runtime().spawn(async move {
+        let _ = stream.recv.lock().await.stop(VarInt::from_u32(0));
+    });
+}
+
+// --- Raw byte streams -------------------------------------------------------------
+
+/// Writes raw bytes directly onto the stream without any framing or compression.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bi_raw_stream_write(req: i64, handle: i64, data: *const u8, len: usize) {
+    let generation = generation();
+    let payload = unsafe { bytes(data, len) }.to_vec();
+    match raw_stream_of(handle) {
+        Ok(stream) => {
+            stream
+                .out
+                .enqueue(RawOut::Bytes(payload, req, generation), |out| {
+                    let (req, generation) = out.req();
+                    answer(generation, req, Err(Fail::End("reset".into())));
+                });
+        }
+        Err(fail) => answer(generation, req, Err(fail)),
+    }
+}
+
+/// Reads up to [max_len] raw bytes from the stream (defaults to 64 KiB when 0).
+#[unsafe(no_mangle)]
+pub extern "C" fn bi_raw_stream_read(req: i64, handle: i64, max_len: usize) {
+    spawn(req, async move {
+        let stream = raw_stream_of(handle)?;
+        let cap = if max_len == 0 {
+            DEFAULT_RAW_READ_LEN
+        } else {
+            max_len.min(MAX_RAW_READ_LEN)
+        };
+        let mut recv = stream.recv.lock().await;
+        let mut stop = stream.stop_reading.subscribe();
+        if *stop.borrow_and_update() {
+            return Err(Fail::End("reset".into()));
+        }
+        let mut buf = vec![0u8; cap];
+        tokio::select! {
+            res = recv.read(&mut buf) => match res {
+                Ok(Some(n)) => {
+                    buf.truncate(n);
+                    Ok((buf, 0))
+                }
+                Ok(None) => Err(Fail::End("finished".into())),
+                Err(e) => Err(Fail::End(e.to_string())),
+            },
+            _ = stop.wait_for(|stop| *stop) => Err(Fail::End("reset".into())),
+        }
+    });
+}
+
+/// Finishes the send half of a raw byte stream once queued writes drain.
+#[unsafe(no_mangle)]
+pub extern "C" fn bi_raw_stream_finish(req: i64, handle: i64) {
+    let generation = generation();
+    match raw_stream_of(handle) {
+        Ok(stream) => {
+            stream.out.enqueue(RawOut::Finish(req, generation), |out| {
+                let (req, generation) = out.req();
+                answer(generation, req, Ok((Vec::new(), 0)));
+            });
+        }
+        Err(fail) => answer(generation, req, Err(fail)),
+    }
+}
+
+/// Resets both halves of a raw byte stream immediately.
+#[unsafe(no_mangle)]
+pub extern "C" fn bi_raw_stream_reset(handle: i64) {
+    let Ok(stream) = raw_stream_of(handle) else {
         return;
     };
     stream.stop_reading.send_replace(true);
@@ -1133,5 +1819,179 @@ mod tests {
         peers.close(b, 1, gb, true);
         assert!(peers.should_hold(b, gb));
         assert!(peers.should_hold(a, g6));
+    }
+
+    #[test]
+    fn effective_alpns_supports_multi_and_legacy() {
+        let legacy: BindConfig = serde_json::from_str(r#"{"alpn":"baocode/link/2"}"#).unwrap();
+        assert_eq!(
+            effective_alpns(&legacy).unwrap(),
+            vec![b"baocode/link/2".to_vec()]
+        );
+        assert!(legacy.hold_open);
+
+        let multi: BindConfig = serde_json::from_str(
+            r#"{"alpns":["baocode/v3","baocode/link/2","baocode/v3",""],"holdOpen":false}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            effective_alpns(&multi).unwrap(),
+            vec![b"baocode/v3".to_vec(), b"baocode/link/2".to_vec()]
+        );
+        assert!(!multi.hold_open);
+
+        let empty: BindConfig = serde_json::from_str(r#"{"alpns":[]}"#).unwrap();
+        assert!(effective_alpns(&empty).is_err());
+    }
+
+    #[test]
+    fn parse_proxy_url_validates_schemes_and_host() {
+        assert_eq!(
+            parse_proxy_url("http://127.0.0.1:7890").unwrap().as_str(),
+            "http://127.0.0.1:7890/"
+        );
+        assert_eq!(
+            parse_proxy_url("https://proxy.example.com:8443")
+                .unwrap()
+                .scheme(),
+            "https"
+        );
+        assert_eq!(
+            parse_proxy_url("socks5://127.0.0.1:1080").unwrap().scheme(),
+            "socks5"
+        );
+        assert_eq!(
+            parse_proxy_url("socks5h://127.0.0.1:1080")
+                .unwrap()
+                .scheme(),
+            "socks5h"
+        );
+        assert!(parse_proxy_url("").is_err());
+        assert!(parse_proxy_url("ftp://127.0.0.1:21").is_err());
+        assert!(parse_proxy_url("http:///no-host").is_err());
+        assert!(parse_proxy_url("not a url").is_err());
+    }
+
+    #[test]
+    fn worker_threads_clamped_between_2_and_8() {
+        let w = worker_threads();
+        assert!((2..=8).contains(&w));
+    }
+
+    #[tokio::test]
+    async fn multi_alpn_raw_stream_priority_stats_and_hold_open_work_end_to_end() {
+        let server_cfg = BindConfig {
+            alpn: String::new(),
+            alpns: Some(vec!["baocode/v3".into(), "baocode/link/2".into()]),
+            proxy_url: None,
+            hold_open: false,
+            relays: Vec::new(),
+            port: 0,
+            strict_port: false,
+            ip: true,
+            portmap: false,
+            external_addrs: Vec::new(),
+            accept: true,
+            keep_alive_ms: 5_000,
+            idle_timeout_ms: 20_000,
+        };
+        let client_cfg = BindConfig {
+            alpn: "baocode/v3".into(),
+            alpns: None,
+            proxy_url: None,
+            hold_open: false,
+            relays: Vec::new(),
+            port: 0,
+            strict_port: false,
+            ip: true,
+            portmap: false,
+            external_addrs: Vec::new(),
+            accept: false,
+            keep_alive_ms: 5_000,
+            idle_timeout_ms: 20_000,
+        };
+        let server_alpns = effective_alpns(&server_cfg).unwrap();
+        let client_alpns = effective_alpns(&client_cfg).unwrap();
+        let server = bind(&[1u8; 32], &server_cfg, &server_alpns, 0)
+            .await
+            .ok()
+            .unwrap();
+        let client = bind(&[2u8; 32], &client_cfg, &client_alpns, 0)
+            .await
+            .ok()
+            .unwrap();
+        let port = server.bound_sockets()[0].port();
+        let addr = EndpointAddr::from_parts(
+            server.id(),
+            [TransportAddr::Ip(SocketAddr::from(([127, 0, 0, 1], port)))],
+        );
+
+        let accept_fut = async { server.accept().await.unwrap().await.unwrap() };
+        let (c_conn, s_conn) = tokio::join!(client.connect(addr, b"baocode/v3"), accept_fut);
+        let c_conn = c_conn.unwrap();
+        assert_eq!(c_conn.alpn(), b"baocode/v3");
+        assert_eq!(s_conn.alpn(), b"baocode/v3");
+
+        // Open a raw bi-stream, set priority, exchange unframed bytes.
+        let (mut c_send, mut c_recv) = c_conn.open_bi().await.unwrap();
+        c_send.set_priority(100).unwrap();
+        assert_eq!(c_send.priority().unwrap(), 100);
+        c_send.write_all(b"raw-hello").await.unwrap();
+        c_send.finish().unwrap();
+
+        let (mut s_send, mut s_recv) = s_conn.accept_bi().await.unwrap();
+        let mut buf = [0u8; 16];
+        let n = s_recv.read(&mut buf).await.unwrap().unwrap();
+        assert_eq!(&buf[..n], b"raw-hello");
+        s_send.set_priority(-50).unwrap();
+        s_send.write_all(b"raw-world").await.unwrap();
+        s_send.finish().unwrap();
+
+        let n = c_recv.read(&mut buf).await.unwrap().unwrap();
+        assert_eq!(&buf[..n], b"raw-world");
+
+        // Verify connection stats include AdaptiveController mode and cwnd.
+        let stats = connection_stats_json(&c_conn);
+        assert_eq!(stats["alpn"], "baocode/v3");
+        assert!(stats["sentPackets"].as_u64().unwrap() > 0);
+        assert!(stats["selected"]["cwnd"].as_u64().unwrap() > 0);
+        assert!(
+            matches!(stats["selected"]["ccMode"].as_str(), Some("cubic" | "bbr3")),
+            "unexpected ccMode: {stats}"
+        );
+
+        // Verify ConnectionObj respects delayed hold_open toggling.
+        let s_obj = ConnectionObj::accepted(s_conn, server.clone(), Connected::default(), false);
+        assert!(!s_obj.hold_open_allowed.load(Ordering::Acquire));
+        assert!(!s_obj.hold_open_started.load(Ordering::Acquire));
+        s_obj.set_hold_open(true);
+        assert!(s_obj.hold_open_allowed.load(Ordering::Acquire));
+        assert!(s_obj.hold_open_started.load(Ordering::Acquire));
+        s_obj.set_hold_open(false);
+        assert!(!s_obj.hold_open_allowed.load(Ordering::Acquire));
+
+        c_conn.close(VarInt::from_u32(0), b"done");
+        client.close().await;
+        server.close().await;
+    }
+
+    #[tokio::test]
+    async fn ordered_out_preserves_fifo_across_full_channel() {
+        let (tx, mut rx) = mpsc::channel::<usize>(4);
+        let (_reset_tx, reset_rx) = watch::channel(false);
+        let out = OrderedOut::new(tx, reset_rx);
+        let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        for i in 0..64 {
+            let dropped = dropped.clone();
+            out.enqueue(i, move |_| {
+                dropped.fetch_add(1, Ordering::Relaxed);
+            });
+        }
+        let mut got = Vec::new();
+        for _ in 0..64 {
+            got.push(rx.recv().await.unwrap());
+        }
+        assert_eq!(dropped.load(Ordering::Relaxed), 0);
+        assert_eq!(got, (0..64).collect::<Vec<_>>());
     }
 }

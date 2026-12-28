@@ -123,3 +123,52 @@ List<String> safetyCode(Uint8List desktopKey, Uint8List phoneKey) {
           .padLeft(3, '0'),
   ];
 }
+
+/// Symmetric pairing safety code for v3/#1130 peer-to-peer pairing: sorts the
+/// two `(key, nonce)` pairs lexicographically so both sides compute the exact
+/// same code regardless of argument order.
+List<String> safetyCodeV3(
+  Uint8List keyA,
+  Uint8List keyB,
+  Uint8List nonceA,
+  Uint8List nonceB,
+) {
+  final order = _compareBytes(keyA, keyB);
+  final firstIsA =
+      order < 0 || (order == 0 && _compareBytes(nonceA, nonceB) <= 0);
+  final (k1, n1, k2, n2) = firstIsA
+      ? (keyA, nonceA, keyB, nonceB)
+      : (keyB, nonceB, keyA, nonceA);
+  final builder = BytesBuilder(copy: false)
+    ..add(utf8.encode('baocode-safety-v3'))
+    ..add(_u32be(k1.length))
+    ..add(k1)
+    ..add(_u32be(n1.length))
+    ..add(n1)
+    ..add(_u32be(k2.length))
+    ..add(k2)
+    ..add(_u32be(n2.length))
+    ..add(n2);
+  final hash = Hash.sha256(builder.takeBytes());
+  return [
+    for (var i = 0; i < 4; i++)
+      ((hash[i * 3] << 16 | hash[i * 3 + 1] << 8 | hash[i * 3 + 2]) % 1000)
+          .toString()
+          .padLeft(3, '0'),
+  ];
+}
+
+int _compareBytes(Uint8List a, Uint8List b) {
+  final len = a.length < b.length ? a.length : b.length;
+  for (var i = 0; i < len; i++) {
+    if (a[i] != b[i]) return a[i] - b[i];
+  }
+  return a.length - b.length;
+}
+
+Uint8List _u32be(int value) => Uint8List.fromList([
+  (value >> 24) & 0xff,
+  (value >> 16) & 0xff,
+  (value >> 8) & 0xff,
+  value & 0xff,
+]);

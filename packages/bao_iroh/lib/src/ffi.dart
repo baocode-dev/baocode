@@ -96,11 +96,44 @@ external void biConnectionWatch(int req, int handle);
 )
 external void biConnectionClosed(int req, int handle);
 
+@Native<Int32 Function(Int64, Int32)>(
+  symbol: 'bi_connection_set_hold_open',
+  isLeaf: true,
+)
+external int biConnectionSetHoldOpen(int handle, int enabled);
+
+@Native<Void Function(Int64, Int64)>(
+  symbol: 'bi_connection_open_raw',
+  isLeaf: true,
+)
+external void biConnectionOpenRaw(int req, int handle);
+
+@Native<Void Function(Int64, Int64)>(
+  symbol: 'bi_connection_accept_raw',
+  isLeaf: true,
+)
+external void biConnectionAcceptRaw(int req, int handle);
+
+@Native<Void Function(Int64, Int64)>(
+  symbol: 'bi_connection_stats',
+  isLeaf: true,
+)
+external void biConnectionStats(int req, int handle);
+
+@Native<Void Function(Int64)>(symbol: 'bi_frame_stats', isLeaf: true)
+external void biFrameStats(int req);
+
 @Native<Void Function(Int64, Uint32)>(
   symbol: 'bi_connection_close',
   isLeaf: true,
 )
 external void biConnectionClose(int handle, int code);
+
+@Native<Int32 Function(Int64, Int32)>(
+  symbol: 'bi_stream_set_priority',
+  isLeaf: true,
+)
+external int biStreamSetPriority(int handle, int priority);
 
 @Native<Void Function(Int64, Int64, Pointer<Uint8>, Size)>(
   symbol: 'bi_stream_send',
@@ -127,3 +160,29 @@ external void biStreamFinish(int req, int handle);
 
 @Native<Void Function(Int64)>(symbol: 'bi_stream_reset', isLeaf: true)
 external void biStreamReset(int handle);
+
+@Native<Void Function(Int64, Int64, Pointer<Uint8>, Size)>(
+  symbol: 'bi_raw_stream_write',
+  isLeaf: true,
+)
+external void biRawStreamWrite(
+  int req,
+  int handle,
+  Pointer<Uint8> data,
+  int len,
+);
+
+@Native<Void Function(Int64, Int64, Size)>(
+  symbol: 'bi_raw_stream_read',
+  isLeaf: true,
+)
+external void biRawStreamRead(int req, int handle, int maxLen);
+
+@Native<Void Function(Int64, Int64)>(
+  symbol: 'bi_raw_stream_finish',
+  isLeaf: true,
+)
+external void biRawStreamFinish(int req, int handle);
+
+@Native<Void Function(Int64)>(symbol: 'bi_raw_stream_reset', isLeaf: true)
+external void biRawStreamReset(int handle);

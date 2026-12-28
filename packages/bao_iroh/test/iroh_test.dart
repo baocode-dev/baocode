@@ -319,6 +319,75 @@ void main() {
     expect(await packetsAfter((connection, _) async => connection.close()), 0);
   });
 
+  test('multi-ALPN negotiates, raw stream exchanges bytes, priority and stats work', () async {
+    const v3Alpn = 'baocode/v3';
+    final multiServer = await IrohEndpoint.bind(
+      secret: secret(),
+      alpn: alpn,
+      alpns: const [v3Alpn, alpn],
+      accept: true,
+      holdOpen: false,
+      portmap: false,
+    );
+    addTearDown(multiServer.close);
+    final info = await multiServer.info();
+    final addr = IrohAddr(multiServer.id, addrs: loopback(info));
+
+    final accepted = multiServer.incoming.first;
+    final connection = await client.connect(addr, alpn: v3Alpn);
+    final theirs = await accepted;
+    expect(connection.alpn, v3Alpn);
+    expect(theirs.alpn, v3Alpn);
+
+    // Raw byte stream with priority bypasses framing and compression.
+    final rawClient = await connection.openRaw();
+    expect(rawClient.setPriority(IrohStreamPriority.control), isTrue);
+    final rawServerFut = theirs.acceptRaw();
+    await rawClient.write(utf8.encode('raw-ping'));
+    await rawClient.finish();
+    final rawServer = await rawServerFut;
+    expect(utf8.decode((await rawServer.read())!), 'raw-ping');
+    expect(await rawServer.read(), isNull);
+    expect(rawServer.setPriority(IrohStreamPriority.bulk), isTrue);
+    await rawServer.write(utf8.encode('raw-pong'));
+    await rawServer.finish();
+    expect(utf8.decode((await rawClient.read())!), 'raw-pong');
+    expect(await rawClient.read(), isNull);
+
+    // Framed stream priority and stats observability.
+    final framed = await connection.open();
+    expect(framed.setPriority(IrohStreamPriority.interactive), isTrue);
+    await framed.send(utf8.encode('{"msg":"${'x' * 2048}"}'));
+    final framedServer = await theirs.incoming.first;
+    expect(
+      await framedServer.receive(),
+      utf8.encode('{"msg":"${'x' * 2048}"}'),
+    );
+    framed.release();
+    framedServer.release();
+
+    final connStats = await connection.stats();
+    expect(connStats.alpn, v3Alpn);
+    expect(connStats.sentPackets, greaterThan(0));
+    expect(connStats.selected?.cwnd, greaterThan(0));
+    expect(connStats.selected?.ccMode, anyOf('cubic', 'bbr3'));
+
+    final frameStats = await Iroh.frameStats();
+    expect(frameStats.encodeFrames, greaterThan(0));
+    expect(frameStats.encodeCompressedFrames, greaterThan(0));
+    expect(frameStats.compressionRatio, greaterThan(0));
+
+    // Delayed holdOpen toggle succeeds on accepted connection.
+    expect(theirs.setHoldOpen(true), isTrue);
+    expect(theirs.setHoldOpen(false), isTrue);
+    expect(connection.setHoldOpen(false), isTrue);
+
+    rawClient.release();
+    rawServer.release();
+    connection.close();
+    await theirs.closed;
+  });
+
   test('a wrong key is not reached', () async {
     final other = await IrohEndpoint.bind(secret: secret(), alpn: alpn);
     final wrong = IrohAddr(other.id, addrs: serverAddr.addrs);
