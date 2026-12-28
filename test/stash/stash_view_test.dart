@@ -576,6 +576,31 @@ void main() {
     expect(about.isAbout(elsewhere, made.path), isFalse);
   });
 
+  testWidgets('pinning shows an external edit before the watcher fires', (
+    tester,
+  ) async {
+    final note = (await tester.runAsync(
+      () => store.create(body: 'first edit'),
+    ))!;
+    await pumpView(tester, open: note.id);
+    final editor = StashNoteEditorState.showing(note.id)!;
+    expect(editor.markdown, 'first edit');
+
+    final disk = store.disk as MemoryStashDisk;
+    disk.files[note.id] = disk.files[note.id]!.replaceFirst('first', 'final');
+    Finder button(String tooltip) => find.byWidgetPredicate(
+      (widget) => widget is SidebarIconButton && widget.tooltip == tooltip,
+    );
+    await tester.tap(button(englishLocalizations.stashPin));
+    await tester.pumpAndSettle();
+    expect(button(englishLocalizations.stashUnpin), findsOneWidget);
+    expect(editor.markdown, 'final edit');
+    await unmount(tester);
+    final saved = StashNote.decode(note.id, disk.files[note.id]!);
+    expect(saved.body, 'final edit');
+    expect(saved.pinned, isTrue);
+  });
+
   testWidgets('a row hovered offers what is done with it: done, and back', (
     tester,
   ) async {

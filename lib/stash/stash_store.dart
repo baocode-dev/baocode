@@ -25,6 +25,11 @@ class StashStore extends ChangeNotifier {
 
   final Map<int, StashNote> _notes = {};
 
+  /// The exact text last read or written. Two edits can have the same
+  /// file time and size, and encoding a note can change its whitespace.
+  final Map<int, String> _files = {};
+  final Map<int, Future<void>> _writing = {};
+
   /// Where merged stashes' numbers lead (see [merge]).
   final Map<int, int> _redirects = {};
 
@@ -162,8 +167,14 @@ class StashStore extends ChangeNotifier {
   Future<void> reload() => _read();
 
   Future<void> _read() async {
+    final before = Map.of(_files);
     final listed = await disk.list();
     final meta = await disk.readMeta();
+    final changes = <int, String?>{};
+    for (final id in {...listed.keys, ...before.keys}) {
+      final text = listed.containsKey(id) ? await disk.read(id) : null;
+      if (text != before[id]) changes[id] = text;
+    }
     _redirects
       ..clear()
       ..addAll(_parseRedirects(meta['redirects']));
@@ -174,38 +185,27 @@ class StashStore extends ChangeNotifier {
           ...urls.whereType<String>(),
       ]);
     final order = _parseOrder(meta['order']);
-    final reordered = !listEquals(order, _order);
+    var changed = !_loaded || !listEquals(order, _order);
     _order = order;
-    final read = <int, StashNote>{};
-    for (final MapEntry(key: id, value: modified) in listed.entries) {
-      final known = _notes[id];
-      // Unchanged since it was read (or written here: its file's time comes
-      // a little after): kept as it is.
-      final seen = _writtenAt[id] ?? _readAt[id];
-      if (known != null &&
-          seen != null &&
-          !modified.isAfter(seen.add(_slack))) {
-        read[id] = known;
-        continue;
+    for (final MapEntry(key: id, value: text) in changes.entries) {
+      if (!_current(id, before[id])) continue;
+      if (text == null) {
+        _notes.remove(id);
+        _files.remove(id);
+      } else {
+        _notes[id] = StashNote.decode(id, text, modified: listed[id]);
+        _files[id] = text;
       }
-      final text = await disk.read(id);
-      if (text == null) continue;
-      read[id] = StashNote.decode(id, text, modified: modified);
-      _readAt[id] = modified;
+      changed = true;
     }
-    final changed =
-        !_loaded ||
-        reordered ||
-        read.length != _notes.length ||
-        read.entries.any((entry) => !identical(_notes[entry.key], entry.value));
-    _notes
-      ..clear()
-      ..addAll(read);
-    _sorted = null;
     _loaded = true;
     _watching ??= disk.changes.listen((_) => unawaited(reload()));
     if (changed) notifyListeners();
   }
+
+  /// A read applies while the stash is still at the version it started on.
+  bool _current(int id, String? before) =>
+      _writing[id] == null && _files[id] == before;
 
   static List<int> _parseOrder(Object? json) => [
     if (json is List)
@@ -219,14 +219,6 @@ class StashStore extends ChangeNotifier {
         if (int.tryParse('$key') case final from? when value is int)
           from: value,
   };
-
-  /// When each stash was last written here, and its file's time when it
-  /// was last read.
-  final Map<int, DateTime> _writtenAt = {};
-  final Map<int, DateTime> _readAt = {};
-
-  /// How long after a write here its file's time may be.
-  static const _slack = Duration(seconds: 2);
 
   /// A new number: one past the highest ever given, never one used before.
   Future<int> _allocate() => disk.locked(() async {
@@ -282,17 +274,44 @@ class StashStore extends ChangeNotifier {
     void Function(StashNote note) change, {
     bool touch = true,
   }) async {
-    final note = byId(id);
+    var note = byId(id);
     if (note == null) return null;
+    final previous = note.copy();
     change(note);
+    if (previous.pinned != note.pinned) {
+      note = await _withPin(note, previous);
+      if (note == null) return null;
+    }
     await save(note, touch: touch);
     return note;
   }
 
+  /// An editor's save may already be on disk while the watcher settles.
+  /// Carry the pin over to that file, keeping its text and other fields.
+  Future<StashNote?> _withPin(StashNote note, StashNote previous) async {
+    final id = note.id;
+    final pinned = note.pinned;
+    final before = _files[id];
+    final text = await disk.read(id);
+    if (!_current(id, before)) return _notes[id]?..pinned = pinned;
+    if (text == null) return null;
+    if (text == before) return note;
+    // A change such as marking a stash done can also unpin it.
+    previous.pinned = pinned;
+    if (previous.encode() != note.encode()) return note;
+    return StashNote.decode(id, text, modified: note.created)..pinned = pinned;
+  }
+
   Future<void> _write(StashNote note) async {
-    // The file's time, not the notes' clock.
-    _writtenAt[note.id] = DateTime.now();
-    await disk.write(note.id, note.encode());
+    final id = note.id;
+    final text = note.encode();
+    final write = _writing[id] = disk.write(id, text);
+    try {
+      await write;
+      _files[id] = text;
+    } finally {
+      if (identical(_writing[id], write)) _writing.remove(id);
+    }
   }
 
   /// Deletes [id]'s stash, its pictures and files with it. Its number is
@@ -300,6 +319,7 @@ class StashStore extends ChangeNotifier {
   Future<void> delete(int id) async {
     final note = _notes.remove(id);
     if (note == null) return;
+    _files.remove(id);
     _sorted = null;
     notifyListeners();
     await disk.delete(id);
@@ -421,6 +441,7 @@ class StashStore extends ChangeNotifier {
     for (final id in gone) {
       _redirects[id] = kept.id;
       _notes.remove(id);
+      _files.remove(id);
       _sorted = null;
       await disk.delete(id);
     }

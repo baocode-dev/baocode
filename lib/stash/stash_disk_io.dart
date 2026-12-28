@@ -90,9 +90,10 @@ class FileStashDisk implements StashDisk {
     );
     try {
       await temporary.writeAsString(text, flush: true);
-      _ownWrites.add(p.basename(file.path));
+      _ownWrites[id] = text;
       await temporary.rename(file.path);
     } on Object {
+      _ownWrites.remove(id);
       try {
         await temporary.delete();
       } on FileSystemException {
@@ -104,6 +105,7 @@ class FileStashDisk implements StashDisk {
 
   @override
   Future<void> delete(int id) async {
+    _ownWrites.remove(id);
     try {
       await _file(id).delete();
     } on FileSystemException {
@@ -261,8 +263,9 @@ class FileStashDisk implements StashDisk {
     }
   }
 
-  /// The files this app wrote itself, not told of as another's changes.
-  final Set<String> _ownWrites = {};
+  /// The watcher can report our write and another app's edit together.
+  /// Only the exact text we wrote can be ignored.
+  final Map<int, String> _ownWrites = {};
 
   StreamController<void>? _changes;
   StreamSubscription<FileSystemEvent>? _watch;
@@ -284,7 +287,7 @@ class FileStashDisk implements StashDisk {
   Future<void> _startWatching() async {
     final folder = await _folder();
     try {
-      _watch = _watchFolder(folder).listen((event) {
+      _watch = _watchFolder(folder).listen((event) async {
         // A file written whole and moved in place (this app's writes, an
         // agent's) is, on Windows and Linux, one move: from the temporary
         // file to the stash's.
@@ -293,8 +296,11 @@ class FileStashDisk implements StashDisk {
           event.path,
           if (event case FileSystemMoveEvent(:final destination?)) destination,
         ]) {
-          final name = p.basename(path);
-          if (_name.hasMatch(name) && !_ownWrites.remove(name)) changed = true;
+          final match = _name.firstMatch(p.basename(path));
+          if (match == null) continue;
+          final id = int.parse(match[1]!);
+          final own = _ownWrites.remove(id);
+          if (own == null || await read(id) != own) changed = true;
         }
         if (!changed) return;
         // A burst of events (an editor's save) as one.

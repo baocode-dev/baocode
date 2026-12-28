@@ -86,6 +86,14 @@ void main() {
       expect(told, 1);
     });
 
+    test('a single event for our write and a later edit is told of', () async {
+      await disk.write(4, 'mine');
+      await File(at('4.md')).writeAsString('edit');
+      events.add(FileSystemModifyEvent(at('4.md'), false, true));
+      await settle();
+      expect(told, 1);
+    });
+
     test('other files are not', () async {
       events
         ..add(FileSystemCreateEvent(at('.stash.json'), false))

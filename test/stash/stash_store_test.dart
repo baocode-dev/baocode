@@ -117,6 +117,66 @@ void main() {
       expect(next.id, 8);
     });
 
+    for (final seconds in [0, 1]) {
+      test('reload sees an equal-sized edit $seconds seconds later', () async {
+        final at = DateTime(2026, 12, 20, 12);
+        disk.files[1] = 'first edit';
+        disk.modified[1] = at;
+        await store.load();
+
+        disk.files[1] = 'final edit';
+        disk.modified[1] = at.add(Duration(seconds: seconds));
+        await store.reload();
+        expect(store.byId(1)!.body, 'final edit');
+
+        await store.update(1, (note) => note.pinned = true, touch: false);
+        final saved = StashNote.decode(1, disk.files[1]!);
+        expect(saved.body, 'final edit');
+        expect(saved.pinned, isTrue);
+      });
+    }
+
+    test('pinning before a reload keeps the latest file', () async {
+      final note = await store.create(body: 'first edit');
+      final edited = note.copy()
+        ..body = 'final edit'
+        ..title = 'From another window';
+      disk.files[note.id] = edited.encode();
+
+      await store.update(note.id, (n) => n.pinned = !n.pinned, touch: false);
+      final saved = StashNote.decode(note.id, disk.files[note.id]!);
+      expect(saved.pinned, isTrue);
+      expect(saved.body, edited.body);
+      expect(saved.title, edited.title);
+      expect(saved.updated, edited.updated);
+      expect(store.byId(note.id)!.body, edited.body);
+    });
+
+    test('a reload of our write keeps the note and stays quiet', () async {
+      final note = await store.create(body: 'typed\n');
+      var told = 0;
+      store.addListener(() => told++);
+      disk.modified[note.id] = DateTime.now().add(const Duration(minutes: 1));
+      await store.reload();
+      expect(told, 0);
+      expect(store.byId(note.id), same(note));
+      expect(note.body, 'typed\n');
+    });
+
+    test(
+      'a Forge edit can change the text without touching the date',
+      () async {
+        final note = await store.create(body: 'original');
+        final updated = note.updated;
+        note.body = 'from the issue';
+        await store.save(note, touch: false);
+        await store.reload();
+        final saved = StashNote.decode(note.id, disk.files[note.id]!);
+        expect(saved.body, 'from the issue');
+        expect(saved.updated, updated);
+      },
+    );
+
     test('merges into the lowest number, the others leading to it', () async {
       final a = await store.create(body: 'first');
       final b = await store.create(body: 'second ![](2/x.png)');
