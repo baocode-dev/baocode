@@ -36,9 +36,11 @@ class _FunctionCall {
 /// function call's block is open wait for it to close.
 class ResponsesResponseTranslator {
   ResponsesResponseTranslator(Object? originalRequest)
-    : _request = JsonValue.of(originalRequest);
+    : _reverseToolNames = buildReverseToolNameMap(
+        JsonValue.of(originalRequest),
+      );
 
-  final JsonValue _request;
+  final Map<String, String> _reverseToolNames;
 
   bool hasEmittedToolUse = false;
   bool _completed = false;
@@ -488,8 +490,7 @@ class ResponsesResponseTranslator {
     return output;
   }
 
-  String _toolUseName(String name) =>
-      buildReverseToolNameMap(_request)[name] ?? name;
+  String _toolUseName(String name) => _reverseToolNames[name] ?? name;
 
   // --- Blocks ---------------------------------------------------------------------
 

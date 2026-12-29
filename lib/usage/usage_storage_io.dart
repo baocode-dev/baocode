@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -19,9 +20,40 @@ import 'usage_trace.dart';
 /// TurnStatsFiles): another of the app's processes writing at once loses
 /// no line. Read off the UI isolate.
 class UsageFiles implements UsageStorage, SessionUsageStorage {
-  UsageFiles(this.directory);
+  UsageFiles(
+    this.directory, {
+    @visibleForTesting int maxPendingTraces = defaultMaxPendingTraces,
+    @visibleForTesting this.traceWriter,
+  }) : maxPendingTraces = maxPendingTraces < 1 ? 1 : maxPendingTraces;
+
+  /// Maximum number of trace payloads queued waiting for the serial writer.
+  /// When exceeded, the oldest pending entry is dropped to bound memory.
+  static const int defaultMaxPendingTraces = 8;
+
+  /// Chunk size fed to gzip during streaming trace compression (64 KiB) to
+  /// avoid multi-MB contiguous C++ heap allocations inside zlib.
+  static const int traceGzipChunkBytes = 64 * 1024;
 
   final String directory;
+
+  @visibleForTesting
+  final int maxPendingTraces;
+
+  @visibleForTesting
+  final Future<void> Function(String path, Map<String, Object?> trace)?
+  traceWriter;
+  final Queue<
+    ({String day, String id, String path, Map<String, Object?> trace})
+  >
+  _pendingTraces = Queue();
+  Future<void>? _traceDrain;
+  int _droppedTraceCount = 0;
+
+  @visibleForTesting
+  int get pendingTraceCount => _pendingTraces.length;
+
+  @visibleForTesting
+  int get droppedTraceCount => _droppedTraceCount;
 
   static final _dayFile = RegExp(r'^(\d{4}-\d{2}-\d{2})\.jsonl$');
 
@@ -352,27 +384,111 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
   @override
   void writeTrace(String day, String id, Map<String, Object?> trace) {
     final path = _trace(day, id).path;
-    // Encoded and squeezed off the UI isolate: a request's whole context
-    // is megabytes.
+    if (_pendingTraces.length >= maxPendingTraces) {
+      final dropped = _pendingTraces.removeFirst();
+      _droppedTraceCount++;
+      debugPrint(
+        'Trace queue full ($maxPendingTraces), dropping oldest trace '
+        '${dropped.day}/${dropped.id}',
+      );
+    }
+    _pendingTraces.addLast((day: day, id: id, path: path, trace: trace));
+    _ensureTraceDrain();
+  }
+
+  /// Waits for all queued and in-flight trace writes to finish.
+  Future<void> flushTraces() async {
+    while (true) {
+      final pending = _traceDrain;
+      if (pending == null) return;
+      await pending;
+    }
+  }
+
+  void _ensureTraceDrain() {
+    if (_traceDrain != null) return;
+    final future = _drainTraceQueue();
+    _traceDrain = future;
     unawaited(
-      Isolate.run(() {
-        final file = File(path);
-        file.parent.createSync(recursive: true);
-        file.writeAsBytesSync(gzip.encode(utf8.encode(jsonEncode(trace))));
-      }).catchError((Object error) => debugPrint('Trace not kept: $error')),
+      future.whenComplete(() {
+        if (identical(_traceDrain, future)) _traceDrain = null;
+        if (_pendingTraces.isNotEmpty) _ensureTraceDrain();
+      }),
     );
+  }
+
+  Future<void> _drainTraceQueue() async {
+    while (_pendingTraces.isNotEmpty) {
+      final job = _pendingTraces.removeFirst();
+      try {
+        await _writeTraceJob(job.path, job.trace);
+      } on Object catch (error) {
+        debugPrint('Trace not kept: $error');
+      }
+    }
+  }
+
+  Future<void> _writeTraceJob(String path, Map<String, Object?> trace) {
+    final writer = traceWriter;
+    if (writer != null) return writer(path, trace);
+    return Isolate.run(() => writeTraceGzippedSync(path, trace));
+  }
+
+  /// Streams [trace] as JSON -> UTF-8 ([chunkBytes] slices) -> gzip directly
+  /// into a sibling `.tmp` file and atomically renames it into [path].
+  /// Closes the file descriptor and cleans up `.tmp` on any failure.
+  @visibleForTesting
+  static void writeTraceGzippedSync(
+    String path,
+    Map<String, Object?> trace, {
+    int chunkBytes = traceGzipChunkBytes,
+  }) {
+    final file = File(path);
+    file.parent.createSync(recursive: true);
+    final temp = _uniqueTempFile(file);
+    RandomAccessFile? open;
+    try {
+      open = temp.openSync(mode: FileMode.writeOnly);
+      final fileSink = _RandomAccessByteSink(open);
+      final gzipSink = gzip.encoder.startChunkedConversion(fileSink);
+      final jsonSink = JsonUtf8Encoder(
+        null,
+        null,
+        chunkBytes,
+      ).startChunkedConversion(gzipSink);
+      try {
+        jsonSink.add(trace);
+      } finally {
+        jsonSink.close();
+      }
+      open.flushSync();
+      open.closeSync();
+      open = null;
+      temp.renameSync(file.path);
+    } on Object {
+      try {
+        open?.closeSync();
+      } on Object {
+        // Best-effort close before deleting the temporary file.
+      }
+      _deleteQuietSync(temp);
+      rethrow;
+    }
   }
 
   @override
   Future<UsageTrace?> readTrace(String day, String id) {
     final path = _trace(day, id).path;
-    return Isolate.run(() {
+    return Isolate.run(() async {
       final file = File(path);
       if (!file.existsSync()) return null;
       try {
-        return UsageTrace.fromJson(
-          jsonDecode(utf8.decode(gzip.decode(file.readAsBytesSync()))),
-        );
+        final decoded = await file
+            .openRead()
+            .transform(gzip.decoder)
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .join();
+        return UsageTrace.fromJson(jsonDecode(decoded));
       } on Object {
         return null;
       }
@@ -1295,4 +1411,25 @@ class _CostReader {
     _offset += len;
     return s;
   }
+}
+
+/// Writes compressed byte chunks directly to an open [RandomAccessFile]
+/// without buffering the entire payload in memory.
+class _RandomAccessByteSink extends ByteConversionSinkBase {
+  _RandomAccessByteSink(this._file);
+
+  final RandomAccessFile _file;
+
+  @override
+  void add(List<int> chunk) {
+    if (chunk.isNotEmpty) _file.writeFromSync(chunk);
+  }
+
+  @override
+  void addSlice(List<int> chunk, int start, int end, bool isLast) {
+    if (end > start) _file.writeFromSync(chunk, start, end);
+  }
+
+  @override
+  void close() {}
 }

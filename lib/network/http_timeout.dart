@@ -61,19 +61,16 @@ Future<HttpClientResponse> sendHttpRequest(
     if (cancelSignal != null) {
       unawaited(cancelSignal.future.then((_) => fail(makeCancelError())));
     }
-    future.then(
-      (value) {
-        timer?.cancel();
-        if (!result.isCompleted) {
-          result.complete(value);
-        } else if (value is HttpClientRequest) {
-          value.abort(makeCancelError());
-        } else if (value is HttpClientResponse) {
-          unawaited(drainHttpResponse(value));
-        }
-      },
-      onError: (Object error, StackTrace stack) => fail(error, stack),
-    );
+    future.then((value) {
+      timer?.cancel();
+      if (!result.isCompleted) {
+        result.complete(value);
+      } else if (value is HttpClientRequest) {
+        value.abort(makeCancelError());
+      } else if (value is HttpClientResponse) {
+        unawaited(drainHttpResponse(value));
+      }
+    }, onError: (Object error, StackTrace stack) => fail(error, stack));
     return result.future;
   }
 
@@ -85,11 +82,18 @@ Future<HttpClientResponse> sendHttpRequest(
   }
   onRequest?.call(request);
   prepare?.call(request);
-  if (body != null) request.add(body);
+  if (body != null) {
+    request.add(body);
+    // Drop strong reference before awaiting upstream TTFB headers.
+    body = null;
+  }
   return race(
     request.close(),
     onTimeout: () => request.abort(
-      TimeoutException('Timed out waiting for response from ${url.host}', timeout),
+      TimeoutException(
+        'Timed out waiting for response from ${url.host}',
+        timeout,
+      ),
     ),
   );
 }
@@ -386,7 +390,11 @@ Future<({int statusCode, HttpHeaders headers, String body})> fetchHttpText(
     cancelError: cancelError,
     label: 'HTTP $method ${url.host}',
   );
-  return (statusCode: response.statusCode, headers: response.headers, body: text);
+  return (
+    statusCode: response.statusCode,
+    headers: response.headers,
+    body: text,
+  );
 }
 
 /// Drains [response] with a bounded timeout so an unresponsive server cannot
