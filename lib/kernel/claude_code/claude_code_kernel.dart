@@ -5741,6 +5741,17 @@ class ClaudeCodeKernel
               selectedRef?.modelId == m.id) {
             sawSelected = true;
           }
+          final ownGroup = m.group;
+          final optionGroup = ownGroup == null
+              ? group
+              : KernelOptionGroup(
+                  pluginGroupId(plugin.id, ownGroup.id),
+                  ownGroup.label.trim().isEmpty
+                      ? plugin.manifest.label
+                      : ownGroup.label,
+                  warning: ownGroup.warning,
+                  iconBuilder: ownGroup.iconBuilder ?? iconBuilder,
+                );
           options.add(
             KernelOption(
               ref,
@@ -5754,7 +5765,7 @@ class ClaudeCodeKernel
               m.description,
               caution: m.caution,
               iconBuilder: _pluginModelIcon(m, fallback: iconBuilder),
-              group: group,
+              group: optionGroup,
             ),
           );
         }

@@ -377,6 +377,142 @@ void main() {
     );
   });
 
+  test('suffix-less proxied requests honor output_config.effort and respect '
+      'thinking disabled and explicit suffix priority', () async {
+    upstream.reply = (_) => (
+      200,
+      [
+        'data: {"id":"c","choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}',
+        'data: [DONE]',
+      ],
+    );
+    await post(
+      await messages(),
+      {
+        'model': 'gpt-5',
+        'stream': true,
+        'output_config': {'effort': 'high'},
+        'messages': [
+          {'role': 'user', 'content': 'hi'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect((upstream.requests.last.body! as Map)['reasoning_effort'], 'high');
+
+    // Explicit suffix beats output_config.effort.
+    await post(
+      await messages(),
+      {
+        'model': 'gpt-5(low)',
+        'stream': true,
+        'output_config': {'effort': 'high'},
+        'messages': [
+          {'role': 'user', 'content': 'hi'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect((upstream.requests.last.body! as Map)['reasoning_effort'], 'low');
+
+    // Explicit thinking.type == 'disabled' suppresses output_config.effort.
+    await post(
+      await messages(),
+      {
+        'model': 'gpt-5',
+        'stream': true,
+        'thinking': {'type': 'disabled'},
+        'output_config': {'effort': 'high'},
+        'messages': [
+          {'role': 'user', 'content': 'hi'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect(
+      (upstream.requests.last.body! as Map).containsKey('reasoning_effort'),
+      isFalse,
+    );
+
+    // Model with empty effortLevels never receives reasoning_effort.
+    provider = provider.copyWith(
+      models: const [
+        ProviderModel(id: 'gpt-5'),
+        ProviderModel(id: 'no-effort', efforts: []),
+      ],
+    );
+    await post(
+      await messages(),
+      {
+        'model': 'no-effort',
+        'stream': true,
+        'output_config': {'effort': 'high'},
+        'messages': [
+          {'role': 'user', 'content': 'hi'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect(
+      (upstream.requests.last.body! as Map).containsKey('reasoning_effort'),
+      isFalse,
+    );
+  });
+
+  test('resolveBodyEffort honors thinking budget only when enabled', () {
+    expect(
+      ModelProxy.resolveBodyEffort(
+        {
+          'thinking': {'type': 'enabled', 'budget_tokens': 4000},
+        },
+        const ['low', 'medium', 'high'],
+        acceptThinkingBudget: false,
+      ),
+      '',
+    );
+    expect(
+      ModelProxy.resolveBodyEffort(
+        {
+          'thinking': {'type': 'enabled', 'budget_tokens': 4000},
+        },
+        const ['low', 'medium', 'high'],
+        acceptThinkingBudget: true,
+      ),
+      'medium',
+    );
+    expect(
+      ModelProxy.resolveBodyEffort(
+        {
+          'thinking': {'type': 'adaptive'},
+        },
+        const ['low', 'high'],
+        acceptThinkingBudget: true,
+      ),
+      'high',
+    );
+    expect(
+      ModelProxy.resolveBodyEffort(
+        {
+          'thinking': {'type': 'disabled'},
+          'output_config': {'effort': 'high'},
+        },
+        const ['low', 'high'],
+        acceptThinkingBudget: true,
+      ),
+      '',
+    );
+    expect(
+      ModelProxy.resolveBodyEffort(
+        {
+          'thinking': {'type': 'enabled', 'budget_tokens': 4000},
+        },
+        const [],
+        acceptThinkingBudget: true,
+      ),
+      '',
+    );
+  });
+
   test('an upstream\'s error goes back as Anthropic\'s, and is told', () async {
     upstream.reply = (_) => (401, ['{"error":{"message":"bad key"}}']);
     final answer = await post(

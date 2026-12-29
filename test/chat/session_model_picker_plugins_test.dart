@@ -1328,4 +1328,71 @@ void main() {
     expect(find.text('Beta Sonnet'), findsNothing);
     expect(FloatingRegistry.isPopoverOpen, isFalse);
   });
+
+  testWidgets('plugin rail enables alwaysShowGroups when a plugin reports '
+      'an upstream sub-group and keeps plain plugin groups unchanged', (
+    tester,
+  ) async {
+    final previous = KernelPluginManager.current;
+    final manager = _FakePluginManager([_pluginRecord('demo', 'Demo')]);
+    KernelPluginManager.current = manager;
+    addTearDown(() {
+      KernelPluginManager.current = previous;
+      manager.dispose();
+    });
+
+    // Single upstream sub-group -> alwaysShowGroups is true & label shows.
+    await _pumpPicker(
+      tester,
+      options: [
+        _builtin('default', 'Default'),
+        _pluginOpt(
+          'demo',
+          'm1',
+          'Model One',
+          KernelOptionGroup(
+            pluginGroupId('demo', 'upstream-a'),
+            'Upstream A',
+            warning: 'Key expiring',
+          ),
+        ),
+      ],
+    );
+    await tester.tap(find.byType(SessionModelPicker));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Demo'));
+    await tester.pumpAndSettle();
+    expect(find.text('Upstream A'), findsOneWidget);
+    expect(find.text('Model One'), findsOneWidget);
+    expect(
+      tester
+          .widget<ComposerPicker>(find.byType(ComposerPicker))
+          .alwaysShowGroups,
+      isTrue,
+    );
+
+    // Plain plugin group without sub-group -> alwaysShowGroups stays false.
+    await _pumpPicker(
+      tester,
+      options: [
+        _builtin('default', 'Default'),
+        _pluginOpt(
+          'demo',
+          'm1',
+          'Model One',
+          KernelOptionGroup(pluginGroupId('demo'), 'Demo'),
+        ),
+      ],
+    );
+    await tester.tap(find.byType(SessionModelPicker));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Demo'));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<ComposerPicker>(find.byType(ComposerPicker))
+          .alwaysShowGroups,
+      isFalse,
+    );
+  });
 }

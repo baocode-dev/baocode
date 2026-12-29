@@ -435,10 +435,20 @@ void main() {
 
     test('encodes and parses plugin group ids', () {
       expect(pluginGroupId('codex'), 'plugin:codex');
+      expect(pluginGroupId('codex', ''), 'plugin:codex');
+      expect(pluginGroupId('codex', 'openai'), 'plugin:codex/openai');
       expect(parsePluginGroupId('plugin:codex'), 'codex');
+      expect(parsePluginGroupId('plugin:codex/openai'), 'codex');
+      expect(parsePluginGroupId('plugin:/openai'), isNull);
       expect(parsePluginGroupId('plugin:'), isNull);
       expect(parsePluginGroupId('claude-code'), isNull);
       expect(parsePluginGroupId(null), isNull);
+      expect(parsePluginSubGroupId('plugin:codex/openai'), 'openai');
+      expect(parsePluginSubGroupId('plugin:codex/a/b'), 'a/b');
+      expect(parsePluginSubGroupId('plugin:codex/'), isNull);
+      expect(parsePluginSubGroupId('plugin:codex'), isNull);
+      expect(parsePluginSubGroupId('claude-code'), isNull);
+      expect(parsePluginSubGroupId(null), isNull);
     });
   });
 

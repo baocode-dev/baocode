@@ -524,7 +524,9 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
         paneOptions = rawOptions;
         onSelected = model.onSelected;
       }
-      alwaysShowGroups = false;
+      alwaysShowGroups = paneOptions.any(
+        (o) => parsePluginSubGroupId(o.group?.id) != null,
+      );
       headerNotice = _buildPluginNotice(context, manager, pluginId);
       footers = [
         if (CustomizeOpener.maybeOf(context) case final open?)
