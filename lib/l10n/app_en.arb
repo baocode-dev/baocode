@@ -964,6 +964,7 @@
   "sidebarOlder": "Older",
   "sidebarNeedsInput": "Needs input",
   "sidebarRunning": "Running",
+  "sidebarBackgroundCommand": "Background command running",
   "sidebarUnread": "Unread",
   "sidebarHoverModel": "Model: {model}",
   "@sidebarHoverModel": {

@@ -567,6 +567,7 @@
   "sidebarOlder": "Cũ hơn",
   "sidebarNeedsInput": "Cần phản hồi",
   "sidebarRunning": "Đang chạy",
+  "sidebarBackgroundCommand": "Lệnh đang chạy ngầm",
   "sidebarUnread": "Chưa đọc",
   "sidebarHoverModel": "Mô hình: {model}",
   "sidebarDone": "Hoàn tất",

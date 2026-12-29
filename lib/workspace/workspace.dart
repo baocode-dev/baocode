@@ -131,6 +131,27 @@ enum ThreadStatus {
   idle,
 }
 
+/// The mark beside a conversation, in priority order when asides are folded.
+/// A background command keeps the thread active but has its own static mark.
+enum ThreadIndicator {
+  needsInput(ThreadStatus.needsInput),
+  running(ThreadStatus.running),
+  unread(ThreadStatus.unread),
+  command(ThreadStatus.running),
+  idle(ThreadStatus.idle);
+
+  const ThreadIndicator(this.status);
+  final ThreadStatus status;
+
+  String? label(AppLocalizations l10n) => switch (this) {
+    needsInput => l10n.sidebarNeedsInput,
+    running => l10n.sidebarRunning,
+    unread => l10n.sidebarUnread,
+    command => l10n.sidebarBackgroundCommand,
+    idle => null,
+  };
+}
+
 /// Turns a user's message into a single-line plain-text snippet for compact
 /// previews (stripping image refs, system-reminder tags, and Markdown syntax
 /// while keeping inline code/angle brackets intact); null when empty.
@@ -363,6 +384,28 @@ class AgentThread {
         false;
   }
 
+  /// Preserve the spinner for agents and tasks of unknown kinds. Only
+  /// commands such as a dev server can be identified as shell work alone.
+  KernelTaskKind? get _backgroundKind {
+    if (hasRunningSubagents) return KernelTaskKind.agent;
+    final tasks = _session?.tasks;
+    if (tasks == null || tasks.isEmpty) return null;
+    return tasks.every((task) => task.kind == KernelTaskKind.command)
+        ? KernelTaskKind.command
+        : KernelTaskKind.other;
+  }
+
+  ThreadIndicator get indicator => switch (status) {
+    ThreadStatus.needsInput => ThreadIndicator.needsInput,
+    ThreadStatus.running => ThreadIndicator.running,
+    final status => switch (_backgroundKind) {
+      KernelTaskKind.agent || KernelTaskKind.other => ThreadIndicator.running,
+      _ when status == ThreadStatus.unread => ThreadIndicator.unread,
+      KernelTaskKind.command => ThreadIndicator.command,
+      null => ThreadIndicator.idle,
+    },
+  };
+
   /// [status] as the lists show it: running too while something it started
   /// runs on in the background. What tells the user a turn ended (a
   /// notification, the window's attention) goes by [status].
@@ -413,8 +456,7 @@ class AgentThread {
   /// What the sidebar shows of it, to tell when that changed.
   _Snapshot get _snapshot => (
     status: status,
-    background: runsInBackground,
-    subagents: hasRunningSubagents,
+    background: _backgroundKind,
     lastCompletedSeq: _completedSeq,
     title: title,
     lastUserMessage: lastUserMessage,
@@ -431,8 +473,7 @@ class AgentThread {
 
 typedef _Snapshot = ({
   ThreadStatus status,
-  bool background,
-  bool subagents,
+  KernelTaskKind? background,
   int lastCompletedSeq,
   String title,
   String? lastUserMessage,
@@ -4677,7 +4718,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     var changed = false;
     for (final thread in _threads) {
       if (thread.archived ||
-          thread.shownStatus != ThreadStatus.unread ||
+          thread.indicator != ThreadIndicator.unread ||
           !isVisibleInSidebar(thread)) {
         continue;
       }

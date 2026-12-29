@@ -1888,6 +1888,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarRunning => '运行中';
 
   @override
+  String get sidebarBackgroundCommand => '后台命令运行中';
+
+  @override
   String get sidebarUnread => '未读';
 
   @override

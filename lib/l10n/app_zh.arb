@@ -567,6 +567,7 @@
   "sidebarOlder": "更早",
   "sidebarNeedsInput": "等待输入",
   "sidebarRunning": "运行中",
+  "sidebarBackgroundCommand": "后台命令运行中",
   "sidebarUnread": "未读",
   "sidebarHoverModel": "模型：{model}",
   "sidebarDone": "已完成",

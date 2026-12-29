@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/widgets/hover_scroll_text.dart';
+import 'package:baocode/chat/widgets/pixel_loader.dart';
 import 'package:baocode/chat/widgets/scroll_edge_fade.dart';
+import 'package:baocode/ide/ide_hover.dart' show ideHoverDelay;
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
@@ -15,7 +17,7 @@ import 'package:baocode/sidebar/sidebar_attention.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/workspace/workspace.dart';
 
-class _FakeKernel implements AgentKernel {
+class _FakeKernel implements AgentKernel, RunsBackgroundTasks {
   _FakeKernel(this.descriptor, {this.sessionId});
 
   @override
@@ -42,6 +44,15 @@ class _FakeKernel implements AgentKernel {
 
   @override
   void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void stopTask(String taskId) {}
+
+  @override
+  void moveToBackground(String toolUseId) {}
+
+  @override
+  bool get interruptStopsBackgroundTasks => false;
 
   @override
   void cancel() {}
@@ -464,6 +475,122 @@ void main() {
     final expiredAt = active.lastCompletedAt!.add(const Duration(hours: 25));
     final expired = collectSidebarAttention(ws, now: expiredAt);
     expect(expired.entries, isEmpty);
+  });
+
+  testWidgets('a background command yields to unread replies and active agents '
+      'in the sidebar and folded project', (tester) async {
+    final env = _makeWorkspace([
+      SessionRecord(
+        id: 'dev',
+        title: 'Dev server',
+        cwd: '/tmp/app',
+        updatedAt: DateTime.now(),
+      ),
+      // Project headers fold only when there is more than one project.
+      SessionRecord(
+        id: 'other',
+        title: 'Other',
+        cwd: '/tmp/other',
+        updatedAt: DateTime.now(),
+      ),
+    ]);
+    final ws = env.workspace;
+    addTearDown(ws.dispose);
+    await tester.runAsync(ws.load);
+    final thread = _thread(ws, 'dev')..session;
+    final kernel = env.kernels['dev']!;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Sidebar(workspace: ws, onCollapse: () {}),
+      ),
+    );
+    KernelTask task(KernelTaskKind kind) => KernelTask(
+      id: kind.name,
+      description: kind.name,
+      kind: kind,
+      status: CommandStatus.running,
+      startedAt: DateTime(2026),
+    );
+    final command = task(KernelTaskKind.command);
+    final agent = task(KernelTaskKind.agent);
+    final spinner = _inSidebar(find.byType(PixelLoader));
+    final terminal = _inSidebar(find.byIcon(Codicons.terminal));
+
+    kernel
+      ..emit((seq) => TurnStarted(seq, 'start'))
+      ..emit((seq) => TasksReported(seq, [command]))
+      ..emit((seq) => TurnEnded(seq, 'start'));
+    await tester.pump();
+    expect(thread.shownStatus, ThreadStatus.running);
+    expect(spinner, findsNothing);
+    expect(terminal, findsNothing);
+    expect(
+      _inSidebar(
+        find.byWidgetPredicate(
+          (w) => w is StatusIndicator && w.status == ThreadStatus.unread,
+        ),
+      ),
+      findsOneWidget,
+    );
+
+    expect(collectSidebarAttention(ws).hasUnread, isTrue);
+    ws.markAllUnreadSeen();
+    await tester.pump();
+    expect(terminal, findsOneWidget);
+    final read = collectSidebarAttention(ws);
+    expect(read.hasUnread, isFalse);
+    expect(read.projects.first.activity, ThreadIndicator.command);
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(terminal));
+    await tester.pump(ideHoverDelay);
+    expect(find.text('Background command running'), findsOneWidget);
+    await mouse.removePointer();
+
+    ws.select(thread);
+    kernel.emit((seq) => TurnStarted(seq, 'again'));
+    await tester.pump();
+    expect(spinner, findsOneWidget);
+    expect(terminal, findsNothing);
+
+    kernel.emit(
+      (seq) => InteractionRequested(
+        seq,
+        const ApprovalRequest(id: 'run', title: 'Run', toolName: 'Bash'),
+      ),
+    );
+    await tester.pump();
+    expect(thread.indicator, ThreadIndicator.needsInput);
+    expect(spinner, findsNothing);
+    expect(terminal, findsNothing);
+
+    kernel
+      ..emit((seq) => InteractionResolved(seq, 'run'))
+      ..emit((seq) => TasksReported(seq, [command, agent]))
+      ..emit((seq) => TurnEnded(seq, 'again'));
+    await tester.pump();
+    expect(spinner, findsOneWidget);
+    expect(terminal, findsNothing);
+
+    await tester.tap(_inSidebar(find.text('app')));
+    await tester.pump();
+    expect(_inSidebar(find.text('Dev server')), findsNothing);
+    expect(spinner, findsOneWidget);
+    kernel.emit((seq) => TasksReported(seq, [command]));
+    await tester.pump();
+    expect(spinner, findsNothing);
+    expect(terminal, findsOneWidget);
+
+    // A change in task kind alone must refresh the header.
+    kernel.emit((seq) => TasksReported(seq, [task(KernelTaskKind.other)]));
+    await tester.pump();
+    expect(spinner, findsOneWidget);
+    expect(terminal, findsNothing);
+
+    kernel.emit((seq) => TasksReported(seq, []));
+    await tester.pump();
+    expect(terminal, findsNothing);
+    expect(spinner, findsNothing);
   });
 
   testWidgets(
@@ -907,7 +1034,9 @@ void main() {
       bool isSelected(Finder chip) =>
           tester
               .widget<Semantics>(
-                find.descendant(of: chip, matching: find.byType(Semantics)).first,
+                find
+                    .descendant(of: chip, matching: find.byType(Semantics))
+                    .first,
               )
               .properties
               .selected ==

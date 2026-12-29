@@ -111,14 +111,14 @@ class AttentionEntry {
 class AttentionProjectGroup {
   const AttentionProjectGroup({
     required this.project,
-    required this.hasRunning,
+    required this.activity,
     required this.badge,
   });
 
   final Project project;
 
-  /// Whether any candidate conversation in this project is currently running.
-  final bool hasRunning;
+  /// Active agents take priority over background commands in the same chip.
+  final ThreadIndicator? activity;
 
   /// Highest-priority attention dot for this project (`needsInput` > `unread`).
   final ThreadStatus? badge;
@@ -237,12 +237,14 @@ SidebarAttentionSnapshot collectSidebarAttention(
           ),
         );
       case ThreadStatus.running:
+        // Keep the running rank while surfacing an unread reply over a command.
         final at = thread.runningSince ?? thread.updatedAt;
+        final unread = thread.indicator == ThreadIndicator.unread;
         active.add(
           AttentionEntry(
             thread: thread,
-            bucket: AttentionBucket.running,
-            reason: AttentionReason.running,
+            bucket: unread ? AttentionBucket.unread : AttentionBucket.running,
+            reason: unread ? AttentionReason.unread : AttentionReason.running,
             at: at,
             score: _baseRunning + boosts + _recencyScore(at, clock),
             pinned: pinned,
@@ -287,7 +289,7 @@ SidebarAttentionSnapshot collectSidebarAttention(
   // projects present in the total attention list appear as filter chips,
   // preserving rank order and each project's attention indicators.
   final projectOrder = <String, Project>{};
-  final projectRunning = <String>{};
+  final projectActivity = <String, ThreadIndicator>{};
   final projectBadge = <String, ThreadStatus>{};
   for (final entry in baseEntries) {
     final project = entry.thread.project;
@@ -299,7 +301,11 @@ SidebarAttentionSnapshot collectSidebarAttention(
       case AttentionBucket.unread:
         projectBadge.putIfAbsent(path, () => ThreadStatus.unread);
       case AttentionBucket.running:
-        projectRunning.add(path);
+        final indicator = entry.thread.indicator;
+        if (indicator == ThreadIndicator.running ||
+            !projectActivity.containsKey(path)) {
+          projectActivity[path] = indicator;
+        }
       case AttentionBucket.pinned:
       case AttentionBucket.recentCompleted:
         break;
@@ -309,7 +315,7 @@ SidebarAttentionSnapshot collectSidebarAttention(
     for (final MapEntry(key: path, value: project) in projectOrder.entries)
       AttentionProjectGroup(
         project: project,
-        hasRunning: projectRunning.contains(path),
+        activity: projectActivity[path],
         badge: projectBadge[path],
       ),
   ];
@@ -1137,9 +1143,9 @@ class _ProjectFilterChip extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (group.hasRunning) ...[
+                if (group.activity case final activity?) ...[
                   const SizedBox(width: 5),
-                  const StatusIndicator(ThreadStatus.running),
+                  StatusIndicator.from(activity),
                 ],
                 if (badge != null) ...[
                   const SizedBox(width: 5),
@@ -1222,7 +1228,7 @@ class _AttentionRowState extends State<_AttentionRow> {
     AttentionReason.question => l10n.sidebarAttentionQuestion,
     AttentionReason.plan => l10n.sidebarAttentionPlan,
     AttentionReason.unread => l10n.sidebarAttentionNewReply,
-    AttentionReason.running => l10n.sidebarRunning,
+    AttentionReason.running => widget.entry.thread.indicator.label(l10n),
     AttentionReason.completed => null,
   };
 
@@ -1240,7 +1246,9 @@ class _AttentionRowState extends State<_AttentionRow> {
       ThreadStatus.needsInput,
     ),
     AttentionBucket.unread => const StatusIndicator(ThreadStatus.unread),
-    AttentionBucket.running => const StatusIndicator(ThreadStatus.running),
+    AttentionBucket.running => StatusIndicator.from(
+      widget.entry.thread.indicator,
+    ),
     AttentionBucket.pinned => Icon(
       Icons.push_pin,
       size: 11,
