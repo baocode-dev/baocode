@@ -35,6 +35,7 @@ class PluginKernel
         AcceptsImages,
         LoadsHistory,
         ManagesMcpServers,
+        ExposesSdkTools,
         ConfirmsModelSwitch,
         ReportsModelFallback,
         StartsPlans {
@@ -92,6 +93,9 @@ class PluginKernel
     Map<String, Object?> message,
   )?
   onMcpCall;
+
+  @override
+  bool get exposesSdkTools => onMcpCall != null;
 
   /// Handler for `host/storeNote` notifications scoped to this session.
   void Function(String op, Map<String, Object?> entry)? onStoreNote;

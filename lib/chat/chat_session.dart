@@ -468,6 +468,17 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// The id the kernel keeps this conversation under, once known.
   String? get sessionId => _kernel.sessionId;
 
+  /// Whether this session's kernel exposes BaoCode's in-process SDK MCP tools
+  /// (e.g. `session_read`).
+  bool get exposesSdkTools => switch (_kernel) {
+    final ExposesSdkTools kernel => kernel.exposesSdkTools,
+    _ => false,
+  };
+
+  /// Resolves `<system-reminder>` notes for `[Session <id>: <title>]`
+  /// references in a user-sent message (wired by the workspace).
+  List<String> Function(String text)? sessionReferenceNotes;
+
   /// Completes once the kernel has stopped, after [dispose].
   Future<void> get stopped => _kernel.stopped;
 
@@ -1823,6 +1834,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       now: now,
       notes: [
         ...notes,
+        if (fromUser && !isAgentMessage)
+          ...?sessionReferenceNotes?.call(message.text),
         ?_imageFilesNote(message.images),
         ..._placeNotes(from),
         if (editor != null) ..._editorNotes(editor()),

@@ -93,6 +93,20 @@ abstract interface class ChatDragList {
   void drop(List<AgentThread> threads, Offset position);
 }
 
+/// A composer drop target for dragged sidebar conversations, taking
+/// precedence over the grid's split/cover drop while hovered.
+abstract interface class ChatDragComposer {
+  /// Whether [position] (in the window) is over a composer accepting at least
+  /// one conversation from [threads]; updates its inline ghost preview.
+  bool hover(List<AgentThread> threads, Offset position);
+
+  /// Clears any active composer ghost preview.
+  void leave();
+
+  /// Drops [threads] into the hovered composer at [position].
+  void drop(List<AgentThread> threads, Offset position);
+}
+
 /// An agent dragged from the sidebar onto the conversations, to show it
 /// beside the others (see [ChatGridView]), or within the sidebar
 /// ([list]), to order it. From a title bar ([rearranging]), its existing
@@ -156,6 +170,14 @@ class ChatDrag extends ChangeNotifier {
   /// Whether the pointer is over [list].
   bool get overList => _overList;
   bool _overList = false;
+
+  /// Any composer in the window that accepts dragged conversations: over it,
+  /// the grid shows no split/cover drop.
+  ChatDragComposer? composer;
+
+  /// Whether the pointer is over an accepting composer.
+  bool get overComposer => _overComposer;
+  bool _overComposer = false;
 
   int? _pointer;
   AppLifecycleListener? _lifecycle;
@@ -235,11 +257,14 @@ class ChatDrag extends ChangeNotifier {
       case PointerUpEvent():
         final drop = _drop;
         final (threads, overList, list) = (_threads, _overList, this.list);
+        final (overComposer, composer) = (_overComposer, this.composer);
         final missed = _onMissed;
-        _stop();
+        _stop(leaveComposer: !overComposer);
         notifyListeners();
         if (overList) {
           list?.drop(threads, event.position);
+        } else if (overComposer) {
+          composer?.drop(threads, event.position);
         } else if (drop != null && drop.fits) {
           onDrop(drop);
         } else {
@@ -263,24 +288,27 @@ class ChatDrag extends ChangeNotifier {
   /// Rechecks the drop when the sidebar scrolls under a stationary pointer.
   void refresh() => _update();
 
-  /// Asks the list or grid again where the agents would go.
+  /// Asks the list, composer, or grid again where the agents would go.
   void _update() {
     final thread = _thread;
     if (thread == null) return;
     // One made to be dragged is in no order of the list yet; a pane or tab
-    // moved within the grid never reorders it.
-    _overList =
-        _onMissed == null &&
-        !_rearranging &&
-        !_detaching &&
-        (list?.hover(_threads, _position) ?? false);
-    _drop = _overList || _threads.length != 1
+    // moved within the grid never reorders it or drops into a composer.
+    final fromSidebar = _onMissed == null && !_rearranging && !_detaching;
+    _overList = fromSidebar && (list?.hover(_threads, _position) ?? false);
+    _overComposer =
+        fromSidebar &&
+        !_overList &&
+        (composer?.hover(_threads, _position) ?? false);
+    if (!_overComposer) composer?.leave();
+    _drop = _overList || _overComposer || _threads.length != 1
         ? null
         : resolve?.call(thread, _position);
     notifyListeners();
   }
 
-  void _stop() {
+  void _stop({bool leaveComposer = true}) {
+    if (leaveComposer) composer?.leave();
     _lifecycle?.dispose();
     _lifecycle = null;
     GestureBinding.instance.pointerRouter.removeGlobalRoute(_route);
@@ -292,6 +320,7 @@ class ChatDrag extends ChangeNotifier {
     _pointer = null;
     _drop = null;
     _overList = false;
+    _overComposer = false;
     _onMissed = null;
   }
 
