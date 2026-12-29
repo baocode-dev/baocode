@@ -259,12 +259,12 @@ void main() {
     });
   });
 
-  testWidgets('opening a markdown file with a pending agent change shows its '
+  testWidgets('opening a markdown file with a diff request shows its '
       'source directly and still allows toggling to preview', (tester) async {
     final agentEdits = IdeAgentEdits();
     addTearDown(agentEdits.dispose);
     final mdPath = inRoot('README.md');
-    agentEdits.hunksOf(mdPath).reveal();
+    agentEdits.requestMarkdownSource(mdPath);
 
     await pumpWorkbench(
       tester,
@@ -287,5 +287,67 @@ void main() {
     await tester.pumpAndSettle();
     expect(editor, findsOneWidget);
     expect(preview, findsNothing);
+  });
+
+  testWidgets('stale reveal without a pending edit does not flip markdown to '
+      'source on workbench attach', (tester) async {
+    final agentEdits = IdeAgentEdits();
+    addTearDown(agentEdits.dispose);
+    final mdPath = inRoot('README.md');
+    // Queued via hunksOf().reveal(), but no pending edit exists by attach time.
+    agentEdits.hunksOf(mdPath).reveal();
+
+    await pumpWorkbench(
+      tester,
+      files,
+      open: ['README.md'],
+      agentEdits: agentEdits,
+    );
+    await tester.pumpAndSettle();
+    expect(preview, findsOneWidget);
+    expect(editor, findsNothing);
+  });
+
+  test('IdeAgentEdits isolates markdown reveals per project, ignores '
+      'non-markdown, caps queue, and clears on dispose', () {
+    final projectA = IdeAgentEdits();
+    final projectB = IdeAgentEdits();
+    final revealedA = <String>[];
+    projectA.onReveal = revealedA.add;
+
+    // Routing a diff request to projectB never touches projectA.
+    projectB.requestMarkdownSource(inRoot('README.md'));
+    expect(revealedA, isEmpty);
+
+    // Non-markdown paths are never queued.
+    projectB.requestMarkdownSource(inRoot('notes.txt'));
+    projectB.hunksOf(inRoot('notes.txt')).reveal();
+    expect(projectB.takePendingReveals(), [inRoot('README.md')]);
+
+    // Queue is capped at maxPendingReveals.
+    for (var i = 0; i < IdeAgentEdits.maxPendingReveals + 5; i++) {
+      projectB.requestMarkdownSource(inRoot('doc-$i.md'));
+    }
+    final capped = projectB.takePendingReveals();
+    expect(capped, hasLength(IdeAgentEdits.maxPendingReveals));
+    expect(capped.first, inRoot('doc-5.md'));
+    expect(
+      capped.last,
+      inRoot('doc-${IdeAgentEdits.maxPendingReveals + 4}.md'),
+    );
+
+    // Dispose clears queued reveals and callbacks.
+    projectB.requestMarkdownSource(inRoot('after.md'));
+    projectB.open = (_) {};
+    projectB.onReveal = (_) {};
+    projectB.dispose();
+    expect(projectB.open, isNull);
+    expect(projectB.onReveal, isNull);
+    expect(projectB.takePendingReveals(), isEmpty);
+
+    // Explicit call after dispose is ignored.
+    projectA.dispose();
+    projectA.requestMarkdownSource(inRoot('late.md'));
+    expect(revealedA, isEmpty);
   });
 }
