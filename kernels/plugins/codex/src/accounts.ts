@@ -21,17 +21,30 @@ import {
   defaultAccountUsedFraction,
   isAccountAvailable,
   type BuiltinAccountBalanceStrategy,
+  type CredentialSyncResult,
   type KernelAccountsHandler,
   type KernelHostContext,
   type LocalizedText,
   type PluginAccountActionResult,
   type PluginAccountInfo,
+  type PluginAccountSelectParams,
+  type PluginAccountSelectResult,
   type PluginAccountStatus,
   type PluginAccountsManifest,
   type PluginAccountsSnapshot,
   type PluginQuotaGroup,
 } from "@baocode/kernel-sdk";
-import { openCodex, parseCodexAuthFile, redactDiagnostics } from "./connection.ts";
+import {
+  collectHostSecrets,
+  openCodex,
+  parseCodexAuthFile,
+  redactDiagnostics,
+} from "./connection.ts";
+import {
+  codexClientRegistry,
+  resolveCodexAuthConfig,
+  type CodexAuthConfig,
+} from "./shared_contracts.ts";
 import { parseCodexQuotaGroups, signInCodexHome } from "./status.ts";
 
 export const CODEX_ACCOUNTS_MANIFEST: PluginAccountsManifest = Object.freeze({
@@ -50,17 +63,21 @@ export const CODEX_ACCOUNTS_MANIFEST: PluginAccountsManifest = Object.freeze({
 });
 
 const SAFE_ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const CODEX_CREDENTIAL_FORMAT = "codex-oauth-auth-v1";
+const MAX_CREDENTIAL_BYTES = 256 * 1024;
+const MAX_STICKY_SESSIONS = 2_000;
 
 function t(en: string, zh: string, vi: string): LocalizedText {
   return { en, zh, vi };
 }
 
-function maskEmail(email: string): string {
+export function maskEmail(email: string): string {
   const trimmed = email.trim();
   const at = trimmed.indexOf("@");
   if (at <= 0 || at >= trimmed.length - 1) return trimmed;
   const local = trimmed.slice(0, at);
   const domain = trimmed.slice(at);
+  if (/\s/.test(local) || /\s/.test(domain)) return trimmed;
   if (local.length <= 3) return `${local[0]}***${domain}`;
   if (local.length === 4) return `${local[0]}***${local[3]}${domain}`;
   return `${local.slice(0, 2)}***${local.slice(local.length - 2)}${domain}`;
@@ -70,6 +87,9 @@ const ACCOUNT_READ_TIMEOUT_MS = 10_000;
 const RATE_LIMITS_TIMEOUT_MS = 10_000;
 export const MIN_CODEX_COOLDOWN_MS = 10_000;
 export const DEFAULT_CODEX_COOLDOWN_MS = 5 * 60_000;
+const QUOTA_BACKOFF_BASE_MS = 5_000;
+const QUOTA_BACKOFF_MAX_MS = 60_000;
+
 const SIGNED_OUT_ERROR =
   /your access token could not be refreshed|please log out and sign in again|not logged in|authentication required|sign in required/i;
 const CODEX_QUOTA_ERROR =
@@ -84,7 +104,9 @@ export type CodexAccountChangeReason =
   | "add"
   | "remove"
   | "setEnabled"
-  | "setBalance";
+  | "setBalance"
+  | "signOut"
+  | "sync";
 
 export interface CodexAccountChangeEvent {
   reason: CodexAccountChangeReason;
@@ -96,7 +118,327 @@ export interface CodexAccountChangeEvent {
 export interface SelectCodexAccountOptions {
   strategy?: string;
   exclude?: ReadonlySet<string> | readonly string[];
+  model?: string;
   nowMs?: number;
+  peek?: boolean;
+}
+
+export interface ResolveCodexAccountOptions {
+  sessionId?: string;
+  model?: string;
+  strategy?: string;
+  exclude?: ReadonlySet<string> | readonly string[];
+  requestedAccountId?: string | null;
+  nowMs?: number;
+}
+
+export type ResolvedCodexAccountSelection = PluginAccountSelectResult;
+
+export interface ParsedCodexAccountInfo {
+  type: string;
+  email: string | null;
+  plan: string | null;
+  workspaceName: string | null;
+  usesCodexManagedCredentials?: boolean;
+  signedOut: boolean;
+}
+
+export interface CodexSpendControlLimit {
+  unit: "credit" | "usd";
+  limit: string;
+  used: string;
+  remainingPercent: number;
+  resetsAt: number | null;
+  unlimited: boolean;
+}
+
+export interface CodexRateLimitMetadata {
+  ordinaryUsageAllowed: boolean | null;
+  spendControlReached: boolean | null;
+  individualLimit: CodexSpendControlLimit | null;
+  rateLimitReachedType: string | null;
+  accountId: string | null;
+}
+
+function resolveAuthConfigSafe(ctx: KernelHostContext): CodexAuthConfig {
+  if (ctx.config && ctx.secrets) return resolveCodexAuthConfig(ctx);
+  return resolveCodexAuthConfig({
+    ...ctx,
+    config: ctx.config ?? {},
+    secrets: ctx.secrets ?? {},
+  });
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function asTrimmedString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+function normalizeModelKey(model?: string | null): string | null {
+  if (typeof model !== "string") return null;
+  const trimmed = model.trim().toLowerCase();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function epochSecondsToMs(raw: unknown): number | null {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) return null;
+  const ms = raw > 1e12 ? raw : raw * 1000;
+  return Number.isFinite(new Date(ms).getTime()) ? ms : null;
+}
+
+export function parseCodexAccountResponse(result: Record<string, unknown>): ParsedCodexAccountInfo {
+  const acct = asRecord(result.account);
+  const type = asTrimmedString(acct?.type) ?? "";
+  if (!type) {
+    return {
+      type: "",
+      email: null,
+      plan: null,
+      workspaceName: null,
+      signedOut: result.requiresOpenaiAuth !== false,
+    };
+  }
+  if (type === "chatgpt") {
+    return {
+      type,
+      email: asTrimmedString(acct?.email),
+      plan: asTrimmedString(acct?.planType),
+      workspaceName: asTrimmedString(acct?.workspaceName),
+      signedOut: false,
+    };
+  }
+  if (type === "amazonBedrock") {
+    return {
+      type,
+      email: null,
+      plan: null,
+      workspaceName: null,
+      usesCodexManagedCredentials: acct?.usesCodexManagedCredentials === true,
+      signedOut: false,
+    };
+  }
+  if (type === "gcp" || type === "apiKey") {
+    return {
+      type,
+      email: null,
+      plan: null,
+      workspaceName: null,
+      signedOut: false,
+    };
+  }
+  return {
+    type,
+    email: asTrimmedString(acct?.email),
+    plan: asTrimmedString(acct?.planType),
+    workspaceName: asTrimmedString(acct?.workspaceName),
+    signedOut: false,
+  };
+}
+
+function parseSpendControlLimit(raw: unknown): CodexSpendControlLimit | null {
+  const rec = asRecord(raw);
+  if (!rec) return null;
+  const limit = asTrimmedString(rec.limit);
+  const used = asTrimmedString(rec.used);
+  if (!limit || !used) return null;
+  const unit: "credit" | "usd" = rec.unit === "usd" ? "usd" : "credit";
+  const unlimited = limit.toLowerCase() === "unlimited";
+  const remainingPercent =
+    typeof rec.remainingPercent === "number" && Number.isFinite(rec.remainingPercent)
+      ? Math.max(0, Math.min(100, rec.remainingPercent))
+      : unlimited
+        ? 100
+        : 0;
+  return {
+    unit,
+    limit,
+    used,
+    remainingPercent,
+    resetsAt: epochSecondsToMs(rec.resetsAt),
+    unlimited,
+  };
+}
+
+export function parseCodexRateLimitMetadata(
+  result: Record<string, unknown>,
+): CodexRateLimitMetadata {
+  const ordinaryUsageAllowed =
+    typeof result.ordinaryUsageAllowed === "boolean" ? result.ordinaryUsageAllowed : null;
+  const accountId = asTrimmedString(result.accountId);
+  const snapshots: Record<string, unknown>[] = [];
+  const primarySnap = asRecord(result.rateLimits);
+  if (primarySnap) snapshots.push(primarySnap);
+  const byId = asRecord(result.rateLimitsByLimitId);
+  if (byId) {
+    for (const value of Object.values(byId)) {
+      const rec = asRecord(value);
+      if (rec) snapshots.push(rec);
+    }
+  }
+
+  let spendControlReached: boolean | null = null;
+  let individualLimit: CodexSpendControlLimit | null = null;
+  let rateLimitReachedType: string | null = null;
+
+  for (const snap of snapshots) {
+    if (typeof snap.spendControlReached === "boolean") {
+      if (spendControlReached === null || snap.spendControlReached) {
+        spendControlReached = snap.spendControlReached;
+      }
+    }
+    if (!individualLimit) {
+      const parsed = parseSpendControlLimit(snap.individualLimit);
+      if (parsed) individualLimit = parsed;
+    }
+    if (!rateLimitReachedType) {
+      const reached = asTrimmedString(snap.rateLimitReachedType);
+      if (reached) rateLimitReachedType = reached;
+    }
+  }
+
+  return {
+    ordinaryUsageAllowed,
+    spendControlReached,
+    individualLimit,
+    rateLimitReachedType,
+    accountId,
+  };
+}
+
+function mergeSparseObject(
+  prev: Record<string, unknown> | null,
+  next: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  if (!prev && !next) return null;
+  if (!prev) return { ...next };
+  if (!next) return { ...prev };
+  const merged: Record<string, unknown> = { ...prev };
+  for (const [key, value] of Object.entries(next)) {
+    if (value !== undefined && value !== null) {
+      merged[key] = value;
+    }
+  }
+  return merged;
+}
+
+const SPARSE_NESTED_SNAPSHOT_KEYS = new Set([
+  "primary",
+  "secondary",
+  "credits",
+  "individualLimit",
+]);
+
+function mergeRateLimitSnapshot(
+  prev: Record<string, unknown> | null,
+  next: Record<string, unknown> | null,
+): Record<string, unknown> {
+  if (!prev && !next) return {};
+  if (!prev) return { ...next };
+  if (!next) return { ...prev };
+  const out: Record<string, unknown> = { ...prev };
+  for (const [key, value] of Object.entries(next)) {
+    if (value === undefined || value === null) continue;
+    if (SPARSE_NESTED_SNAPSHOT_KEYS.has(key)) {
+      const prevSub = asRecord(out[key]);
+      const nextSub = asRecord(value);
+      out[key] = nextSub ? mergeSparseObject(prevSub, nextSub) : value;
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+function isRateLimitsEnvelope(rec: Record<string, unknown> | null): boolean {
+  if (!rec) return false;
+  return (
+    "rateLimits" in rec ||
+    "rateLimitsByLimitId" in rec ||
+    "ordinaryUsageAllowed" in rec ||
+    "rateLimitResetCredits" in rec
+  );
+}
+
+/**
+ * Merges a sparse `account/rateLimits/updated` payload (either a raw
+ * `RateLimitSnapshot` or a full response/notification envelope) into a
+ * previously captured snapshot without clearing nullable metadata fields.
+ */
+export function mergeSparseRateLimits(
+  prev: Record<string, unknown> | null | undefined,
+  next: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  const prevRec = asRecord(prev);
+  const nextRec = asRecord(next);
+  if (!prevRec && !nextRec) return {};
+  if (!prevRec) return { ...nextRec };
+  if (!nextRec) return { ...prevRec };
+
+  const envelopeMode = isRateLimitsEnvelope(prevRec) || isRateLimitsEnvelope(nextRec);
+  if (!envelopeMode) {
+    return mergeRateLimitSnapshot(prevRec, nextRec);
+  }
+
+  const prevEnv: Record<string, unknown> = isRateLimitsEnvelope(prevRec)
+    ? prevRec
+    : { rateLimits: prevRec };
+  const nextEnv: Record<string, unknown> = isRateLimitsEnvelope(nextRec)
+    ? nextRec
+    : { rateLimits: nextRec };
+
+  const out: Record<string, unknown> = { ...prevEnv };
+  for (const [key, value] of Object.entries(nextEnv)) {
+    if (key === "rateLimits" || key === "rateLimitsByLimitId") continue;
+    if (value !== undefined && value !== null) {
+      out[key] = value;
+    }
+  }
+
+  const prevMap = asRecord(prevEnv.rateLimitsByLimitId);
+  const nextMap = asRecord(nextEnv.rateLimitsByLimitId);
+  const mergedById: Record<string, unknown> = prevMap ? { ...prevMap } : {};
+
+  if (nextMap) {
+    for (const [key, value] of Object.entries(nextMap)) {
+      const nextSnap = asRecord(value);
+      if (!nextSnap) continue;
+      const prevSnap = asRecord(mergedById[key]);
+      mergedById[key] = mergeRateLimitSnapshot(prevSnap, nextSnap);
+    }
+  }
+
+  const prevSingle = asRecord(prevEnv.rateLimits);
+  const nextSingle = asRecord(nextEnv.rateLimits);
+  if (nextSingle) {
+    const prevId = asTrimmedString(prevSingle?.limitId) ?? "codex";
+    const nextId = asTrimmedString(nextSingle.limitId) ?? prevId;
+    const sameBucket = !prevSingle || nextId === prevId;
+    if (sameBucket) {
+      const mergedSingle = mergeRateLimitSnapshot(prevSingle, nextSingle);
+      out.rateLimits = mergedSingle;
+      if (Object.keys(mergedById).length > 0 || prevMap || nextMap) {
+        const existingInMap = asRecord(mergedById[nextId]);
+        mergedById[nextId] = mergeRateLimitSnapshot(existingInMap ?? prevSingle, nextSingle);
+      }
+    } else {
+      out.rateLimits = prevSingle;
+      const existingInMap = asRecord(mergedById[nextId]);
+      mergedById[nextId] = mergeRateLimitSnapshot(existingInMap, nextSingle);
+    }
+  } else if (prevSingle) {
+    out.rateLimits = prevSingle;
+  }
+
+  if (Object.keys(mergedById).length > 0) {
+    out.rateLimitsByLimitId = mergedById;
+  }
+
+  return out;
 }
 
 function parseDurationMs(clause: string): number {
@@ -213,13 +555,12 @@ export function formatCodexAccountDisplay(
   return slot.email ? maskEmail(slot.email) : slot.label;
 }
 
-function writePrivateJson(targetPath: string, payload: unknown): void {
+function writePrivateBytes(targetPath: string, bytes: Buffer): void {
   const isWin = process.platform === "win32";
   mkdirSync(path.dirname(targetPath), { recursive: true });
   const tempPath = `${targetPath}.tmp.${process.pid}.${Date.now()}.${Math.random()
     .toString(36)
     .slice(2, 8)}`;
-  const bytes = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, "utf8");
   try {
     // Older Windows hosts misinterpret numeric O_CREAT and O_EXCL flags.
     const fd = openSync(tempPath, "wx", isWin ? 0o666 : 0o600);
@@ -241,6 +582,10 @@ function writePrivateJson(targetPath: string, payload: unknown): void {
     }
     throw err;
   }
+}
+
+function writePrivateJson(targetPath: string, payload: unknown): void {
+  writePrivateBytes(targetPath, Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, "utf8"));
 }
 
 function computeLimitedUntil(
@@ -279,16 +624,81 @@ function mergeLimitedUntil(
   return quotaLimited ?? runtimeLimited;
 }
 
+function pruneModelLimitedUntil(
+  map: Record<string, number> | undefined,
+  nowMs: number,
+): Record<string, number> | undefined {
+  if (!map) return undefined;
+  const active: Record<string, number> = {};
+  let count = 0;
+  for (const [key, until] of Object.entries(map)) {
+    const norm = normalizeModelKey(key);
+    if (!norm) continue;
+    if (typeof until === "number" && Number.isFinite(until) && until > nowMs) {
+      active[norm] = until;
+      count++;
+    }
+  }
+  return count > 0 ? active : undefined;
+}
+
+function parseModelLimitedUntil(raw: unknown): Record<string, number> | undefined {
+  const rec = asRecord(raw);
+  if (!rec) return undefined;
+  const out: Record<string, number> = {};
+  let count = 0;
+  for (const [key, value] of Object.entries(rec)) {
+    const norm = normalizeModelKey(key);
+    if (!norm) continue;
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+      out[norm] = value;
+      count++;
+    }
+  }
+  return count > 0 ? out : undefined;
+}
+
+function modelUsedFraction(
+  account: PluginAccountInfo,
+  model: string | undefined,
+  nowMs: number,
+): number {
+  const norm = normalizeModelKey(model);
+  if (norm && account.quotaGroups && account.quotaGroups.length > 0) {
+    const spaced = norm.replaceAll("-", " ");
+    let maxUsed: number | null = null;
+    for (const group of account.quotaGroups) {
+      const desc =
+        typeof group.description === "string" ? group.description.trim().toLowerCase() : "";
+      const name = typeof group.name === "string" ? group.name.trim().toLowerCase() : "";
+      if (desc !== spaced && desc !== norm && name !== norm && name !== spaced) continue;
+      for (const bucket of group.buckets) {
+        if (!Number.isFinite(bucket.remainingFraction)) continue;
+        let used = Math.max(0, Math.min(1, 1 - bucket.remainingFraction));
+        if (bucket.resetTime) {
+          const resetMs = Date.parse(bucket.resetTime);
+          if (Number.isFinite(resetMs) && resetMs <= nowMs) used = 0;
+        }
+        if (maxUsed === null || used > maxUsed) maxUsed = used;
+      }
+    }
+    if (maxUsed !== null) return maxUsed;
+  }
+  return defaultAccountUsedFraction(account, nowMs) ?? 0;
+}
+
 export interface StoredCodexAccount {
   id: string;
   label: string;
   email: string | null;
   plan: string | null;
+  workspaceName?: string | null;
   fingerprint: string | null;
   enabled: boolean;
   quotaGroups: PluginQuotaGroup[];
   quotaUpdatedAt: number | null;
   limitedUntil: number | null;
+  modelLimitedUntil?: Record<string, number>;
   limitedError?: boolean;
   error: string | null;
   status: PluginAccountStatus;
@@ -303,6 +713,43 @@ interface StoredCodexAccountsFile {
   accounts: StoredCodexAccount[];
 }
 
+interface FileSignature {
+  exists: boolean;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  size: bigint;
+  ino: bigint;
+}
+
+function readFileSignature(filePath: string): FileSignature {
+  try {
+    const st = statSync(filePath, { throwIfNoEntry: false, bigint: true });
+    if (!st) {
+      return { exists: false, mtimeNs: 0n, ctimeNs: 0n, size: 0n, ino: 0n };
+    }
+    return {
+      exists: true,
+      mtimeNs: st.mtimeNs,
+      ctimeNs: st.ctimeNs,
+      size: st.size,
+      ino: st.ino,
+    };
+  } catch {
+    return { exists: false, mtimeNs: 0n, ctimeNs: 0n, size: 0n, ino: 0n };
+  }
+}
+
+function signaturesEqual(a: FileSignature | null, b: FileSignature): boolean {
+  if (!a) return false;
+  return (
+    a.exists === b.exists &&
+    a.mtimeNs === b.mtimeNs &&
+    a.ctimeNs === b.ctimeNs &&
+    a.size === b.size &&
+    a.ino === b.ino
+  );
+}
+
 /**
  * Per-account isolated `CODEX_HOME` store under `<pluginDataDir>/accounts/`.
  * Each slot owns its own `codex-home/auth.json`, allowing concurrent sessions
@@ -312,7 +759,9 @@ export class CodexAccountStore {
   readonly root: string;
   readonly manifest: PluginAccountsManifest;
   private loaded = false;
+  private loadedSig: FileSignature | null = null;
   private rrCursor = 0;
+  private readonly stickySessions = new Map<string, string>();
   private readonly listeners = new Set<(event: CodexAccountChangeEvent) => void>();
   private state: StoredCodexAccountsFile = {
     version: 1,
@@ -367,11 +816,65 @@ export class CodexAccountStore {
     return path.join(this.slotDir(accountId), "codex-home");
   }
 
-  private ensureLoaded(): void {
-    if (this.loaded) return;
+  private assertSlotDirOwnership(accountId: string): string {
+    const dir = this.slotDir(accountId);
+    const accountsRoot = path.resolve(this.root, "accounts");
+    const resolvedDir = path.resolve(dir);
+    const prefix = accountsRoot.endsWith(path.sep) ? accountsRoot : `${accountsRoot}${path.sep}`;
+    const cmpDir = process.platform === "win32" ? resolvedDir.toLowerCase() : resolvedDir;
+    const cmpPrefix = process.platform === "win32" ? prefix.toLowerCase() : prefix;
+    if (!cmpDir.startsWith(cmpPrefix) || cmpDir === cmpPrefix) {
+      throw new Error(`Refusing to modify path outside Codex accounts directory for "${accountId}".`);
+    }
+    return resolvedDir;
+  }
+
+  resetBalancerState(): void {
+    this.stickySessions.clear();
+    this.rrCursor = 0;
+  }
+
+  forgetAccountBinding(accountId: string): void {
+    for (const [sessionId, bound] of this.stickySessions) {
+      if (bound === accountId) this.stickySessions.delete(sessionId);
+    }
+  }
+
+  forgetSessionBinding(sessionId: string): void {
+    this.stickySessions.delete(sessionId);
+  }
+
+  private rememberSticky(sessionId: string, accountId: string): void {
+    this.stickySessions.delete(sessionId);
+    this.stickySessions.set(sessionId, accountId);
+    if (this.stickySessions.size > MAX_STICKY_SESSIONS) {
+      const oldest = this.stickySessions.keys().next().value;
+      if (oldest !== undefined) this.stickySessions.delete(oldest);
+    }
+  }
+
+  reloadIfChanged(): boolean {
+    const sig = readFileSignature(this.indexFile);
+    if (this.loaded && signaturesEqual(this.loadedSig, sig)) {
+      return false;
+    }
+    const wasLoaded = this.loaded;
     this.loaded = true;
+    this.loadedSig = sig;
+    if (!sig.exists) {
+      if (wasLoaded && this.state.accounts.length > 0) {
+        this.state = {
+          version: 1,
+          activeAccountId: null,
+          balanceStrategy: this.manifest.defaultStrategy ?? "manual",
+          accounts: [],
+        };
+        this.resetBalancerState();
+        return true;
+      }
+      return false;
+    }
     try {
-      if (!existsSync(this.indexFile)) return;
       const raw = JSON.parse(readFileSync(this.indexFile, "utf8")) as Record<string, unknown>;
       const accounts: StoredCodexAccount[] = [];
       if (Array.isArray(raw.accounts)) {
@@ -395,11 +898,14 @@ export class CodexAccountStore {
             rec.status === "error"
               ? rec.status
               : "ready";
+          const workspaceName = asTrimmedString(rec.workspaceName);
+          const modelLimitedUntil = parseModelLimitedUntil(rec.modelLimitedUntil);
           accounts.push({
             id,
             label,
             email,
             plan: typeof rec.plan === "string" && rec.plan.trim() ? rec.plan.trim() : null,
+            ...(workspaceName ? { workspaceName } : {}),
             fingerprint:
               typeof rec.fingerprint === "string" && rec.fingerprint.trim()
                 ? rec.fingerprint.trim()
@@ -416,6 +922,7 @@ export class CodexAccountStore {
               typeof rec.limitedUntil === "number" && Number.isFinite(rec.limitedUntil)
                 ? rec.limitedUntil
                 : null,
+            ...(modelLimitedUntil ? { modelLimitedUntil } : {}),
             limitedError:
               rec.limitedError === true ||
               (status === "limited" && typeof rec.limitedUntil === "number"),
@@ -438,14 +945,43 @@ export class CodexAccountStore {
         typeof raw.balanceStrategy === "string" && raw.balanceStrategy.trim()
           ? raw.balanceStrategy.trim()
           : (this.manifest.defaultStrategy ?? "manual");
+      const prevActive = this.state.activeAccountId;
+      const prevStrategy = this.state.balanceStrategy;
       this.state = { version: 1, activeAccountId, balanceStrategy, accounts };
+      if (wasLoaded) {
+        if (prevActive !== activeAccountId || prevStrategy !== balanceStrategy) {
+          this.resetBalancerState();
+        } else {
+          const validIds = new Set(
+            accounts.filter((a) => a.enabled && a.status !== "signedOut").map((a) => a.id),
+          );
+          for (const [sessionId, bound] of this.stickySessions) {
+            if (!validIds.has(bound)) this.stickySessions.delete(sessionId);
+          }
+        }
+      }
+      return true;
     } catch {
-      // Start fresh on unreadable index.
+      // Keep prior in-memory state if a concurrent external write is mid-flush.
+      return false;
     }
   }
 
+  private ensureLoaded(): void {
+    this.reloadIfChanged();
+  }
+
   private persist(): void {
+    const nowMs = Date.now();
+    for (const slot of this.state.accounts) {
+      const activeModels = pruneModelLimitedUntil(slot.modelLimitedUntil, nowMs);
+      if (activeModels) slot.modelLimitedUntil = activeModels;
+      else delete slot.modelLimitedUntil;
+      if (!slot.workspaceName) delete slot.workspaceName;
+    }
     writePrivateJson(this.indexFile, this.state);
+    this.loaded = true;
+    this.loadedSig = readFileSignature(this.indexFile);
   }
 
   get accounts(): readonly StoredCodexAccount[] {
@@ -468,17 +1004,67 @@ export class CodexAccountStore {
     return this.state.accounts.find((a) => a.id === accountId);
   }
 
+  getModelLimitedUntil(
+    accountId: string,
+    model?: string,
+    nowMs: number = Date.now(),
+  ): number | null {
+    this.ensureLoaded();
+    const norm = normalizeModelKey(model);
+    if (!norm) return null;
+    const slot = this.find(accountId);
+    if (!slot?.modelLimitedUntil) return null;
+    const until = slot.modelLimitedUntil[norm];
+    return typeof until === "number" && Number.isFinite(until) && until > nowMs ? until : null;
+  }
+
+  isSlotAvailable(
+    slot: StoredCodexAccount,
+    model?: string,
+    nowMs: number = Date.now(),
+  ): boolean {
+    if (!slot.enabled) return false;
+    if (slot.status === "signedOut") return false;
+    const globalLimited = mergeLimitedUntil(slot.limitedUntil, slot.quotaGroups, nowMs);
+    if (globalLimited !== null && globalLimited > nowMs) return false;
+    const norm = normalizeModelKey(model);
+    if (norm && slot.modelLimitedUntil) {
+      const modelUntil = slot.modelLimitedUntil[norm];
+      if (typeof modelUntil === "number" && Number.isFinite(modelUntil) && modelUntil > nowMs) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
    * Resolves the `CODEX_HOME` for `accountId` (or active account), or returns
-   * `undefined` when no vault accounts have been configured yet so existing
-   * ambient `~/.codex` setups keep working untouched.
+   * `undefined` when no vault accounts have been configured yet or the target
+   * slot is disabled/unavailable (never falling back to an unusable active slot).
    */
-  resolveCodexHome(accountId?: string): string | undefined {
+  resolveCodexHome(
+    accountId?: string,
+    opts?: { model?: string; nowMs?: number; allowInactive?: boolean },
+  ): string | undefined {
     this.ensureLoaded();
-    const targetId = accountId ?? this.state.activeAccountId;
+    const nowMs = opts?.nowMs ?? Date.now();
+    if (accountId !== undefined) {
+      const slot = this.find(accountId);
+      if (!slot) return undefined;
+      if (!opts?.allowInactive && !this.isSlotAvailable(slot, opts?.model, nowMs)) {
+        return undefined;
+      }
+      const dir = this.slotCodexHome(slot.id);
+      return existsSync(dir) ? dir : undefined;
+    }
+    if (this.state.accounts.length === 0) return undefined;
+    const targetId = this.state.activeAccountId;
     if (!targetId) return undefined;
     const slot = this.find(targetId);
     if (!slot) return undefined;
+    if (!opts?.allowInactive && !this.isSlotAvailable(slot, opts?.model, nowMs)) {
+      return undefined;
+    }
     const dir = this.slotCodexHome(slot.id);
     return existsSync(dir) ? dir : undefined;
   }
@@ -491,7 +1077,8 @@ export class CodexAccountStore {
     this.ensureLoaded();
     if (this.state.accounts.length > 0) return null;
     const userHome = (env.HOME ?? env.USERPROFILE ?? homedir()).trim();
-    const sourceHome = (env.CODEX_HOME ?? "").trim() || (userHome ? path.join(userHome, ".codex") : "");
+    const sourceHome =
+      (env.CODEX_HOME ?? "").trim() || (userHome ? path.join(userHome, ".codex") : "");
     if (!sourceHome) return null;
     const authFile = path.join(sourceHome, "auth.json");
     if (!existsSync(authFile)) return null;
@@ -508,6 +1095,7 @@ export class CodexAccountStore {
     opts?: {
       email?: string | null;
       plan?: string | null;
+      workspaceName?: string | null;
       label?: string | null;
       quotaGroups?: PluginQuotaGroup[];
       quotaUpdatedAt?: number | null;
@@ -519,6 +1107,7 @@ export class CodexAccountStore {
     const parsed = parseCodexAuthFile(authSrc);
     const email = (opts?.email?.trim() || parsed?.email || "").trim() || null;
     const plan = (opts?.plan?.trim() || parsed?.plan || "").trim() || null;
+    const workspaceName = asTrimmedString(opts?.workspaceName);
     const fingerprint =
       parsed?.fingerprint ??
       (email ? createHash("sha256").update(email.toLowerCase()).digest("hex") : null);
@@ -550,6 +1139,7 @@ export class CodexAccountStore {
       syncFiles(this.slotCodexHome(existing.id));
       if (email) existing.email = email;
       if (plan) existing.plan = plan;
+      if (workspaceName) existing.workspaceName = workspaceName;
       if (opts?.label?.trim()) existing.label = opts.label.trim();
       if (fingerprint) existing.fingerprint = fingerprint;
       if (opts?.quotaGroups) {
@@ -571,6 +1161,7 @@ export class CodexAccountStore {
       existing.updatedAt = nowMs;
       if (opts?.makeActive || !this.state.activeAccountId) {
         this.state.activeAccountId = existing.id;
+        this.resetBalancerState();
       }
       this.persist();
       return existing;
@@ -594,6 +1185,7 @@ export class CodexAccountStore {
         (email ? maskEmail(email) : `Account ${this.state.accounts.length + 1}`),
       email,
       plan,
+      ...(workspaceName ? { workspaceName } : {}),
       fingerprint,
       enabled: true,
       quotaGroups,
@@ -607,6 +1199,7 @@ export class CodexAccountStore {
     this.state.accounts.push(created);
     if (opts?.makeActive || !this.state.activeAccountId) {
       this.state.activeAccountId = created.id;
+      this.resetBalancerState();
     }
     this.persist();
     return created;
@@ -617,6 +1210,7 @@ export class CodexAccountStore {
     const target = this.find(accountId);
     if (!target) throw new Error(`Unknown Codex account: "${accountId}"`);
     this.state.activeAccountId = target.id;
+    this.resetBalancerState();
     this.persist();
     return target;
   }
@@ -625,17 +1219,23 @@ export class CodexAccountStore {
     this.ensureLoaded();
     const idx = this.state.accounts.findIndex((a) => a.id === accountId);
     if (idx < 0) throw new Error(`Unknown Codex account: "${accountId}"`);
-    const [removed] = this.state.accounts.splice(idx, 1);
-    try {
-      rmSync(this.slotDir(accountId), { recursive: true, force: true });
-    } catch {
-      // Ignore cleanup errors.
+    const targetDir = this.assertSlotDirOwnership(accountId);
+    if (existsSync(targetDir)) {
+      try {
+        rmSync(targetDir, { recursive: true, force: true, maxRetries: 2, retryDelay: 25 });
+      } catch (err) {
+        const detail = redactDiagnostics(err instanceof Error ? err.message : String(err));
+        throw new Error(`Failed to remove Codex account directory for "${accountId}": ${detail}`);
+      }
     }
+    const [removed] = this.state.accounts.splice(idx, 1);
+    this.forgetAccountBinding(accountId);
     if (this.state.activeAccountId === accountId) {
       this.state.activeAccountId =
         this.state.accounts.find((a) => a.enabled)?.id ??
         this.state.accounts[0]?.id ??
         null;
+      this.resetBalancerState();
     }
     const nextActive = this.state.activeAccountId
       ? (this.find(this.state.activeAccountId) ?? null)
@@ -644,12 +1244,25 @@ export class CodexAccountStore {
     return { removed: removed!, nextActive };
   }
 
+  async removeWithLock(
+    accountId: string,
+  ): Promise<{ removed: StoredCodexAccount; nextActive: StoredCodexAccount | null }> {
+    this.ensureLoaded();
+    const target = this.find(accountId);
+    if (!target) throw new Error(`Unknown Codex account: "${accountId}"`);
+    const slotHome = this.slotCodexHome(accountId);
+    return codexClientRegistry.withMaintenanceLock({ codexHome: slotHome }, async () => {
+      return this.remove(accountId);
+    });
+  }
+
   setEnabled(accountId: string, enabled: boolean): StoredCodexAccount {
     this.ensureLoaded();
     const target = this.find(accountId);
     if (!target) throw new Error(`Unknown Codex account: "${accountId}"`);
     target.enabled = enabled;
     target.updatedAt = Date.now();
+    if (!enabled) this.forgetAccountBinding(accountId);
     this.persist();
     return target;
   }
@@ -690,6 +1303,7 @@ export class CodexAccountStore {
       throw new Error(`Unsupported balance strategy: "${strategy}"`);
     }
     this.state.balanceStrategy = trimmed;
+    this.resetBalancerState();
     this.persist();
     return trimmed;
   }
@@ -699,9 +1313,13 @@ export class CodexAccountStore {
     update: {
       email?: string | null;
       plan?: string | null;
+      workspaceName?: string | null;
       quotaGroups?: PluginQuotaGroup[];
+      spendControlReached?: boolean | null;
+      individualLimitResetAt?: number | null;
       error?: string | null;
       signedOut?: boolean;
+      extraSecrets?: readonly (string | undefined | null)[];
     },
   ): void {
     this.ensureLoaded();
@@ -710,17 +1328,30 @@ export class CodexAccountStore {
     const nowMs = Date.now();
     if (update.email) slot.email = update.email;
     if (update.plan) slot.plan = update.plan;
+    if (update.workspaceName) slot.workspaceName = update.workspaceName;
     if (update.quotaGroups) {
       slot.quotaGroups = update.quotaGroups;
       slot.quotaUpdatedAt = nowMs;
       slot.limitedUntil = mergeLimitedUntil(slot.limitedUntil, update.quotaGroups, nowMs);
     }
+    if (update.spendControlReached === true) {
+      const spendReset =
+        typeof update.individualLimitResetAt === "number" &&
+        Number.isFinite(update.individualLimitResetAt) &&
+        update.individualLimitResetAt > nowMs
+          ? update.individualLimitResetAt
+          : nowMs + DEFAULT_CODEX_COOLDOWN_MS;
+      slot.limitedUntil =
+        slot.limitedUntil !== null && slot.limitedUntil > nowMs
+          ? Math.max(slot.limitedUntil, spendReset)
+          : spendReset;
+    }
     const activeCooldown =
       typeof slot.limitedUntil === "number" &&
       Number.isFinite(slot.limitedUntil) &&
       slot.limitedUntil > nowMs;
-    if (update.error) {
-      slot.error = update.error;
+    if (update.error && update.error.trim()) {
+      slot.error = redactDiagnostics(update.error.trim(), update.extraSecrets);
       slot.limitedError = false;
     } else if (activeCooldown && slot.limitedError) {
       // Preserve the runtime limit message while its cooldown is still active.
@@ -735,6 +1366,9 @@ export class CodexAccountStore {
         : slot.error
           ? "error"
           : "ready";
+    if (slot.status === "signedOut" || activeCooldown) {
+      this.forgetAccountBinding(accountId);
+    }
     slot.updatedAt = nowMs;
     this.persist();
   }
@@ -743,6 +1377,8 @@ export class CodexAccountStore {
     accountId: string,
     resetUntilMs: number,
     error?: string | null,
+    model?: string | null,
+    extraSecrets?: readonly (string | undefined | null)[],
   ): StoredCodexAccount | null {
     this.ensureLoaded();
     const slot = this.find(accountId);
@@ -752,6 +1388,18 @@ export class CodexAccountStore {
       Number.isFinite(resetUntilMs) && resetUntilMs > nowMs
         ? resetUntilMs
         : nowMs + DEFAULT_CODEX_COOLDOWN_MS;
+    const normModel = normalizeModelKey(model);
+    if (normModel) {
+      const existing = pruneModelLimitedUntil(slot.modelLimitedUntil, nowMs) ?? {};
+      const prev = existing[normModel];
+      existing[normModel] =
+        typeof prev === "number" && Number.isFinite(prev) ? Math.max(prev, nextUntil) : nextUntil;
+      slot.modelLimitedUntil = existing;
+      slot.updatedAt = nowMs;
+      this.persist();
+      return slot;
+    }
+
     const prevUntil =
       typeof slot.limitedUntil === "number" &&
       Number.isFinite(slot.limitedUntil) &&
@@ -760,69 +1408,225 @@ export class CodexAccountStore {
         : null;
     slot.limitedUntil = prevUntil !== null ? Math.max(prevUntil, nextUntil) : nextUntil;
     if (error !== undefined) {
-      slot.error = error && error.trim() ? error.trim() : null;
+      slot.error = error && error.trim() ? redactDiagnostics(error.trim(), extraSecrets) : null;
       slot.limitedError = Boolean(slot.error);
     }
     if (slot.status !== "signedOut") {
       slot.status = "limited";
     }
+    this.forgetAccountBinding(accountId);
     slot.updatedAt = nowMs;
     this.persist();
     return slot;
   }
 
-  markSlotSignedOut(accountId: string, error: string): StoredCodexAccount | null {
+  recordAccountLimited(
+    accountId: string,
+    resetUntilMs: number,
+    model?: string | null,
+    error?: string | null,
+    extraSecrets?: readonly (string | undefined | null)[],
+  ): StoredCodexAccount | null {
+    return this.markSlotLimited(accountId, resetUntilMs, error, model, extraSecrets);
+  }
+
+  markSlotSignedOut(
+    accountId: string,
+    error: string,
+    extraSecrets?: readonly (string | undefined | null)[],
+  ): StoredCodexAccount | null {
     this.ensureLoaded();
     const slot = this.find(accountId);
     if (!slot) return null;
     const nowMs = Date.now();
     slot.status = "signedOut";
-    slot.error = error.trim() || "Sign in required";
+    const trimmed = error.trim();
+    slot.error = trimmed ? redactDiagnostics(trimmed, extraSecrets) : "Sign in required";
     slot.limitedError = false;
+    this.forgetAccountBinding(accountId);
     slot.updatedAt = nowMs;
     this.persist();
     return slot;
   }
 
-  selectNextAvailable(opts?: SelectCodexAccountOptions): StoredCodexAccount | null {
+  private classifyUnavailableReason(
+    excluded: ReadonlySet<string>,
+    model: string | undefined,
+    nowMs: number,
+  ): string {
+    const candidates = this.state.accounts.filter((s) => !excluded.has(s.id));
+    if (candidates.length === 0) return "no_available_account";
+    if (candidates.every((s) => !s.enabled)) return "all_accounts_disabled";
+    if (candidates.every((s) => !s.enabled || s.status === "signedOut")) {
+      return "all_accounts_signed_out";
+    }
+    const normModel = normalizeModelKey(model);
+    if (
+      normModel &&
+      candidates.some(
+        (s) =>
+          s.enabled &&
+          s.status !== "signedOut" &&
+          (s.modelLimitedUntil?.[normModel] ?? 0) > nowMs,
+      )
+    ) {
+      return "all_accounts_model_limited";
+    }
+    return "all_accounts_limited";
+  }
+
+  /**
+   * Pure, idempotent account selection that never advances round-robin state
+   * or mutates sticky bindings. Call `commitAccountUse` when a session actually
+   * starts using the selected account.
+   */
+  resolveSelection(opts?: ResolveCodexAccountOptions): ResolvedCodexAccountSelection {
     this.ensureLoaded();
     const nowMs = opts?.nowMs ?? Date.now();
     const strategy =
-      (opts?.strategy ?? this.state.balanceStrategy ?? "manual").trim() || "manual";
+      asTrimmedString(opts?.strategy) ??
+      asTrimmedString(this.state.balanceStrategy) ??
+      "manual";
     const excluded =
-      opts?.exclude instanceof Set
-        ? opts.exclude
-        : new Set(opts?.exclude ?? []);
+      opts?.exclude instanceof Set ? opts.exclude : new Set(opts?.exclude ?? []);
+    const model = opts?.model;
+
+    const requested = asTrimmedString(opts?.requestedAccountId);
+    if (requested) {
+      const slot = this.find(requested);
+      if (!slot) {
+        throw new Error(`Codex account "${requested}" does not exist or was removed.`);
+      }
+      if (!slot.enabled) {
+        throw new Error(`Codex account "${slot.label}" (${slot.id}) is disabled.`);
+      }
+      if (slot.status === "signedOut") {
+        throw new Error(`Codex account "${slot.label}" (${slot.id}) is signed out.`);
+      }
+      if (!this.isSlotAvailable(slot, model, nowMs)) {
+        throw new Error(
+          `Codex account "${slot.label}" (${slot.id}) is currently rate-limited${
+            model ? ` for model ${model}` : ""
+          }.`,
+        );
+      }
+      if (excluded.has(slot.id)) {
+        throw new Error(`Codex account "${slot.label}" (${slot.id}) is excluded.`);
+      }
+      return { accountId: slot.id, strategy, reason: "explicit" };
+    }
+
+    if (this.state.accounts.length === 0) {
+      return { accountId: null, strategy, reason: "no_accounts" };
+    }
+
     const snapshot = this.toSnapshot(nowMs);
-    const available = snapshot.accounts.filter(
-      (account) => !excluded.has(account.id) && isAccountAvailable(account, nowMs),
-    );
-    if (available.length === 0) return null;
+    const slotById = new Map(this.state.accounts.map((s) => [s.id, s]));
+    const available = snapshot.accounts.filter((account) => {
+      if (excluded.has(account.id)) return false;
+      if (!isAccountAvailable(account, nowMs)) return false;
+      const slot = slotById.get(account.id);
+      return slot ? this.isSlotAvailable(slot, model, nowMs) : false;
+    });
+
+    if (available.length === 0) {
+      return {
+        accountId: null,
+        strategy,
+        reason: this.classifyUnavailableReason(excluded, model, nowMs),
+      };
+    }
 
     if (strategy === "manual") {
       const activeId = snapshot.activeAccountId;
-      if (!activeId || excluded.has(activeId)) return null;
-      const hit = available.find((account) => account.id === activeId);
-      return hit ? (this.find(hit.id) ?? null) : null;
+      if (activeId) {
+        if (excluded.has(activeId)) {
+          return { accountId: null, strategy, reason: "active_account_excluded" };
+        }
+        const hit = available.find((account) => account.id === activeId);
+        if (hit) return { accountId: hit.id, strategy };
+        const activeSlot = slotById.get(activeId);
+        const reason = !activeSlot?.enabled
+          ? "active_account_disabled"
+          : activeSlot.status === "signedOut"
+            ? "active_account_signed_out"
+            : "active_account_limited";
+        return { accountId: null, strategy, reason };
+      }
+      return { accountId: available[0]!.id, strategy };
     }
 
     if (strategy === "fill-first") {
-      return this.find(available[0]!.id) ?? null;
+      return { accountId: available[0]!.id, strategy };
+    }
+
+    if (opts?.sessionId) {
+      const kept = this.stickySessions.get(opts.sessionId);
+      if (kept && available.some((account) => account.id === kept)) {
+        return { accountId: kept, strategy, reason: "sticky" };
+      }
     }
 
     if (strategy === "most-remaining") {
       const picked = available.reduce((best, next) => {
-        const bestUsed = defaultAccountUsedFraction(best, nowMs) ?? 0;
-        const nextUsed = defaultAccountUsedFraction(next, nowMs) ?? 0;
+        const bestUsed = modelUsedFraction(best, model, nowMs);
+        const nextUsed = modelUsedFraction(next, model, nowMs);
         return nextUsed < bestUsed ? next : best;
       });
-      return this.find(picked.id) ?? null;
+      return { accountId: picked.id, strategy };
     }
 
-    // `round-robin` (and fallback for unknown declarative strategy names).
+    // `round-robin` (and fallback for unknown declarative strategy names) — read-only!
     const picked = available[this.rrCursor % available.length]!;
-    this.rrCursor = (this.rrCursor + 1) % available.length;
-    return this.find(picked.id) ?? null;
+    return { accountId: picked.id, strategy };
+  }
+
+  /**
+   * Commits actual account usage by a session: binds sticky session ownership
+   * and advances the round-robin cursor when a new assignment is taken.
+   */
+  commitAccountUse(
+    accountId: string,
+    opts?: { sessionId?: string; model?: string; nowMs?: number },
+  ): void {
+    this.ensureLoaded();
+    const slot = this.find(accountId);
+    if (!slot) return;
+    const nowMs = opts?.nowMs ?? Date.now();
+    const alreadySticky = opts?.sessionId
+      ? this.stickySessions.get(opts.sessionId) === accountId
+      : false;
+    if (opts?.sessionId) {
+      this.rememberSticky(opts.sessionId, accountId);
+    }
+    if (alreadySticky) return;
+    const available = this.state.accounts.filter((s) =>
+      this.isSlotAvailable(s, opts?.model, nowMs),
+    );
+    if (available.length === 0) return;
+    const idx = available.findIndex((s) => s.id === accountId);
+    if (idx >= 0) {
+      this.rrCursor = (idx + 1) % available.length;
+    } else {
+      this.rrCursor = (this.rrCursor + 1) % available.length;
+    }
+  }
+
+  selectNextAvailable(opts?: SelectCodexAccountOptions): StoredCodexAccount | null {
+    const res = this.resolveSelection({
+      strategy: opts?.strategy,
+      exclude: opts?.exclude,
+      model: opts?.model,
+      nowMs: opts?.nowMs,
+    });
+    if (!res.accountId) return null;
+    if (!opts?.peek) {
+      this.commitAccountUse(res.accountId, {
+        model: opts?.model,
+        nowMs: opts?.nowMs,
+      });
+    }
+    return this.find(res.accountId) ?? null;
   }
 
   toSnapshot(nowMs: number = Date.now()): PluginAccountsSnapshot {
@@ -844,6 +1648,10 @@ export class CodexAccountStore {
             : effectiveError
               ? "error"
               : "ready";
+      const activeModelLimits = pruneModelLimitedUntil(slot.modelLimitedUntil, nowMs);
+      const metadata: Record<string, unknown> = {};
+      if (slot.workspaceName) metadata.workspaceName = slot.workspaceName;
+      if (activeModelLimits) metadata.modelLimitedUntil = activeModelLimits;
       return {
         id: slot.id,
         label: slot.label,
@@ -856,6 +1664,7 @@ export class CodexAccountStore {
         limitedUntil: limited,
         error: effectiveError,
         status,
+        ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
       };
     });
     return {
@@ -875,6 +1684,66 @@ export class CodexAccountStore {
 
 const stores = new Map<string, CodexAccountStore>();
 
+interface InFlightQuotaRefresh {
+  config: object | undefined;
+  env: object | undefined;
+  secrets: object | undefined;
+  promise: Promise<PluginAccountActionResult>;
+}
+
+interface QuotaBackoffEntry {
+  failures: number;
+  nextAllowedAt: number;
+  config: object | undefined;
+  env: object | undefined;
+}
+
+const inFlightQuotaRefreshes = new Map<string, InFlightQuotaRefresh>();
+const slotQuotaBackoffs = new Map<string, QuotaBackoffEntry>();
+
+export function resetQuotaRefreshStateForTest(): void {
+  inFlightQuotaRefreshes.clear();
+  slotQuotaBackoffs.clear();
+}
+
+function emptyApiKeyAccountsSnapshot(nowMs: number = Date.now()): PluginAccountsSnapshot {
+  return {
+    accounts: [],
+    activeAccountId: null,
+    balanceStrategy: CODEX_ACCOUNTS_MANIFEST.defaultStrategy ?? "manual",
+    balanceOptions: buildBalanceOptions(CODEX_ACCOUNTS_MANIFEST),
+    canToggle: CODEX_ACCOUNTS_MANIFEST.canToggle ?? true,
+    canActivate: CODEX_ACCOUNTS_MANIFEST.canActivate ?? true,
+    canRename: CODEX_ACCOUNTS_MANIFEST.canRename ?? true,
+    canReorder: CODEX_ACCOUNTS_MANIFEST.canReorder ?? true,
+    supportsConcurrent: CODEX_ACCOUNTS_MANIFEST.supportsConcurrent ?? true,
+    updatedAt: nowMs,
+  };
+}
+
+function apiKeyModeActionError(): PluginAccountActionResult {
+  return {
+    ok: false,
+    message: t(
+      "Switch Authentication mode to Codex Account (OAuth) to manage OAuth accounts.",
+      "请先将认证方式切回「Codex 账号（OAuth）」再管理 OAuth 账号。",
+      "Chuyển chế độ xác thực sang Tài khoản Codex (OAuth) để quản lý tài khoản OAuth.",
+    ),
+    accounts: emptyApiKeyAccountsSnapshot(),
+  };
+}
+
+function clearSlotBackoff(storeRoot: string, accountId?: string): void {
+  if (accountId) {
+    slotQuotaBackoffs.delete(`${storeRoot}:${accountId}`);
+    return;
+  }
+  const prefix = `${storeRoot}:`;
+  for (const key of slotQuotaBackoffs.keys()) {
+    if (key.startsWith(prefix)) slotQuotaBackoffs.delete(key);
+  }
+}
+
 export function codexAccountStoreFor(ctx: KernelHostContext): CodexAccountStore {
   const root = ctx.pluginDataDir || path.join(ctx.dataDir || tmpdir(), "kernels", "data", "codex");
   let store = stores.get(root);
@@ -888,9 +1757,96 @@ export function codexAccountStoreFor(ctx: KernelHostContext): CodexAccountStore 
 export function resolveCodexHomeForAccount(
   ctx: KernelHostContext,
   accountId?: string,
+  opts?: { model?: string; nowMs?: number; allowInactive?: boolean },
 ): string | undefined {
+  if (resolveAuthConfigSafe(ctx).authMode === "apiKey") return undefined;
   if (!ctx.pluginDataDir) return undefined;
-  return codexAccountStoreFor(ctx).resolveCodexHome(accountId);
+  return codexAccountStoreFor(ctx).resolveCodexHome(accountId, opts);
+}
+
+export function resolveCodexAccountSelection(
+  ctx: KernelHostContext,
+  opts?: ResolveCodexAccountOptions,
+): ResolvedCodexAccountSelection {
+  if (resolveAuthConfigSafe(ctx).authMode === "apiKey") {
+    return {
+      accountId: null,
+      strategy: opts?.strategy ?? "manual",
+      reason: "api_key_mode",
+    };
+  }
+  const store = codexAccountStoreFor(ctx);
+  return store.resolveSelection(opts);
+}
+
+export function commitAccountUse(
+  ctx: KernelHostContext,
+  accountId: string,
+  opts?: { sessionId?: string; model?: string; nowMs?: number },
+): void {
+  if (resolveAuthConfigSafe(ctx).authMode === "apiKey") return;
+  codexAccountStoreFor(ctx).commitAccountUse(accountId, opts);
+}
+
+export function recordAccountLimited(
+  ctx: KernelHostContext,
+  accountId: string,
+  resetUntilMs: number,
+  model?: string | null,
+  error?: string | null,
+): StoredCodexAccount | null {
+  if (resolveAuthConfigSafe(ctx).authMode === "apiKey") return null;
+  const store = codexAccountStoreFor(ctx);
+  const updated = store.recordAccountLimited(
+    accountId,
+    resetUntilMs,
+    model,
+    error,
+    collectHostSecrets(ctx),
+  );
+  if (updated) {
+    ctx.reportAccountsUpdated?.(store.toSnapshot());
+  }
+  return updated;
+}
+
+/**
+ * Secondary guard for session connection (`ensureConnected`): because BaoCode
+ * `runner.js` swallows errors thrown by `selectAccount` and still proceeds to
+ * `createSession`, sessions MUST validate pool usability before spawning.
+ */
+export function assertAccountPoolUsable(
+  ctx: KernelHostContext,
+  requestedAccountId?: string | null,
+  model?: string,
+  nowMs: number = Date.now(),
+): StoredCodexAccount | null {
+  if (resolveAuthConfigSafe(ctx).authMode === "apiKey") {
+    return null;
+  }
+  const store = codexAccountStoreFor(ctx);
+  const requested = asTrimmedString(requestedAccountId);
+  if (requested) {
+    const selected = store.resolveSelection({
+      requestedAccountId: requested,
+      model,
+      nowMs,
+    });
+    return selected.accountId ? (store.find(selected.accountId) ?? null) : null;
+  }
+  if (store.accounts.length === 0) {
+    // Empty vault: allow ambient ~/.codex setup untouched.
+    return null;
+  }
+  const selected = store.resolveSelection({ model, nowMs });
+  if (!selected.accountId) {
+    throw new Error(
+      `No usable Codex OAuth account is available (${selected.reason ?? "unavailable"}${
+        model ? `, model=${model}` : ""
+      }). Enable or sign in to an account, or wait for cooldown to expire.`,
+    );
+  }
+  return store.find(selected.accountId) ?? null;
 }
 
 function publishActiveQuota(ctx: KernelHostContext, store: CodexAccountStore): void {
@@ -906,6 +1862,226 @@ function publishActiveQuota(ctx: KernelHostContext, store: CodexAccountStore): v
   });
 }
 
+function extractMinimalOAuthAuthJson(authFile: string): {
+  bytes: Buffer;
+  email: string | null;
+  plan: string | null;
+  fingerprint: string;
+  modifiedAt: number;
+} | null {
+  if (!existsSync(authFile)) return null;
+  const parsed = parseCodexAuthFile(authFile);
+  if (!parsed || parsed.authType !== "chatgpt") return null;
+  const raw = JSON.parse(readFileSync(authFile, "utf8")) as Record<string, unknown>;
+  const tokens = asRecord(raw.tokens);
+  if (!tokens) return null;
+  const cleanTokens: Record<string, string> = {};
+  for (const key of ["id_token", "access_token", "refresh_token", "account_id"] as const) {
+    const val = asTrimmedString(tokens[key]);
+    if (val) cleanTokens[key] = val;
+  }
+  if (Object.keys(cleanTokens).length === 0) return null;
+  const minimal: Record<string, unknown> = { tokens: cleanTokens };
+  if (typeof raw.last_refresh === "string" && raw.last_refresh.trim()) {
+    minimal.last_refresh = raw.last_refresh.trim();
+  }
+  if (typeof raw.auth_mode === "string" && raw.auth_mode.trim()) {
+    minimal.auth_mode = raw.auth_mode.trim();
+  }
+  const bytes = Buffer.from(JSON.stringify(minimal), "utf8");
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_CREDENTIAL_BYTES) return null;
+  const st = statSync(authFile, { throwIfNoEntry: false });
+  return {
+    bytes,
+    email: parsed.email,
+    plan: parsed.plan,
+    fingerprint: parsed.fingerprint,
+    modifiedAt: st ? st.mtimeMs : Date.now(),
+  };
+}
+
+/**
+ * Exports the active local OAuth slot's minimal `auth.json` payload for remote
+ * hosts. Short-circuits to `null` in `apiKey` mode and never logs secrets.
+ */
+export async function exportLocalCodexCredentials(
+  ctx: KernelHostContext,
+): Promise<Record<string, unknown> | null> {
+  if (resolveAuthConfigSafe(ctx).authMode === "apiKey") {
+    return null;
+  }
+  const candidates: string[] = [];
+  if (ctx.pluginDataDir) {
+    const store = codexAccountStoreFor(ctx);
+    const active = store.activeAccountId ? store.find(store.activeAccountId) : undefined;
+    if (active && active.enabled && active.status !== "signedOut") {
+      candidates.push(path.join(store.slotCodexHome(active.id), "auth.json"));
+    }
+  }
+  const userHome = (ctx.env.HOME ?? ctx.env.USERPROFILE ?? homedir()).trim();
+  const ambientHome =
+    (ctx.env.CODEX_HOME ?? "").trim() || (userHome ? path.join(userHome, ".codex") : "");
+  if (ambientHome) {
+    candidates.push(path.join(ambientHome, "auth.json"));
+  }
+
+  for (const authFile of candidates) {
+    try {
+      const exported = extractMinimalOAuthAuthJson(authFile);
+      if (!exported) continue;
+      return {
+        version: 1,
+        format: CODEX_CREDENTIAL_FORMAT,
+        authJsonBase64: exported.bytes.toString("base64"),
+        account: exported.email ? maskEmail(exported.email) : null,
+        plan: exported.plan,
+        fingerprint: exported.fingerprint,
+        modifiedAt: exported.modifiedAt,
+      };
+    } catch {
+      // Try next candidate without logging raw credentials.
+    }
+  }
+  return null;
+}
+
+/**
+ * Pulls exported desktop Codex OAuth credentials via `ctx.readLocalCredentials()`,
+ * installs them into an isolated `CODEX_HOME` slot, refreshes accounts, and
+ * reports updates to the host.
+ */
+export async function syncCodexCredentials(
+  ctx: KernelHostContext,
+): Promise<CredentialSyncResult> {
+  if (resolveAuthConfigSafe(ctx).authMode === "apiKey") {
+    return { changed: false, switched: false };
+  }
+  if (typeof ctx.readLocalCredentials !== "function") {
+    return { changed: false, switched: false };
+  }
+  let payload: Record<string, unknown> | null = null;
+  try {
+    payload = await ctx.readLocalCredentials();
+  } catch {
+    return { changed: false, switched: false };
+  }
+  const rec = asRecord(payload);
+  if (!rec || rec.format !== CODEX_CREDENTIAL_FORMAT) {
+    return { changed: false, switched: false };
+  }
+  const b64 = asTrimmedString(rec.authJsonBase64);
+  if (!b64) {
+    return { changed: false, switched: false };
+  }
+  const decoded = Buffer.from(b64, "base64");
+  if (decoded.byteLength === 0 || decoded.byteLength > MAX_CREDENTIAL_BYTES) {
+    return { changed: false, switched: false };
+  }
+
+  let parsedJson: Record<string, unknown> | null = null;
+  try {
+    parsedJson = asRecord(JSON.parse(decoded.toString("utf8")));
+  } catch {
+    return { changed: false, switched: false };
+  }
+  const tokens = asRecord(parsedJson?.tokens);
+  if (!tokens) return { changed: false, switched: false };
+  const cleanTokens: Record<string, string> = {};
+  for (const key of ["id_token", "access_token", "refresh_token", "account_id"] as const) {
+    const val = asTrimmedString(tokens[key]);
+    if (val) cleanTokens[key] = val;
+  }
+  if (Object.keys(cleanTokens).length === 0) {
+    return { changed: false, switched: false };
+  }
+  const sanitizedPayload: Record<string, unknown> = { tokens: cleanTokens };
+  if (typeof parsedJson?.last_refresh === "string" && parsedJson.last_refresh.trim()) {
+    sanitizedPayload.last_refresh = parsedJson.last_refresh.trim();
+  }
+  if (typeof parsedJson?.auth_mode === "string" && parsedJson.auth_mode.trim()) {
+    sanitizedPayload.auth_mode = parsedJson.auth_mode.trim();
+  }
+  const sanitizedBytes = Buffer.from(`${JSON.stringify(sanitizedPayload, null, 2)}\n`, "utf8");
+  const incomingContentHash = createHash("sha256").update(sanitizedBytes).digest("hex");
+
+  const store = codexAccountStoreFor(ctx);
+  const stagingHome = mkdtempSync(path.join(tmpdir(), "baocode-codex-sync-"));
+  try {
+    const stagedAuth = path.join(stagingHome, "auth.json");
+    writePrivateBytes(stagedAuth, sanitizedBytes);
+    const parsedIncoming = parseCodexAuthFile(stagedAuth);
+    if (!parsedIncoming || parsedIncoming.authType !== "chatgpt") {
+      return { changed: false, switched: false };
+    }
+
+    const previousActiveId = store.activeAccountId;
+    const existingSlot =
+      (parsedIncoming.email
+        ? store.accounts.find(
+            (a) => a.email?.toLowerCase() === parsedIncoming.email!.toLowerCase(),
+          )
+        : undefined) ??
+      store.accounts.find((a) => a.fingerprint === parsedIncoming.fingerprint);
+
+    if (
+      existingSlot &&
+      existingSlot.id === previousActiveId &&
+      existingSlot.status !== "signedOut" &&
+      existingSlot.enabled
+    ) {
+      const existingAuthFile = path.join(store.slotCodexHome(existingSlot.id), "auth.json");
+      if (existsSync(existingAuthFile)) {
+        try {
+          const existingBytes = readFileSync(existingAuthFile);
+          const existingHash = createHash("sha256").update(existingBytes).digest("hex");
+          if (existingHash === incomingContentHash) {
+            return {
+              changed: false,
+              switched: false,
+              account: existingSlot.email ? maskEmail(existingSlot.email) : existingSlot.label,
+              fingerprint: existingSlot.fingerprint,
+            };
+          }
+        } catch {
+          // Proceed with update when existing file cannot be read.
+        }
+      }
+    }
+
+    const applyUpsert = () =>
+      store.upsertFromCodexHome(stagingHome, {
+        email: parsedIncoming.email,
+        plan: parsedIncoming.plan ?? asTrimmedString(rec.plan),
+        makeActive: true,
+      });
+
+    const slot = existingSlot
+      ? await codexClientRegistry.withMaintenanceLock(
+          { codexHome: store.slotCodexHome(existingSlot.id) },
+          async () => applyUpsert(),
+        )
+      : applyUpsert();
+
+    if (!slot) {
+      return { changed: false, switched: false };
+    }
+    clearSlotBackoff(store.root, slot.id);
+    const snapshot = store.toSnapshot();
+    ctx.reportAccountsUpdated?.(snapshot);
+    publishActiveQuota(ctx, store);
+    const switched = previousActiveId !== null && previousActiveId !== slot.id;
+    store.emitAccountChanged({ reason: switched ? "activate" : "sync", accountId: slot.id });
+    return {
+      changed: true,
+      switched,
+      account: slot.email ? maskEmail(slot.email) : slot.label,
+      fingerprint: slot.fingerprint,
+    };
+  } finally {
+    rmSync(stagingHome, { recursive: true, force: true });
+  }
+}
+
 async function probeSlot(
   ctx: KernelHostContext,
   codexHome: string,
@@ -913,12 +2089,23 @@ async function probeSlot(
 ): Promise<{
   email: string | null;
   plan: string | null;
+  workspaceName: string | null;
   signedOut: boolean;
   quotaGroups: PluginQuotaGroup[];
+  spendControlReached: boolean | null;
+  individualLimitResetAt: number | null;
 }> {
   const localAuth = parseCodexAuthFile(path.join(codexHome, "auth.json"));
   if (localAuth?.authType === "apiKey") {
-    return { email: null, plan: null, signedOut: false, quotaGroups: [] };
+    return {
+      email: null,
+      plan: null,
+      workspaceName: null,
+      signedOut: false,
+      quotaGroups: [],
+      spendControlReached: null,
+      individualLimitResetAt: null,
+    };
   }
 
   const client = await openCodex(ctx, signal, { codexHome });
@@ -935,11 +2122,15 @@ async function probeSlot(
           undefined,
           RATE_LIMITS_TIMEOUT_MS,
         );
+        const meta = parseCodexRateLimitMetadata(limits);
         return {
           email: localAuth.email,
           plan: localAuth.plan,
+          workspaceName: null,
           signedOut: false,
           quotaGroups: parseCodexQuotaGroups(limits),
+          spendControlReached: meta.spendControlReached,
+          individualLimitResetAt: meta.individualLimit?.resetsAt ?? null,
         };
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -947,8 +2138,11 @@ async function probeSlot(
           return {
             email: localAuth.email,
             plan: localAuth.plan,
+            workspaceName: null,
             signedOut: true,
             quotaGroups: [],
+            spendControlReached: null,
+            individualLimitResetAt: null,
           };
         }
         throw err;
@@ -960,41 +2154,172 @@ async function probeSlot(
       { refreshToken: false },
       ACCOUNT_READ_TIMEOUT_MS,
     );
-    const acct =
-      read.account && typeof read.account === "object" && !Array.isArray(read.account)
-        ? (read.account as Record<string, unknown>)
-        : null;
-    const type = typeof acct?.type === "string" ? acct.type.trim() : "";
-    const email = typeof acct?.email === "string" && acct.email.trim() ? acct.email.trim() : null;
-    const plan =
-      typeof acct?.planType === "string" && acct.planType.trim() ? acct.planType.trim() : null;
-    const signedOut = !type && read.requiresOpenaiAuth !== false;
-    if (signedOut || type !== "chatgpt") {
-      return { email, plan, signedOut, quotaGroups: [] };
+    const info = parseCodexAccountResponse(read);
+    if (info.signedOut || info.type !== "chatgpt") {
+      return {
+        email: info.email,
+        plan: info.plan,
+        workspaceName: info.workspaceName,
+        signedOut: info.signedOut,
+        quotaGroups: [],
+        spendControlReached: null,
+        individualLimitResetAt: null,
+      };
     }
     const limits = await client.request(
       "account/rateLimits/read",
       undefined,
       RATE_LIMITS_TIMEOUT_MS,
     );
+    const meta = parseCodexRateLimitMetadata(limits);
     return {
-      email,
-      plan,
+      email: info.email,
+      plan: info.plan,
+      workspaceName: info.workspaceName,
       signedOut: false,
       quotaGroups: parseCodexQuotaGroups(limits),
+      spendControlReached: meta.spendControlReached,
+      individualLimitResetAt: meta.individualLimit?.resetsAt ?? null,
     };
   } finally {
     await client.close();
   }
 }
 
+async function runRefreshQuota(
+  ctx: KernelHostContext,
+  accountId: string | undefined,
+  signal: AbortSignal | undefined,
+): Promise<PluginAccountActionResult> {
+  const store = codexAccountStoreFor(ctx);
+  store.adoptAmbientIfNeeded(ctx.env);
+  const targets = accountId
+    ? [store.find(accountId)].filter((a): a is StoredCodexAccount => a !== undefined)
+    : store.accounts.filter((a) => a.enabled);
+
+  let succeeded = 0;
+  let failed = 0;
+  const nowMs = Date.now();
+
+  for (const slot of targets) {
+    if (signal?.aborted) break;
+    const backoffKey = `${store.root}:${slot.id}`;
+    const backoff = slotQuotaBackoffs.get(backoffKey);
+    if (
+      backoff &&
+      backoff.config === ctx.config &&
+      backoff.env === ctx.env &&
+      nowMs < backoff.nextAllowedAt
+    ) {
+      failed++;
+      continue;
+    }
+    const codexHome = store.slotCodexHome(slot.id);
+    try {
+      const res = await probeSlot(ctx, codexHome, signal);
+      store.updateSlotQuota(slot.id, {
+        email: res.email,
+        plan: res.plan,
+        workspaceName: res.workspaceName,
+        quotaGroups: res.quotaGroups,
+        spendControlReached: res.spendControlReached,
+        individualLimitResetAt: res.individualLimitResetAt,
+        signedOut: res.signedOut,
+        error: res.signedOut ? "Sign in required" : null,
+      });
+      if (res.signedOut) {
+        slotQuotaBackoffs.delete(backoffKey);
+        failed++;
+      } else {
+        slotQuotaBackoffs.delete(backoffKey);
+        succeeded++;
+      }
+    } catch (err) {
+      const hostSecrets = collectHostSecrets(ctx);
+      const message = redactDiagnostics(
+        err instanceof Error ? err.message : String(err),
+        hostSecrets,
+      );
+      store.updateSlotQuota(slot.id, { error: message, extraSecrets: hostSecrets });
+      if (!signal?.aborted) {
+        const prevFailures =
+          backoff && backoff.config === ctx.config && backoff.env === ctx.env
+            ? backoff.failures
+            : 0;
+        const nextFailures = prevFailures + 1;
+        const delayMs = Math.min(
+          QUOTA_BACKOFF_MAX_MS,
+          QUOTA_BACKOFF_BASE_MS * Math.pow(2, nextFailures - 1),
+        );
+        slotQuotaBackoffs.set(backoffKey, {
+          failures: nextFailures,
+          nextAllowedAt: Date.now() + delayMs,
+          config: ctx.config,
+          env: ctx.env,
+        });
+      }
+      failed++;
+    }
+  }
+
+  const snapshot = store.toSnapshot();
+  ctx.reportAccountsUpdated(snapshot);
+  publishActiveQuota(ctx, store);
+
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      message: t("Cancelled.", "已取消。", "Đã hủy."),
+      accounts: snapshot,
+    };
+  }
+
+  if (targets.length > 0 && succeeded === 0 && failed > 0) {
+    return {
+      ok: false,
+      message: t(
+        "Could not refresh Codex usage. Check your connection or sign in again.",
+        "无法刷新 Codex 用量，请检查网络或重新登录。",
+        "Không thể làm mới hạn mức Codex. Kiểm tra kết nối hoặc đăng nhập lại.",
+      ),
+      refreshStatus: true,
+      accounts: snapshot,
+    };
+  }
+
+  if (failed > 0) {
+    return {
+      ok: true,
+      message: t(
+        `Usage refreshed (${succeeded}/${targets.length} succeeded).`,
+        `用量已部分刷新（${succeeded}/${targets.length} 成功）。`,
+        `Đã làm mới một phần hạn mức (${succeeded}/${targets.length} thành công).`,
+      ),
+      refreshStatus: true,
+      refreshQuota: true,
+      accounts: snapshot,
+    };
+  }
+
+  return {
+    ok: true,
+    message: t("Usage refreshed.", "用量已刷新。", "Đã làm mới hạn mức."),
+    refreshStatus: true,
+    refreshQuota: true,
+    accounts: snapshot,
+  };
+}
+
 /**
  * Multi-account protocol handler for `@baocode/kernel-codex`.
- * Uses pure declarative load balancing (`runner.ts`'s built-in `AccountBalancer`)
- * and per-account isolated `CODEX_HOME` directories for concurrent sessions.
+ * Uses custom `selectAccount` to bypass BaoCode 2.0.19.52's sticky runner
+ * balancer bug while keeping read-selection idempotent until `commitAccountUse`.
  */
 export const codexAccountsHandler: KernelAccountsHandler = {
   async list(ctx, opts): Promise<PluginAccountsSnapshot> {
+    if (resolveAuthConfigSafe(ctx).authMode === "apiKey") {
+      return emptyApiKeyAccountsSnapshot();
+    }
     const store = codexAccountStoreFor(ctx);
     store.adoptAmbientIfNeeded(ctx.env);
     if (opts?.refresh) {
@@ -1003,7 +2328,34 @@ export const codexAccountsHandler: KernelAccountsHandler = {
     return store.toSnapshot();
   },
 
+  async selectAccount(
+    ctx: KernelHostContext,
+    params: PluginAccountSelectParams,
+  ): Promise<PluginAccountSelectResult> {
+    if (resolveAuthConfigSafe(ctx).authMode === "apiKey") {
+      return {
+        accountId: null,
+        strategy: params.strategy || "manual",
+        reason: "api_key_mode",
+      };
+    }
+    const extended = params as PluginAccountSelectParams & {
+      accountId?: string;
+      requestedAccountId?: string;
+    };
+    return resolveCodexAccountSelection(ctx, {
+      sessionId: params.sessionId,
+      model: params.model,
+      strategy: params.strategy,
+      exclude: params.exclude,
+      requestedAccountId: extended.requestedAccountId ?? extended.accountId,
+    });
+  },
+
   async add(ctx, params, signal): Promise<PluginAccountActionResult> {
+    if (resolveAuthConfigSafe(ctx).authMode === "apiKey") {
+      return apiKeyModeActionError();
+    }
     const store = codexAccountStoreFor(ctx);
     store.adoptAmbientIfNeeded(ctx.env);
     const stagingHome = mkdtempSync(path.join(tmpdir(), "baocode-codex-add-"));
@@ -1020,18 +2372,23 @@ export const codexAccountsHandler: KernelAccountsHandler = {
       const probed = await probeSlot(ctx, stagingHome, signal).catch(() => ({
         email: null,
         plan: null,
+        workspaceName: null,
         signedOut: false,
         quotaGroups: [] as PluginQuotaGroup[],
+        spendControlReached: null,
+        individualLimitResetAt: null,
       }));
       const label =
         typeof params.label === "string" && params.label.trim() ? params.label.trim() : null;
       const slot = store.upsertFromCodexHome(stagingHome, {
         email: probed.email,
         plan: probed.plan,
+        workspaceName: probed.workspaceName,
         label,
         quotaGroups: probed.quotaGroups,
         makeActive: true,
       });
+      if (slot) clearSlotBackoff(store.root, slot.id);
       const snapshot = store.toSnapshot();
       ctx.reportAccountsUpdated(snapshot);
       publishActiveQuota(ctx, store);
@@ -1054,7 +2411,10 @@ export const codexAccountsHandler: KernelAccountsHandler = {
     } catch (err) {
       ctx.log?.("warn", "Codex addAccount failed", {
         aborted: signal.aborted,
-        error: redactDiagnostics(err instanceof Error ? err.message : String(err)),
+        error: redactDiagnostics(
+          err instanceof Error ? err.message : String(err),
+          collectHostSecrets(ctx),
+        ),
       });
       return {
         ok: false,
@@ -1072,8 +2432,12 @@ export const codexAccountsHandler: KernelAccountsHandler = {
   },
 
   async activate(ctx, accountId): Promise<PluginAccountActionResult> {
+    if (resolveAuthConfigSafe(ctx).authMode === "apiKey") {
+      return apiKeyModeActionError();
+    }
     const store = codexAccountStoreFor(ctx);
     const active = store.activate(accountId);
+    clearSlotBackoff(store.root, active.id);
     const snapshot = store.toSnapshot();
     ctx.reportAccountsUpdated(snapshot);
     publishActiveQuota(ctx, store);
@@ -1093,29 +2457,54 @@ export const codexAccountsHandler: KernelAccountsHandler = {
   },
 
   async remove(ctx, accountId): Promise<PluginAccountActionResult> {
+    if (resolveAuthConfigSafe(ctx).authMode === "apiKey") {
+      return apiKeyModeActionError();
+    }
     const store = codexAccountStoreFor(ctx);
-    const { removed } = store.remove(accountId);
-    const snapshot = store.toSnapshot();
-    ctx.reportAccountsUpdated(snapshot);
-    publishActiveQuota(ctx, store);
-    store.emitAccountChanged({ reason: "remove", accountId });
-    return {
-      ok: true,
-      message: t(
-        `Removed account ${removed.label}.`,
-        `已移除账号 ${removed.label}。`,
-        `Đã xóa tài khoản ${removed.label}.`,
-      ),
-      refreshStatus: true,
-      refreshModels: true,
-      refreshQuota: true,
-      accounts: snapshot,
-    };
+    try {
+      const { removed } = await store.removeWithLock(accountId);
+      clearSlotBackoff(store.root, accountId);
+      const snapshot = store.toSnapshot();
+      ctx.reportAccountsUpdated(snapshot);
+      publishActiveQuota(ctx, store);
+      store.emitAccountChanged({ reason: "remove", accountId });
+      return {
+        ok: true,
+        message: t(
+          `Removed account ${removed.label}.`,
+          `已移除账号 ${removed.label}。`,
+          `Đã xóa tài khoản ${removed.label}.`,
+        ),
+        refreshStatus: true,
+        refreshModels: true,
+        refreshQuota: true,
+        accounts: snapshot,
+      };
+    } catch (err) {
+      const detail = redactDiagnostics(
+        err instanceof Error ? err.message : String(err),
+        collectHostSecrets(ctx),
+      );
+      ctx.log?.("warn", "Codex removeAccount failed", { accountId, error: detail });
+      return {
+        ok: false,
+        message: t(
+          `Could not remove account: ${detail}`,
+          `无法移除账号：${detail}`,
+          `Không thể xóa tài khoản: ${detail}`,
+        ),
+        accounts: store.toSnapshot(),
+      };
+    }
   },
 
   async setEnabled(ctx, accountId, enabled): Promise<PluginAccountActionResult> {
+    if (resolveAuthConfigSafe(ctx).authMode === "apiKey") {
+      return apiKeyModeActionError();
+    }
     const store = codexAccountStoreFor(ctx);
     store.setEnabled(accountId, enabled);
+    if (enabled) clearSlotBackoff(store.root, accountId);
     const snapshot = store.toSnapshot();
     ctx.reportAccountsUpdated(snapshot);
     store.emitAccountChanged({ reason: "setEnabled", accountId });
@@ -1123,6 +2512,9 @@ export const codexAccountsHandler: KernelAccountsHandler = {
   },
 
   async rename(ctx, accountId, label): Promise<PluginAccountActionResult> {
+    if (resolveAuthConfigSafe(ctx).authMode === "apiKey") {
+      return apiKeyModeActionError();
+    }
     const store = codexAccountStoreFor(ctx);
     store.rename(accountId, label);
     const snapshot = store.toSnapshot();
@@ -1131,6 +2523,9 @@ export const codexAccountsHandler: KernelAccountsHandler = {
   },
 
   async reorder(ctx, order): Promise<PluginAccountActionResult> {
+    if (resolveAuthConfigSafe(ctx).authMode === "apiKey") {
+      return apiKeyModeActionError();
+    }
     const store = codexAccountStoreFor(ctx);
     store.reorder(order);
     const snapshot = store.toSnapshot();
@@ -1139,6 +2534,9 @@ export const codexAccountsHandler: KernelAccountsHandler = {
   },
 
   async setBalance(ctx, strategy): Promise<PluginAccountActionResult> {
+    if (resolveAuthConfigSafe(ctx).authMode === "apiKey") {
+      return apiKeyModeActionError();
+    }
     const store = codexAccountStoreFor(ctx);
     store.setBalanceStrategy(strategy);
     const snapshot = store.toSnapshot();
@@ -1148,82 +2546,67 @@ export const codexAccountsHandler: KernelAccountsHandler = {
   },
 
   async refreshQuota(ctx, accountId, signal): Promise<PluginAccountActionResult> {
-    const store = codexAccountStoreFor(ctx);
-    store.adoptAmbientIfNeeded(ctx.env);
-    const targets = accountId
-      ? [store.find(accountId)].filter((a): a is StoredCodexAccount => a !== undefined)
-      : store.accounts.filter((a) => a.enabled);
-
-    let succeeded = 0;
-    let failed = 0;
-
-    for (const slot of targets) {
-      if (signal?.aborted) break;
-      const codexHome = store.slotCodexHome(slot.id);
-      try {
-        const res = await probeSlot(ctx, codexHome, signal);
-        store.updateSlotQuota(slot.id, {
-          email: res.email,
-          plan: res.plan,
-          quotaGroups: res.quotaGroups,
-          signedOut: res.signedOut,
-          error: res.signedOut ? "Sign in required" : null,
-        });
-        if (res.signedOut) failed++;
-        else succeeded++;
-      } catch (err) {
-        store.updateSlotQuota(slot.id, {
-          error: redactDiagnostics(err instanceof Error ? err.message : String(err)),
-        });
-        failed++;
-      }
-    }
-
-    const snapshot = store.toSnapshot();
-    ctx.reportAccountsUpdated(snapshot);
-    publishActiveQuota(ctx, store);
-
-    if (signal?.aborted) {
-      return {
-        ok: false,
-        message: t("Cancelled.", "已取消。", "Đã hủy."),
-        accounts: snapshot,
-      };
-    }
-
-    if (targets.length > 0 && succeeded === 0 && failed > 0) {
-      return {
-        ok: false,
-        message: t(
-          "Could not refresh Codex usage. Check your connection or sign in again.",
-          "无法刷新 Codex 用量，请检查网络或重新登录。",
-          "Không thể làm mới hạn mức Codex. Kiểm tra kết nối hoặc đăng nhập lại.",
-        ),
-        refreshStatus: true,
-        accounts: snapshot,
-      };
-    }
-
-    if (failed > 0) {
+    if (resolveAuthConfigSafe(ctx).authMode === "apiKey") {
       return {
         ok: true,
         message: t(
-          `Usage refreshed (${succeeded}/${targets.length} succeeded).`,
-          `用量已部分刷新（${succeeded}/${targets.length} 成功）。`,
-          `Đã làm mới một phần hạn mức (${succeeded}/${targets.length} thành công).`,
+          "API Key mode does not use OAuth account quotas.",
+          "API Key 模式不查询 OAuth 账号额度。",
+          "Chế độ API Key không sử dụng hạn mức tài khoản OAuth.",
         ),
-        refreshStatus: true,
-        refreshQuota: true,
-        accounts: snapshot,
+        accounts: emptyApiKeyAccountsSnapshot(),
       };
     }
 
-    return {
-      ok: true,
-      message: t("Usage refreshed.", "用量已刷新。", "Đã làm mới hạn mức."),
-      refreshStatus: true,
-      refreshQuota: true,
-      accounts: snapshot,
-    };
+    const store = codexAccountStoreFor(ctx);
+    const key = `${store.root}:${accountId ?? "*"}`;
+    const existing = inFlightQuotaRefreshes.get(key);
+    if (
+      existing &&
+      existing.config === ctx.config &&
+      existing.env === ctx.env &&
+      existing.secrets === ctx.secrets
+    ) {
+      if (!signal) return existing.promise;
+      if (signal.aborted) {
+        return {
+          ok: false,
+          message: t("Cancelled.", "已取消。", "Đã hủy."),
+          accounts: store.toSnapshot(),
+        };
+      }
+      return new Promise<PluginAccountActionResult>((resolve, reject) => {
+        const onAbort = () =>
+          resolve({
+            ok: false,
+            message: t("Cancelled.", "已取消。", "Đã hủy."),
+            accounts: store.toSnapshot(),
+          });
+        signal.addEventListener("abort", onAbort, { once: true });
+        existing.promise.then(
+          (val) => {
+            signal.removeEventListener("abort", onAbort);
+            resolve(val);
+          },
+          (err) => {
+            signal.removeEventListener("abort", onAbort);
+            reject(err);
+          },
+        );
+      });
+    }
+
+    const promise = runRefreshQuota(ctx, accountId, signal).finally(() => {
+      if (inFlightQuotaRefreshes.get(key)?.promise === promise) {
+        inFlightQuotaRefreshes.delete(key);
+      }
+    });
+    inFlightQuotaRefreshes.set(key, {
+      config: ctx.config,
+      env: ctx.env,
+      secrets: ctx.secrets,
+      promise,
+    });
+    return promise;
   },
 };

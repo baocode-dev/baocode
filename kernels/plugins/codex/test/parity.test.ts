@@ -188,8 +188,9 @@ test("a removed account cannot silently send using ambient CLI credentials", asy
 test("a selected account stays bound on release and resume even if the active account changes", async () => {
   const { dir, create, emit, frames, host } = fixture(`
     if(method==="thread/start" || method==="thread/resume") {
-      const expected = process.env.CODEX_HOME.endsWith("/accounts/A/codex-home");
-      if(!expected) {fail("Wrong account");continue;}
+      const normalized = (process.env.CODEX_HOME || "").replaceAll("\\\\", "/");
+      const expected = normalized.endsWith("/accounts/A/codex-home");
+      if(!expected) {fail("Wrong account: " + normalized);continue;}
       ok({thread:{id:"first"}});continue;
     }
   `);

@@ -4,9 +4,9 @@
     "name": "@baocode/kernel-codex",
     "label": "Codex",
     "description": {
-      "en": "OpenAI Codex CLI with native app-server streaming, plans, approvals, subagents, MCP and account quotas",
-      "zh": "基于原生 app-server 的 OpenAI Codex CLI，支持流式对话、计划、审批、子代理、MCP 与账号额度",
-      "vi": "OpenAI Codex CLI qua app-server gốc với kế hoạch, phê duyệt, tác nhân phụ, MCP và hạn mức tài khoản"
+      "en": "OpenAI Codex CLI with native app-server streaming, plans, approvals, subagents, MCP, custom API gateway and account quotas",
+      "zh": "基于原生 app-server 的 OpenAI Codex CLI，支持流式对话、计划、审批、子代理、MCP、自定义网关与账号额度",
+      "vi": "OpenAI Codex CLI qua app-server gốc với kế hoạch, phê duyệt, tác nhân phụ, MCP, cổng API tùy chỉnh và hạn mức tài khoản"
     },
     "icon": {
       "svg": "./icon.svg"
@@ -59,7 +59,7 @@
       "actions",
       "statusPanel"
     ],
-    "version": "0.2.10",
+    "version": "0.3.0",
     "protocolMode": "events"
   },
   {

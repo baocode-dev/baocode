@@ -6,6 +6,7 @@ import { CodexTerminals } from "../src/terminals.ts";
 
 const LIST = "thread/backgroundTerminals/list";
 const STOP = "thread/backgroundTerminals/terminate";
+const CLEAN = "thread/backgroundTerminals/clean";
 const command = { itemId: "cmd", command: "run server", processId: "process-one", osPid: 12345 };
 const other = { itemId: "cmd2", command: "another", processId: "process-two" };
 const active = { data: [command] };
@@ -181,6 +182,22 @@ describe("Codex background terminals", () => {
     last.resolve({ data: [other] });
     await final;
     expect(updates).toHaveLength(2);
+    expect(updates.at(-1)).toEqual([]);
+  });
+
+  test("observeInteraction schedules refresh and clean() clears active thread terminals", async () => {
+    const { tasks, updates, requests } = fixture([active, {}]);
+    tasks.observeInteraction({
+      threadId: "main",
+      itemId: "cmd",
+      processId: "process-one",
+      stdin: "y\n",
+    });
+    const deadline = Date.now() + 1500;
+    while (!updates.length && Date.now() < deadline) await Bun.sleep(10);
+    expect(updates[0]).toHaveLength(1);
+    expect(await tasks.clean()).toBeTrue();
+    expect(requests.at(-1)).toEqual({ method: CLEAN, params: { threadId: "main" } });
     expect(updates.at(-1)).toEqual([]);
   });
 

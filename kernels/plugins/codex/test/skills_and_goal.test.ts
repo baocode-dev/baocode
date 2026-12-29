@@ -12,19 +12,29 @@ import {
   type KernelStatePatch,
 } from "@baocode/kernel-sdk";
 import plugin from "../src/index.ts";
+import { writeFakeExecutable } from "./harness.ts";
 import {
+  GoalCheckAnswerCollector,
+  GoalTokenCounter,
   extractActiveGoalFromChain,
+  extractTranscriptFromChain,
+  isIgnoredGoalMessagePhase,
   parseGoalCommand,
   parseGoalVerdict,
 } from "../src/goal.ts";
 import {
+  clearLocalCodexSkillsCacheForTest,
   expandBriefCommand,
   findDollarSkillMentions,
+  getCachedLocalCodexSkills,
   parseSkillsListResponse,
+  scanLocalCodexSkills,
+  scanLocalCodexSkillsAsync,
 } from "../src/skills.ts";
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
+  clearLocalCodexSkillsCacheForTest();
   for (const dispose of cleanup.splice(0)) await dispose();
 });
 
@@ -32,6 +42,10 @@ function fixtureScript(): string {
   return String.raw`
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+if (process.argv.includes("--version")) {
+  console.log("codex-cli 0.180.0");
+  process.exit(0);
+}
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
 let mainTid;
 let counter = 0;
@@ -42,7 +56,8 @@ const event = (threadId, method, params) => send({ method, params: { threadId, .
 const verdicts = process.env.GOAL_VERDICTS ? JSON.parse(process.env.GOAL_VERDICTS) : [{ ok: true, reason: "Verified" }];
 let skillsPhase = 0;
 
-for await (const line of createInterface({ input: process.stdin })) {
+for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  if (!line.trim()) continue;
   const msg = JSON.parse(line);
   const { method, params, id, result } = msg;
   appendFileSync(process.env.TEST_LOG, JSON.stringify({ method, params, id, result }) + "\n");
@@ -190,29 +205,67 @@ async function setupFixture(opts: {
   mkdirSync(pluginDataDir, { recursive: true });
   opts.setupFiles?.({ root, cwd, home, pluginDataDir });
 
-  const binaryPath = join(root, "fake-codex.ts");
+  const binaryPath = writeFakeExecutable(root, "fake-codex", fixtureScript());
   const logFile = join(root, "requests.jsonl");
-  writeFileSync(binaryPath, `#!${process.execPath}\n${fixtureScript()}`, { mode: 0o755 });
   writeFileSync(logFile, "");
 
   const storedNotes: Array<{ op: string; note: Record<string, unknown> }> = [];
   const chain: Record<string, unknown>[] = [...(opts.initialChain ?? [])];
 
-  const host = {
+  const hostInfo = {
+    isRemote: Boolean(opts.isRemote),
+    platform: process.platform,
+    arch: process.arch,
+  };
+  const host: KernelHostContext = {
+    protocolVersion: 2,
+    appVersion: "2.0.19",
+    platform: process.platform,
+    arch: process.arch,
+    dataDir: root,
+    pluginDataDir,
+    locale: "en",
     config: { binaryPath },
+    secrets: {},
+    proxyEnv: {},
     env: {
       PATH: process.env.PATH,
       HOME: home,
+      USERPROFILE: home,
       TEST_LOG: logFile,
       ...opts.extraEnv,
     },
-    pluginDataDir,
-    hostInfo: {
-      isRemote: Boolean(opts.isRemote),
-      platform: process.platform,
-      arch: process.arch,
-    },
+    hostInfo,
     log() {},
+    async openUrl() {
+      return false;
+    },
+    async beforeEdit() {},
+    async afterEdit() {},
+    onConfigUpdated() {
+      return () => {};
+    },
+    reportActionProgress() {},
+    reportQuotaUpdated() {},
+    reportAccountsUpdated() {},
+    reportStatusUpdated() {},
+    reportModelsUpdated() {},
+    async promptInput() {
+      return null;
+    },
+    async downloadAsset() {
+      throw new Error("Unexpected download");
+    },
+    async forwardLoopback() {
+      throw new Error("Unexpected loopback");
+    },
+    async closeLoopback() {},
+    async readLocalCredentials() {
+      return null;
+    },
+    async mcpCall() {
+      return null;
+    },
     storeNote(_instanceId: string, note: Record<string, unknown>, op = "note") {
       storedNotes.push({ op, note });
       if (op === "append") {
@@ -222,7 +275,12 @@ async function setupFixture(opts: {
     async readStoreChain() {
       return { chain };
     },
-  } as unknown as KernelHostContext;
+    async getSecret() {
+      return null;
+    },
+    async setSecret() {},
+    async deleteSecret() {},
+  };
 
   const events: KernelEvent[] = [];
   const states: KernelStatePatch[] = [];
@@ -239,11 +297,12 @@ async function setupFixture(opts: {
     mcpServers: [],
     sdkServers: [],
     emit,
+    emitStream() {},
     hostInfo: host.hostInfo,
     async beforeEdit() {},
     async afterEdit() {},
     ...opts.sessionOverrides,
-  } as KernelSessionContext);
+  });
 
   cleanup.push(async () => {
     await session.dispose?.();
@@ -332,6 +391,60 @@ describe("Codex skills helpers", () => {
     });
   });
 
+  test("scanLocalCodexSkillsAsync scans deep plugins/cache non-blockingly and populates getCachedLocalCodexSkills", async () => {
+    const root = mkdtempSync(join(tmpdir(), "bao-async-skills-"));
+    cleanup.push(async () => rmSync(root, { recursive: true, force: true }));
+    const cwd = join(root, "repo");
+    const home = join(root, "home");
+    const repoSkill = join(cwd, ".agents", "skills", "fast-local");
+    const cachedPluginSkill = join(home, ".codex", "plugins", "cache", "pkg-a", "v1", "deep-skill");
+    mkdirSync(join(cwd, ".git"), { recursive: true });
+    mkdirSync(repoSkill, { recursive: true });
+    mkdirSync(join(cachedPluginSkill, "agents"), { recursive: true });
+    writeFileSync(
+      join(repoSkill, "SKILL.md"),
+      "---\nname: fast-local\ndescription: Fast local skill\n---\nBody.",
+    );
+    writeFileSync(
+      join(cachedPluginSkill, "SKILL.md"),
+      "---\nname: deep-plugin-skill\ndescription: Cached plugin skill\n---\nDeep body.",
+    );
+    writeFileSync(
+      join(cachedPluginSkill, "agents", "openai.yaml"),
+      'interface:\n  display_name: "Deep Plugin"\n  short_description: "Loaded async"\n',
+    );
+
+    const host = {
+      env: { HOME: home, USERPROFILE: home },
+      hostInfo: { isRemote: false, platform: process.platform, arch: process.arch },
+    } as unknown as KernelHostContext;
+
+    // Before any scan, cache returns empty synchronously without disk I/O.
+    expect(getCachedLocalCodexSkills({ cwd, host })).toEqual([]);
+
+    // Sync compat scan skips deep plugins/cache by default to avoid blocking startup.
+    const syncResult = scanLocalCodexSkills({ cwd, host });
+    expect(syncResult.map((s) => s.name)).toEqual(["fast-local"]);
+
+    // Async scan discovers both repo skills and deep plugins/cache skills and refreshes cache.
+    const [a, b] = await Promise.all([
+      scanLocalCodexSkillsAsync({ cwd, host }),
+      scanLocalCodexSkillsAsync({ cwd, host }),
+    ]);
+    expect(a.map((s) => s.name).sort()).toEqual(["deep-plugin-skill", "fast-local"]);
+    expect(b.map((s) => s.name).sort()).toEqual(["deep-plugin-skill", "fast-local"]);
+    expect(a.find((s) => s.name === "deep-plugin-skill")).toMatchObject({
+      displayName: "Deep Plugin",
+      description: "Loaded async",
+    });
+
+    // Cached lookup now returns the complete async snapshot synchronously.
+    expect(getCachedLocalCodexSkills({ cwd, host }).map((s) => s.name).sort()).toEqual([
+      "deep-plugin-skill",
+      "fast-local",
+    ]);
+  });
+
   test("expands brief commands with frontmatter stripping and argument placeholders", () => {
     const dir = mkdtempSync(join(tmpdir(), "bao-brief-cmd-"));
     cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
@@ -384,6 +497,68 @@ describe("Codex skills helpers", () => {
 });
 
 describe("Codex goal helpers", () => {
+  test("GoalTokenCounter accumulates incremental deltas without double-counting cumulative tokenUsage.total", () => {
+    const counter = new GoalTokenCounter();
+    // Same check thread emits cumulative total snapshots: 50 -> 120 -> 120 (dup) -> 150.
+    expect(counter.record({ total: { totalTokens: 50 }, last: { totalTokens: 50 } })).toBe(50);
+    expect(counter.record({ total: { totalTokens: 120 }, last: { totalTokens: 70 } })).toBe(70);
+    expect(counter.record({ total: { totalTokens: 120 }, last: { totalTokens: 70 } })).toBe(0);
+    expect(counter.record({ total: { inputTokens: 110, outputTokens: 40 } })).toBe(30);
+    expect(counter.total).toBe(150);
+
+    // Next check thread resets thread watermark while keeping total accumulated across checks.
+    counter.resetThreadBaseline();
+    expect(counter.record({ total: { totalTokens: 60 } })).toBe(60);
+    expect(counter.record({ total: { totalTokens: 90 } })).toBe(30);
+    expect(counter.total).toBe(240);
+
+    // Fallback when server only emits `last`.
+    expect(counter.record({ last: { totalTokens: 15 } })).toBe(15);
+    expect(counter.total).toBe(255);
+  });
+
+  test("GoalCheckAnswerCollector and extractTranscriptFromChain filter out commentary and partial_answer", () => {
+    expect(isIgnoredGoalMessagePhase("commentary")).toBe(true);
+    expect(isIgnoredGoalMessagePhase("partial_answer")).toBe(true);
+    expect(isIgnoredGoalMessagePhase("final_answer")).toBe(false);
+    expect(isIgnoredGoalMessagePhase(undefined)).toBe(false);
+
+    const collector = new GoalCheckAnswerCollector();
+    // Streamed delta for an item that completes as partial_answer must be discarded retroactively.
+    collector.onDelta("p1", '{"ok": false, "reason": "partial draft"}');
+    collector.onItemCompleted({
+      type: "agentMessage",
+      id: "p1",
+      phase: "partial_answer",
+      text: '{"ok": false, "reason": "partial draft"}',
+    });
+    collector.onItemStarted({ type: "agentMessage", id: "c1", phase: "commentary" });
+    collector.onDelta("c1", "thinking aloud...");
+    collector.onItemCompleted({
+      type: "agentMessage",
+      id: "c1",
+      phase: "commentary",
+      text: "thinking aloud...",
+    });
+    collector.onItemCompleted({
+      type: "agentMessage",
+      id: "f1",
+      phase: "final_answer",
+      text: '{"ok": true, "reason": "verified"}',
+    });
+
+    expect(collector.getAnswer()).toBe('{"ok": true, "reason": "verified"}');
+    expect(parseGoalVerdict(collector.getAnswer())).toEqual({ ok: true, reason: "verified" });
+
+    const transcript = extractTranscriptFromChain([
+      { type: "user", message: { content: "Check" } },
+      { type: "assistant", message: { phase: "partial_answer", content: "draft..." } },
+      { type: "assistant", message: { phase: "commentary", content: "hmm..." } },
+      { type: "assistant", message: { phase: "final_answer", content: "All tests pass" } },
+    ]);
+    expect(transcript).toEqual(["User:\nCheck", "Assistant:\nAll tests pass"]);
+  });
+
   test("parses /goal subcommands and JSON verdicts cleanly", () => {
     expect(parseGoalCommand("/goal")).toEqual({ action: "status" });
     expect(parseGoalCommand("/goal clear")).toEqual({ action: "clear" });

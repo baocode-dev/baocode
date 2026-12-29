@@ -1,8 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { createSessionEmitter, type KernelEvent } from "@baocode/kernel-sdk";
-import { CodexActivity } from "../src/activity.ts";
+import {
+  CodexActivity,
+  type ReadThreadImageFn,
+  type ThreadImageReadRequest,
+} from "../src/activity.ts";
 
-function harness() {
+function harness(readThreadImage?: ReadThreadImageFn) {
   const events: KernelEvent[] = [];
   const emit = createSessionEmitter(
     (event) => events.push(event),
@@ -11,11 +15,13 @@ function harness() {
   const activity = new CodexActivity(
     () => emit,
     () => "main",
+    (tasks) => emit.tasks(tasks),
+    readThreadImage,
   );
   const notify = (method: string, params: Record<string, unknown>) =>
     activity.notification(method, { threadId: "main", ...params });
-  const item = (payload: Record<string, unknown>, phase = "completed") =>
-    notify(`item/${phase}`, { item: payload });
+  const item = (payload: Record<string, unknown>, phase = "completed", extra: Record<string, unknown> = {}) =>
+    notify(`item/${phase}`, { item: payload, ...extra });
   const cards = () => events.flatMap((e) => (e.type === "itemUpserted" ? [e] : []));
   const agents = () => cards().flatMap((e) => (e.item.t === "agent" ? [e.item] : []));
   const tools = () => cards().flatMap((e) => (e.item.t === "tool" ? [e.item] : []));
@@ -147,9 +153,14 @@ describe("Codex activity", () => {
     expect(JSON.stringify(swarms())).not.toContain("private");
   });
 
-  test("image and dynamic tools carry file references, text and inline pictures without URL fetches", () => {
-    const { item, tools } = harness();
+  test("image, hookPrompt and dynamic tools carry file references, text and inline pictures without URL fetches", () => {
+    const { item, tools, events } = harness();
     item({ type: "imageView", id: "view", path: "a.png" });
+    item({
+      type: "hookPrompt",
+      id: "hook-1",
+      fragments: [{ text: "Pre-turn hook note", hookRunId: "h1" }],
+    });
     item({
       type: "imageGeneration",
       id: "generated",
@@ -181,6 +192,10 @@ describe("Codex activity", () => {
         { type: "encrypted_content", encrypted_content: "ignored" },
       ],
     });
+    // Dead item/updated method is ignored.
+    expect(item({ type: "sleep", id: "dead-upd", durationMs: 100 }, "updated")).toBeFalse();
+
+    expect(events.some((e) => e.type === "itemUpserted" && e.item.t === "notice" && e.item.text === "Pre-turn hook note")).toBeTrue();
     expect(tools()[0]).toMatchObject({ kind: "read", input: { file_path: "a.png" } });
     expect(tools()[1]).toMatchObject({
       kind: "image",
@@ -198,6 +213,65 @@ describe("Codex activity", () => {
     expect(tools()[3]?.images).toHaveLength(1);
     expect(tools()[4]?.output).toBe("OK");
     expect(JSON.stringify(tools())).not.toContain("ignored");
+  });
+
+  test("ImageGenerationItem without inline bytes calls thread/images/read with index 0 and updates card", async () => {
+    const readCalls: ThreadImageReadRequest[] = [];
+    const { item, tools, activity } = harness(async (req) => {
+      readCalls.push(req);
+      return { result: "aW1n" };
+    });
+
+    item(
+      {
+        type: "imageGeneration",
+        id: "img-remote-ref",
+        status: "completed",
+        revisedPrompt: "Tea cup",
+        fileId: "file-123",
+        failure: null,
+      },
+      "completed",
+      { turnId: "turn-9" },
+    );
+
+    expect(readCalls).toEqual([
+      { threadId: "main", turnId: "turn-9", itemId: "img-remote-ref", index: 0 },
+    ]);
+    await Bun.sleep(10);
+    expect(tools().at(-1)).toMatchObject({
+      kind: "image",
+      target: "Tea cup",
+      images: [{ data: "aW1n", mediaType: "image/png" }],
+      status: "succeeded",
+    });
+
+    // Stale read resolving after endTurn must not emit an update.
+    let resolveLate!: (v: { url: string }) => void;
+    const lateHarness = harness(
+      () =>
+        new Promise((resolve) => {
+          resolveLate = resolve;
+        }),
+    );
+    lateHarness.item(
+      {
+        type: "imageGeneration",
+        id: "img-late",
+        status: "completed",
+        revisedPrompt: "Late",
+        fileId: "file-late",
+        failure: null,
+      },
+      "completed",
+      { turnId: "turn-10" },
+    );
+    const countBefore = lateHarness.tools().length;
+    lateHarness.activity.endTurn(false);
+    resolveLate({ url: "data:image/png;base64,aW1n" });
+    await Bun.sleep(10);
+    expect(lateHarness.tools()).toHaveLength(countBefore);
+    activity.endTurn(false);
   });
 
   test("a successful spawn is not a successful agent; waits reconcile multiple receivers independently", () => {
@@ -449,5 +523,49 @@ describe("Codex activity", () => {
     expect(swarms()).toHaveLength(2);
     expect(workers()[0]).toMatchObject({ status: "stopped", postsCount: 1 });
     expect(swarms().at(-1)?.messages).toMatchObject([{ text: "done" }]);
+  });
+
+  test("endSubTurn clears leaked streamingItems and closes open tools without killing running sub-agents across /goal sub-turns", () => {
+    const { notify, item, swarms, workers, tools, activity } = harness();
+    item(
+      {
+        type: "subAgentActivity",
+        id: "s-goal-worker",
+        kind: "started",
+        agentThreadId: "bg-worker",
+        agentPath: "/root/worker",
+      },
+      "started",
+    );
+    // Start a sleep tool and an unclosed streaming item (simulating a sub-turn ending abruptly).
+    item({ type: "sleep", id: "sub-sleep", durationMs: 250 }, "started");
+    item({ type: "reasoning", id: "dangling-r" }, "started");
+    notify("item/started", {
+      threadId: "bg-worker",
+      item: { type: "commandExecution", command: "bun test" },
+    });
+    const swarmsBeforeSubEnd = swarms().length;
+
+    // Intermediate sub-turn ends: must clear dangling streamingItems, flush deferred worker progress,
+    // fail the unclosed tool from the sub-turn, AND keep `bg-worker` running!
+    activity.endSubTurn(false);
+    expect(swarms().length).toBeGreaterThan(swarmsBeforeSubEnd);
+    expect(workers()[0]).toMatchObject({
+      conversationId: "bg-worker",
+      status: "working",
+      stepsCount: 1,
+    });
+    expect(tools().at(-1)).toMatchObject({ tool: "Sleep", status: "failed" });
+
+    // In the next sub-turn, bg-worker finishes cleanly and reports immediately (not stuck by leaked streamingItems).
+    notify("turn/completed", {
+      threadId: "bg-worker",
+      turn: { status: "completed", items: [{ type: "agentMessage", text: "Worker complete" }] },
+    });
+    expect(workers()[0]).toMatchObject({ status: "stopped", postsCount: 1 });
+    expect(swarms().at(-1)?.messages).toMatchObject([{ text: "Worker complete" }]);
+
+    // Final outer turn end cleans up cleanly.
+    activity.endTurn(false);
   });
 });

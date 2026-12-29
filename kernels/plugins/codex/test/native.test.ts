@@ -1,13 +1,44 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { fixture } from "./harness.ts";
 import plugin from "../src/index.ts";
 
-// Opt in with BAOCODE_CODEX_TEST_BINARY=/absolute/path/to/codex. Real CLI,
-// real SQLite history and real stdio; the model endpoint alone is local.
-const binary = process.env.BAOCODE_CODEX_TEST_BINARY;
-test.skipIf(!binary)(
+// Real Codex CLI (0.180.0), real SQLite history and real stdio; the model endpoint alone is local.
+function resolveNativeCodexBinary(): string {
+  const fromEnv = process.env.BAOCODE_CODEX_TEST_BINARY?.trim();
+  if (fromEnv) return fromEnv;
+  const appData = process.env.APPDATA ?? join(homedir(), "AppData", "Roaming");
+  const candidates = [
+    join(
+      appData,
+      "baocode",
+      "kernels",
+      "data",
+      "codex",
+      "codex-cli",
+      "node_modules",
+      "@openai",
+      "codex-win32-x64",
+      "vendor",
+      "x86_64-pc-windows-msvc",
+      "bin",
+      "codex.exe",
+    ),
+    Bun.which("codex") ?? "",
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  throw new Error(
+    "Real codex binary not found. Set BAOCODE_CODEX_TEST_BINARY or ensure codex.exe is installed under BaoCode kernels/data/codex.",
+  );
+}
+
+const binary = resolveNativeCodexBinary();
+
+test(
   "native app-server round trip, resume, fork and rewind",
   async () => {
     const { dir, create, emit, states, host, events } = fixture();
@@ -92,6 +123,10 @@ test.skipIf(!binary)(
       host.env = {
         PATH: process.env.PATH,
         HOME: dir,
+        USERPROFILE: dir,
+        TEMP: dir,
+        TMP: dir,
+        ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}),
         CODEX_HOME: home,
         NO_PROXY: "127.0.0.1",
         RUST_LOG: "error",
@@ -162,7 +197,7 @@ enabled = false
   45_000,
 );
 
-test.skipIf(!binary)(
+test(
   "native MCP switch changes only the running session and leaves config.toml untouched",
   async () => {
     const { dir, create, emit, host } = fixture();
@@ -196,7 +231,15 @@ args = [${JSON.stringify(tool)}]
 `;
     writeFileSync(config, before);
     host.config = { binaryPath: binary };
-    host.env = { HOME: dir, PATH: process.env.PATH, CODEX_HOME: home };
+    host.env = {
+      HOME: dir,
+      USERPROFILE: dir,
+      TEMP: dir,
+      TMP: dir,
+      ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}),
+      PATH: process.env.PATH,
+      CODEX_HOME: home,
+    };
     const session = await create();
     await session.prepare!(emit);
     const refresh = async () =>
