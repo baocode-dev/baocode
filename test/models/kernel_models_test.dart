@@ -12,6 +12,7 @@ import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
+import 'package:baocode/models/launch_environment.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/settings/user_settings.dart';
@@ -1796,6 +1797,84 @@ void main() {
       expect((restored.kernel as SelectsFast).fast.selected, 'fast');
     },
   );
+
+  test('changing a model maxOutputTokens on the same provider and context '
+      'window restarts the idle CLI on the next message', () async {
+    const capped = ModelProvider(
+      id: 'cap',
+      name: 'Capped',
+      protocol: ProviderProtocol.openaiChat,
+      baseUrl: 'https://cap.example.com/v1',
+      models: [
+        ProviderModel(id: 'a', contextWindow: 200000, maxOutputTokens: 32000),
+        ProviderModel(id: 'b', contextWindow: 200000, maxOutputTokens: 16000),
+      ],
+    );
+    final customProviders = ModelProviders.memory(providers: [capped]);
+    final launches = <ClaudeLaunch>[];
+    final clis = <FakeCli>[];
+    final kernel = ClaudeCodeKernel(
+      MockKernels.claudeCode,
+      const KernelContext(cwd: '/p', settings: {'model': '@cap/a'}),
+      start: (launch) async {
+        launches.add(launch);
+        final cli = FakeCli();
+        clis.add(cli);
+        return cli;
+      },
+      providers: customProviders,
+      providerEnvironment: (provider, model) async => launchEnvironment(
+        provider: provider,
+        model: model,
+        key: 'k',
+        proxy: (baseUrl: 'http://127.0.0.1:12345/p/${provider.id}', token: 't'),
+      ),
+    );
+    addTearDown(kernel.dispose);
+
+    kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+    await pumpEventQueue();
+    expect(launches, hasLength(1));
+    expect(launches.last.env?[ClaudeModelVariables.maxOutputTokens], '32000');
+    clis.last
+      ..push({'type': 'system', 'subtype': 'init', 'session_id': 's1'})
+      ..push({'type': 'result', 'subtype': 'success', 'is_error': false});
+    await pumpEventQueue();
+
+    // Switching to a sibling model with the same context window but a
+    // different maxOutputTokens restarts the idle CLI on the next turn.
+    kernel.model.select('@cap/b');
+    await pumpEventQueue();
+    kernel.send(const KernelTurn(id: 'u2', text: 'next'));
+    await pumpEventQueue();
+    expect(clis.first.closed, isTrue);
+    expect(launches, hasLength(2));
+    expect(launches.last.resume, 's1');
+    expect(launches.last.env?[ClaudeModelVariables.maxOutputTokens], '16000');
+    clis.last
+      ..push({'type': 'system', 'subtype': 'init', 'session_id': 's1'})
+      ..push({'type': 'result', 'subtype': 'success', 'is_error': false});
+    await pumpEventQueue();
+
+    // Clearing maxOutputTokens on the current model also restarts the idle CLI
+    // and omits CLAUDE_CODE_MAX_OUTPUT_TOKENS.
+    await customProviders.save(
+      capped.copyWith(
+        models: [
+          capped.models.first,
+          capped.models.last.copyWith(maxOutputTokens: () => null),
+        ],
+      ),
+    );
+    kernel.send(const KernelTurn(id: 'u3', text: 'cleared'));
+    await pumpEventQueue();
+    expect(clis[1].closed, isTrue);
+    expect(launches, hasLength(3));
+    expect(
+      launches.last.env?.containsKey(ClaudeModelVariables.maxOutputTokens),
+      isFalse,
+    );
+  });
 }
 
 class _FastPluginManager extends FakeAntigravityPluginManager {

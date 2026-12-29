@@ -584,7 +584,7 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.enterText(fields.at(5), '64k');
+    await tester.enterText(fields.at(6), '64k');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
     await tester.ensureVisible(find.text('Does not take images'));
@@ -616,7 +616,102 @@ void main() {
     expect(find.text('Manual'), findsOneWidget);
     expect(find.text('Does not take images'), findsOneWidget);
     expect(find.text('128K'), findsOneWidget);
+    expect(find.textContaining('Out '), findsNothing);
   });
+
+  testWidgets(
+    'maxOutputTokens: added, validated, edited, cleared independently',
+    (tester) async {
+      await providers.save(
+        const ModelProvider(
+          id: 'gw',
+          name: 'Gateway',
+          baseUrl: 'https://gw.example.com',
+        ),
+      );
+      await pump(tester);
+      await tester.tap(find.text('Gateway'));
+      await tester.pumpAndSettle();
+
+      Finder fieldOf(String label) => find.descendant(
+        of: find.descendant(
+          of: find.byType(ModelEditDialog),
+          matching: find.bySemanticsLabel(label),
+        ),
+        matching: find.byType(EditableText),
+      );
+
+      // Add with K-unit max output and empty context window.
+      await tester.tap(find.text('Add Model…'));
+      await tester.pumpAndSettle();
+      await tester.enterText(fieldOf('Model ID').first, 'out-model');
+      // Invalid max output rejected independently without affecting context.
+      for (final bad in ['0', '-100', 'abc']) {
+        await tester.enterText(fieldOf('Max Output Tokens').first, bad);
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ModelEditDialog), findsOneWidget);
+        expect(find.text('A number of tokens, e.g. 64K.'), findsOneWidget);
+        expect(find.text('A number of tokens, e.g. 200K.'), findsNothing);
+      }
+      await tester.enterText(fieldOf('Max Output Tokens').first, '64K');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      var model = providers.provider('gw')!.models.single;
+      expect(model.contextWindow, isNull);
+      expect(model.maxOutputTokens, 64000);
+      expect(find.text('Out 64K'), findsOneWidget);
+
+      // Edit: pre-filled as 64K; accept raw integer independently of context.
+      await tester.tap(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is IdeActionButton && widget.tooltip == 'More Actions',
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit…'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<EditableText>(fieldOf('Max Output Tokens').first)
+            .controller
+            .text,
+        '64K',
+      );
+      await tester.enterText(fieldOf('Default Context').first, '200K');
+      await tester.enterText(fieldOf('Max Output Tokens').first, '32768');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      model = providers.provider('gw')!.models.single;
+      expect(model.contextWindow, 200000);
+      expect(model.maxOutputTokens, 32768);
+      expect(find.text('200K'), findsOneWidget);
+      expect(find.text('Out 33K'), findsOneWidget);
+
+      // Clear max output back to default without touching contextWindow.
+      await tester.tap(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is IdeActionButton && widget.tooltip == 'More Actions',
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Edit…'));
+      await tester.pumpAndSettle();
+      await tester.enterText(fieldOf('Max Output Tokens').first, '');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      model = providers.provider('gw')!.models.single;
+      expect(model.contextWindow, 200000);
+      expect(model.maxOutputTokens, isNull);
+      expect(find.text('200K'), findsOneWidget);
+      expect(find.textContaining('Out '), findsNothing);
+    },
+  );
 
   testWidgets('a model is tested from its menu, those listed all at once', (
     tester,

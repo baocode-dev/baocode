@@ -418,7 +418,7 @@ class AgentLoop {
           }
         case ThinkingStyle.none:
           // A provider's model: only what the user turned on.
-          if (!info.known && thinkingOn == true) {
+          if (!info.known && thinkingOn == true && maxTokens > 1024) {
             out['thinking'] = {
               'type': 'enabled',
               'budget_tokens': (maxTokens ~/ 2).clamp(1024, 16000),

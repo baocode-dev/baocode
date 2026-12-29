@@ -2550,6 +2550,15 @@ class _ModelRow extends StatelessWidget {
                             '${ModelsSettingsPage.protocolName(context, endpoint)}',
                       ),
                     ],
+                    if (model.maxOutputTokens case final maxOutput?) ...[
+                      const SizedBox(width: 6),
+                      ModelBadge(
+                        l10n.modelsMaxOutputBadge(formatTokens(maxOutput)),
+                        tooltip:
+                            '${l10n.modelsMaxOutputTokens}: '
+                            '${formatTokens(maxOutput)}',
+                      ),
+                    ],
                     if (model.kind.generatesImages) ...[
                       const SizedBox(width: 6),
                       ModelBadge(

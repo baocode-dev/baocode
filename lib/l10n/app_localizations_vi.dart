@@ -8049,6 +8049,21 @@ class AppLocalizationsVi extends AppLocalizations {
   String get modelsContextInvalid => 'Một số mã thông báo, ví dụ: 200K.';
 
   @override
+  String get modelsMaxOutputTokens => 'Token đầu ra tối đa';
+
+  @override
+  String get modelsMaxOutputTokensHint =>
+      'Mã thông báo, ví dụ: 64K; mặc định khi trống';
+
+  @override
+  String get modelsMaxOutputInvalid => 'Một số mã thông báo, ví dụ: 64K.';
+
+  @override
+  String modelsMaxOutputBadge(String tokens) {
+    return 'Đầu ra $tokens';
+  }
+
+  @override
   String get modelsEffortOptions => 'nỗ lực tư duy';
 
   @override

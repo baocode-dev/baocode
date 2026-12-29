@@ -1,5 +1,6 @@
 import '../usage/usage_capture.dart' show UsageHeaders;
 import 'model_provider.dart';
+import 'proxy/translate/thinking.dart' show parseSuffix;
 import 'upstream.dart';
 
 /// Where the local proxy takes a provider's requests, and the token it
@@ -77,6 +78,14 @@ Map<String, String> launchEnvironment({
     (provider: final id, :final model) when id == provider.id => model,
     _ => value,
   };
+  // What the model asks for as its most output tokens, by its own name
+  // (an effort or Fast after it is no other model).
+  final maxOutput = switch (provider
+      .model(parseSuffix(model).modelName.trim())
+      ?.maxOutputTokens) {
+    final tokens? when tokens > 0 => '$tokens',
+    _ => null,
+  };
   return {
     // Whatever the user's own setup says: this session is this upstream's.
     for (final name in ClaudeModelVariables.cleared) name: '',
@@ -95,7 +104,10 @@ Map<String, String> launchEnvironment({
     // ("sonnet", "haiku": the model picked, here): else the one set for
     // subagents is used only where neither says.
     ClaudeModelVariables.subagentForce: roles.subagent != null ? '1' : '',
-    // Unknown Anthropic-compatible models can still accept output_config.effort.
+    // What the model asks for as its most output tokens: the session's,
+    // else the CLI's own default (left unset so any external setting
+    // stands; the provider's own `env` goes last and says the last word).
+    ClaudeModelVariables.maxOutputTokens: ?maxOutput,
     if (provider.speaksAnthropic) ClaudeModelVariables.alwaysEnableEffort: '1',
     if (provider.disableNonessentialTraffic)
       ClaudeModelVariables.nonessentialTraffic: '1',
@@ -196,6 +208,10 @@ abstract final class ClaudeModelVariables {
   /// The window of a model not Claude's: the CLI takes 200K for one it
   /// does not know, and compacts within it whatever `--autocompact` says.
   static const maxContextTokens = 'CLAUDE_CODE_MAX_CONTEXT_TOKENS';
+
+  /// What a request may answer with at most: the model's user set, or the
+  /// model's own default for none.
+  static const maxOutputTokens = 'CLAUDE_CODE_MAX_OUTPUT_TOKENS';
 
   /// Those that hold a secret: a settings file, not a command line.
   static const secrets = {authToken, apiKey};

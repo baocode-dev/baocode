@@ -12962,6 +12962,30 @@ abstract class AppLocalizations {
   /// **'A number of tokens, e.g. 200K.'**
   String get modelsContextInvalid;
 
+  /// No description provided for @modelsMaxOutputTokens.
+  ///
+  /// In en, this message translates to:
+  /// **'Max Output Tokens'**
+  String get modelsMaxOutputTokens;
+
+  /// No description provided for @modelsMaxOutputTokensHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Tokens, e.g. 64K; default when empty'**
+  String get modelsMaxOutputTokensHint;
+
+  /// No description provided for @modelsMaxOutputInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'A number of tokens, e.g. 64K.'**
+  String get modelsMaxOutputInvalid;
+
+  /// No description provided for @modelsMaxOutputBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Out {tokens}'**
+  String modelsMaxOutputBadge(String tokens);
+
   /// No description provided for @modelsEffortOptions.
   ///
   /// In en, this message translates to:

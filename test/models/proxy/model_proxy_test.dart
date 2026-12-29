@@ -180,6 +180,85 @@ void main() {
     expect(upstream.requests, isEmpty);
   });
 
+  test("capMaxTokens caps what was asked over the model's most, and "
+      "brings a thinking budget under it", () {
+    final model = ProviderModel(id: 'm', maxOutputTokens: 2000);
+    // Over it: comes down to the cap, the thinking budget with it, copying
+    // the thinking map so extra fields stay and the original is untouched.
+    final originalThinking = <String, Object?>{
+      'type': 'enabled',
+      'budget_tokens': 3000,
+      'display': 'summarized',
+    };
+    final big = {'max_tokens': 4000, 'thinking': originalThinking};
+    capMaxTokens(big, model);
+    expect(big, {
+      'max_tokens': 2000,
+      'thinking': {
+        'type': 'enabled',
+        'budget_tokens': 1999,
+        'display': 'summarized',
+      },
+    });
+    expect(originalThinking['budget_tokens'], 3000);
+    expect(identical(big['thinking'], originalThinking), isFalse);
+    // A cap of 1024: no thinking within it (the API wants at least 1024
+    // and below the cap, so none is left).
+    final tight = {
+      'max_tokens': 2000,
+      'thinking': {'type': 'enabled', 'budget_tokens': 1500},
+    };
+    capMaxTokens(tight, const ProviderModel(id: 'm', maxOutputTokens: 1024));
+    expect(tight, {
+      'max_tokens': 1024,
+      'thinking': {'type': 'disabled'},
+    });
+    // Under it, or at none: as it came. A probe and a small ask are not
+    // cut.
+    final small = {'max_tokens': 400};
+    capMaxTokens(small, model);
+    expect(small, {'max_tokens': 400});
+    final probe = {'max_tokens': 1};
+    capMaxTokens(probe, model);
+    expect(probe, {'max_tokens': 1});
+    // None asked: the model's own default stands.
+    final none = <String, Object?>{};
+    capMaxTokens(none, model);
+    expect(none, isEmpty);
+    // No cap set: as it came.
+    final uncapped = {'max_tokens': 8000};
+    capMaxTokens(uncapped, const ProviderModel(id: 'm'));
+    expect(uncapped, {'max_tokens': 8000});
+    // Over the cap with a budget under it: the ask comes down, the
+    // budget stays (it is under what it may answer within).
+    final under = {
+      'max_tokens': 4000,
+      'thinking': {'type': 'enabled', 'budget_tokens': 1000},
+    };
+    capMaxTokens(under, model);
+    expect(under, {
+      'max_tokens': 2000,
+      'thinking': {'type': 'enabled', 'budget_tokens': 1000},
+    });
+    final off = {
+      'max_tokens': 4000,
+      'thinking': {'type': 'disabled'},
+    };
+    capMaxTokens(off, model);
+    expect(off, {
+      'max_tokens': 2000,
+      'thinking': {'type': 'disabled'},
+    });
+    // An explicit cap over the model's own: it says the last word.
+    final said = {'max_tokens': 3000};
+    capMaxTokens(said, model, maxOutputTokens: 500);
+    expect(said, {'max_tokens': 500});
+    // A non-positive cap: none, as it came.
+    final zero = {'max_tokens': 3000};
+    capMaxTokens(zero, model, maxOutputTokens: 0);
+    expect(zero, {'max_tokens': 3000});
+  });
+
   test('an image is estimated as one, not as its base64', () {
     Map<String, Object?> screenshot(String data) => {
       'messages': [
@@ -689,6 +768,79 @@ void main() {
     expect(body['max_output_tokens'], 4096);
   });
 
+  test('OpenAI Chat Completions and Responses: a request over the '
+      'model\'s most is capped, a small ask is not', () async {
+    // Chat Completions: capped, a summary ask left as it came.
+    provider = provider.copyWith(
+      models: [const ProviderModel(id: 'gpt-5', maxOutputTokens: 2000)],
+    );
+    upstream.reply = (_) => (200, const []);
+    await post(
+      await messages(),
+      {
+        'model': 'gpt-5',
+        'max_tokens': 4000,
+        'stream': true,
+        'messages': [
+          {'role': 'user', 'content': 'write'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect((upstream.requests.single.body! as Map)['max_tokens'], 2000);
+    // Responses: the cap reaches `max_output_tokens` the same way.
+    provider = provider.copyWith(protocol: ProviderProtocol.openaiResponses);
+    await post(
+      await messages(),
+      {
+        'model': 'gpt-5(low)',
+        'max_tokens': 4096,
+        'stream': true,
+        'messages': [
+          {'role': 'user', 'content': 'summarize'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect((upstream.requests.last.body! as Map)['max_output_tokens'], 2000);
+    // A summary ask under the cap: not cut.
+    await post(
+      await messages(),
+      {
+        'model': 'gpt-5(low)',
+        'max_tokens': 400,
+        'stream': true,
+        'messages': [
+          {'role': 'user', 'content': 'summarize'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect((upstream.requests.last.body! as Map)['max_output_tokens'], 400);
+  });
+
+  test('a count of tokens is left as it came, over the model\'s most or '
+      'not', () async {
+    provider = provider.copyWith(
+      models: [const ProviderModel(id: 'gpt-5', maxOutputTokens: 2000)],
+    );
+    final answer = await post(
+      await messages('/count_tokens'),
+      {
+        'model': 'gpt-5',
+        'max_tokens': 8000,
+        'system': 'Be brief.',
+        'messages': [
+          {'role': 'user', 'content': 'hello there'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect(answer.status, 200);
+    expect((jsonDecode(answer.text) as Map)['input_tokens'], isA<int>());
+    expect(upstream.requests, isEmpty);
+  });
+
   group('Fast mode', () {
     for (final fast in [false, true]) {
       test(
@@ -1159,6 +1311,46 @@ void main() {
 
     Future<Uri> on(String id, [String path = '']) async =>
         Uri.parse('${(await routing.endpoint(id)).baseUrl}/v1/messages$path');
+
+    test('Anthropic\'s API: a request over the model\'s most is capped, '
+        'its thinking budget with it', () async {
+      claude = claude.copyWith(
+        models: [
+          const ProviderModel(id: 'claude-opus-4-5', maxOutputTokens: 2000),
+        ],
+      );
+      const events = [
+        'event: message_stop',
+        'data: {"type":"message_stop"}',
+        '',
+      ];
+      anthropic.reply = (_) => (200, events);
+      final url = await on('an');
+      final answer = await post(
+        url,
+        {
+          'model': 'claude-opus-4-5',
+          'stream': true,
+          'max_tokens': 4000,
+          'thinking': {'type': 'enabled', 'budget_tokens': 3000},
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+          ],
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(answer.status, 200);
+      final sent = anthropic.requests.single;
+      expect(sent.body, {
+        'model': 'claude-opus-4-5',
+        'stream': true,
+        'max_tokens': 2000,
+        'thinking': {'type': 'enabled', 'budget_tokens': 1999},
+        'messages': [
+          {'role': 'user', 'content': 'hi'},
+        ],
+      });
+    });
 
     test('passes a request to Anthropic\'s API as it came, the key and '
         'its headers set here, and its stream back as it comes', () async {
@@ -1871,6 +2063,7 @@ void main() {
         baseUrl: bareHost,
         models: const [
           ProviderModel(id: 'gemini-3-flash'),
+          ProviderModel(id: 'gemini-capped', maxOutputTokens: 2048),
           ProviderModel(id: 'example/model-demo'),
           ProviderModel(id: 'custom-json', endpointUrl: ''),
         ],
@@ -2171,6 +2364,54 @@ void main() {
       expect(
         geminiSearchSupport.lookup('gm', 'gemini', 'gemini-3-flash'),
         isFalse,
+      );
+    });
+
+    test('caps generationConfig.maxOutputTokens to model maxOutputTokens '
+        'while leaving smaller requests untouched', () async {
+      geminiUpstream.reply = (_) => (
+        200,
+        [
+          'data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}',
+          '',
+        ],
+      );
+      final capped = await post(
+        await urlFor('gm'),
+        {
+          'model': 'gemini-capped',
+          'max_tokens': 64000,
+          'stream': true,
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+          ],
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(capped.status, 200);
+      expect(
+        ((geminiUpstream.requests.last.body! as Map)['generationConfig']
+            as Map)['maxOutputTokens'],
+        2048,
+      );
+
+      final small = await post(
+        await urlFor('gm'),
+        {
+          'model': 'gemini-capped',
+          'max_tokens': 256,
+          'stream': true,
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+          ],
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(small.status, 200);
+      expect(
+        ((geminiUpstream.requests.last.body! as Map)['generationConfig']
+            as Map)['maxOutputTokens'],
+        256,
       );
     });
   });
