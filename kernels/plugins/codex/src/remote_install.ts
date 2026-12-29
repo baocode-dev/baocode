@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, renameSync } from "node:fs";
-import { chmod, mkdir, readFile, stat, unlink } from "node:fs/promises";
+import { createReadStream, existsSync, renameSync } from "node:fs";
+import { chmod, mkdir, open, readFile, stat, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createGunzip } from "node:zlib";
 import type { KernelHostContext } from "@baocode/kernel-sdk";
@@ -133,32 +133,24 @@ async function writeFileStream(
   destination: string,
   write: (writeChunk: (chunk: Buffer) => Promise<void>) => Promise<void>,
 ): Promise<void> {
-  const out = createWriteStream(destination);
-  const done = new Promise<void>((resolve, reject) => {
-    out.once("finish", resolve);
-    out.once("error", reject);
-  });
+  // Use FileHandle + explicit `await handle.close()` instead of WriteStream's
+  // `"finish"` event so the kernel write FD is guaranteed closed before returning
+  // (preventing Linux `ETXTBSY` when a waiting process immediately spawns the binary).
+  const handle = await open(destination, "w");
+  let closed = false;
   try {
     await write(async (chunk) => {
-      if (!out.write(chunk)) {
-        await new Promise<void>((resolve, reject) => {
-          const onDrain = () => {
-            out.off("error", onError);
-            resolve();
-          };
-          const onError = (err: Error) => {
-            out.off("drain", onDrain);
-            reject(err);
-          };
-          out.once("drain", onDrain);
-          out.once("error", onError);
-        });
+      let offset = 0;
+      while (offset < chunk.length) {
+        const { bytesWritten } = await handle.write(chunk, offset, chunk.length - offset);
+        if (bytesWritten <= 0) throw new Error("Short write while extracting Codex archive");
+        offset += bytesWritten;
       }
     });
-    out.end();
-    await done;
+    await handle.close();
+    closed = true;
   } catch (err) {
-    out.destroy();
+    if (!closed) await handle.close().catch(() => {});
     await unlink(destination).catch(() => {});
     throw err;
   }
