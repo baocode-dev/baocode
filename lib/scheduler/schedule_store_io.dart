@@ -10,11 +10,13 @@ import 'task_scheduler_service.dart';
 /// Atomic JSON-file persistence for [TaskSchedulerService] at
 /// `<dataDir>/schedules.json`.
 class FileScheduleStore implements ScheduleStore {
-  FileScheduleStore(this.file);
+  FileScheduleStore(this.file, {DateTime Function()? clock})
+    : _clock = clock ?? DateTime.now;
 
   static const schemaVersion = 1;
 
   final File file;
+  final DateTime Function() _clock;
 
   @override
   Future<List<ScheduledTask>> load() async {
@@ -23,18 +25,38 @@ class FileScheduleStore implements ScheduleStore {
       final text = await file.readAsString();
       if (text.trim().isEmpty) return const [];
       final decoded = jsonDecode(text);
-      if (decoded is! Map) return const [];
-      final rawTasks = decoded['tasks'];
-      if (rawTasks is! List) return const [];
+      if (decoded is! Map || decoded['tasks'] is! List) {
+        await _backupCorrupt();
+        return const [];
+      }
+      final rawTasks = decoded['tasks']! as List;
       final tasks = <ScheduledTask>[];
       for (final item in rawTasks) {
         final parsed = ScheduledTask.fromJson(item);
         if (parsed != null) tasks.add(parsed);
       }
       return tasks;
+    } on FormatException catch (error) {
+      debugPrint('Corrupt scheduled tasks file ${file.path}: $error');
+      await _backupCorrupt();
+      return const [];
     } on Object catch (error) {
       debugPrint('Failed to load scheduled tasks from ${file.path}: $error');
       return const [];
+    }
+  }
+
+  /// Best-effort backup of a corrupt `schedules.json` to
+  /// `schedules.json.corrupt-<timestamp>` so the next `save()` does not
+  /// silently destroy historical schedule data.
+  Future<void> _backupCorrupt() async {
+    try {
+      if (!await file.exists()) return;
+      final stamp = _clock().toUtc().millisecondsSinceEpoch;
+      final backup = File('${file.path}.corrupt-$stamp');
+      await file.copy(backup.path);
+    } on Object catch (error) {
+      debugPrint('Could not back up corrupt ${file.path}: $error');
     }
   }
 

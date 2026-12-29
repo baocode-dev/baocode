@@ -1569,8 +1569,10 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
     let activeReplayUserId: string | null = null;
     let replayUserText = "";
     let activitySet = false;
+    const boundSessionId =
+      ctx.sessionId?.trim() || ctx.resume?.id?.trim() || undefined;
     const sessionEnv: Record<string, string | undefined> | undefined =
-      ctx.sessionId ? { BAOCODE_SESSION_ID: ctx.sessionId } : undefined;
+      boundSessionId ? { BAOCODE_SESSION_ID: boundSessionId } : undefined;
     let currentEnv: Record<string, string | undefined> = buildMergedEnv(
       host,
       opts,

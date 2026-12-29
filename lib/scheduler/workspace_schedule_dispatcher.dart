@@ -1,11 +1,12 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show VoidCallback;
+import 'package:flutter/foundation.dart' show VoidCallback, visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../chat/chat_session.dart';
 import '../remote/remote_location.dart';
 import '../workspace/workspace.dart';
+import 'schedule_control_server.dart';
 import 'scheduled_task.dart';
 import 'task_scheduler_service.dart';
 
@@ -20,7 +21,9 @@ class WorkspaceScheduleDispatcher {
     required this.workspace,
     required this._onSessionIdle,
     this.historyWaitTimeout = const Duration(seconds: 15),
-  });
+  }) {
+    workspace.addListener(_pruneIdleWatchers);
+  }
 
   final Workspace workspace;
   final VoidCallback _onSessionIdle;
@@ -28,6 +31,9 @@ class WorkspaceScheduleDispatcher {
 
   final Map<ChatSession, VoidCallback> _idleWatchers = {};
   bool _disposed = false;
+
+  @visibleForTesting
+  int get idleWatcherCount => _idleWatchers.length;
 
   /// Dispatches [formattedPrompt] for [task] into the appropriate BaoCode
   /// session.
@@ -79,12 +85,18 @@ class WorkspaceScheduleDispatcher {
       cwd: cwd.isNotEmpty ? cwd : null,
     );
     final session = thread.session;
+    if (session.isDisposed) {
+      return (
+        outcome: ScheduleDispatchOutcome.failed,
+        error: 'Target session for "${task.id}" was closed before delivery.',
+      );
+    }
     if (session.loadingHistory) {
       await _waitForHistory(session);
-      if (_disposed) {
+      if (_disposed || session.isDisposed) {
         return (
           outcome: ScheduleDispatchOutcome.failed,
-          error: 'Workspace is closing.',
+          error: 'Target session for "${task.id}" is no longer available.',
         );
       }
     }
@@ -116,9 +128,17 @@ class WorkspaceScheduleDispatcher {
     }
 
     final session = thread.session;
+    if (session.isDisposed) {
+      return (
+        outcome: ScheduleDispatchOutcome.failed,
+        error: 'Target session "$targetId" is no longer available.',
+      );
+    }
     if (session.loadingHistory) {
       await _waitForHistory(session);
-      if (_disposed || !workspace.threads.contains(thread)) {
+      if (_disposed ||
+          session.isDisposed ||
+          !workspace.threads.contains(thread)) {
         return (
           outcome: ScheduleDispatchOutcome.failed,
           error: 'Target session "$targetId" is no longer available.',
@@ -142,42 +162,76 @@ class WorkspaceScheduleDispatcher {
     return (outcome: ScheduleDispatchOutcome.delivered, error: null);
   }
 
-  /// Resolves the calling session ID for a CLI request whose environment did
-  /// not carry `BAOCODE_SESSION_ID` (for example a multiplexed plugin process
-  /// or turn 1 of a fresh Claude Code CLI session).
-  String? resolveSessionIdForCwd(String cwd) {
-    if (_disposed) return null;
+  /// Resolves the calling session for a CLI request whose environment did not
+  /// carry `BAOCODE_SESSION_ID`.
+  ///
+  /// Strict disambiguation rules:
+  /// - When [cwd] is non-empty, only active streaming threads matching [cwd]
+  ///   are eligible; never falls back to an unrelated project's streaming
+  ///   thread and never guesses when multiple concurrent threads match.
+  /// - App-wide single-streaming fallback is only allowed when [cwd] is empty.
+  ScheduleSessionResolution resolveSessionForCwd(String cwd) {
+    if (_disposed) {
+      return const (
+        status: ScheduleSessionResolutionStatus.notFound,
+        sessionId: null,
+      );
+    }
     final normalizedCwd = _normalizePath(cwd);
     final streaming = <AgentThread>[
       for (final thread in workspace.threads)
         if (thread.isOpen &&
+            !thread.session.isDisposed &&
             thread.id != null &&
             thread.id!.isNotEmpty &&
             thread.session.isStreaming)
           thread,
     ];
-    if (streaming.isEmpty) return null;
+    if (streaming.isEmpty) {
+      return const (
+        status: ScheduleSessionResolutionStatus.notFound,
+        sessionId: null,
+      );
+    }
 
     if (normalizedCwd.isNotEmpty) {
       final matching = <AgentThread>[
         for (final thread in streaming)
           if (_matchesCwd(thread, normalizedCwd)) thread,
       ];
-      if (matching.isNotEmpty) {
-        final current = workspace.current;
-        if (current != null && matching.contains(current)) {
-          return current.id;
-        }
-        matching.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-        return matching.first.id;
+      if (matching.length == 1) {
+        return (
+          status: ScheduleSessionResolutionStatus.resolved,
+          sessionId: matching.single.id,
+        );
       }
+      if (matching.length > 1) {
+        return const (
+          status: ScheduleSessionResolutionStatus.ambiguous,
+          sessionId: null,
+        );
+      }
+      return const (
+        status: ScheduleSessionResolutionStatus.notFound,
+        sessionId: null,
+      );
     }
 
     if (streaming.length == 1) {
-      return streaming.single.id;
+      return (
+        status: ScheduleSessionResolutionStatus.resolved,
+        sessionId: streaming.single.id,
+      );
     }
-    return null;
+    return const (
+      status: ScheduleSessionResolutionStatus.ambiguous,
+      sessionId: null,
+    );
   }
+
+  /// Convenience wrapper returning the uniquely resolved session ID or `null`.
+  String? resolveSessionIdForCwd(String cwd) =>
+      resolveSessionForCwd(cwd).sessionId;
 
   AgentThread? _findThread(String sessionId) {
     for (final thread in workspace.threads) {
@@ -204,39 +258,57 @@ class WorkspaceScheduleDispatcher {
   }
 
   Future<void> _waitForHistory(ChatSession session) {
-    if (!session.loadingHistory) return Future.value();
+    if (session.isDisposed || !session.loadingHistory) return Future.value();
     final completer = Completer<void>();
-    void listener() {
-      if (!session.loadingHistory && !completer.isCompleted) {
-        completer.complete();
+    void finish() {
+      if (!completer.isCompleted) completer.complete();
+    }
+
+    void sessionListener() {
+      if (session.isDisposed || !session.loadingHistory) finish();
+    }
+
+    void workspaceListener() {
+      if (_disposed ||
+          session.isDisposed ||
+          !workspace.threads.any(
+            (t) => t.isOpen && identical(t.session, session),
+          )) {
+        finish();
       }
     }
 
-    session.addListener(listener);
-    final timer = Timer(historyWaitTimeout, () {
-      if (!completer.isCompleted) completer.complete();
-    });
+    session.addListener(sessionListener);
+    workspace.addListener(workspaceListener);
+    final timer = Timer(historyWaitTimeout, finish);
     return completer.future.whenComplete(() {
       timer.cancel();
-      session.removeListener(listener);
+      if (!session.isDisposed) {
+        session.removeListener(sessionListener);
+      }
+      if (!_disposed) {
+        workspace.removeListener(workspaceListener);
+      }
     });
   }
 
   void _watchUntilIdle(ChatSession session) {
-    if (_disposed || _idleWatchers.containsKey(session)) return;
+    if (_disposed || session.isDisposed || _idleWatchers.containsKey(session)) {
+      return;
+    }
     late final VoidCallback listener;
     listener = () {
-      if (_disposed) {
-        session.removeListener(listener);
+      if (_disposed || session.isDisposed) {
         _idleWatchers.remove(session);
+        if (!session.isDisposed) session.removeListener(listener);
         return;
       }
       if (!session.loadingHistory &&
           !session.isStreaming &&
           session.pendingInteraction == null &&
           session.canSend) {
-        session.removeListener(listener);
         _idleWatchers.remove(session);
+        session.removeListener(listener);
         _onSessionIdle();
       }
     };
@@ -244,12 +316,34 @@ class WorkspaceScheduleDispatcher {
     session.addListener(listener);
   }
 
+  void _pruneIdleWatchers() {
+    if (_disposed || _idleWatchers.isEmpty) return;
+    final liveSessions = <ChatSession>{
+      for (final thread in workspace.threads)
+        if (thread.isOpen) thread.session,
+    };
+    for (final MapEntry(key: session, value: listener) in List.of(
+      _idleWatchers.entries,
+    )) {
+      if (session.isDisposed || !liveSessions.contains(session)) {
+        _idleWatchers.remove(session);
+        if (!session.isDisposed) {
+          session.removeListener(listener);
+        }
+      }
+    }
+  }
+
   void dispose() {
     if (_disposed) return;
     _disposed = true;
-    for (final MapEntry(key: session, value: listener)
-        in _idleWatchers.entries) {
-      session.removeListener(listener);
+    workspace.removeListener(_pruneIdleWatchers);
+    for (final MapEntry(key: session, value: listener) in List.of(
+      _idleWatchers.entries,
+    )) {
+      if (!session.isDisposed) {
+        session.removeListener(listener);
+      }
     }
     _idleWatchers.clear();
   }

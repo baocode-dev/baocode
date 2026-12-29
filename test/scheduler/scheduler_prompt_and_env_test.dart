@@ -8,6 +8,7 @@ import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_environment.dart';
 import 'package:baocode/kernel/claude_code/dart_core_transport_io.dart';
+import 'package:baocode/kernel/claude_code/process_transport_io.dart';
 import 'package:baocode/kernel/plugins/plugin_channel.dart';
 import 'package:baocode/kernel/plugins/plugin_kernel.dart';
 import 'package:baocode/kernel/plugins/plugin_process.dart';
@@ -373,6 +374,67 @@ void main() {
       resumedOpts.environment[ScheduleEnvironmentVariables.sessionId],
       'existing-sess-99',
     );
+
+    // Verify IoBuiltinScheduler preserves parent PATH when baseEnvironment omits PATH.
+    final fallbackOverlay = scheduler.buildEnvironmentOverlay(
+      baseEnvironment: const {},
+      sessionId: 'sess-fallback',
+    );
+    final overlayPathKey = Platform.isWindows
+        ? fallbackOverlay.keys.firstWhere((k) => k.toUpperCase() == 'PATH')
+        : 'PATH';
+    final parentPath = Platform.isWindows
+        ? Platform.environment.entries
+              .where((e) => e.key.toUpperCase() == 'PATH')
+              .firstOrNull
+              ?.value
+        : Platform.environment['PATH'];
+    expect(
+      fallbackOverlay[overlayPathKey],
+      startsWith(p.join(tempDir.path, 'bin')),
+    );
+    if (parentPath != null && parentPath.isNotEmpty) {
+      expect(
+        fallbackOverlay[overlayPathKey]!.length,
+        greaterThan(p.join(tempDir.path, 'bin').length),
+      );
+    }
+
+    // Verify ProcessTransport.prepareScheduleLaunch pre-allocates --session-id
+    // for fresh Claude Code CLI sessions when scheduler is available, and keeps
+    // --resume untouched for resumed sessions.
+    final freshCli = ProcessTransport.prepareScheduleLaunch(
+      ClaudeLaunch(cwd: tempDir.path),
+      schedulerAvailable: true,
+      generateUuid: () => '11111111-2222-4333-8444-555555555555',
+    );
+    expect(freshCli.sessionId, '11111111-2222-4333-8444-555555555555');
+    expect(
+      freshCli.launch.arguments,
+      containsAllInOrder([
+        '--session-id',
+        '11111111-2222-4333-8444-555555555555',
+      ]),
+    );
+    expect(freshCli.launch.arguments, isNot(contains('--resume')));
+
+    final resumedCli = ProcessTransport.prepareScheduleLaunch(
+      ClaudeLaunch(cwd: tempDir.path, resume: 'existing-cli-sess'),
+      schedulerAvailable: true,
+    );
+    expect(resumedCli.sessionId, 'existing-cli-sess');
+    expect(
+      resumedCli.launch.arguments,
+      containsAllInOrder(['--resume', 'existing-cli-sess']),
+    );
+    expect(resumedCli.launch.arguments, isNot(contains('--session-id')));
+
+    final disabledCli = ProcessTransport.prepareScheduleLaunch(
+      ClaudeLaunch(cwd: tempDir.path),
+      schedulerAvailable: false,
+    );
+    expect(disabledCli.sessionId, isNull);
+    expect(disabledCli.launch.arguments, isNot(contains('--session-id')));
   });
 
   test('real PluginProcess inherits PATH + scheduler env and runs baocode-schedule CLI end-to-end', () async {
@@ -394,7 +456,10 @@ export default {
       async send(turn) {
         const res = Bun.spawnSync(
           ['baocode-schedule', 'create', '--in', '20m', '--name', 'From Plugin', '--prompt', 'Ping from plugin', '--json'],
-          { cwd: ctx.cwd || process.cwd(), env: process.env },
+          {
+            cwd: ctx.cwd || process.cwd(),
+            env: { ...process.env, BAOCODE_SESSION_ID: ctx.sessionId || ctx.instanceId },
+          },
         );
         const out = res.stdout.toString();
         const err = res.stderr.toString();
@@ -455,6 +520,8 @@ export default {
     final created = scheduler.service.tasks.single;
     expect(created.name, 'From Plugin');
     expect(created.prompt, 'Ping from plugin');
+    expect(created.sessionId, isNotNull);
+    expect(created.sessionId, isNotEmpty);
   });
 }
 

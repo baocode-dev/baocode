@@ -103,8 +103,11 @@ exit 127
   @visibleForTesting
   static String buildWindowsWrapper({String? bunExecutable}) {
     final trimmed = bunExecutable?.trim() ?? '';
-    // Escape quotes and percent signs for cmd.exe `set "VAR=..."`.
-    final escaped = trimmed.replaceAll('"', '').replaceAll('%', '%%');
+    // Strip CR/LF and escape quotes and percent signs for cmd.exe `set "VAR=..."`.
+    final escaped = trimmed
+        .replaceAll(RegExp(r'[\r\n]+'), '')
+        .replaceAll('"', '')
+        .replaceAll('%', '%%');
     return '@echo off\r\n'
         'setlocal\r\n'
         'set "HTTP_PROXY="\r\n'
@@ -165,7 +168,7 @@ const HELP = `baocode-schedule — BaoCode built-in persistent task scheduler
 
 Usage:
   baocode-schedule create (--cron "<5-field>" | --in <dur> | --at <iso>) --prompt "<text>" [options]
-  baocode-schedule list [--all] [--json]
+  baocode-schedule list [--all] [--session <id>] [--json]
   baocode-schedule get <id> [--json]
   baocode-schedule pause <id> [--json]
   baocode-schedule resume <id> [--json]
@@ -185,7 +188,8 @@ Create options:
   --json              Print raw JSON response
 
 List options:
-  --all               List schedules across all sessions (default: current session)
+  --all               List schedules across all sessions
+  --session <id>      Filter schedules to a specific session (defaults to $BAOCODE_SESSION_ID)
   --json              Print raw JSON response
 
 Examples:
@@ -398,9 +402,9 @@ async function cmdCreate(args) {
 }
 
 async function cmdList(args) {
-  const { bools, positional } = parseFlags(
+  const { values, bools, positional } = parseFlags(
     args,
-    new Set([]),
+    new Set(["--session"]),
     new Set(["--all", "--json"]),
   );
   if (bools.help) {
@@ -408,13 +412,22 @@ async function cmdList(args) {
     return;
   }
   if (positional.length > 0) {
-    fail(`Unexpected argument "${positional[0]}" for list. Usage: baocode-schedule list [--all] [--json]`, 2);
+    fail(
+      `Unexpected argument "${positional[0]}" for list. Usage: baocode-schedule list [--all] [--session <id>] [--json]`,
+      2,
+    );
   }
-  const sessionId = (process.env.BAOCODE_SESSION_ID || "").trim();
-  const query =
-    bools["--all"] || !sessionId
-      ? "?all=1"
-      : `?sessionId=${encodeURIComponent(sessionId)}`;
+  const sessionId = (values["--session"] || process.env.BAOCODE_SESSION_ID || "").trim();
+  if (!bools["--all"] && !sessionId) {
+    fail(
+      "BAOCODE_SESSION_ID is not set. Pass --session <id> to list one session, " +
+        "or pass --all to list schedules across all sessions.",
+      2,
+    );
+  }
+  const query = bools["--all"]
+    ? "?all=1"
+    : `?sessionId=${encodeURIComponent(sessionId)}`;
   const res = await apiRequest("GET", `/v1/schedules${query}`);
   const tasks = Array.isArray(res.tasks) ? res.tasks : [];
   if (bools["--json"]) {

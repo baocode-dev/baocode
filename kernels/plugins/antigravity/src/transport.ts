@@ -1192,7 +1192,7 @@ export class AgyTransportConnection {
 /** Wraps a raw `AgyAcpTransport` returned by `runtime.start(cwd)`. */
 export interface AgyTransportRuntime {
   version(): Promise<string | null>;
-  start(cwd: string): Promise<AgyAcpTransport>;
+  start(cwd: string, opts?: { sessionId?: string }): Promise<AgyAcpTransport>;
   warm(): void | Promise<void>;
   deleteSession(sessionId: string): Promise<void>;
   syncCredentials?(): Promise<CredentialSyncResult>;
@@ -4463,7 +4463,9 @@ export class AgyTransport implements KernelSession {
     this.evictIfNeeded();
     this.processBornAt = new Date();
 
-    const transport = await this.runtime.start(this.cwd);
+    const transport = await this.runtime.start(this.cwd, {
+      sessionId: this.sessionId,
+    });
     if (startAborted()) abortStart(transport);
     const connection = new AgyTransportConnection(transport, {
       onRequest: (method, params) => this.agentRequest(method, params),

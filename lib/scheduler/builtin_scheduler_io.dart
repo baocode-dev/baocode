@@ -86,7 +86,11 @@ class IoBuiltinScheduler extends BuiltinScheduler {
     final server = await ScheduleControlServer.start(
       service,
       resolveSessionId: (cwd) =>
-          instance?._workspaceDispatcher?.resolveSessionIdForCwd(cwd),
+          instance?._workspaceDispatcher?.resolveSessionForCwd(cwd) ??
+          const (
+            status: ScheduleSessionResolutionStatus.notFound,
+            sessionId: null,
+          ),
     );
     instance = IoBuiltinScheduler._(
       binDir: binDir,
@@ -125,14 +129,49 @@ class IoBuiltinScheduler extends BuiltinScheduler {
     String? sessionId,
   }) {
     if (!isRunning) return const {};
+    final effectiveBase = _withParentPathFallback(
+      baseEnvironment,
+      isWindows: Platform.isWindows,
+    );
     return BuiltinScheduler.buildOverlay(
       binDir: binDir,
       url: _server.baseUrl,
       token: _server.token,
-      baseEnvironment: baseEnvironment,
+      baseEnvironment: effectiveBase,
       sessionId: sessionId,
       isWindows: Platform.isWindows,
     );
+  }
+
+  /// Ensures omitting `PATH`/`Path` from [baseEnvironment] does not cause the
+  /// overlay to shadow the parent process's `PATH` with only [binDir].
+  static Map<String, String> _withParentPathFallback(
+    Map<String, String> baseEnvironment, {
+    required bool isWindows,
+  }) {
+    final hasPath = isWindows
+        ? baseEnvironment.entries.any(
+            (e) => e.key.toUpperCase() == 'PATH' && e.value.trim().isNotEmpty,
+          )
+        : (baseEnvironment['PATH']?.trim().isNotEmpty ?? false);
+    if (hasPath) return baseEnvironment;
+
+    final parentEntry = isWindows
+        ? Platform.environment.entries
+              .where(
+                (e) =>
+                    e.key.toUpperCase() == 'PATH' && e.value.trim().isNotEmpty,
+              )
+              .firstOrNull
+        : switch (Platform.environment['PATH']) {
+            final value? when value.trim().isNotEmpty => MapEntry(
+              'PATH',
+              value,
+            ),
+            _ => null,
+          };
+    if (parentEntry == null) return baseEnvironment;
+    return {...baseEnvironment, parentEntry.key: parentEntry.value};
   }
 
   @override

@@ -16,7 +16,7 @@ abstract final class ScheduleReminder {
       '- `baocode-schedule create (--cron "<5-field>" | --in <dur> | --at <iso>) '
       '--prompt "<text>" [--name "<name>"] [--max-runs <n>] [--new-chat] '
       '[--cwd <dir>]`\n'
-      '- `baocode-schedule list [--all] [--json]`\n'
+      '- `baocode-schedule list [--all] [--session <id>] [--json]`\n'
       '- `baocode-schedule get <id> | pause <id> | resume <id> | delete <id>`\n'
       '- `baocode-schedule --help`\n'
       'IMPORTANT: NEVER use any built-in agent or plugin scheduling, timer, '

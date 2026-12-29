@@ -60,8 +60,20 @@ void main() {
       await service.load();
       server = await ScheduleControlServer.start(
         service,
-        resolveSessionId: (cwd) =>
-            cwd == '/tmp/inferred-proj' ? 'sess-inferred' : null,
+        resolveSessionId: (cwd) => switch (cwd) {
+          '/tmp/inferred-proj' => (
+            status: ScheduleSessionResolutionStatus.resolved,
+            sessionId: 'sess-inferred',
+          ),
+          '/tmp/ambiguous-proj' => (
+            status: ScheduleSessionResolutionStatus.ambiguous,
+            sessionId: null,
+          ),
+          _ => (
+            status: ScheduleSessionResolutionStatus.notFound,
+            sessionId: null,
+          ),
+        },
       );
     });
 
@@ -83,7 +95,7 @@ void main() {
           isFalse,
         );
 
-        final uri = Uri.parse('${server.baseUrl}/v1/schedules');
+        final uri = Uri.parse('${server.baseUrl}/v1/schedules?all=1');
 
         final noAuth = await _httpJson('GET', uri);
         expect(noAuth.statusCode, 401);
@@ -103,6 +115,15 @@ void main() {
         );
         expect(wrongScheme.statusCode, 401);
 
+        // Missing sessionId and all=1 is rejected with actionable 400.
+        final unscopedList = await _httpJson(
+          'GET',
+          Uri.parse('${server.baseUrl}/v1/schedules'),
+          authorization: 'Bearer ${server.token}',
+        );
+        expect(unscopedList.statusCode, 400);
+        expect(unscopedList.body['error'], contains('--all'));
+
         final ok = await _httpJson(
           'GET',
           uri,
@@ -113,78 +134,114 @@ void main() {
       },
     );
 
-    test(
-      'supports full CRUD, session inference, and actionable error messages',
-      () async {
-        final auth = 'Bearer ${server.token}';
+    test('supports full CRUD, rejects ambiguous/unresolved session without silent newChat, and returns actionable errors', () async {
+      final auth = 'Bearer ${server.token}';
 
-        // Create with inferred sessionId from cwd.
-        final created = await _httpJson(
-          'POST',
-          Uri.parse('${server.baseUrl}/v1/schedules'),
-          authorization: auth,
-          body: {
-            'cron': '*/15 * * * *',
-            'prompt': 'Check alerts',
-            'name': 'Alert monitor',
-            'cwd': '/tmp/inferred-proj',
-          },
-        );
-        expect(created.statusCode, 201);
-        final task = (created.body['task']! as Map).cast<String, Object?>();
-        final id = task['id']! as String;
-        expect(id, startsWith('sch_'));
-        expect(task['sessionId'], 'sess-inferred');
-        expect(task['enabled'], isTrue);
+      // Create with unique inferred sessionId from cwd.
+      final created = await _httpJson(
+        'POST',
+        Uri.parse('${server.baseUrl}/v1/schedules'),
+        authorization: auth,
+        body: {
+          'cron': '*/15 * * * *',
+          'prompt': 'Check alerts',
+          'name': 'Alert monitor',
+          'cwd': '/tmp/inferred-proj',
+        },
+      );
+      expect(created.statusCode, 201);
+      final task = (created.body['task']! as Map).cast<String, Object?>();
+      final id = task['id']! as String;
+      expect(id, startsWith('sch_'));
+      expect(task['sessionId'], 'sess-inferred');
+      expect(task['enabled'], isTrue);
 
-        // Bad cron returns actionable 400 without Dart stack traces.
-        final badCron = await _httpJson(
-          'POST',
-          Uri.parse('${server.baseUrl}/v1/schedules'),
-          authorization: auth,
-          body: {'cron': '99 * * * *', 'prompt': 'bad'},
-        );
-        expect(badCron.statusCode, 400);
-        final errMsg = badCron.body['error']! as String;
-        expect(errMsg, contains('0-59'));
-        expect(errMsg, isNot(contains('#0')));
-        expect(errMsg, isNot(contains('package:')));
+      // Concurrent same-cwd ambiguity returns 409 Conflict with guidance (never guesses).
+      final ambiguous = await _httpJson(
+        'POST',
+        Uri.parse('${server.baseUrl}/v1/schedules'),
+        authorization: auth,
+        body: {
+          'in': '10m',
+          'prompt': 'Ambiguous target',
+          'cwd': '/tmp/ambiguous-proj',
+        },
+      );
+      expect(ambiguous.statusCode, 409);
+      expect(
+        ambiguous.body['error'],
+        allOf(
+          contains('Multiple concurrent sessions'),
+          contains('--session'),
+          contains('--new-chat'),
+        ),
+      );
 
-        // Missing ID returns actionable 404.
-        final missing = await _httpJson(
-          'GET',
-          Uri.parse('${server.baseUrl}/v1/schedules/sch_missing'),
-          authorization: auth,
-        );
-        expect(missing.statusCode, 404);
-        expect(missing.body['error'], contains('baocode-schedule list --all'));
+      // Unmatched cwd without sessionId and without newChat returns 400 (never silently opens new chat).
+      final unmatched = await _httpJson(
+        'POST',
+        Uri.parse('${server.baseUrl}/v1/schedules'),
+        authorization: auth,
+        body: {
+          'in': '10m',
+          'prompt': 'Unmatched target',
+          'cwd': '/tmp/other-proj',
+        },
+      );
+      expect(unmatched.statusCode, 400);
+      expect(
+        unmatched.body['error'],
+        allOf(contains('--session'), contains('--new-chat')),
+      );
+      expect(service.tasks, hasLength(1));
 
-        // Pause -> Resume -> Delete.
-        final paused = await _httpJson(
-          'POST',
-          Uri.parse('${server.baseUrl}/v1/schedules/$id/pause'),
-          authorization: auth,
-        );
-        expect(paused.statusCode, 200);
-        expect((paused.body['task']! as Map)['enabled'], isFalse);
+      // Bad cron returns actionable 400 without Dart stack traces.
+      final badCron = await _httpJson(
+        'POST',
+        Uri.parse('${server.baseUrl}/v1/schedules'),
+        authorization: auth,
+        body: {'cron': '99 * * * *', 'prompt': 'bad', 'newChat': true},
+      );
+      expect(badCron.statusCode, 400);
+      final errMsg = badCron.body['error']! as String;
+      expect(errMsg, contains('0-59'));
+      expect(errMsg, isNot(contains('#0')));
+      expect(errMsg, isNot(contains('package:')));
 
-        final resumed = await _httpJson(
-          'POST',
-          Uri.parse('${server.baseUrl}/v1/schedules/$id/resume'),
-          authorization: auth,
-        );
-        expect(resumed.statusCode, 200);
-        expect((resumed.body['task']! as Map)['enabled'], isTrue);
+      // Missing ID returns actionable 404.
+      final missing = await _httpJson(
+        'GET',
+        Uri.parse('${server.baseUrl}/v1/schedules/sch_missing'),
+        authorization: auth,
+      );
+      expect(missing.statusCode, 404);
+      expect(missing.body['error'], contains('baocode-schedule list --all'));
 
-        final deleted = await _httpJson(
-          'DELETE',
-          Uri.parse('${server.baseUrl}/v1/schedules/$id'),
-          authorization: auth,
-        );
-        expect(deleted.statusCode, 200);
-        expect(deleted.body['deleted'], isTrue);
-      },
-    );
+      // Pause -> Resume -> Delete.
+      final paused = await _httpJson(
+        'POST',
+        Uri.parse('${server.baseUrl}/v1/schedules/$id/pause'),
+        authorization: auth,
+      );
+      expect(paused.statusCode, 200);
+      expect((paused.body['task']! as Map)['enabled'], isFalse);
+
+      final resumed = await _httpJson(
+        'POST',
+        Uri.parse('${server.baseUrl}/v1/schedules/$id/resume'),
+        authorization: auth,
+      );
+      expect(resumed.statusCode, 200);
+      expect((resumed.body['task']! as Map)['enabled'], isTrue);
+
+      final deleted = await _httpJson(
+        'DELETE',
+        Uri.parse('${server.baseUrl}/v1/schedules/$id'),
+        authorization: auth,
+      );
+      expect(deleted.statusCode, 200);
+      expect(deleted.body['deleted'], isTrue);
+    });
   });
 
   group('baocode-schedule CLI end-to-end', () {
@@ -230,12 +287,16 @@ void main() {
         ...Platform.environment,
         'BAOCODE_SCHEDULE_URL': server.baseUrl,
         'BAOCODE_SCHEDULE_TOKEN': server.token,
-        'BAOCODE_SESSION_ID': ?sessionId,
         // Verify ambient dead HTTP_PROXY does NOT break loopback CLI calls.
         'HTTP_PROXY': 'http://127.0.0.1:1',
         'http_proxy': 'http://127.0.0.1:1',
         ...?extraEnv,
       };
+      if (sessionId != null) {
+        env['BAOCODE_SESSION_ID'] = sessionId;
+      } else {
+        env.remove('BAOCODE_SESSION_ID');
+      }
       return Process.run(
         wrapper,
         args,
@@ -245,129 +306,159 @@ void main() {
       );
     }
 
-    test(
-      'executes real create, list, get, pause, resume, delete via wrapper',
-      () async {
-        // --help
-        final help = await runCli(['--help']);
-        expect(help.exitCode, 0, reason: '${help.stderr}');
-        expect('${help.stdout}', contains('baocode-schedule create'));
-        expect('${help.stdout}', isNot(contains(server.token)));
+    test('executes real create, list, get, pause, resume, delete via wrapper and refuses unscoped list without sessionId', () async {
+      // --help
+      final help = await runCli(['--help']);
+      expect(help.exitCode, 0, reason: '${help.stderr}');
+      expect('${help.stdout}', contains('baocode-schedule create'));
+      expect('${help.stdout}', isNot(contains(server.token)));
 
-        // create cron task bound to BAOCODE_SESSION_ID
-        final createCron = await runCli([
-          'create',
-          '--cron',
-          '*/15 * * * *',
-          '--name',
-          'CI Watcher',
-          '--max-runs',
-          '3',
-          '--prompt',
-          'Check failing checks',
-          '--json',
-        ]);
-        expect(createCron.exitCode, 0, reason: '${createCron.stderr}');
-        final cronJson = jsonDecode('${createCron.stdout}') as Map;
-        final cronId = cronJson['id'] as String;
-        expect(cronId, startsWith('sch_'));
-        expect(cronJson['sessionId'], 'sess-cli-1');
-        expect(cronJson['maxRuns'], 3);
-        expect(cronJson['newChat'], isFalse);
+      // create cron task bound to BAOCODE_SESSION_ID
+      final createCron = await runCli([
+        'create',
+        '--cron',
+        '*/15 * * * *',
+        '--name',
+        'CI Watcher',
+        '--max-runs',
+        '3',
+        '--prompt',
+        'Check failing checks',
+        '--json',
+      ]);
+      expect(createCron.exitCode, 0, reason: '${createCron.stderr}');
+      final cronJson = jsonDecode('${createCron.stdout}') as Map;
+      final cronId = cronJson['id'] as String;
+      expect(cronId, startsWith('sch_'));
+      expect(cronJson['sessionId'], 'sess-cli-1');
+      expect(cronJson['maxRuns'], 3);
+      expect(cronJson['newChat'], isFalse);
 
-        // create one-shot task with --new-chat in a different session
-        final createOnce = await runCli([
-          'create',
-          '--in',
-          '15m',
-          '--new-chat',
-          '--prompt',
-          'Summarize deploy',
-          '--json',
-        ], sessionId: 'sess-cli-2');
-        expect(createOnce.exitCode, 0, reason: '${createOnce.stderr}');
-        final onceJson = jsonDecode('${createOnce.stdout}') as Map;
-        final onceId = onceJson['id'] as String;
-        expect(onceJson['newChat'], isTrue);
-        expect(onceJson['sessionId'], isNull);
+      // create one-shot task with --new-chat in a different session
+      final createOnce = await runCli([
+        'create',
+        '--in',
+        '15m',
+        '--new-chat',
+        '--prompt',
+        'Summarize deploy',
+        '--json',
+      ], sessionId: 'sess-cli-2');
+      expect(createOnce.exitCode, 0, reason: '${createOnce.stderr}');
+      final onceJson = jsonDecode('${createOnce.stdout}') as Map;
+      final onceId = onceJson['id'] as String;
+      expect(onceJson['newChat'], isTrue);
+      expect(onceJson['sessionId'], isNull);
 
-        // list scoped to sess-cli-1 sees only cronId
-        final listScoped = await runCli(['list', '--json']);
-        expect(listScoped.exitCode, 0, reason: '${listScoped.stderr}');
-        final scopedList = jsonDecode('${listScoped.stdout}') as List;
-        expect(scopedList.map((e) => (e as Map)['id']), [cronId]);
+      // list WITHOUT BAOCODE_SESSION_ID and WITHOUT --all / --session MUST fail cleanly (never leak global tasks)
+      final unscopedList = await runCli(['list'], sessionId: null);
+      expect(unscopedList.exitCode, 2);
+      expect('${unscopedList.stdout}', isEmpty);
+      expect(
+        '${unscopedList.stderr}',
+        allOf(contains('--session'), contains('--all')),
+      );
+      expect('${unscopedList.stderr}', isNot(contains('Check failing checks')));
+      expect('${unscopedList.stderr}', isNot(contains(server.token)));
 
-        // list --all sees both tasks
-        final listAll = await runCli(['list', '--all', '--json']);
-        expect(listAll.exitCode, 0, reason: '${listAll.stderr}');
-        final allList = jsonDecode('${listAll.stdout}') as List;
-        expect(
-          allList.map((e) => (e as Map)['id']),
-          containsAll([cronId, onceId]),
-        );
+      // list with explicit --session when BAOCODE_SESSION_ID is unset
+      final listExplicitSession = await runCli([
+        'list',
+        '--session',
+        'sess-cli-1',
+        '--json',
+      ], sessionId: null);
+      expect(
+        listExplicitSession.exitCode,
+        0,
+        reason: '${listExplicitSession.stderr}',
+      );
+      final explicitList = jsonDecode('${listExplicitSession.stdout}') as List;
+      expect(explicitList.map((e) => (e as Map)['id']), [cronId]);
 
-        // get
-        final getRes = await runCli(['get', cronId, '--json']);
-        expect(getRes.exitCode, 0, reason: '${getRes.stderr}');
-        expect((jsonDecode('${getRes.stdout}') as Map)['name'], 'CI Watcher');
+      // list scoped to BAOCODE_SESSION_ID sees only cronId
+      final listScoped = await runCli(['list', '--json']);
+      expect(listScoped.exitCode, 0, reason: '${listScoped.stderr}');
+      final scopedList = jsonDecode('${listScoped.stdout}') as List;
+      expect(scopedList.map((e) => (e as Map)['id']), [cronId]);
 
-        // pause
-        final pauseRes = await runCli(['pause', cronId, '--json']);
-        expect(pauseRes.exitCode, 0, reason: '${pauseRes.stderr}');
-        expect((jsonDecode('${pauseRes.stdout}') as Map)['enabled'], isFalse);
+      // list --all sees both tasks
+      final listAll = await runCli([
+        'list',
+        '--all',
+        '--json',
+      ], sessionId: null);
+      expect(listAll.exitCode, 0, reason: '${listAll.stderr}');
+      final allList = jsonDecode('${listAll.stdout}') as List;
+      expect(
+        allList.map((e) => (e as Map)['id']),
+        containsAll([cronId, onceId]),
+      );
 
-        // resume
-        final resumeRes = await runCli(['resume', cronId, '--json']);
-        expect(resumeRes.exitCode, 0, reason: '${resumeRes.stderr}');
-        final resumedJson = jsonDecode('${resumeRes.stdout}') as Map;
-        expect(resumedJson['enabled'], isTrue);
-        expect(resumedJson['nextRunAt'], isNotNull);
+      // get
+      final getRes = await runCli(['get', cronId, '--json']);
+      expect(getRes.exitCode, 0, reason: '${getRes.stderr}');
+      expect((jsonDecode('${getRes.stdout}') as Map)['name'], 'CI Watcher');
 
-        // delete
-        final delRes = await runCli(['delete', cronId]);
-        expect(delRes.exitCode, 0, reason: '${delRes.stderr}');
-        expect('${delRes.stdout}', contains('Deleted $cronId'));
+      // pause
+      final pauseRes = await runCli(['pause', cronId, '--json']);
+      expect(pauseRes.exitCode, 0, reason: '${pauseRes.stderr}');
+      expect((jsonDecode('${pauseRes.stdout}') as Map)['enabled'], isFalse);
 
-        // get after delete fails cleanly without leaking token
-        final getGone = await runCli(['get', cronId]);
-        expect(getGone.exitCode, isNot(0));
-        expect('${getGone.stderr}', contains('not found'));
-        expect('${getGone.stderr}', isNot(contains(server.token)));
+      // resume
+      final resumeRes = await runCli(['resume', cronId, '--json']);
+      expect(resumeRes.exitCode, 0, reason: '${resumeRes.stderr}');
+      final resumedJson = jsonDecode('${resumeRes.stdout}') as Map;
+      expect(resumedJson['enabled'], isTrue);
+      expect(resumedJson['nextRunAt'], isNotNull);
 
-        // invalid --in delay fails cleanly with guidance
-        final badDelay = await runCli([
-          'create',
-          '--in',
-          '2s',
-          '--prompt',
-          'too fast',
-        ]);
-        expect(badDelay.exitCode, isNot(0));
-        expect('${badDelay.stderr}', contains('minimum one-shot delay'));
-        expect('${badDelay.stderr}', isNot(contains(server.token)));
-      },
-    );
+      // delete
+      final delRes = await runCli(['delete', cronId]);
+      expect(delRes.exitCode, 0, reason: '${delRes.stderr}');
+      expect('${delRes.stdout}', contains('Deleted $cronId'));
 
-    test(
-      'generates valid Windows .cmd and POSIX wrappers with bundled Bun',
-      () {
-        final posix = ScheduleCliInstaller.buildPosixWrapper(
-          bunExecutable: "/Users/test/App Support/bun's/bun",
-        );
-        expect(posix, contains('baocode-schedule.mjs'));
-        expect(posix, contains('exec "\$BUNDLED_BUN" "\$SCRIPT" "\$@"'));
-        expect(posix, contains('command -v bun'));
-        expect(posix, contains('command -v node'));
+      // get after delete fails cleanly without leaking token
+      final getGone = await runCli(['get', cronId]);
+      expect(getGone.exitCode, isNot(0));
+      expect('${getGone.stderr}', contains('not found'));
+      expect('${getGone.stderr}', isNot(contains(server.token)));
 
-        final win = ScheduleCliInstaller.buildWindowsWrapper(
-          bunExecutable: r'C:\Program Files\BaoCode\bun.exe',
-        );
-        expect(win, contains(r'%~dp0baocode-schedule.mjs'));
-        expect(win, contains(r'C:\Program Files\BaoCode\bun.exe'));
-        expect(win, contains('where bun'));
-        expect(win, contains('where node'));
-      },
-    );
+      // invalid --in delay fails cleanly with guidance
+      final badDelay = await runCli([
+        'create',
+        '--in',
+        '2s',
+        '--prompt',
+        'too fast',
+      ]);
+      expect(badDelay.exitCode, isNot(0));
+      expect('${badDelay.stderr}', contains('minimum one-shot delay'));
+      expect('${badDelay.stderr}', isNot(contains(server.token)));
+    });
+
+    test('generates valid Windows .cmd and POSIX wrappers and strips CR/LF from bundled Bun path', () {
+      final posix = ScheduleCliInstaller.buildPosixWrapper(
+        bunExecutable: "/Users/test/App Support/bun's/bun",
+      );
+      expect(posix, contains('baocode-schedule.mjs'));
+      expect(posix, contains('exec "\$BUNDLED_BUN" "\$SCRIPT" "\$@"'));
+      expect(posix, contains('command -v bun'));
+      expect(posix, contains('command -v node'));
+
+      final win = ScheduleCliInstaller.buildWindowsWrapper(
+        bunExecutable: 'C:\\Program Files\\BaoCode\\bun.exe\r\necho pwned',
+      );
+      expect(win, contains(r'%~dp0baocode-schedule.mjs'));
+      expect(
+        win,
+        contains(
+          'set "BUNDLED_BUN=C:\\Program Files\\BaoCode\\bun.exeecho pwned"',
+        ),
+      );
+      expect(win, isNot(contains('\r\necho pwned\r\n')));
+      expect(win, contains('where bun'));
+      expect(win, contains('where node'));
+    });
   });
 }
 

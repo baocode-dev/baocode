@@ -1561,7 +1561,8 @@ function createAcpKernel(opts) {
     let activeReplayUserId = null;
     let replayUserText = "";
     let activitySet = false;
-    const sessionEnv = ctx.sessionId ? { BAOCODE_SESSION_ID: ctx.sessionId } : undefined;
+    const boundSessionId = ctx.sessionId?.trim() || ctx.resume?.id?.trim() || undefined;
+    const sessionEnv = boundSessionId ? { BAOCODE_SESSION_ID: boundSessionId } : undefined;
     let currentEnv = buildMergedEnv(host, opts, sessionEnv);
     const initialPatch = {
       health: { status: "idle" }

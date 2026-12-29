@@ -2200,4 +2200,68 @@ for await (const chunk of Bun.stdin.stream()) {
     const lines = readFileSync(envLog, "utf8").trim().split("\n");
     expect(lines).toEqual(["http://127.0.0.1:7890", "http://127.0.0.1:9999"]);
   });
+
+  test("injects per-session BAOCODE_SESSION_ID from ctx.sessionId or standalone ctx.resume.id", async () => {
+    const dir = makeTempDir();
+    const envLog = join(dir, "session-env.log");
+    const script = join(dir, "session-id-agent.js");
+    writeFileSync(
+      script,
+      `
+const fs = require("node:fs");
+const rl = require("node:readline").createInterface({ input: process.stdin });
+fs.appendFileSync(${JSON.stringify(envLog)}, (process.env.BAOCODE_SESSION_ID || "") + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n");
+  } else if (msg.method === "session/new") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-new" } }) + "\\n");
+  } else if (msg.method === "session/load") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+  } else if (msg.method === "session/prompt") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+  }
+});
+`,
+    );
+
+    const kernel = createAcpKernel({
+      id: "session-env-acp",
+      binary: process.execPath,
+      args: ["run", script],
+    });
+    const { ctx: host } = makeHostCtx();
+    const emit = createSessionEmitter(() => {}, () => {});
+
+    const s1 = await kernel.createSession({
+      instanceId: "i1",
+      cwd: dir,
+      sessionId: "shared-sess-1",
+      settings: {},
+      host,
+      emit,
+      async beforeEdit() {},
+      async afterEdit() {},
+    });
+    await s1.send({ id: "t1", text: "hi" }, emit);
+    await s1.dispose!();
+
+    const s2 = await kernel.createSession({
+      instanceId: "i2",
+      cwd: dir,
+      resume: { id: "standalone-resume-2", title: "Resumed", updatedAt: new Date().toISOString(), cwd: dir },
+      settings: {},
+      host,
+      emit,
+      async beforeEdit() {},
+      async afterEdit() {},
+    });
+    await s2.send({ id: "t2", text: "hi again" }, emit);
+    await s2.dispose!();
+
+    const lines = readFileSync(envLog, "utf8").trim().split("\n");
+    expect(lines).toEqual(["shared-sess-1", "standalone-resume-2"]);
+  });
 });

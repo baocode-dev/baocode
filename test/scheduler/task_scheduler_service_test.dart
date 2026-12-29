@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
+import 'package:baocode/scheduler/schedule_control_server.dart';
 import 'package:baocode/scheduler/schedule_store_io.dart';
 import 'package:baocode/scheduler/scheduled_task.dart';
 import 'package:baocode/scheduler/task_scheduler_service.dart';
@@ -54,6 +56,7 @@ void main() {
         cron: '0 9 * * *',
         prompt: 'Paused daily',
         cwd: '/tmp/proj',
+        sessionId: 'sess-1',
       );
       await first.pauseTask(pausedTask.id);
       await first.flush();
@@ -87,6 +90,47 @@ void main() {
       expect(recoveredPaused.nextRunAt, isNull);
 
       restarted.dispose();
+    });
+
+    test('backs up corrupt schedules.json before returning empty so save never destroys history', () async {
+      final fixedNow = DateTime.utc(2026, 6, 15, 10, 0, 0);
+      const corruptJson = '{"version": 1, "tasks": [BROKEN';
+      schedulesFile.writeAsStringSync(corruptJson);
+
+      final store = FileScheduleStore(schedulesFile, clock: () => fixedNow);
+      final service = TaskSchedulerService(store: store, clock: () => fixedNow);
+      await service.load();
+      expect(service.tasks, isEmpty);
+
+      final expectedBackup = File(
+        '${schedulesFile.path}.corrupt-${fixedNow.millisecondsSinceEpoch}',
+      );
+      expect(expectedBackup.existsSync(), isTrue);
+      expect(expectedBackup.readAsStringSync(), corruptJson);
+
+      // Subsequent save writes a clean schedules.json while keeping the backup intact.
+      await service.createTask(
+        delay: '5m',
+        prompt: 'Fresh task after corruption',
+        newChat: true,
+      );
+      await service.flush();
+      expect(expectedBackup.readAsStringSync(), corruptJson);
+      final recovered = jsonDecode(schedulesFile.readAsStringSync()) as Map;
+      expect((recovered['tasks'] as List).length, 1);
+
+      // Also backs up syntactically valid JSON with invalid schema.
+      final secondStamp = fixedNow.add(const Duration(seconds: 5));
+      final store2 = FileScheduleStore(schedulesFile, clock: () => secondStamp);
+      schedulesFile.writeAsStringSync('["not-an-object"]');
+      expect(await store2.load(), isEmpty);
+      final schemaBackup = File(
+        '${schedulesFile.path}.corrupt-${secondStamp.millisecondsSinceEpoch}',
+      );
+      expect(schemaBackup.existsSync(), isTrue);
+      expect(schemaBackup.readAsStringSync(), '["not-an-object"]');
+
+      service.dispose();
     });
 
     test('one-shot completes after firing and formats header prompt', () async {
@@ -158,6 +202,7 @@ void main() {
         cron: '*/10 * * * *',
         prompt: 'Poll build',
         maxRuns: 2,
+        sessionId: 'sess-1',
       );
       expect(task.nextRunAt, DateTime(2026, 6, 15, 10, 10));
 
@@ -268,28 +313,48 @@ void main() {
         ),
       );
 
-      // Validation errors.
+      // Validation errors (including missing sessionId when !newChat).
       await expectLater(
-        service.createTask(cron: '* * * * *', delay: '10s', prompt: 'both'),
+        service.createTask(delay: '10s', prompt: 'no session or new-chat'),
+        throwsA(
+          isA<ScheduleException>().having(
+            (e) => e.message,
+            'message',
+            allOf(contains('--session'), contains('--new-chat')),
+          ),
+        ),
+      );
+      await expectLater(
+        service.createTask(
+          cron: '* * * * *',
+          delay: '10s',
+          prompt: 'both',
+          newChat: true,
+        ),
         throwsA(isA<ScheduleException>()),
       );
       await expectLater(
-        service.createTask(prompt: 'missing trigger'),
+        service.createTask(prompt: 'missing trigger', newChat: true),
         throwsA(isA<ScheduleException>()),
       );
       await expectLater(
-        service.createTask(delay: '10s', prompt: '   '),
+        service.createTask(delay: '10s', prompt: '   ', newChat: true),
         throwsA(isA<ScheduleException>()),
       );
       await expectLater(
         service.createTask(
           delay: '10s',
           prompt: 'x' * (ScheduledTask.maxPromptLength + 1),
+          newChat: true,
         ),
         throwsA(isA<ScheduleException>()),
       );
       await expectLater(
-        service.createTask(cron: '0 0 30 2 *', prompt: 'never matches'),
+        service.createTask(
+          cron: '0 0 30 2 *',
+          prompt: 'never matches',
+          newChat: true,
+        ),
         throwsA(isA<ScheduleException>()),
       );
 
@@ -298,8 +363,7 @@ void main() {
   });
 
   group('WorkspaceScheduleDispatcher', () {
-    test('delivers to existing session, defers while streaming, and supports --new-chat', () async {
-      final clis = <FakeCli>[];
+    KernelDescriptor makeDescriptor(List<FakeCli> clis) {
       late final KernelDescriptor descriptor;
       descriptor = KernelDescriptor(
         id: 'claude-code',
@@ -312,6 +376,12 @@ void main() {
           return ClaudeCodeKernel(descriptor, context, start: (_) async => cli);
         },
       );
+      return descriptor;
+    }
+
+    test('delivers to existing session, defers while streaming, and supports --new-chat', () async {
+      final clis = <FakeCli>[];
+      final descriptor = makeDescriptor(clis);
 
       final workspace = Workspace(kernels: [descriptor]);
       addTearDown(workspace.dispose);
@@ -326,7 +396,6 @@ void main() {
           cwd: '/tmp/project-a',
         ),
       );
-      // Open the session and wait for initial idle state.
       final session = thread.session;
       await pumpEventQueue();
 
@@ -359,8 +428,7 @@ void main() {
         contains('[Scheduled Task sch_11111111: Check tests]'),
       );
 
-      // 2. While that turn is still streaming, resolveSessionIdForCwd resolves
-      //    both the project root and a subdirectory, and a second dispatch defers.
+      // 2. While streaming: matches root and subdirectory, defers second dispatch.
       expect(session.isStreaming, isTrue);
       expect(
         dispatcher.resolveSessionIdForCwd('/tmp/project-a/packages/sub'),
@@ -371,6 +439,7 @@ void main() {
         '[Scheduled Task sch_11111111: Check tests]\n\nSecond run',
       );
       expect(secondResult.outcome, ScheduleDispatchOutcome.deferredBusy);
+      expect(dispatcher.idleWatcherCount, 1);
       expect(wakeCount, 0);
 
       // Finishing the streaming turn wakes the scheduler automatically.
@@ -381,6 +450,7 @@ void main() {
       });
       await pumpEventQueue();
       expect(session.isStreaming, isFalse);
+      expect(dispatcher.idleWatcherCount, 0);
       expect(wakeCount, 1);
 
       // 3. --new-chat creates a fresh thread and delivers to it.
@@ -412,6 +482,130 @@ void main() {
       final missingResult = await dispatcher.dispatch(missingTask, 'hi');
       expect(missingResult.outcome, ScheduleDispatchOutcome.failed);
       expect(missingResult.error, contains('sess-gone'));
+    });
+
+    test('resolveSessionForCwd never misbinds across projects and returns ambiguous on concurrent same-cwd sessions', () async {
+      final clis = <FakeCli>[];
+      final descriptor = makeDescriptor(clis);
+      final workspace = Workspace(kernels: [descriptor]);
+      addTearDown(workspace.dispose);
+
+      final projA = workspace.projectAt('/tmp/project-a');
+      final t1 = workspace.startAgent(
+        projA,
+        resume: SessionRecord(
+          id: 'sess-a1',
+          title: 'A1',
+          updatedAt: DateTime(2026, 6, 15, 10, 0),
+          cwd: '/tmp/project-a',
+        ),
+      );
+      final t2 = workspace.startAgent(
+        projA,
+        resume: SessionRecord(
+          id: 'sess-a2',
+          title: 'A2',
+          updatedAt: DateTime(2026, 6, 15, 10, 1),
+          cwd: '/tmp/project-a',
+        ),
+      );
+
+      final dispatcher = WorkspaceScheduleDispatcher(
+        workspace: workspace,
+        onSessionIdle: () {},
+      );
+      addTearDown(dispatcher.dispose);
+
+      // Start only t1 streaming in /tmp/project-a.
+      t1.session.send(const ComposerMessage(text: 'work in A1'));
+      await pumpEventQueue();
+      expect(t1.session.isStreaming, isTrue);
+
+      // Exact match in /tmp/project-a resolves cleanly.
+      expect(dispatcher.resolveSessionForCwd('/tmp/project-a'), (
+        status: ScheduleSessionResolutionStatus.resolved,
+        sessionId: 'sess-a1',
+      ));
+
+      // Cross-project cwd MUST NOT fall back to Project A's single streaming session.
+      expect(dispatcher.resolveSessionForCwd('/tmp/project-b'), (
+        status: ScheduleSessionResolutionStatus.notFound,
+        sessionId: null,
+      ));
+
+      // Empty cwd allows single-streaming fallback.
+      expect(dispatcher.resolveSessionForCwd(''), (
+        status: ScheduleSessionResolutionStatus.resolved,
+        sessionId: 'sess-a1',
+      ));
+
+      // Start a second concurrent streaming session in /tmp/project-a and
+      // focus t1 as workspace.current: MUST return ambiguous (never guess).
+      t2.session.send(const ComposerMessage(text: 'work in A2'));
+      await pumpEventQueue();
+      expect(t2.session.isStreaming, isTrue);
+      workspace.select(t1);
+
+      expect(dispatcher.resolveSessionForCwd('/tmp/project-a'), (
+        status: ScheduleSessionResolutionStatus.ambiguous,
+        sessionId: null,
+      ));
+      expect(dispatcher.resolveSessionForCwd(''), (
+        status: ScheduleSessionResolutionStatus.ambiguous,
+        sessionId: null,
+      ));
+    });
+
+    test('prunes _idleWatchers when a busy session is deleted and disposes without ChangeNotifier errors', () async {
+      final clis = <FakeCli>[];
+      final descriptor = makeDescriptor(clis);
+      final workspace = Workspace(kernels: [descriptor]);
+      addTearDown(workspace.dispose);
+
+      final project = workspace.projectAt('/tmp/project-del');
+      final thread = workspace.startAgent(
+        project,
+        resume: SessionRecord(
+          id: 'sess-delete-me',
+          title: 'To Delete',
+          updatedAt: DateTime(2026, 6, 15, 10, 0),
+          cwd: '/tmp/project-del',
+        ),
+      );
+      final session = thread.session;
+      session.send(const ComposerMessage(text: 'busy turn'));
+      await pumpEventQueue();
+      expect(session.isStreaming, isTrue);
+
+      final dispatcher = WorkspaceScheduleDispatcher(
+        workspace: workspace,
+        onSessionIdle: () {},
+      );
+
+      final task = ScheduledTask(
+        id: 'sch_del12345',
+        name: 'Deferred task',
+        prompt: 'Check after busy',
+        cwd: '/tmp/project-del',
+        sessionId: 'sess-delete-me',
+        spec: ScheduleSpec.once(DateTime(2026, 6, 15, 10, 5)),
+        createdAt: DateTime(2026, 6, 15, 10, 0),
+      );
+      final res = await dispatcher.dispatch(
+        task,
+        TaskSchedulerService.formatDispatchPrompt(task),
+      );
+      expect(res.outcome, ScheduleDispatchOutcome.deferredBusy);
+      expect(dispatcher.idleWatcherCount, 1);
+
+      // User deletes the thread while deferredBusy watcher is attached:
+      // Workspace.delete immediately disposes thread.session.
+      workspace.delete(thread);
+      expect(session.isDisposed, isTrue);
+      expect(dispatcher.idleWatcherCount, 0);
+
+      // Disposing the dispatcher must not throw debugAssertNotDisposed.
+      expect(() => dispatcher.dispose(), returnsNormally);
     });
   });
 }

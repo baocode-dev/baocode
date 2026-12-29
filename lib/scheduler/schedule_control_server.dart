@@ -8,9 +8,28 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'scheduled_task.dart';
 import 'task_scheduler_service.dart';
 
+/// Outcome of resolving the calling BaoCode session from a working directory.
+enum ScheduleSessionResolutionStatus {
+  /// Exactly one active session matched.
+  resolved,
+
+  /// No active session matched the requested working directory.
+  notFound,
+
+  /// Multiple concurrent active sessions matched; caller must disambiguate.
+  ambiguous,
+}
+
+typedef ScheduleSessionResolution = ({
+  ScheduleSessionResolutionStatus status,
+  String? sessionId,
+});
+
 /// Resolves an active BaoCode session ID from a working directory when a
-/// request comes from a multiplexed plugin process without `BAOCODE_SESSION_ID`.
-typedef ScheduleSessionResolver = String? Function(String cwd);
+/// request comes from a process without `BAOCODE_SESSION_ID`.
+typedef ScheduleSessionResolver = ScheduleSessionResolution Function(
+  String cwd,
+);
 
 /// Loopback-only (`127.0.0.1:0`) authenticated JSON REST control plane for
 /// BaoCode's built-in CLI scheduler (`baocode-schedule`).
@@ -211,9 +230,40 @@ class ScheduleControlServer {
     final newChat = _optionalBool(body, 'newChat') ?? false;
     final maxRuns = _optionalInt(body, 'maxRuns');
 
-    var sessionId = _optionalString(body, 'sessionId');
-    if (!newChat && sessionId == null && cwd.isNotEmpty) {
-      sessionId = _resolveSessionId?.call(cwd);
+    var sessionId = _optionalString(body, 'sessionId')?.trim();
+    if (sessionId != null && sessionId.isEmpty) sessionId = null;
+    if (!newChat && sessionId == null) {
+      final resolution =
+          _resolveSessionId?.call(cwd) ??
+          const (
+            status: ScheduleSessionResolutionStatus.notFound,
+            sessionId: null,
+          );
+      switch (resolution.status) {
+        case ScheduleSessionResolutionStatus.resolved:
+          final resolved = resolution.sessionId?.trim();
+          if (resolved != null && resolved.isNotEmpty) {
+            sessionId = resolved;
+          }
+        case ScheduleSessionResolutionStatus.ambiguous:
+          final scope = cwd.trim().isEmpty ? 'BaoCode' : '"${cwd.trim()}"';
+          throw ScheduleException(
+            'Multiple concurrent sessions are active in $scope. Pass '
+            '--session <id> to bind a specific session, or pass --new-chat to '
+            'start a fresh chat when triggered.',
+            statusCode: HttpStatus.conflict,
+          );
+        case ScheduleSessionResolutionStatus.notFound:
+          break;
+      }
+      if (sessionId == null) {
+        throw const ScheduleException(
+          'Could not determine the target BaoCode session ID. Pass '
+          '--session <id> to target a specific session, or pass --new-chat to '
+          'start a fresh chat when triggered.',
+          statusCode: HttpStatus.badRequest,
+        );
+      }
     }
 
     final task = await _scheduler.createTask(
@@ -236,7 +286,15 @@ class ScheduleControlServer {
     final params = request.uri.queryParameters;
     final allRaw = params['all']?.trim().toLowerCase();
     final includeAll = allRaw == '1' || allRaw == 'true';
-    final sessionId = params['sessionId'];
+    final sessionId = params['sessionId']?.trim();
+    if (!includeAll && (sessionId == null || sessionId.isEmpty)) {
+      throw const ScheduleException(
+        'Missing session filter. Pass ?sessionId=<id> or ?all=1 '
+        '(CLI: "baocode-schedule list --all" or '
+        '"baocode-schedule list --session <id>").',
+        statusCode: HttpStatus.badRequest,
+      );
+    }
     final tasks = _scheduler.listTasks(
       sessionId: sessionId,
       includeAll: includeAll,

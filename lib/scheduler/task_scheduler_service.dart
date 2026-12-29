@@ -247,6 +247,13 @@ class TaskSchedulerService extends ChangeNotifier {
 
     final cleanName = _sanitizeName(name, trimmedPrompt);
     final cleanSessionId = newChat ? null : _nonEmptyTrimmed(sessionId);
+    if (!newChat && cleanSessionId == null) {
+      throw const ScheduleException(
+        'Could not determine the target BaoCode session ID. Pass '
+        '--session <id> (or set BAOCODE_SESSION_ID), or pass --new-chat to '
+        'start a fresh chat when the schedule fires.',
+      );
+    }
     final task = ScheduledTask(
       id: _generateId(),
       name: cleanName,
