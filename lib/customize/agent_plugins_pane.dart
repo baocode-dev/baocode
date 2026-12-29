@@ -4843,6 +4843,11 @@ class _PluginStatusSection extends StatelessWidget {
   final VoidCallback onCancelAction;
   final VoidCallback onDismissBanner;
 
+  static bool _cardOwnsAction(PluginStatusCard card, String actionId) =>
+      card.actions.any((a) => a.id == actionId) ||
+      (card.banner?.actions.any((a) => a.id == actionId) ?? false) ||
+      card.rows.any((r) => r.action?.id == actionId);
+
   PluginActionSpec? _findAction(String id, List<PluginStatusCard> cards) {
     for (final card in cards) {
       for (final action in card.actions) {
@@ -5017,7 +5022,9 @@ class _PluginStatusSection extends StatelessWidget {
             headerTrailing: i == 0 ? refreshWidget : null,
             runningActionId: runningActionId,
             disableActions: disableActions || runningActionId != null,
-            hideProgress: runningActionId != null,
+            hideProgress:
+                runningActionId != null &&
+                _cardOwnsAction(card, runningActionId!),
             onRunAction: onRunAction,
           ),
         ],

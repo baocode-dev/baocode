@@ -2033,4 +2033,80 @@ void main() {
       expect(find.widgetWithText(IdeButton, 'Cancel'), findsNothing);
     },
   );
+
+  testWidgets(
+    'hides progress only on the card owning the running action when another card has background progress',
+    (tester) async {
+      final actionGate = Completer<PluginActionResult>();
+      final manager = _FakeKernelPluginManager(
+        installed: [
+          _record(
+            id: 'antigravity',
+            label: 'Antigravity',
+            capabilities: const {
+              KernelCapability.statusPanel,
+              KernelCapability.actions,
+            },
+          ),
+        ],
+      );
+      manager.statuses['antigravity'] = const PluginStatusPanel(
+        setupStage: PluginSetupStage.ready,
+        cards: [
+          PluginStatusCard(
+            id: 'cli',
+            title: LocalizedText.plain('Antigravity CLI'),
+            progress: PluginStatusProgress(
+              value: 0.4,
+              label: LocalizedText.plain('Card A installing…'),
+            ),
+            actions: [
+              PluginActionSpec(
+                id: 'install',
+                label: LocalizedText.plain('Install CLI'),
+                style: PluginActionStyle.primary,
+              ),
+            ],
+          ),
+          PluginStatusCard(
+            id: 'other',
+            title: LocalizedText.plain('Other Card'),
+            progress: PluginStatusProgress(
+              value: 0.25,
+              label: LocalizedText.plain('Card B background…'),
+            ),
+          ),
+        ],
+      );
+      manager.onRunAction = (id, actionId, cancel) => actionGate.future;
+
+      await pumpPane(tester, manager: manager, selectedPluginId: 'antigravity');
+      await tester.tap(find.widgetWithText(IdeButton, 'Install CLI'));
+      await tester.pump();
+      manager.emitActionProgress(
+        'antigravity',
+        'install',
+        const PluginActionProgress(
+          actionId: 'install',
+          progress: 0.6,
+          message: LocalizedText.plain('Downloading A…'),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(LinearProgressIndicator), findsNWidgets(2));
+      expect(find.text('Downloading A…'), findsOneWidget);
+      expect(find.text('Card A installing…'), findsNothing);
+      expect(find.text('Card B background…'), findsOneWidget);
+      expect(find.widgetWithText(IdeButton, 'Cancel'), findsOneWidget);
+
+      actionGate.complete(
+        const PluginActionResult(
+          ok: true,
+          message: LocalizedText.plain('Done'),
+        ),
+      );
+      await tester.pumpAndSettle();
+    },
+  );
 }
