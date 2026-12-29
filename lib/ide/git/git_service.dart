@@ -976,8 +976,10 @@ class IdeGitService {
     );
   }
 
-  /// `git fetch <remote> [--tags]` for one remote, or `git fetch --all
-  /// [--tags]` for every remote (`git.fetch`/`git.fetchAll`).
+  /// `git fetch --prune <remote> [--tags]` for one remote, or `git fetch
+  /// --prune --all [--tags]` for every remote
+  /// (`git.fetch`/`git.fetchAll`). Pruning drops remote branches deleted on
+  /// the remote.
   ///
   /// When [nonInteractive] is true (background auto-fetch), disables GUI
   /// credential managers and askpass prompts in addition to terminal prompts so
@@ -997,6 +999,7 @@ class IdeGitService {
           'core.askPass=',
         ],
         'fetch',
+        '--prune',
         ?remote,
         if (remote == null) '--all',
         if (tags) '--tags',
@@ -1005,11 +1008,21 @@ class IdeGitService {
     );
   }
 
-  /// `git pull --tags remote branch` (`pull` with `git.pullTags`, without
-  /// rebasing: `git.rebaseWhenSync` is off by default).
+  /// `git fetch --prune <remote>`, then `git pull --tags remote branch`
+  /// (`pull` with `git.pullTags`, without rebasing: `git.rebaseWhenSync`
+  /// is off by default). The separate fetch prunes every remote-tracking
+  /// branch of [remote] deleted on it, which a pull with an explicit branch
+  /// does not.
   Future<void> pull(String remote, String branch) async {
     await _requireRoot();
+    await _fetchPruned(remote);
     _check(await _git(['pull', '--tags', remote, branch]), 'Cannot pull.');
+  }
+
+  /// `git fetch --prune <remote>`: drops the remote-tracking branches
+  /// deleted on [remote].
+  Future<void> _fetchPruned(String remote) async {
+    _check(await _git(['fetch', '--prune', remote]), 'Cannot fetch.');
   }
 
   /// `git push [-u] remote name` (`push`; [setUpstream] to publish).
@@ -1810,13 +1823,16 @@ class IdeGitService {
   }
 
   /// Pulls [branch] of [remote] into the current branch, by rebase or by
-  /// merge.
+  /// merge. Unless [prune] is false (the caller already pruned [remote]),
+  /// `git fetch --prune <remote>` runs first.
   Future<void> pullInto(
     String remote,
     String branch, {
     required bool rebase,
+    bool prune = true,
   }) async {
     await _requireRoot();
+    if (prune) await _fetchPruned(remote);
     _check(
       await _git([
         'pull',
@@ -1830,17 +1846,16 @@ class IdeGitService {
   }
 
   /// Fast-forwards the branch [name], not checked out, to its upstream
-  /// [upstream] (`remote/branch`): `git fetch <remote> <branch>:<name>`.
+  /// [upstream] (`remote/branch`): `git fetch --prune <remote>`, then
+  /// `git fetch <remote> <branch>:<name>`.
   Future<void> updateBranch(String name, String upstream) async {
     await _requireRoot();
     final slash = upstream.indexOf('/');
     if (slash <= 0) throw IdeGitException('No remote in $upstream.');
+    final remote = upstream.substring(0, slash);
+    await _fetchPruned(remote);
     _check(
-      await _git([
-        'fetch',
-        upstream.substring(0, slash),
-        '${upstream.substring(slash + 1)}:$name',
-      ]),
+      await _git(['fetch', remote, '${upstream.substring(slash + 1)}:$name']),
       'Cannot update $name.',
     );
   }

@@ -94,17 +94,16 @@ void main() {
         isNull,
       );
       final gone = parseGitStatus(_root, '## topic...origin/topic [gone]\x00');
-      expect((gone.head.branch, gone.head.upstream), ('topic', 'origin/topic'));
+      expect((gone.head.branch, gone.head.upstream), ('topic', null));
       // Unborn, its upstream gone (a clone of an empty repository).
       final empty = parseGitStatus(
         _root,
         '## No commits yet on main...origin/main [gone]\x00',
       ).head;
-      expect((empty.branch, empty.upstream, empty.unborn), (
-        'main',
-        'origin/main',
-        true,
-      ));
+      expect(
+        (empty.branch, empty.upstream, empty.unborn),
+        ('main', null, true),
+      );
     });
 
     test('letters, colors and strike-through follow the Git extension', () {
@@ -220,6 +219,7 @@ void main() {
         String date = '',
         String subject = '',
         String track = '',
+        String upstream = '',
       }) => [
         ref,
         commit,
@@ -233,6 +233,7 @@ void main() {
         subject,
         '',
         track,
+        upstream,
       ].join('\x00');
       final refs = parseGitRefs(
         [
@@ -245,7 +246,12 @@ void main() {
             subject: 'Fix it',
             track: '[ahead 2, behind 1]',
           ),
-          record('refs/heads/gone', a, track: '[gone]'),
+          record(
+            'refs/heads/gone',
+            a,
+            track: '[gone]',
+            upstream: 'origin/gone',
+          ),
           record('refs/heads/level', b),
           record('refs/remotes/origin/HEAD', a),
           record('refs/remotes/origin/feature/x', b),
@@ -277,6 +283,8 @@ void main() {
       );
       // Gone counts as level; no tracking (or level with it) as none.
       expect((refs[1].ahead, refs[1].behind), (0, 0));
+      // A gone upstream is no upstream.
+      expect(refs[1].upstream, isNull);
       expect((refs[2].ahead, refs[2].behind), (null, null));
       expect(refs[2].details, isNull);
     });
