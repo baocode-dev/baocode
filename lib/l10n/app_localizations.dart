@@ -26693,6 +26693,66 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Unclassified {tokens}'**
   String turnUsageUnclassified(String tokens);
+
+  /// No description provided for @pluginsModelProxyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow \"{plugin}\" to use BaoCode models?'**
+  String pluginsModelProxyTitle(String plugin);
+
+  /// No description provided for @pluginsModelProxyDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Requests are forwarded through the local gateway. Upstream API keys stay in BaoCode and are never shared with the plugin.\nUsage is tracked separately for this plugin and can be revoked at any time.'**
+  String get pluginsModelProxyDescription;
+
+  /// No description provided for @pluginsModelProxyDeny.
+  ///
+  /// In en, this message translates to:
+  /// **'Deny'**
+  String get pluginsModelProxyDeny;
+
+  /// No description provided for @pluginsModelProxyAllow.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow selected ({count})'**
+  String pluginsModelProxyAllow(int count);
+
+  /// No description provided for @pluginsModelProxyHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'App model access'**
+  String get pluginsModelProxyHeading;
+
+  /// No description provided for @pluginsModelProxyRevokeAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Revoke all'**
+  String get pluginsModelProxyRevokeAll;
+
+  /// No description provided for @pluginsModelProxyFootnote.
+  ///
+  /// In en, this message translates to:
+  /// **'Only enabled providers are visible to this plugin; newly added providers are denied by default. Usage is tracked per plugin in Settings → Usage.'**
+  String get pluginsModelProxyFootnote;
+
+  /// No description provided for @pluginsModelProxyEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No enabled model providers'**
+  String get pluginsModelProxyEmpty;
+
+  /// No description provided for @pluginsModelProxyModelCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 model} other{{count} models}}'**
+  String pluginsModelProxyModelCount(int count);
+
+  /// No description provided for @pluginsModelProxyAccountPool.
+  ///
+  /// In en, this message translates to:
+  /// **'{protocol} account pool · {count, plural, =1{1 account} other{{count} accounts}}'**
+  String pluginsModelProxyAccountPool(String protocol, int count);
 }
 
 class _AppLocalizationsDelegate

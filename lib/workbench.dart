@@ -47,6 +47,8 @@ import 'customize/customization_store.dart';
 import 'customize/customizations.dart';
 import 'customize/customize_opener.dart';
 import 'customize/customize_view.dart';
+import 'customize/plugin_model_proxy_ui.dart'
+    show PluginModelProxyConsentModal, PluginModelProxyProviderOption;
 import 'customize/plugin_prompt_dialog.dart' show showPluginPromptDialog;
 import 'customize/plugins_view.dart';
 import 'extensions/theme_extensions.dart';
@@ -74,6 +76,7 @@ import 'ide/file_service.dart'
 import 'kernel/claude_code/claude_settings_guard.dart';
 import 'kernel/plugins/kernel_plugin_manager.dart'
     show KernelPluginManager, PluginPromptRequest;
+import 'kernel/plugins/plugin_channel.dart' show PluginModelProxyConsentRequest;
 import 'ide/ide_agent_edits.dart';
 import 'ide/ide_chat_history.dart';
 import 'ide/ide_chat_title.dart';
@@ -1258,23 +1261,58 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   void _syncPluginPromptHandler() {
     final next = KernelPluginManager.current;
     if (identical(_pluginPromptManager, next)) return;
-    if (_pluginPromptManager case final previous?
-        when previous.promptInputHandler == _askPluginPrompt) {
-      previous.promptInputHandler = null;
+    if (_pluginPromptManager case final previous?) {
+      if (previous.promptInputHandler == _askPluginPrompt) {
+        previous.promptInputHandler = null;
+      }
+      if (previous.modelProxyConsentHandler == _askPluginModelProxyConsent) {
+        previous.modelProxyConsentHandler = null;
+      }
     }
     _pluginPromptManager = next;
-    if (mounted) next?.promptInputHandler = _askPluginPrompt;
+    if (mounted) {
+      next?.promptInputHandler = _askPluginPrompt;
+      next?.modelProxyConsentHandler = _askPluginModelProxyConsent;
+    }
   }
 
   Future<String?> _askPluginPrompt(PluginPromptRequest request) async =>
       mounted ? showPluginPromptDialog(context, request) : null;
 
+  Future<Set<String>?> _askPluginModelProxyConsent(
+    PluginModelProxyConsentRequest request,
+  ) async {
+    if (!mounted) return null;
+    final l10n = context.l10n;
+    final options = [
+      for (final p in request.providers)
+        PluginModelProxyProviderOption(
+          id: p.id,
+          name: p.name,
+          detail: p.isPool
+              ? l10n.pluginsModelProxyAccountPool(p.protocol, p.count)
+              : '${p.protocol} · ${l10n.pluginsModelProxyModelCount(p.count)}',
+          icon: p.isPool ? Codicons.account : Codicons.server,
+          isAccountPool: p.isPool,
+        ),
+    ];
+    return PluginModelProxyConsentModal.show(
+      context,
+      pluginLabel: request.pluginLabel,
+      providers: options,
+    );
+  }
+
   @override
   void dispose() {
     KernelPluginManager.currentChanges.removeListener(_syncPluginPromptHandler);
-    if (_pluginPromptManager case final manager?
-        when manager.promptInputHandler == _askPluginPrompt) {
-      manager.promptInputHandler = null;
+    if (_pluginPromptManager case final manager?) {
+      if (manager.promptInputHandler == _askPluginPrompt) {
+        manager.promptInputHandler = null;
+      }
+      if (manager.modelProxyConsentHandler == _askPluginModelProxyConsent) {
+        manager.modelProxyConsentHandler = null;
+      }
     }
     _pluginPromptManager = null;
     _sessionLinks.dispose();

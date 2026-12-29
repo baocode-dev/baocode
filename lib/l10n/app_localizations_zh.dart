@@ -15504,4 +15504,44 @@ class AppLocalizationsZh extends AppLocalizations {
   String turnUsageUnclassified(String tokens) {
     return '未分类 $tokens';
   }
+
+  @override
+  String pluginsModelProxyTitle(String plugin) {
+    return '允许「$plugin」使用应用模型？';
+  }
+
+  @override
+  String get pluginsModelProxyDescription =>
+      '请求经本地网关转发，上游 API Key 留在 BaoCode，不会交给插件。\n用量独立计入该插件，可随时在插件详情页撤销。';
+
+  @override
+  String get pluginsModelProxyDeny => '拒绝';
+
+  @override
+  String pluginsModelProxyAllow(int count) {
+    return '允许所选 ($count)';
+  }
+
+  @override
+  String get pluginsModelProxyHeading => '应用模型访问';
+
+  @override
+  String get pluginsModelProxyRevokeAll => '撤销全部';
+
+  @override
+  String get pluginsModelProxyFootnote =>
+      '仅开启的服务商对插件可见，新增服务商默认不授权；用量在「设置 → 用量」按插件独立记录。';
+
+  @override
+  String get pluginsModelProxyEmpty => '暂无已启用的模型服务商';
+
+  @override
+  String pluginsModelProxyModelCount(int count) {
+    return '$count 个模型';
+  }
+
+  @override
+  String pluginsModelProxyAccountPool(String protocol, int count) {
+    return '$protocol 账号池 · $count 个账号';
+  }
 }

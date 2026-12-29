@@ -48,6 +48,29 @@ CodexService get codexService => platform.codexService;
 /// Stops the local proxy, as the app quits.
 Future<void> stopModelProxy() => platform.stopModelProxy();
 
+/// Issues (or updates) an in-memory scoped token for [pluginId] against the
+/// app's loopback model proxy. Returns `null` on web or when
+/// [allowedProviders] is empty. Never exposes the main proxy token.
+Future<({String baseUrl, String token})?> issuePluginModelProxyToken(
+  String pluginId, {
+  required String pluginLabel,
+  required Set<String> allowedProviders,
+}) => platform.issuePluginModelProxyToken(
+  pluginId,
+  pluginLabel: pluginLabel,
+  allowedProviders: allowedProviders,
+);
+
+/// Updates [pluginId]'s in-memory provider allowlist (empty set revokes).
+void updatePluginModelProxyProviders(
+  String pluginId,
+  Set<String> allowedProviders,
+) => platform.updatePluginModelProxyProviders(pluginId, allowedProviders);
+
+/// Immediately revokes [pluginId]'s scoped token and aborts in-flight streams.
+void revokePluginModelProxyToken(String pluginId) =>
+    platform.revokePluginModelProxyToken(pluginId);
+
 class UpstreamException implements Exception {
   const UpstreamException(this.message);
 

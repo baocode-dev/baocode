@@ -606,6 +606,7 @@ class UsageMeter {
     this.fast = false,
     this.stream = true,
     this.session,
+    this.sessionTitle,
     this.parentSessionId,
     this.workerId,
     this.workerName,
@@ -624,6 +625,7 @@ class UsageMeter {
   final bool fast;
   final bool stream;
   final String? session;
+  final String? sessionTitle;
   final String? parentSessionId;
   final String? workerId;
   final String? workerName;
@@ -901,6 +903,7 @@ class UsageMeter {
       serverTools: _serverToolsRun,
       stream: stream,
       session: session,
+      sessionTitle: sessionTitle,
       parentSessionId: parentSessionId,
       workerId: workerId,
       workerName: workerName,

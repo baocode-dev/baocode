@@ -4429,5 +4429,15 @@
   "turnUsageBreakdownCost": "Điều phối {coordinator} · Worker {worker}",
   "turnUsageBreakdownTokens": "Điều phối {coordinator} · Worker {worker}",
   "turnUsageUnpriced": "{count} cuộc gọi chưa định giá",
-  "turnUsageUnclassified": "Chưa phân loại {tokens}"
+  "turnUsageUnclassified": "Chưa phân loại {tokens}",
+  "pluginsModelProxyTitle": "Cho phép \"{plugin}\" dùng mô hình BaoCode?",
+  "pluginsModelProxyDescription": "Yêu cầu được chuyển tiếp qua cổng cục bộ. Khóa API gốc luôn ở lại BaoCode và không chia sẻ cho plugin.\nMức dùng được ghi riêng cho plugin này và có thể thu hồi bất kỳ lúc nào.",
+  "pluginsModelProxyDeny": "Từ chối",
+  "pluginsModelProxyAllow": "Cho phép ({count})",
+  "pluginsModelProxyHeading": "Quyền truy cập mô hình ứng dụng",
+  "pluginsModelProxyRevokeAll": "Thu hồi tất cả",
+  "pluginsModelProxyFootnote": "Chỉ các nhà cung cấp được bật mới hiển thị với plugin này; nhà cung cấp mới mặc định bị từ chối. Mức dùng được ghi riêng theo plugin tại Cài đặt → Mức dùng.",
+  "pluginsModelProxyEmpty": "Chưa có nhà cung cấp mô hình nào được bật",
+  "pluginsModelProxyModelCount": "{count} mô hình",
+  "pluginsModelProxyAccountPool": "Nhóm tài khoản {protocol} · {count} tài khoản"
 }

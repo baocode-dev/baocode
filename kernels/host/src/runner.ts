@@ -38,6 +38,7 @@ import type {
   KernelTurn,
   KernelWorkspace,
   LocalizedText,
+  ModelProxyInfo,
   LogLevel,
   McpActionParams,
   McpHttpServerConfig,
@@ -780,6 +781,29 @@ async function main(): Promise<void> {
     },
     async closeLoopback(id: string): Promise<void> {
       await requestHost("host/closeLoopback", { id });
+    },
+    async modelProxy(options?: {
+      prompt?: boolean;
+    }): Promise<ModelProxyInfo | null> {
+      const prompt = options?.prompt !== false;
+      const result = await requestHost(
+        "host/modelProxy",
+        prompt ? {} : { prompt: false },
+        prompt ? HOST_LONG_REQUEST_TIMEOUT_MS : undefined,
+      );
+      if (result === null || result === undefined) return null;
+      const rec = asRecord(result);
+      const raw = "proxy" in rec ? rec.proxy : result;
+      if (raw === null || raw === undefined) return null;
+      const proxy = asRecord(raw);
+      if (
+        typeof proxy.baseUrl !== "string" ||
+        typeof proxy.token !== "string" ||
+        !Array.isArray(proxy.providers)
+      ) {
+        throw new Error("Invalid host/modelProxy response");
+      }
+      return proxy as unknown as ModelProxyInfo;
     },
     async readLocalCredentials(): Promise<Record<string, unknown> | null> {
       const result = await requestHost("host/readLocalCredentials", {});

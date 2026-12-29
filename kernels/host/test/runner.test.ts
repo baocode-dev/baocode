@@ -724,6 +724,7 @@ describe("kernels/host runner", () => {
           });
           const lb = await ctx.forwardLoopback(8080);
           await ctx.closeLoopback(lb.id);
+          const proxy = await ctx.modelProxy?.({ prompt: false });
           const creds = await ctx.readLocalCredentials();
           const mcpRes = await ctx.mcpCall("srv", { jsonrpc: "2.0", id: 1, method: "ping" });
           const mcpScopedRes = await ctx.mcpCall("srv", { jsonrpc: "2.0", id: 2, method: "ping" }, "v2-i1");
@@ -737,7 +738,7 @@ describe("kernels/host runner", () => {
           return {
             ok: true,
             refreshStatus: true,
-            data: { params, input, dl, lb, creds, mcpRes, mcpScopedRes, sec, secAfter, hostInfo: ctx.hostInfo },
+            data: { params, input, dl, lb, proxy, creds, mcpRes, mcpScopedRes, sec, secAfter, hostInfo: ctx.hostInfo },
           };
         },
         async getModels(_ctx, opts) {
@@ -878,6 +879,22 @@ describe("kernels/host runner", () => {
             return { localPort: 18080, id: "lb-1" };
           case "host/closeLoopback":
             return {};
+          case "host/modelProxy":
+            return {
+              proxy: {
+                baseUrl: "http://127.0.0.1:43123",
+                token: "bcplg_testtoken",
+                providers: [
+                  {
+                    id: "openai",
+                    name: "OpenAI",
+                    protocol: "openaiChat",
+                    baseUrl: "http://127.0.0.1:43123/p/openai",
+                    models: ["gpt-5"],
+                  },
+                ],
+              },
+            };
           case "host/readLocalCredentials":
             return { credentials: { refresh: "r1" } };
           case "host/mcpCall":
