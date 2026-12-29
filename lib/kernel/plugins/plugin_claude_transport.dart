@@ -26,6 +26,7 @@ import 'package:bao_remote/local.dart'
 import 'package:path/path.dart' as p;
 
 import '../../chat/chat_models.dart';
+import '../../platform/data_dir.dart';
 import '../agent_kernel.dart';
 import '../claude_code/claude_code_translator.dart' show ClaudeTranslator;
 import '../claude_code/claude_code_transport.dart';
@@ -3714,6 +3715,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
               in KernelPluginManager.current?.enabledPluginSkillDirs ??
                   const [])
             entry.skillsDir,
+          if (launch.skillsDirectory case final dir?)
+            p.join(dir, '.claude', 'skills')
+          else
+            ?DataDirectory.current.existingBundledSkillsPath,
         ];
         brief = await Isolate.run(() {
           try {

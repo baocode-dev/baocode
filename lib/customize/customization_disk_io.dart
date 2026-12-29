@@ -3,10 +3,14 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../kernel/claude_code/claude_environment.dart';
+import '../platform/data_dir.dart';
 import '../platform/local_paths_io.dart';
 import 'customization_disk.dart';
 
 CustomizationDisk? localCustomizationDisk() => const _LocalDisk();
+
+String? localBundledSkillsPath() =>
+    DataDirectory.current.existingBundledSkillsPath;
 
 /// This machine's files.
 class _LocalDisk implements CustomizationDisk {

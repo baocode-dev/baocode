@@ -132,6 +132,21 @@ class DataDirectory {
   /// executable is configured or found.
   String get bunDir => p.join(path, 'tools', 'bun');
 
+  /// Root directory holding BaoCode-managed skills injected per session via
+  /// `--add-dir` / `extraSkillDirs` (keeping `~/.claude/skills/` untouched).
+  /// Layout: `<bundledSkillsDir>/.claude/skills/<name>/SKILL.md`.
+  String get bundledSkillsDir => p.join(path, 'bundled-skills');
+
+  /// The `skills/` directory inside [bundledSkillsDir], if it exists.
+  String? get existingBundledSkillsPath {
+    final dir = p.join(bundledSkillsDir, '.claude', 'skills');
+    return Directory(dir).existsSync() ? dir : null;
+  }
+
+  /// [bundledSkillsDir] if its `.claude/skills` directory exists.
+  String? get existingBundledSkillsDir =>
+      existingBundledSkillsPath == null ? null : bundledSkillsDir;
+
   /// What the browser's bridge keeps (see lib/browser/): `connected`, the
   /// mark that a browser has connected once.
   String get browserDir => p.join(path, 'browser');
@@ -163,6 +178,7 @@ class DataDirectory {
     'extensions',
     'kernels',
     'tools',
+    'bundled-skills',
     'browser',
     'images',
     // Where the providers' keys are kept where the system has no keychain

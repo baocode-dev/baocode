@@ -10,10 +10,12 @@ import '../../bash_exe/bao_bash.dart';
 import '../../models/launch_environment.dart';
 import '../../network/network_proxy_io.dart';
 import '../../network/tls.dart';
+import '../../platform/app_paths.dart';
 import '../../platform/data_dir.dart';
 import '../../platform/child_process_registry.dart';
 import 'claude_code_transport.dart';
 import 'claude_environment.dart';
+import 'claude_onboarding.dart';
 import 'claude_settings_file.dart';
 import 'local_claude_io.dart';
 
@@ -102,11 +104,43 @@ class ProcessTransport implements ClaudeCodeTransport {
           ].join('\n\n'),
         );
 
+  static final Set<String> _onboarded = {};
+  static final Map<String, Future<void>> _onboarding = {};
+
+  /// Prepares Claude Code's onboarding flag once per resolved config location
+  /// before starting the local CLI.
+  @visibleForTesting
+  static Future<void> ensureOnboarding(
+    Map<String, String> environment, {
+    Future<bool> Function({Map<String, String>? environment})? prepare,
+  }) {
+    final key =
+        '${AppPaths.home(environment)}\u0000'
+        '${environment[ClaudeEnvironment.dataPathVariable] ?? ''}\u0000'
+        '${environment['CLAUDE_CONFIG_DIR'] ?? ''}';
+    if (_onboarded.contains(key)) return Future.value();
+    return _onboarding.putIfAbsent(key, () async {
+      try {
+        await (prepare ?? prepareClaudeOnboarding)(environment: environment);
+        _onboarded.add(key);
+      } finally {
+        _onboarding.remove(key);
+      }
+    });
+  }
+
+  @visibleForTesting
+  static void resetOnboardingForTest() {
+    _onboarded.clear();
+    _onboarding.clear();
+  }
+
   static Future<ClaudeCodeTransport> start(ClaudeLaunch launch) async {
     // Left over from a run that ended without stopping them: gone first, so
     // two processes never go on with one session.
     await registry.reaped;
     final cli = await LocalClaude.locate();
+    await ensureOnboarding(cli.environment);
     if (!Directory(launch.cwd).existsSync()) {
       throw ClaudeFolderGone(launch.cwd);
     }
@@ -130,6 +164,9 @@ class ProcessTransport implements ClaudeCodeTransport {
     final started = told.copyWith(
       settingsPath: settingsFile,
       promptPath: promptFile,
+      skillsDirectory:
+          told.skillsDirectory ??
+          DataDirectory.current.existingBundledSkillsDir,
     );
     Future<void> deleteFiles() async {
       if (settingsFile != null) await ClaudeSettingsFile.delete(settingsFile);

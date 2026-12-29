@@ -68,7 +68,6 @@ import 'icons/icon_storage.dart';
 import 'icons/site_icons.dart';
 import 'kernel/claude_code/claude_code_kernel.dart';
 import 'kernel/claude_code/claude_core_setting.dart';
-import 'kernel/claude_code/claude_onboarding.dart';
 import 'kernel/claude_code/claude_path_setting.dart';
 import 'kernel/claude_code/claude_settings_guard.dart';
 import 'kernel/claude_code/forked_runs.dart';
@@ -245,7 +244,6 @@ Future<void> main(List<String> arguments) async {
   // Emoji as pictures: fetched into the cache the first run, in the
   // background, through the proxy.
   EmojiSheet.start(EmojiSheetStore.cache());
-  await prepareClaudeOnboarding();
   final locale = AppLocale(storage: files?.argv);
   // The agents to go on once the usage limit resets, kept beside
   // state.json: one due while the app was closed goes on as it opens.

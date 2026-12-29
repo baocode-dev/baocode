@@ -6,6 +6,9 @@ import 'package:path/path.dart' as p;
 
 import '../kernel/plugins/kernel_plugin_manager.dart';
 import 'customization_disk.dart';
+import 'customization_disk_stub.dart'
+    if (dart.library.io) 'customization_disk_io.dart'
+    as platform;
 import 'customizations.dart';
 
 /// Claude Code's customizations on a [CustomizationDisk] (this machine's,
@@ -263,6 +266,17 @@ class CustomizationStore {
     if (!isLocal) return items;
     final seenNames = {for (final item in items) item.name.toLowerCase()};
     final seenPaths = {for (final item in items) item.path};
+    if (platform.localBundledSkillsPath() case final bundledDir?) {
+      for (final skill in await _skills(CustomizationScope.user, bundledDir)) {
+        final lower = skill.name.toLowerCase();
+        if (seenPaths.contains(skill.path) || seenNames.contains(lower)) {
+          continue;
+        }
+        seenPaths.add(skill.path);
+        seenNames.add(lower);
+        items.add(skill);
+      }
+    }
     for (final entry
         in KernelPluginManager.current?.enabledPluginSkillDirs ?? const []) {
       for (final skill in await _skills(

@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_remote/local.dart' show AppPaths, ClaudeEnvironment;
+import 'package:bao_remote/local.dart' show AppPaths;
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path/path.dart' as p;
 
 import '../../platform/data_dir.dart'
-    show expandDataDirectory, writeFileAtomically;
+    show DataDirectory, expandDataDirectory, writeFileAtomically;
 import 'plugin_icon.dart' show maxPluginIconBytes;
 import 'plugin_locales.dart';
 import 'plugin_manifest.dart';
@@ -36,12 +36,22 @@ void startPluginTools(void Function() register) {
   register();
 }
 
-/// Writes `SKILL.md` for [PluginSkill] into `<configDir>/skills/baocode-plugins/`
-/// when missing or managed by BaoCode and stale.
+/// Writes `SKILL.md` for [PluginSkill] into BaoCode's managed skills
+/// directory (`<DataDirectory>/bundled-skills/.claude/skills/baocode-plugins/`),
+/// or `<configDir>/skills/baocode-plugins/` when [configDir] is supplied.
 Future<void> installPluginSkill({String? configDir}) async {
   try {
-    final root = configDir ?? await ClaudeEnvironment.configDir();
-    final file = File(p.join(root, 'skills', PluginSkill.name, 'SKILL.md'));
+    final file = File(
+      configDir != null
+          ? p.join(configDir, 'skills', PluginSkill.name, 'SKILL.md')
+          : p.join(
+              DataDirectory.current.bundledSkillsDir,
+              '.claude',
+              'skills',
+              PluginSkill.name,
+              'SKILL.md',
+            ),
+    );
     final existing = await file.exists() ? await file.readAsString() : null;
     final text = PluginSkill.text();
     if (!PluginSkill.stale(existing, text)) return;

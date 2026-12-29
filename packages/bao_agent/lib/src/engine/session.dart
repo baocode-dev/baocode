@@ -45,6 +45,7 @@ class EngineOptions {
     this.autocompact,
     this.persist = true,
     this.directories = const [],
+    this.extraSkillDirs = const [],
     this.flagSettings = const {},
     this.sdkServers = const [],
     this.appendSystemPrompt,
@@ -73,6 +74,7 @@ class EngineOptions {
     autocompact: asInt(json['autocompact']),
     persist: json['persist'] != false,
     directories: [...asList(json['directories']).whereType<String>()],
+    extraSkillDirs: [...asList(json['extraSkillDirs']).whereType<String>()],
     flagSettings: asMap(json['flagSettings']),
     sdkServers: [...asList(json['sdkServers']).whereType<String>()],
     appendSystemPrompt: asString(json['appendSystemPrompt']),
@@ -116,6 +118,10 @@ class EngineOptions {
 
   /// Folders worked in besides [cwd] (`--add-dir`).
   final List<String> directories;
+
+  /// Additional `<skill>/SKILL.md` directories (e.g. BaoCode-managed skills)
+  /// loaded without adding them as project working directories.
+  final List<String> extraSkillDirs;
 
   /// Settings over the user's own (`--settings`).
   final Map<String, Object?> flagSettings;
@@ -177,6 +183,7 @@ class EngineOptions {
     'autocompact': ?autocompact,
     'persist': persist,
     'directories': directories,
+    'extraSkillDirs': extraSkillDirs,
     'flagSettings': flagSettings,
     'sdkServers': sdkServers,
     'appendSystemPrompt': ?appendSystemPrompt,
@@ -712,6 +719,7 @@ class AgentSession {
     paths.projectDir(cwd),
     ?autoMemoryDir,
     p.join(paths.configDir, 'skills'),
+    ...options.extraSkillDirs,
     p.join(paths.configDir, 'agents'),
     p.join(paths.configDir, 'commands'),
     for (final plugin in plugins) plugin.root,
@@ -923,8 +931,9 @@ class AgentSession {
     // proxies) may emit thinking blocks by default when we cannot explicitly
     // disable thinking; a small cap like 60 gets consumed entirely by
     // thinking_delta, yielding empty text.
-    final effectiveMaxTokens =
-        disableThinking ? maxTokens : math.max(maxTokens, 1024);
+    final effectiveMaxTokens = disableThinking
+        ? maxTokens
+        : math.max(maxTokens, 1024);
     var accumulator = MessageAccumulator();
     await for (final event in client.stream(
       ModelRequest({

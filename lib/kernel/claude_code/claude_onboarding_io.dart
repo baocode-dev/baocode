@@ -7,8 +7,8 @@ import 'package:path/path.dart' as p;
 import '../../platform/app_paths.dart';
 import 'claude_environment.dart';
 
-/// Checked at app startup, before any session starts. An existing true
-/// flag needs no write; the rest of Claude Code's state is kept.
+/// Checked lazily before starting the local Claude Code CLI. An existing
+/// true flag needs no write; the rest of Claude Code's state is kept.
 Future<bool> prepareClaudeOnboarding({Map<String, String>? environment}) async {
   Directory? aside;
   try {

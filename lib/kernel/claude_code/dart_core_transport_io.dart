@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart';
+import 'package:path/path.dart' as p;
 
 import '../../bash_exe/bao_bash.dart';
 import '../../models/launch_environment.dart';
 import '../../network/network_proxy_io.dart';
 import '../../network/tls.dart';
+import '../../platform/data_dir.dart';
 import 'claude_code_transport.dart';
 import 'claude_core_setting.dart';
 import 'claude_environment.dart';
@@ -84,6 +86,12 @@ class DartCoreTransport implements ClaudeCodeTransport {
       autocompact: launch.autocompact,
       persist: launch.persist,
       directories: launch.directories,
+      extraSkillDirs: [
+        if (launch.skillsDirectory case final dir?)
+          p.join(dir, '.claude', 'skills')
+        else
+          ?DataDirectory.current.existingBundledSkillsPath,
+      ],
       flagSettings: launch.settings,
       sdkServers: launch.sdkServers,
       // The app's servers' tools offered as well; user servers are discovered
