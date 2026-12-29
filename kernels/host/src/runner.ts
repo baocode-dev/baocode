@@ -1342,6 +1342,11 @@ async function main(): Promise<void> {
             }
             const accountId = requireString(params, "accountId");
             result = await accounts.activate(hostCtx, accountId, signal);
+            if (result.ok !== false) {
+              // Drop stale sticky bindings so subsequent session creations or
+              // rebuilds do not stick back to a previously exhausted account.
+              accountBalancer?.reset();
+            }
             break;
           }
           case "setEnabled": {

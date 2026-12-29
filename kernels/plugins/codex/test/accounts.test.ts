@@ -16,6 +16,8 @@ import type {
 } from "@baocode/kernel-sdk";
 import {
   CodexAccountStore,
+  DEFAULT_CODEX_COOLDOWN_MS,
+  classifyCodexFailoverError,
   codexAccountsHandler,
   resolveCodexHomeForAccount,
 } from "../src/accounts.ts";
@@ -317,5 +319,164 @@ for await (const line of createInterface({ input: process.stdin })) {
     const outRes = await codexAccountsHandler.refreshQuota!(ctx, undefined, new AbortController().signal);
     expect(outRes.ok).toBe(false);
     expect(outRes.accounts!.accounts[0]!.status).toBe("signedOut");
+  });
+
+  test("classifyCodexFailoverError parses reset hints, fallback cooldown, and auth errors", () => {
+    const now = new Date(2026, 11, 29, 10, 0, 0, 0).getTime();
+
+    // Future local clock time on the same day.
+    const atFuture = classifyCodexFailoverError(
+      "You've hit your usage limit. Try again at 2:58 PM.",
+      now,
+    );
+    expect(atFuture?.kind).toBe("quota");
+    if (atFuture?.kind === "quota") {
+      const dt = new Date(atFuture.resetUntilMs);
+      expect(dt.getDate()).toBe(29);
+      expect(dt.getHours()).toBe(14);
+      expect(dt.getMinutes()).toBe(58);
+    }
+
+    // Past local clock time rolls forward to the next day.
+    const atPast = classifyCodexFailoverError(
+      "You've hit your usage limit. Try again at 9:30 AM.",
+      now,
+    );
+    expect(atPast?.kind).toBe("quota");
+    if (atPast?.kind === "quota") {
+      const dt = new Date(atPast.resetUntilMs);
+      expect(dt.getDate()).toBe(30);
+      expect(dt.getHours()).toBe(9);
+      expect(dt.getMinutes()).toBe(30);
+    }
+
+    // Relative duration.
+    const in15m = classifyCodexFailoverError(
+      "usage_limit_reached: please try again in 15m.",
+      now,
+    );
+    expect(in15m).toEqual({ kind: "quota", resetUntilMs: now + 15 * 60_000 });
+
+    const inCompound = classifyCodexFailoverError(
+      "Rate limit exceeded. Try again in 1 hour 30 minutes.",
+      now,
+    );
+    expect(inCompound).toEqual({ kind: "quota", resetUntilMs: now + 90 * 60_000 });
+
+    // No reset hint falls back to DEFAULT_CODEX_COOLDOWN_MS.
+    expect(classifyCodexFailoverError("usageLimitExceeded", now)).toEqual({
+      kind: "quota",
+      resetUntilMs: now + DEFAULT_CODEX_COOLDOWN_MS,
+    });
+    expect(classifyCodexFailoverError("HTTP 429 Too Many Requests", now)).toEqual({
+      kind: "quota",
+      resetUntilMs: now + DEFAULT_CODEX_COOLDOWN_MS,
+    });
+
+    // Signed-out auth failure.
+    expect(
+      classifyCodexFailoverError(
+        "Your access token could not be refreshed. Please log out and sign in again.",
+        now,
+      ),
+    ).toEqual({ kind: "auth" });
+
+    // Unrelated error returns null.
+    expect(classifyCodexFailoverError("Syntax error in foo.ts", now)).toBeNull();
+  });
+
+  test("preserves runtime limitedUntil in snapshots, honors balancing strategies, and notifies listeners", async () => {
+    const dir = makeTempDir();
+    const store = new CodexAccountStore(dir);
+    const s1 = path.join(dir, "s1");
+    const s2 = path.join(dir, "s2");
+    const s3 = path.join(dir, "s3");
+    writeCodexAuth(s1, "a@example.com", "plus", "rt-1");
+    writeCodexAuth(s2, "b@example.com", "plus", "rt-2");
+    writeCodexAuth(s3, "c@example.com", "plus", "rt-3");
+
+    const now = Date.now();
+    const a = store.upsertFromCodexHome(s1, {
+      makeActive: true,
+      quotaGroups: [{ id: "codex", label: { en: "Codex", zh: "Codex", vi: "Codex" }, buckets: [{ id: "5h", remainingFraction: 0.9 }] }],
+    })!;
+    const b = store.upsertFromCodexHome(s2, {
+      quotaGroups: [{ id: "codex", label: { en: "Codex", zh: "Codex", vi: "Codex" }, buckets: [{ id: "5h", remainingFraction: 0.4 }] }],
+    })!;
+    const c = store.upsertFromCodexHome(s3, {
+      quotaGroups: [{ id: "codex", label: { en: "Codex", zh: "Codex", vi: "Codex" }, buckets: [{ id: "5h", remainingFraction: 0.8 }] }],
+    })!;
+
+    // markSlotLimited survives toSnapshot even when cached quotaGroups look non-zero.
+    const resetAt = now + 10 * 60_000;
+    store.markSlotLimited(a.id, resetAt, "usage limit");
+    const snap = store.toSnapshot(now);
+    const snapA = snap.accounts.find((x) => x.id === a.id)!;
+    expect(snapA.status).toBe("limited");
+    expect(snapA.limitedUntil).toBe(resetAt);
+
+    // Manual mode never auto-switches away from a limited active account.
+    store.setBalanceStrategy("manual");
+    expect(store.selectNextAvailable({ nowMs: now })).toBeNull();
+
+    // Fill-first picks the first available slot (b).
+    store.setBalanceStrategy("fill-first");
+    expect(store.selectNextAvailable({ nowMs: now })?.id).toBe(b.id);
+
+    // Most-remaining picks c (0.8 remaining vs b's 0.4 remaining).
+    store.setBalanceStrategy("most-remaining");
+    expect(store.selectNextAvailable({ nowMs: now })?.id).toBe(c.id);
+
+    // Round-robin cycles through available accounts and respects exclude.
+    store.setBalanceStrategy("round-robin");
+    const first = store.selectNextAvailable({ nowMs: now })?.id;
+    const second = store.selectNextAvailable({ nowMs: now })?.id;
+    expect(first).not.toBe(second);
+    expect([b.id, c.id]).toContain(first!);
+    expect([b.id, c.id]).toContain(second!);
+    expect(store.selectNextAvailable({ nowMs: now, exclude: [b.id, c.id] })).toBeNull();
+
+    // Signed-out slot is excluded from selection.
+    store.markSlotSignedOut(b.id, "Sign in required");
+    expect(store.selectNextAvailable({ strategy: "fill-first", nowMs: now })?.id).toBe(c.id);
+
+    // Change listener notifications from codexAccountsHandler (and unsubscribe).
+    const events: string[] = [];
+    const hostCtx = {
+      protocolVersion: 2,
+      appVersion: "2.0.19",
+      platform: process.platform,
+      arch: process.arch,
+      dataDir: dir,
+      pluginDataDir: dir,
+      locale: "en",
+      config: {},
+      secrets: {},
+      proxyEnv: {},
+      env: {},
+      hostInfo: { isRemote: false, platform: process.platform, arch: process.arch },
+      log() {},
+      async openUrl() { return true; },
+      reportActionProgress() {},
+      reportQuotaUpdated() {},
+      reportAccountsUpdated() {},
+      reportStatusUpdated() {},
+      reportModelsUpdated() {},
+    } as unknown as KernelHostContext;
+    const handlerStore = codexAccountsHandler;
+    const sharedStore = (await import("../src/accounts.ts")).codexAccountStoreFor(hostCtx);
+    const unsub = sharedStore.onAccountChanged((e) => events.push(`${e.reason}:${e.activeAccountId}:${e.balanceStrategy}`));
+    await handlerStore.activate!(hostCtx, c.id, new AbortController().signal);
+    await handlerStore.setBalance!(hostCtx, "fill-first", new AbortController().signal);
+    await handlerStore.setEnabled!(hostCtx, b.id, false, new AbortController().signal);
+    await handlerStore.remove!(hostCtx, b.id, new AbortController().signal);
+    unsub();
+    await handlerStore.setBalance!(hostCtx, "manual", new AbortController().signal);
+    expect(events).toEqual([
+      `activate:${c.id}:round-robin`,
+      `setBalance:${c.id}:fill-first`,
+      `setEnabled:${c.id}:fill-first`,
+      `remove:${c.id}:fill-first`,
+    ]);
   });
 });

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -10,6 +10,7 @@ import {
   type KernelSessionContext,
   type KernelStatePatch,
 } from "@baocode/kernel-sdk";
+import { codexAccountStoreFor, codexAccountsHandler } from "../src/accounts.ts";
 import { redactDiagnostics } from "../src/connection.ts";
 import plugin from "../src/index.ts";
 import { DEFAULT_MODELS, setModelRetryDelaysForTest } from "../src/models.ts";
@@ -696,5 +697,299 @@ describe("Codex integrated session", () => {
     // Remembered per connection so subsequent turns do not re-trigger the error.
     expect(requests("turn/start")).toHaveLength(1);
     expect(requests("turn/start")[0].params.serviceTier).toBeUndefined();
+  });
+});
+
+describe("Codex multi-account live switch & automatic failover", () => {
+  function makeAccountFixture() {
+    const dir = mkdtempSync(join(tmpdir(), "codex-acct-switch-"));
+    const pluginDataDir = join(dir, "plugin-data");
+    const logPath = join(dir, "rpc.jsonl");
+    const script = join(dir, "fake-codex.mjs");
+    writeFileSync(
+      script,
+      String.raw`
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
+const log = (entry) => appendFileSync(process.env.TEST_LOG, JSON.stringify({ codexHome: process.env.CODEX_HOME, pid: process.pid, ...entry }) + "\n");
+let tid;
+let counter = 0;
+const finishTimers = new Map();
+for await (const line of createInterface({ input: process.stdin })) {
+  const { method, params, id } = JSON.parse(line);
+  if (id == null) continue;
+  log({ method, params });
+  const reply = (result) => send({ id, result });
+  switch (method) {
+    case "initialize": reply({}); break;
+    case "model/list": reply({ data: [{ model: "gpt-test", isDefault: true, supportedReasoningEfforts: [] }] }); break;
+    case "skills/list": reply({ data: [] }); break;
+    case "mcpServerStatus/list": reply({ data: [] }); break;
+    case "thread/start":
+      tid = (process.env.CODEX_HOME?.includes("slot-b") ? "thread-B-" : "thread-A-") + (++counter);
+      reply({ thread: { id: tid } });
+      break;
+    case "thread/resume":
+      tid = params.threadId;
+      reply({ thread: { id: tid } });
+      break;
+    case "turn/start": {
+      const turnId = params.clientUserMessageId;
+      const inputText = params.input?.[0]?.text ?? "";
+      send({ method: "turn/started", params: { threadId: tid, turn: { id: turnId } } });
+      reply({ turn: { id: turnId } });
+      if (process.env.FAIL_HOME_SUBSTR && (process.env.CODEX_HOME ?? "").includes(process.env.FAIL_HOME_SUBSTR)) {
+        send({
+          method: "turn/completed",
+          params: {
+            threadId: tid,
+            turn: {
+              id: turnId,
+              status: "failed",
+              error: { message: "You've hit your usage limit. Try again in 15m." },
+            },
+          },
+        });
+        break;
+      }
+      if (inputText.includes("HOLD_STREAM")) {
+        const timer = setTimeout(() => {
+          send({
+            method: "item/completed",
+            params: { threadId: tid, turnId, item: { id: "msg-" + turnId, type: "agentMessage", text: "finished-on-A" } },
+          });
+          send({
+            method: "turn/completed",
+            params: { threadId: tid, turn: { id: turnId, status: "completed" } },
+          });
+        }, 80);
+        finishTimers.set(turnId, timer);
+        break;
+      }
+      const marker = (process.env.CODEX_HOME ?? "").includes(process.env.SLOT_B_ID ?? "__b__") ? "from-B" : "from-A";
+      send({
+        method: "item/completed",
+        params: { threadId: tid, turnId, item: { id: "msg-" + turnId, type: "agentMessage", text: marker } },
+      });
+      send({
+        method: "turn/completed",
+        params: { threadId: tid, turn: { id: turnId, status: "completed" } },
+      });
+      break;
+    }
+    default: reply({}); break;
+  }
+}
+`,
+      "utf8",
+    );
+
+    const makeFakeJwt = (email: string) => {
+      const h = Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url");
+      const p = Buffer.from(JSON.stringify({ email, "https://api.openai.com/auth": { chatgpt_plan_type: "plus" } })).toString("base64url");
+      return `${h}.${p}.sig`;
+    };
+    const writeSlotAuth = (sub: string, email: string) => {
+      const slot = join(dir, sub);
+      mkdirSync(slot, { recursive: true });
+      writeFileSync(
+        join(slot, "auth.json"),
+        JSON.stringify({ tokens: { id_token: makeFakeJwt(email), access_token: "at", refresh_token: `rt-${sub}` } }),
+        "utf8",
+      );
+      return slot;
+    };
+
+    const hostEnv: Record<string, string | undefined> = {
+      ...process.env,
+      TEST_LOG: logPath,
+    };
+    const reportedAccounts: Array<unknown> = [];
+    const host = {
+      protocolVersion: 2,
+      appVersion: "2.0.19",
+      platform: process.platform,
+      arch: process.arch,
+      dataDir: dir,
+      pluginDataDir,
+      locale: "en",
+      config: {
+        binaryPath: process.execPath,
+        extraArgs: script,
+      },
+      secrets: {},
+      proxyEnv: {},
+      env: hostEnv,
+      hostInfo: { isRemote: false, platform: process.platform, arch: process.arch },
+      log() {},
+      async openUrl() { return true; },
+      async beforeEdit() {},
+      async afterEdit() {},
+      async readStoreChain() {
+        return {
+          chain: [
+            { type: "user", message: { role: "user", content: "earlier question" } },
+            { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "earlier answer" }] } },
+          ],
+        };
+      },
+      reportActionProgress() {},
+      reportQuotaUpdated() {},
+      reportAccountsUpdated(snap: unknown) { reportedAccounts.push(snap); },
+      reportStatusUpdated() {},
+      reportModelsUpdated() {},
+    } as unknown as KernelHostContext;
+
+    // Wrap script in a tiny executable shim since extraArgs are appended after `app-server --stdio`.
+    const shim = join(dir, "codex-shim");
+    writeFileSync(
+      shim,
+      `#!${process.execPath}\nawait import(${JSON.stringify(script)});\n`,
+      { mode: 0o755 },
+    );
+    host.config = { binaryPath: shim };
+
+    const store = codexAccountStoreFor(host);
+    const slotA = store.upsertFromCodexHome(writeSlotAuth("src-a", "alpha@example.com"), { makeActive: true })!;
+    const slotB = store.upsertFromCodexHome(writeSlotAuth("src-b", "beta@example.com"), { makeActive: false })!;
+    hostEnv.SLOT_B_ID = slotB.id;
+
+    const events: KernelEvent[] = [];
+    const states: KernelStatePatch[] = [];
+    const emit = createSessionEmitter(
+      (e) => events.push(e),
+      (s) => states.push(s),
+    );
+    const session = plugin.createSession({
+      instanceId: "inst-acct",
+      sessionId: "shared-acct",
+      cwd: dir,
+      accountId: slotA.id,
+      settings: {},
+      host,
+      emit,
+    } as unknown as KernelSessionContext);
+
+    cleanup.push(async () => {
+      await session.dispose?.();
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    const readLogs = () => {
+      try {
+        return readFileSync(logPath, "utf8")
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((l) => JSON.parse(l) as { codexHome?: string; pid: number; method: string; params?: Record<string, unknown> });
+      } catch {
+        return [];
+      }
+    };
+    const send = (text: string, id = `t-${Math.random().toString(36).slice(2, 8)}`) =>
+      session.send({ id, text, images: [], attachments: [] } as KernelTurn, emit);
+
+    return { dir, host, hostEnv, store, slotA, slotB, session, emit, events, states, reportedAccounts, readLogs, send };
+  }
+
+  test("manual activate on idle connected session restarts on new CODEX_HOME without thread/resume and emits accountSwitched", async () => {
+    const f = makeAccountFixture();
+    await f.send("hello on A", "t1");
+    const homeA = f.store.slotCodexHome(f.slotA.id);
+    const homeB = f.store.slotCodexHome(f.slotB.id);
+    expect(f.readLogs().filter((l) => l.method === "turn/start")[0]?.codexHome).toBe(homeA);
+
+    await codexAccountsHandler.activate!(f.host, f.slotB.id, new AbortController().signal);
+    await Bun.sleep(40);
+
+    expect(f.events.some((e) => e.type === "accountSwitched" && e.name === "Codex")).toBe(true);
+    expect(f.states.some((s) => s.sessionId === null)).toBe(true);
+
+    await f.send("hello on B", "t2");
+    const logs = f.readLogs();
+    const turnStarts = logs.filter((l) => l.method === "turn/start");
+    expect(turnStarts).toHaveLength(2);
+    expect(turnStarts[1]?.codexHome).toBe(homeB);
+    expect(logs.filter((l) => l.method === "thread/resume")).toHaveLength(0);
+  });
+
+  test("manual activate on pre-warmed session switches CODEX_HOME before the first message", async () => {
+    const f = makeAccountFixture();
+    await f.session.prepare!(f.emit);
+    const homeB = f.store.slotCodexHome(f.slotB.id);
+
+    await codexAccountsHandler.activate!(f.host, f.slotB.id, new AbortController().signal);
+    await Bun.sleep(40);
+    await f.send("first message", "t1");
+
+    const turnStarts = f.readLogs().filter((l) => l.method === "turn/start");
+    expect(turnStarts).toHaveLength(1);
+    expect(turnStarts[0]?.codexHome).toBe(homeB);
+  });
+
+  test("manual activate during streaming turn defers switch until turn finishes", async () => {
+    const f = makeAccountFixture();
+    const homeA = f.store.slotCodexHome(f.slotA.id);
+    const homeB = f.store.slotCodexHome(f.slotB.id);
+
+    const turnPromise = f.send("HOLD_STREAM", "t1");
+    await Bun.sleep(20);
+    await codexAccountsHandler.activate!(f.host, f.slotB.id, new AbortController().signal);
+    await turnPromise;
+    await Bun.sleep(40);
+
+    const ended = f.events.find((e) => e.type === "turnEnded" && e.turnId === "t1");
+    expect(ended?.type === "turnEnded" ? ended.interrupted : true).toBe(false);
+    expect(f.events.some((e) => e.type === "accountSwitched")).toBe(true);
+
+    await f.send("next turn", "t2");
+    const turnStarts = f.readLogs().filter((l) => l.method === "turn/start");
+    expect(turnStarts[0]?.codexHome).toBe(homeA);
+    expect(turnStarts[1]?.codexHome).toBe(homeB);
+  });
+
+  test("auto-failover switches account on usage limit with handoff context in non-manual strategy", async () => {
+    const f = makeAccountFixture();
+    f.store.setBalanceStrategy("fill-first");
+    f.hostEnv.FAIL_HOME_SUBSTR = f.slotA.id;
+    const homeB = f.store.slotCodexHome(f.slotB.id);
+
+    await f.send("run task", "t1");
+
+    const ended = f.events.find((e) => e.type === "turnEnded" && e.turnId === "t1");
+    expect(ended?.type === "turnEnded" ? ended.interrupted : true).toBe(false);
+    expect(f.store.toSnapshot().accounts.find((a) => a.id === f.slotA.id)?.status).toBe("limited");
+    expect(f.store.activeAccountId).toBe(f.slotB.id);
+    expect(f.events.some((e) => e.type === "accountSwitched")).toBe(true);
+
+    const retryTurn = f.readLogs().filter((l) => l.method === "turn/start").at(-1);
+    expect(retryTurn?.codexHome).toBe(homeB);
+    const inputText = String((retryTurn?.params?.input as Array<{ text?: string }> | undefined)?.[0]?.text ?? "");
+    expect(inputText).toContain("earlier question");
+    expect(inputText).toContain("earlier answer");
+  });
+
+  test("manual strategy and exhausted pools surface the error without looping", async () => {
+    // Manual strategy: marks A limited, does not auto-switch to B.
+    const manual = makeAccountFixture();
+    manual.store.setBalanceStrategy("manual");
+    manual.hostEnv.FAIL_HOME_SUBSTR = manual.slotA.id;
+    await manual.send("run task", "t1");
+    const manualEnded = manual.events.find((e) => e.type === "turnEnded" && e.turnId === "t1");
+    expect(manualEnded?.type === "turnEnded" ? manualEnded.interrupted : false).toBe(true);
+    expect(manual.store.toSnapshot().accounts.find((a) => a.id === manual.slotA.id)?.status).toBe("limited");
+    expect(manual.store.activeAccountId).toBe(manual.slotA.id);
+    expect(manual.readLogs().filter((l) => l.method === "turn/start")).toHaveLength(1);
+
+    // Exhausted pool under fill-first: tries A and B once each, then stops cleanly.
+    const exhausted = makeAccountFixture();
+    exhausted.store.setBalanceStrategy("fill-first");
+    exhausted.hostEnv.FAIL_HOME_SUBSTR = "accounts";
+    await exhausted.send("run task", "t1");
+    const exhaustedEnded = exhausted.events.find((e) => e.type === "turnEnded" && e.turnId === "t1");
+    expect(exhaustedEnded?.type === "turnEnded" ? exhaustedEnded.interrupted : false).toBe(true);
+    expect(exhausted.readLogs().filter((l) => l.method === "turn/start")).toHaveLength(2);
+    expect(exhausted.store.toSnapshot().accounts.every((a) => a.status === "limited")).toBe(true);
   });
 });

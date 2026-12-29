@@ -16,6 +16,8 @@ import 'package:baocode/kernel/kernel_registry.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/kernel/plugins/plugin_claude_transport.dart';
+import 'package:baocode/kernel/plugins/plugin_kernel.dart';
+import 'package:baocode/kernel/plugins/plugin_process.dart';
 import 'package:baocode/kernel/queued_messages.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/models/model_providers.dart' show ModelProviders;
@@ -4991,5 +4993,206 @@ void main() {
       plugin.push(TurnEnded(plugin.nextSeq, 'turn-b'));
       await Future<void>.delayed(const Duration(milliseconds: 40));
     });
+
+    test('accountSwitched resets sync pointers in event mode and injects full handoff on next turn', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-acct-switch-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final file = p.join(temp.path, 'acct-switch.jsonl');
+      final store = SessionStore(
+        sessionId: 'acct-switch',
+        cwd: temp.path,
+        file: file,
+      );
+      final u1 = store.append({
+        'type': 'user',
+        'uuid': 'u-1',
+        'message': {'role': 'user', 'content': 'Original prompt'},
+      });
+      final a1 = store.append({
+        'type': 'assistant',
+        'uuid': 'a-1',
+        'parentUuid': u1['uuid'],
+        'message': {
+          'id': 'm-1',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': 'Original answer'},
+          ],
+        },
+      });
+      store.note({
+        'type': PluginClaudeTransport.syncType,
+        'kernelId': 'codex',
+        'remoteSessionId': 'thread-A-1',
+        'syncedUuid': a1['uuid'],
+      });
+
+      final sentTurns = <Map<String, Object?>>[];
+      final created = Completer<String>();
+      final turnSent = Completer<void>();
+      late _InMemChannel channel;
+      final process = PluginProcess(
+        pluginId: 'codex',
+        pluginDir: temp.path,
+        entryPath: 'src/index.ts',
+        pluginDataDir: p.join(temp.path, 'data'),
+        logsDir: p.join(temp.path, 'logs'),
+        channelFactory: (_) async {
+          channel = _InMemChannel((ch, msg) {
+            final id = msg['id'];
+            final method = msg['method'];
+            final params = msg['params'] as Map<String, Object?>?;
+            if (id == null) return;
+            switch (method) {
+              case 'initialize':
+                ch.sendResult(id, {
+                  'protocolVersion': 2,
+                  'capabilities': ['model', 'commands'],
+                });
+              case 'session/create':
+                final instId = params?['instanceId'] as String?;
+                if (instId != null && !created.isCompleted) {
+                  created.complete(instId);
+                }
+                ch.sendResult(id, {'sessionId': 'thread-A-1'});
+              case 'session/send':
+                sentTurns.add(params ?? const {});
+                final turn = (params?['turn'] as Map?) ?? const {};
+                final tid = turn['id'] as String? ?? 'turn';
+                ch.sendResult(id, {});
+                ch.sendNotification('session/event', {
+                  'instanceId': params?['instanceId'],
+                  'event': {'type': 'turnStarted', 'turnId': tid},
+                });
+                ch.sendNotification('session/event', {
+                  'instanceId': params?['instanceId'],
+                  'event': {'type': 'turnEnded', 'turnId': tid},
+                });
+                if (!turnSent.isCompleted) turnSent.complete();
+              default:
+                ch.sendResult(id, {});
+            }
+          });
+          return channel;
+        },
+      );
+      addTearDown(process.stop);
+
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, resume: 'acct-switch', pluginId: 'codex'),
+        pluginId: 'codex',
+        label: 'Codex',
+        store: store,
+        handoffDir: p.join(temp.path, 'handoff'),
+        createKernel: (ctx) => PluginKernel(
+          descriptor: KernelDescriptor(
+            id: 'codex',
+            label: 'Codex',
+            icon: Icons.terminal,
+            description: 'fixture',
+            create: (_) => throw UnimplementedError(),
+          ),
+          context: ctx,
+          process: process,
+          initialCapabilities: const {
+            KernelCapability.model,
+            KernelCapability.commands,
+          },
+        ),
+      );
+      addTearDown(transport.close);
+
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(emitted.add);
+      addTearDown(sub.cancel);
+
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'init-1',
+        'request': {'subtype': 'initialize'},
+      });
+      final createdInstanceId = await created.future.timeout(
+        const Duration(seconds: 5),
+      );
+
+      // Emit accountSwitched from the plugin process.
+      channel.sendNotification('session/event', {
+        'instanceId': createdInstanceId,
+        'event': {
+          'type': 'accountSwitched',
+          'account': 'be***@example.com',
+          'fromAccount': 'al***@example.com',
+          'name': 'Codex',
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // Reset kernel-session marker was persisted.
+      final resetNote = store.extras.lastWhere(
+        (e) => e['type'] == PluginClaudeTransport.syncType,
+      );
+      expect(resetNote['kernelId'], 'codex');
+      expect(resetNote['remoteSessionId'], isNull);
+      expect(resetNote['syncedUuid'], isNull);
+
+      // Next turn carries full handoff containing earlier history.
+      transport.write({
+        'type': 'user',
+        'message': {'role': 'user', 'content': 'Follow up'},
+      });
+      await turnSent.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      expect(sentTurns, hasLength(1));
+      final turnPayload = sentTurns.single['turn']! as Map;
+      final notes = (turnPayload['notes'] as List?)?.cast<String>() ?? [];
+      expect(notes.join('\n'), contains('Original prompt'));
+      expect(notes.join('\n'), contains('Original answer'));
+    });
   });
+}
+
+final class _InMemChannel implements PluginTransportChannel {
+  _InMemChannel(this._onFrame);
+
+  final void Function(_InMemChannel ch, Map<String, Object?> msg) _onFrame;
+  final _stdout = StreamController<String>.broadcast();
+  final _stderr = StreamController<String>.broadcast();
+  final _exit = Completer<int>();
+
+  @override
+  Stream<String> get stdoutLines => _stdout.stream;
+
+  @override
+  Stream<String> get stderrLines => _stderr.stream;
+
+  @override
+  Future<int> get exitCode => _exit.future;
+
+  @override
+  void writeLine(String line) {
+    final decoded = jsonDecode(line) as Map<String, Object?>;
+    scheduleMicrotask(() => _onFrame(this, decoded));
+  }
+
+  void sendResult(Object? id, Object? result) {
+    if (!_stdout.isClosed) {
+      _stdout.add(jsonEncode({'jsonrpc': '2.0', 'id': id, 'result': result}));
+    }
+  }
+
+  void sendNotification(String method, Map<String, Object?> params) {
+    if (!_stdout.isClosed) {
+      _stdout.add(
+        jsonEncode({'jsonrpc': '2.0', 'method': method, 'params': params}),
+      );
+    }
+  }
+
+  @override
+  Future<void> close() async {
+    if (!_stdout.isClosed) await _stdout.close();
+    if (!_stderr.isClosed) await _stderr.close();
+    if (!_exit.isCompleted) _exit.complete(0);
+  }
 }
