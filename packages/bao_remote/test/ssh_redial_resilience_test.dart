@@ -547,5 +547,97 @@ void main() {
       expect(File(secondAskpassScript!).existsSync(), isTrue);
       expect(connection.debugLinkListenerCount, 1);
     });
+
+    test('resumeCommand is shell-safe and signals server_missing when binary '
+        'is absent or returns 126/127', () {
+      final launcher = SshLauncher(ssh: 'fake-ssh', binaries: _DummyBinaries());
+      final cmd = launcher.resumeCommand('old123', 'new456', tcp: true);
+      expect(cmd, startsWith("sh -c '"));
+      expect(cmd, endsWith("'"));
+      final inner = cmd.substring("sh -c '".length, cmd.length - 1);
+      // Shell-safety contract: must pass cleanly through sh/bash/zsh/fish/csh/tcsh.
+      expect(inner, isNot(contains("'")));
+      expect(inner, isNot(contains(r'\')));
+      expect(inner, isNot(contains('!')));
+      expect(inner, isNot(contains('\n')));
+      expect(inner, contains('if [ -x ${launcher.serverPath} ]; then'));
+      expect(inner, contains('BAOCODE-REBORN new456'));
+      expect(inner, contains(ResumableChannel.goneLine));
+      expect(inner, contains('cause=server_missing'));
+      expect(inner, contains('126'));
+      expect(inner, contains('127'));
+      expect(
+        SshLauncher.goneCause(
+          'baocode-server: session gone (cause=server_missing)\n',
+        ),
+        'server_missing',
+      );
+    });
+
+    test('POSIX redial ends session immediately with cause=server_missing '
+        'when remote binary is gone instead of looping', () async {
+      late _FakeProcess initialProcess;
+      var resumeCalls = 0;
+      final logs = <String>[];
+
+      final launcher = SshLauncher(
+        ssh: 'fake-ssh',
+        binaries: _DummyBinaries(),
+        maxBackoff: const Duration(milliseconds: 20),
+        maxAutoRedials: 5,
+        useDynamicForward: false,
+        log: logs.add,
+        start: (executable, arguments, {environment}) async {
+          if (arguments.first == '-G') {
+            return _oneShot(
+              0,
+              stdout:
+                  'hostname dev\nport 22\nstricthostkeychecking accept-new\n',
+            );
+          }
+          if (arguments.last == 'sh -s') {
+            initialProcess = _FakeProcess();
+            _wireInitializeResponder(
+              initialProcess,
+              preamble: 'BAOCODE-PROBE Linux x86_64\nBAOCODE-READY\nH0\n',
+              os: 'linux',
+            );
+            return initialProcess;
+          }
+          resumeCalls++;
+          // Simulates resumeCommand's missing-server branch (BAOCODE-GONE +
+          // stderr cause=server_missing + exit 3 + EOF without BAOCODE-REBORN).
+          return _oneShot(
+            ResumableChannel.goneExitCode,
+            stdout: '${ResumableChannel.goneLine}\n',
+            stderr: 'baocode-server: session gone (cause=server_missing)\n',
+          );
+        },
+      );
+
+      final connection = await launcher.connect(SshTarget.parse('dev'));
+      addTearDown(connection.close);
+
+      final elapsed = Stopwatch()..start();
+      initialProcess.drop(code: 255);
+      // Must finish promptly (well under the 15s BAOCODE-REBORN wait).
+      await connection.done.timeout(const Duration(seconds: 5));
+      elapsed.stop();
+
+      expect(resumeCalls, 1);
+      expect(connection.stalled, isFalse);
+      expect(connection.replacement, isNull);
+      expect(elapsed.elapsed, lessThan(const Duration(seconds: 5)));
+      expect(
+        logs.any(
+          (l) =>
+              l.contains('session ended') &&
+              l.contains('reason=gone') &&
+              l.contains('cause=server_missing'),
+        ),
+        isTrue,
+        reason: 'logs were:\n${logs.join('\n')}',
+      );
+    });
   });
 }

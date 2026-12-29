@@ -470,18 +470,27 @@ class _SessionKeeper {
   /// stderr lines to a replacement keeper when a session is reborn in place.
   void Function(_SessionKeeper) listenStderr(
     Process process,
-    List<String> said,
-  ) {
+    List<String> said, {
+    Completer<void>? done,
+  }) {
     var sink = this;
     process.stderr
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
-        .listen((line) {
-          said.add(line);
-          sink.stderr.add(line);
-          if (sink.stderr.length > 50) sink.stderr.removeAt(0);
-          if (said.length > 50) said.removeAt(0);
-        }, onError: (Object _) {});
+        .listen(
+          (line) {
+            said.add(line);
+            sink.stderr.add(line);
+            if (sink.stderr.length > 50) sink.stderr.removeAt(0);
+            if (said.length > 50) said.removeAt(0);
+          },
+          onError: (Object _) {
+            if (done != null && !done.isCompleted) done.complete();
+          },
+          onDone: () {
+            if (done != null && !done.isCompleted) done.complete();
+          },
+        );
     process.stdin.done.then<void>((_) {}, onError: (Object _) {});
     return (next) {
       sink = next;
@@ -911,7 +920,8 @@ class _SessionKeeper {
     _dialProcess = process;
     _dialAskpass = askpass;
     final said = <String>[];
-    final redirectStderr = listenStderr(process, said);
+    final stderrDone = Completer<void>();
+    final redirectStderr = listenStderr(process, said, done: stderrDone);
     final stream = _BootstrapStream(process.stdout);
 
     Future<void> cleanupDial({required bool kill}) async {
@@ -990,9 +1000,13 @@ class _SessionKeeper {
         final prompted = askpass?.prompted ?? false;
         _dialAskpass = null;
         await askpass?.close();
+        var timedOut = false;
         final rebornLine = await stream.nextLine().timeout(
           const Duration(seconds: 15),
-          onTimeout: () => null,
+          onTimeout: () {
+            timedOut = true;
+            return null;
+          },
         );
         if (closing || channel.isClosed) {
           await cleanupDial(kill: true);
@@ -1071,7 +1085,13 @@ class _SessionKeeper {
             return;
           }
         }
-        await cleanupDial(kill: true);
+        var exited = false;
+        if (!timedOut && rebornLine == null) {
+          exited = await Future.wait([process.exitCode, stderrDone.future])
+              .then((_) => true)
+              .timeout(const Duration(seconds: 2), onTimeout: () => false);
+        }
+        await cleanupDial(kill: !exited);
         _goneCause = SshLauncher.goneCause(said.join('\n'));
         channel.markGone();
         return;
@@ -1990,14 +2010,24 @@ class SshLauncher {
   /// One-line POSIX `sh` command that resumes session [id], or starts a fresh
   /// session [nextId] over the same SSH connection if [id] is gone (exit
   /// [ResumableChannel.goneExitCode]), avoiding a second sign-in / OTP prompt.
+  /// When [serverPath] is missing or unexecutable (e.g. an ephemeral VM or
+  /// container was recreated), emits [ResumableChannel.goneLine] with
+  /// `cause=server_missing` so the client exits `--resume` and runs a full
+  /// bootstrap instead of looping.
   /// Contains no single quotes, backslashes, exclamation marks or newlines.
   String resumeCommand(String id, String nextId, {bool tcp = false}) {
     final resume = sessionCommand(id, resume: true, tcp: tcp);
     final fresh = sessionCommand(nextId, tcp: tcp);
-    return "sh -c '$resume; "
-        'if [ \$? -eq ${ResumableChannel.goneExitCode} ]; then '
+    const missing =
+        'echo ${ResumableChannel.goneLine}; '
+        'echo "baocode-server: session gone (cause=server_missing)" >&2; '
+        'exit ${ResumableChannel.goneExitCode}';
+    return "sh -c 'if [ -x $serverPath ]; then $resume; rc=\$?; "
+        'if [ \$rc -eq ${ResumableChannel.goneExitCode} ]; then '
         'echo BAOCODE-REBORN $nextId; exec $fresh; '
-        "fi'";
+        'elif [ \$rc -eq 126 ] || [ \$rc -eq 127 ]; then $missing; '
+        'else exit \$rc; fi; '
+        "else $missing; fi'";
   }
 
   /// One-line POSIX `sh` command that probes the host, installs the server
