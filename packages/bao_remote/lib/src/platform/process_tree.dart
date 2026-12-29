@@ -7,6 +7,7 @@ import 'package:bao_agent/bao_agent.dart'
         ProcessTreeSnapshot,
         collectProcessTree,
         parseProcessTable,
+        parseProcessTableWithCommands,
         planPosixEscalation,
         posixIsProcessAlive,
         posixKillPid,
@@ -33,6 +34,7 @@ export 'package:bao_agent/bao_agent.dart'
         collectProcessTree,
         parsePosixEtimeSeconds,
         parseProcessTable,
+        parseProcessTableWithCommands,
         planPosixEscalation,
         posixIsProcessAlive,
         posixKillPid,
@@ -76,22 +78,34 @@ List<int> descendantPidsSync(int rootPid) {
   }
 }
 
-/// Asynchronously reads the POSIX process table (`pid, ppid, pgid`).
-Future<List<ProcessTableEntry>> _readPosixTable({
-  required bool useIsolate,
-}) async {
-  if (Platform.isWindows) return const [];
+/// Asynchronously reads the POSIX process table (`pid, ppid, pgid, command`).
+Future<({List<ProcessTableEntry> table, Map<int, String> commands})>
+_readPosixTable({required bool useIsolate}) async {
+  if (Platform.isWindows) {
+    return (
+      table: const <ProcessTableEntry>[],
+      commands: const <int, String>{},
+    );
+  }
   try {
     final result = useIsolate
         ? await runCommandOnProcessIsolate('ps', const [
-            '-eo',
-            'pid=,ppid=,pgid=',
+            '-ewwo',
+            'pid=,ppid=,pgid=,command=',
           ], timeout: const Duration(seconds: 3))
-        : await Process.run('ps', const ['-eo', 'pid=,ppid=,pgid=']);
-    if (result.exitCode != 0) return const [];
-    return parseProcessTable('${result.stdout}');
+        : await Process.run('ps', const ['-ewwo', 'pid=,ppid=,pgid=,command=']);
+    if (result.exitCode != 0) {
+      return (
+        table: const <ProcessTableEntry>[],
+        commands: const <int, String>{},
+      );
+    }
+    return parseProcessTableWithCommands('${result.stdout}');
   } on Object {
-    return const [];
+    return (
+      table: const <ProcessTableEntry>[],
+      commands: const <int, String>{},
+    );
   }
 }
 
@@ -105,8 +119,8 @@ Future<List<int>> descendantPids(int rootPid, {bool useIsolate = true}) async {
       windowsListProcessRelations(),
     ).descendants;
   }
-  final table = await _readPosixTable(useIsolate: useIsolate);
-  return collectProcessTree(rootPid, table).descendants;
+  final read = await _readPosixTable(useIsolate: useIsolate);
+  return collectProcessTree(rootPid, read.table).descendants;
 }
 
 /// Asynchronously captures a [ProcessTreeSnapshot] for [targetPid] before
@@ -123,20 +137,25 @@ Future<ProcessTreeSnapshot> snapshotProcessTree(
   if (Platform.isWindows) {
     return snapshotProcessTreeSync(targetPid);
   }
-  final table = await _readPosixTable(useIsolate: useIsolate);
+  final read = await _readPosixTable(useIsolate: useIsolate);
   final ownPgid = posixOwnPgid();
   final livePgid = knownPgid ?? posixPgidOf(targetPid);
   final plan = collectProcessTree(
     targetPid,
-    table,
+    read.table,
     ownPgid: ownPgid,
     knownPgid: livePgid,
   );
+  final posixCommands = <int, String>{
+    targetPid: ?read.commands[targetPid],
+    for (final d in plan.descendants) d: ?read.commands[d],
+  };
   return ProcessTreeSnapshot(
     rootPid: targetPid,
     descendants: plan.descendants,
     childIsolatedPgids: plan.childIsolatedPgids,
     rootIsolatedPgids: plan.rootIsolatedPgids,
+    posixCommands: posixCommands,
   );
 }
 
@@ -262,24 +281,39 @@ Future<void> stopProcessTree(
 
   var preSnapshot = initialSnapshot;
   var alreadyExited = false;
-  if (gracefulClose != null && !force) {
-    preSnapshot ??= await snapshotProcessTree(
-      targetPid,
-      knownPgid: pgid,
-      useIsolate: useIsolate,
+  if (exited != null) {
+    unawaited(
+      exited.then<void>(
+        (_) => alreadyExited = true,
+        onError: (Object _) => alreadyExited = true,
+      ),
     );
+    // Drain pending microtasks so an already-completed [exited] immediately
+    // skips live PID snapshotting and prevents signaling a reused PID.
+    await Future<void>.delayed(Duration.zero);
+  }
+  if (gracefulClose != null && !force) {
+    if (!alreadyExited) {
+      preSnapshot ??= await snapshotProcessTree(
+        targetPid,
+        knownPgid: pgid,
+        useIsolate: useIsolate,
+      );
+    }
     try {
       await gracefulClose();
     } on Object {
       // Stdin or control channel may already be closed.
     }
-    alreadyExited = await _waitForExit(
-      targetPid,
-      exited: exited,
-      timeout: gracefulTimeout ?? timeout,
-      useIsolate: useIsolate,
-    );
-    if (alreadyExited && preSnapshot.isEmpty) {
+    if (!alreadyExited) {
+      alreadyExited = await _waitForExit(
+        targetPid,
+        exited: exited,
+        timeout: gracefulTimeout ?? timeout,
+        useIsolate: useIsolate,
+      );
+    }
+    if (alreadyExited && (preSnapshot == null || preSnapshot.isEmpty)) {
       onSignaled?.call();
       return;
     }
@@ -321,18 +355,40 @@ Future<void> stopProcessTree(
   final ProcessTreeSnapshot merged;
 
   if (alreadyExited) {
-    // Root already exited during gracefulClose: do NOT snapshot by targetPid
-    // (it may have been reused by an unrelated process). Validate preSnapshot
-    // survivors against the live table instead.
-    merged = preSnapshot ?? ProcessTreeSnapshot(rootPid: targetPid);
-    final liveTable = await _readPosixTable(useIsolate: useIsolate);
+    // Root already exited: do NOT snapshot by targetPid (it may have been
+    // reused by an unrelated process). Validate preSnapshot (and any explicit
+    // isolated PGID) survivors against the live table instead.
+    final fallbackGroups = <int>{
+      if (pgid != null &&
+          pgid > 1 &&
+          pgid == targetPid &&
+          ownPgid != null &&
+          ownPgid > 1 &&
+          pgid != ownPgid)
+        pgid,
+    };
+    merged = _mergeSnapshots(
+      targetPid,
+      preSnapshot,
+      ProcessTreeSnapshot(
+        rootPid: targetPid,
+        rootIsolatedPgids: fallbackGroups,
+      ),
+    );
+    if (merged.isEmpty) {
+      onSignaled?.call();
+      return;
+    }
+    final liveRead = await _readPosixTable(useIsolate: useIsolate);
     final initialPlan = planPosixEscalation(
       targetPid: targetPid,
       rootExited: true,
       merged: merged,
-      liveTable: liveTable,
+      liveTable: liveRead.table,
       ownPgid: ownPgid,
       knownPgid: pgid,
+      initialCommands: merged.posixCommands,
+      liveCommands: liveRead.commands,
       isPidAlive: posixIsProcessAlive,
     );
     final hasTargets =
@@ -413,14 +469,16 @@ Future<void> stopProcessTree(
 
   // Re-scan to catch any newly spawned descendants and escalate survivors to
   // SIGKILL without signaling unrelated reused PIDs or PGIDs.
-  final afterTable = await _readPosixTable(useIsolate: useIsolate);
+  final afterRead = await _readPosixTable(useIsolate: useIsolate);
   final escalation = planPosixEscalation(
     targetPid: targetPid,
     rootExited: rootExited,
     merged: merged,
-    liveTable: afterTable,
+    liveTable: afterRead.table,
     ownPgid: ownPgid,
     knownPgid: pgid,
+    initialCommands: merged.posixCommands,
+    liveCommands: afterRead.commands,
     isPidAlive: posixIsProcessAlive,
   );
 
@@ -465,6 +523,7 @@ ProcessTreeSnapshot _mergeSnapshots(
       ...first.rootIsolatedPgids,
       ...second.rootIsolatedPgids,
     },
+    posixCommands: {...second.posixCommands, ...first.posixCommands},
     windowsCreationTimes: {
       ...first.windowsCreationTimes,
       ...second.windowsCreationTimes,

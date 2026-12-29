@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -669,6 +670,129 @@ void main() {
       );
     });
   }, skip: Platform.isWindows);
+
+  group('killTree Windows exit-timing guards', () {
+    test('completed exited future skips snapshot and taskkill on Windows '
+        'when no initialSnapshot is provided', () async {
+      var snapshotCalled = false;
+      var taskkillCalled = false;
+      var reapCalled = false;
+
+      await killTree(
+        42424,
+        windows: true,
+        exited: Future<void>.value(),
+        windowsSnapshot: (targetPid) {
+          snapshotCalled = true;
+          return ProcessTreeSnapshot(rootPid: targetPid);
+        },
+        windowsTaskkill: (_) async {
+          taskkillCalled = true;
+        },
+        windowsReapSurvivors: (_) {
+          reapCalled = true;
+        },
+      );
+
+      expect(snapshotCalled, isFalse);
+      expect(taskkillCalled, isFalse);
+      expect(reapCalled, isFalse);
+    });
+
+    test(
+      'chained completed exited future with pre-exit initialSnapshot skips '
+      'snapshot/taskkill and reaps only matching snapshot survivors',
+      () async {
+        var snapshotCalled = false;
+        var taskkillCalled = false;
+        final reaped = <ProcessTreeSnapshot>[];
+        final terminated = <int>[];
+
+        final preExitSnapshot = ProcessTreeSnapshot(
+          rootPid: 5000,
+          descendants: const [5001, 5002, 5003],
+          windowsCreationTimes: const {5001: 111, 5002: 222, 5003: 333},
+        );
+        // Simulates `process.exitCode.then<void>((_) {})` where the underlying
+        // exitCode is already resolved (requiring >1 microtask turn).
+        final chainedExited = Future<int>.value(0).then<void>((_) {});
+
+        await killTree(
+          5000,
+          windows: true,
+          exited: chainedExited,
+          initialSnapshot: preExitSnapshot,
+          windowsSnapshot: (targetPid) {
+            snapshotCalled = true;
+            return ProcessTreeSnapshot(rootPid: targetPid);
+          },
+          windowsTaskkill: (_) async {
+            taskkillCalled = true;
+          },
+          windowsReapSurvivors: (snapshot) {
+            reaped.add(snapshot);
+            reapWindowsSnapshotSurvivors(
+              snapshot,
+              identityOf: (targetPid) => switch (targetPid) {
+                // 5001 still running with exact creationTime -> must terminate.
+                5001 => (
+                  pid: 5001,
+                  creationTime: 111,
+                  executable: r'C:\node\node.exe',
+                ),
+                // 5002 recycled by a newer process -> must skip.
+                5002 => (
+                  pid: 5002,
+                  creationTime: 999,
+                  executable: r'C:\Windows\notepad.exe',
+                ),
+                // 5003 already exited -> must skip.
+                _ => null,
+              },
+              terminate: (targetPid) {
+                terminated.add(targetPid);
+                return true;
+              },
+            );
+          },
+        );
+
+        expect(snapshotCalled, isFalse);
+        expect(taskkillCalled, isFalse);
+        expect(reaped, [same(preExitSnapshot)]);
+        expect(terminated, [5001]);
+      },
+    );
+
+    test('running process (pending exited future) snapshots, runs taskkill, '
+        'and reaps survivors in order on Windows', () async {
+      final events = <String>[];
+      final pending = Completer<void>();
+      final captured = ProcessTreeSnapshot(
+        rootPid: 6000,
+        descendants: const [6001],
+        windowsCreationTimes: const {6001: 777},
+      );
+
+      await killTree(
+        6000,
+        windows: true,
+        exited: pending.future,
+        windowsSnapshot: (targetPid) {
+          events.add('snapshot:$targetPid');
+          return captured;
+        },
+        windowsTaskkill: (targetPid) async {
+          events.add('taskkill:$targetPid');
+        },
+        windowsReapSurvivors: (snapshot) {
+          events.add('reap:${snapshot.descendants.join(",")}');
+        },
+      );
+
+      expect(events, ['snapshot:6000', 'taskkill:6000', 'reap:6001']);
+    });
+  });
 
   test('a conversation told as text: tools, pictures, notes left out', () {
     final text = transcriptText([

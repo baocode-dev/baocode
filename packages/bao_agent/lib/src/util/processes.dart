@@ -15,6 +15,7 @@ export 'process_tree_native.dart'
         collectProcessTree,
         parsePosixEtimeSeconds,
         parseProcessTable,
+        parseProcessTableWithCommands,
         planPosixEscalation,
         posixIsProcessAlive,
         posixKillPid,
@@ -42,6 +43,9 @@ Future<void> killTree(
   Future<void>? exited,
   ProcessTreeSnapshot? initialSnapshot,
   Duration escalationDelay = const Duration(seconds: 2),
+  ProcessTreeSnapshot Function(int pid)? windowsSnapshot,
+  Future<void> Function(int pid)? windowsTaskkill,
+  void Function(ProcessTreeSnapshot snapshot)? windowsReapSurvivors,
 }) async {
   if (targetPid <= 1 || targetPid == pid) return;
   var rootExited = false;
@@ -52,24 +56,42 @@ Future<void> killTree(
         onError: (Object _) => rootExited = true,
       ),
     );
+    // Drain pending microtasks (including chained `.then` futures) so an
+    // already-completed [exited] marks [rootExited] before inspecting
+    // [targetPid] on either Windows or POSIX.
+    await Future<void>.delayed(Duration.zero);
   }
   if (windows ?? Platform.isWindows) {
     final snapshot =
         initialSnapshot ??
-        (Platform.isWindows ? snapshotProcessTreeSync(targetPid) : null);
+        (rootExited
+            ? null
+            : (windowsSnapshot != null
+                  ? windowsSnapshot(targetPid)
+                  : (Platform.isWindows
+                        ? snapshotProcessTreeSync(targetPid)
+                        : null)));
     if (!rootExited) {
-      try {
-        await Process.run('taskkill', ['/T', '/F', '/PID', '$targetPid']);
-      } on ProcessException {
-        if (Platform.isWindows) {
-          if (!windowsTerminatePid(targetPid)) Process.killPid(targetPid);
-        } else {
-          Process.killPid(targetPid);
+      if (windowsTaskkill != null) {
+        await windowsTaskkill(targetPid);
+      } else {
+        try {
+          await Process.run('taskkill', ['/T', '/F', '/PID', '$targetPid']);
+        } on ProcessException {
+          if (Platform.isWindows) {
+            if (!windowsTerminatePid(targetPid)) Process.killPid(targetPid);
+          } else {
+            Process.killPid(targetPid);
+          }
         }
       }
     }
-    if (Platform.isWindows && snapshot != null) {
-      reapWindowsSnapshotSurvivors(snapshot);
+    if (snapshot != null) {
+      if (windowsReapSurvivors != null) {
+        windowsReapSurvivors(snapshot);
+      } else if (Platform.isWindows) {
+        reapWindowsSnapshotSurvivors(snapshot);
+      }
     }
     return;
   }
@@ -81,7 +103,15 @@ Future<void> killTree(
       ? (
           descendants: const <int>[],
           childIsolatedPgids: const <int>{},
-          rootIsolatedPgids: const <int>{},
+          rootIsolatedPgids: <int>{
+            if (pgid != null &&
+                pgid > 1 &&
+                pgid == targetPid &&
+                ownPgid != null &&
+                ownPgid > 1 &&
+                pgid != ownPgid)
+              pgid,
+          },
         )
       : collectProcessTree(
           targetPid,
@@ -102,12 +132,20 @@ Future<void> killTree(
     ...?initialSnapshot?.rootIsolatedPgids,
     ...snapshotPlan.rootIsolatedPgids,
   };
+  final initialCommands = <int, String>{
+    if (!rootExited)
+      for (final p in [targetPid, ...descendants]) p: ?initialRead.commands[p],
+    ...?initialSnapshot?.posixCommands,
+  };
   final mergedSnapshot = ProcessTreeSnapshot(
     rootPid: targetPid,
     descendants: descendants,
     childIsolatedPgids: childGroups,
     rootIsolatedPgids: rootGroups,
+    posixCommands: initialCommands,
   );
+  if (rootExited && mergedSnapshot.isEmpty) return;
+
   final signal = force ? ProcessSignal.sigkill : ProcessSignal.sigterm;
 
   if (rootExited) {
@@ -118,6 +156,8 @@ Future<void> killTree(
       liveTable: initialRead.table,
       ownPgid: ownPgid,
       knownPgid: pgid,
+      initialCommands: initialCommands,
+      liveCommands: initialRead.commands,
       isPidAlive: posixIsProcessAlive,
     );
     for (final group in initialEscalation.childGroups) {
@@ -146,7 +186,6 @@ Future<void> killTree(
   }
   if (force) return;
 
-  final initialCommands = initialRead.commands;
   final initialRootCommand = initialCommands[targetPid];
 
   // Escalate any survivors after [escalationDelay], checking exit status and
@@ -221,28 +260,7 @@ _readPosixProcessTableWithCommands() async {
         commands: const <int, String>{},
       );
     }
-    final table = <ProcessTableEntry>[];
-    final commands = <int, String>{};
-    final pattern = RegExp(r'^(\d+)\s+(\d+)\s+(\d+)\s*(.*)$');
-    for (final rawLine in '${result.stdout}'.split('\n')) {
-      final line = rawLine.trim();
-      if (line.isEmpty) continue;
-      final match = pattern.firstMatch(line);
-      if (match == null) continue;
-      final entryPid = int.tryParse(match.group(1)!);
-      final entryPpid = int.tryParse(match.group(2)!);
-      final entryPgid = int.tryParse(match.group(3)!);
-      if (entryPid == null ||
-          entryPpid == null ||
-          entryPgid == null ||
-          entryPid <= 0) {
-        continue;
-      }
-      table.add((pid: entryPid, ppid: entryPpid, pgid: entryPgid));
-      final cmd = match.group(4)!.trim();
-      if (cmd.isNotEmpty) commands[entryPid] = cmd;
-    }
-    return (table: table, commands: commands);
+    return parseProcessTableWithCommands('${result.stdout}');
   } on Object {
     return (
       table: const <ProcessTableEntry>[],

@@ -74,6 +74,7 @@ export 'src/util/processes.dart'
         killTree,
         parsePosixEtimeSeconds,
         parseProcessTable,
+        parseProcessTableWithCommands,
         planPosixEscalation,
         posixIsProcessAlive,
         posixKillPid,

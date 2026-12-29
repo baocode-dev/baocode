@@ -10,6 +10,7 @@ import 'package:bao_remote/local.dart'
         parseDescendantPids,
         parsePosixEtimeSeconds,
         parseProcessTable,
+        parseProcessTableWithCommands,
         planPosixEscalation,
         posixKillProcessGroup,
         posixOwnPgid,
@@ -77,6 +78,23 @@ void main() {
       expect(parsePosixEtimeSeconds('01:02:03'), 3723);
       expect(parsePosixEtimeSeconds('2-01:02:03'), 2 * 86400 + 3723);
       expect(parsePosixEtimeSeconds('bad'), isNull);
+    });
+
+    test('parseProcessTableWithCommands extracts pid/ppid/pgid and full '
+        'command strings', () {
+      const output = '''
+  100    1  100 /usr/bin/baocode --serve
+  201  100  100 node /tmp/mcp server.js --port 8080
+''';
+      final parsed = parseProcessTableWithCommands(output);
+      expect(parsed.table, [
+        (pid: 100, ppid: 1, pgid: 100),
+        (pid: 201, ppid: 100, pgid: 100),
+      ]);
+      expect(parsed.commands, {
+        100: '/usr/bin/baocode --serve',
+        201: 'node /tmp/mcp server.js --port 8080',
+      });
     });
   });
 
@@ -165,6 +183,52 @@ void main() {
       expect(plan.killRoot, isFalse);
       expect(plan.descendants, isEmpty);
       expect(plan.childGroups, isEmpty);
+    });
+
+    test('shared-PGID ppid==1 descendant after rootExited fails closed without '
+        'exact command match and reaps only when command matches', () {
+      // Root 200 shared ownPgid (100), so no isolated groups exist. After 200
+      // exits, PID 201 appears with ppid==1 and child 202.
+      const table = '''
+   1    0    1
+ 100   99  100
+ 201    1  100
+ 202  201  100
+''';
+      final merged = ProcessTreeSnapshot(
+        rootPid: 200,
+        descendants: const [201],
+      );
+
+      // Without command verification, PID 201 could be an unrelated daemon that
+      // reused 201 — must fail closed and skip both 201 and its child 202.
+      final withoutCommands = planPosixEscalation(
+        targetPid: 200,
+        rootExited: true,
+        merged: merged,
+        liveTable: parseProcessTable(table),
+        ownPid: 100,
+        ownPgid: 100,
+        isPidAlive: (p) => p == 201 || p == 202,
+      );
+      expect(withoutCommands.killRoot, isFalse);
+      expect(withoutCommands.descendants, isEmpty);
+
+      // With matching initial and live commands, 201 is confirmed as the
+      // reparented survivor and both 201 and its descendant 202 are reaped.
+      final withMatchingCommand = planPosixEscalation(
+        targetPid: 200,
+        rootExited: true,
+        merged: merged,
+        liveTable: parseProcessTable(table),
+        ownPid: 100,
+        ownPgid: 100,
+        initialCommands: const {201: 'sleep 60'},
+        liveCommands: const {201: 'sleep 60'},
+        isPidAlive: (p) => p == 201 || p == 202,
+      );
+      expect(withMatchingCommand.killRoot, isFalse);
+      expect(withMatchingCommand.descendants, [201, 202]);
     });
   });
 
@@ -255,6 +319,22 @@ void main() {
 
       await _waitUntilDead(grandchildPid);
       expect(await isProcessAlive(grandchildPid, useIsolate: false), isFalse);
+    });
+
+    test('stopProcessTree with completed exited future does not signal an '
+        'unrelated live PID', () async {
+      final unrelated = await Process.start('sleep', ['30']);
+      addTearDown(() async {
+        unrelated.kill(ProcessSignal.sigkill);
+        await unrelated.exitCode;
+      });
+      await stopProcessTree(
+        unrelated.pid,
+        exited: Future<void>.value(),
+        timeout: const Duration(milliseconds: 200),
+        useIsolate: false,
+      );
+      expect(await isProcessAlive(unrelated.pid, useIsolate: false), isTrue);
     });
 
     test('posixKillProcessGroup refuses to signal own process group or invalid '

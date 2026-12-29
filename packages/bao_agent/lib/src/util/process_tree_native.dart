@@ -30,14 +30,16 @@ typedef WindowsProcessIdentity = ({
 });
 
 /// Point-in-time snapshot of a process's descendant tree (and any isolated
-/// POSIX process groups or Windows descendant creation timestamps) captured
-/// before signaling or closing stdin so reparenting cannot hide grandchildren.
+/// POSIX process groups, POSIX command lines, or Windows descendant creation
+/// timestamps) captured before signaling or closing stdin so reparenting cannot
+/// hide grandchildren and PID reuse cannot cause misdirected kills.
 class ProcessTreeSnapshot {
   const ProcessTreeSnapshot({
     required this.rootPid,
     this.descendants = const [],
     this.childIsolatedPgids = const {},
     this.rootIsolatedPgids = const {},
+    this.posixCommands = const {},
     this.windowsCreationTimes = const {},
   });
 
@@ -53,6 +55,11 @@ class ProcessTreeSnapshot {
   /// Isolated POSIX process group owned by [rootPid] (`pgid == rootPid` and
   /// `pgid != ownPgid`).
   final Set<int> rootIsolatedPgids;
+
+  /// On POSIX, command lines captured alongside [rootPid] and [descendants] so
+  /// follow-up escalation can confirm `ppid == 1` reparented survivors and skip
+  /// recycled PIDs even when the tree shares the host process group.
+  final Map<int, String> posixCommands;
 
   /// On Windows, exact 100ns FILETIME creation timestamps of snapshotted
   /// descendants so follow-up cleanup never kills a reused PID.
@@ -84,6 +91,34 @@ List<ProcessTableEntry> parseProcessTable(String psOutput) {
     entries.add((pid: entryPid, ppid: entryPpid, pgid: entryPgid));
   }
   return entries;
+}
+
+/// Parses `ps -ewwo pid=,ppid=,pgid=,command=` output into both the process
+/// table and per-PID command strings.
+({List<ProcessTableEntry> table, Map<int, String> commands})
+parseProcessTableWithCommands(String psOutput) {
+  final table = <ProcessTableEntry>[];
+  final commands = <int, String>{};
+  final pattern = RegExp(r'^(\d+)\s+(\d+)\s+(\d+)\s*(.*)$');
+  for (final rawLine in psOutput.split('\n')) {
+    final line = rawLine.trim();
+    if (line.isEmpty) continue;
+    final match = pattern.firstMatch(line);
+    if (match == null) continue;
+    final entryPid = int.tryParse(match.group(1)!);
+    final entryPpid = int.tryParse(match.group(2)!);
+    final entryPgid = int.tryParse(match.group(3)!);
+    if (entryPid == null ||
+        entryPpid == null ||
+        entryPgid == null ||
+        entryPid <= 0) {
+      continue;
+    }
+    table.add((pid: entryPid, ppid: entryPpid, pgid: entryPgid));
+    final cmd = match.group(4)!.trim();
+    if (cmd.isNotEmpty) commands[entryPid] = cmd;
+  }
+  return (table: table, commands: commands);
 }
 
 /// Computes the breadth-first descendant list and safe isolated POSIX process
@@ -200,12 +235,21 @@ PosixEscalationPlan planPosixEscalation({
     return before == after;
   }
 
+  bool hasExactCommandMatch(int target) {
+    final before = initialCommands?[target];
+    final after = liveCommands?[target];
+    return before != null &&
+        before.isNotEmpty &&
+        after != null &&
+        after.isNotEmpty &&
+        before == after;
+  }
+
   final allGroups = <int>{
     ...merged.allIsolatedPgids,
     ...?afterPlan?.childIsolatedPgids,
     ...?afterPlan?.rootIsolatedPgids,
   };
-  final mergedDescSet = merged.descendants.toSet();
 
   final confirmedRoots = <int>{
     if (!rootExited) targetPid,
@@ -219,10 +263,13 @@ PosixEscalationPlan planPosixEscalation({
     if (!sameCommandIfKnown(descPid)) continue;
     final attachedToKnown =
         (!rootExited && entry.ppid == targetPid) ||
-        mergedDescSet.contains(entry.ppid) ||
         confirmedRoots.contains(entry.ppid);
+    // For a descendant reparented to PID 1, require either membership in an
+    // isolated process group from this tree or an exact command-line match so
+    // a recycled PID belonging to an unrelated daemon/process is never killed.
     final reparentedFromTree =
-        entry.ppid == 1 && (allGroups.contains(entry.pgid) || rootExited);
+        entry.ppid == 1 &&
+        (allGroups.contains(entry.pgid) || hasExactCommandMatch(descPid));
     if (attachedToKnown || reparentedFromTree) {
       confirmedRoots.add(descPid);
     }
@@ -477,23 +524,31 @@ ProcessTreeSnapshot snapshotProcessTreeSync(int targetPid, {int? knownPgid}) {
     );
   }
   try {
-    final result = Process.runSync('ps', const ['-eo', 'pid=,ppid=,pgid=']);
-    final table = result.exitCode == 0
-        ? parseProcessTable('${result.stdout}')
-        : const <ProcessTableEntry>[];
+    final result = Process.runSync('ps', const [
+      '-ewwo',
+      'pid=,ppid=,pgid=,command=',
+    ]);
+    final parsed = result.exitCode == 0
+        ? parseProcessTableWithCommands('${result.stdout}')
+        : (table: const <ProcessTableEntry>[], commands: const <int, String>{});
     final ownPgid = posixOwnPgid();
     final livePgid = knownPgid ?? posixPgidOf(targetPid);
     final plan = collectProcessTree(
       targetPid,
-      table,
+      parsed.table,
       ownPgid: ownPgid,
       knownPgid: livePgid,
     );
+    final posixCommands = <int, String>{
+      targetPid: ?parsed.commands[targetPid],
+      for (final d in plan.descendants) d: ?parsed.commands[d],
+    };
     return ProcessTreeSnapshot(
       rootPid: targetPid,
       descendants: plan.descendants,
       childIsolatedPgids: plan.childIsolatedPgids,
       rootIsolatedPgids: plan.rootIsolatedPgids,
+      posixCommands: posixCommands,
     );
   } on Object {
     final ownPgid = posixOwnPgid();
@@ -515,16 +570,25 @@ ProcessTreeSnapshot snapshotProcessTreeSync(int targetPid, {int? knownPgid}) {
 
 /// Checks [snapshot] on Windows and terminates any descendant that is still
 /// running with the exact same `creationTime` recorded in the snapshot.
-void reapWindowsSnapshotSurvivors(ProcessTreeSnapshot snapshot) {
-  if (!Platform.isWindows || snapshot.descendants.isEmpty) return;
+void reapWindowsSnapshotSurvivors(
+  ProcessTreeSnapshot snapshot, {
+  WindowsProcessIdentity? Function(int pid)? identityOf,
+  bool Function(int pid)? terminate,
+}) {
+  final useRealWin32 = identityOf == null && terminate == null;
+  if ((useRealWin32 && !Platform.isWindows) || snapshot.descendants.isEmpty) {
+    return;
+  }
+  final lookup = identityOf ?? windowsProcessIdentity;
+  final kill = terminate ?? windowsTerminatePid;
   for (var i = snapshot.descendants.length - 1; i >= 0; i--) {
     final descPid = snapshot.descendants[i];
     if (descPid <= 1 || descPid == pid) continue;
     final expectedTime = snapshot.windowsCreationTimes[descPid];
     if (expectedTime == null) continue;
-    final live = windowsProcessIdentity(descPid);
+    final live = lookup(descPid);
     if (live != null && live.creationTime == expectedTime) {
-      windowsTerminatePid(descPid);
+      kill(descPid);
     }
   }
 }
