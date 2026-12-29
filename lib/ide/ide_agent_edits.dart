@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -22,6 +23,7 @@ import 'ide_hover.dart';
 import 'ide_menu.dart';
 import 'ide_original_diff.dart';
 import 'ide_workspace.dart' show IdeDiffOriginal;
+import 'markdown/markdown_preview.dart' show isMarkdownPath;
 
 /// A file's change pending in an agent's conversation, as the editor shows
 /// it in the file (Cursor's inline Keep and Undo): held against [base], the
@@ -160,11 +162,69 @@ class IdeAgentEdits extends ChangeNotifier {
 
   /// Where the editor of the file at [path] is among its change's parts:
   /// the same for the editor and the bar over it, whichever comes first.
-  IdeAgentHunks hunksOf(String path) =>
-      _hunks.putIfAbsent(path, () => IdeAgentHunks(open: _openPending));
+  IdeAgentHunks hunksOf(String path) => _hunks.putIfAbsent(
+    path,
+    () => IdeAgentHunks(open: _openPending, onReveal: () => _revealed(path)),
+  );
 
   /// Opens a file in the IDE's editor (see [IdeAgentHunks.open]).
   ValueChanged<String>? open;
+
+  /// Called when [IdeAgentHunks.reveal] asks to show a file's diff (e.g. to
+  /// flip a markdown tab from preview to source).
+  ValueChanged<String>? onReveal;
+
+  /// Maximum number of markdown reveal requests queued before [onReveal]
+  /// attaches.
+  @visibleForTesting
+  static const maxPendingReveals = 128;
+
+  // Maps markdown path -> force (true for explicit diff opens, false for
+  // pending agent-edit reveals that should be skipped if already settled).
+  final LinkedHashMap<String, bool> _pendingReveals = LinkedHashMap();
+
+  void _queuePendingReveal(String path, {required bool force}) {
+    if (!isMarkdownPath(path)) return;
+    final previous = _pendingReveals.remove(path) ?? false;
+    _pendingReveals[path] = previous || force;
+    while (_pendingReveals.length > maxPendingReveals) {
+      _pendingReveals.remove(_pendingReveals.keys.first);
+    }
+  }
+
+  /// Requests that [path] open in markdown source mode (e.g. for an explicit
+  /// diff request). If [onReveal] is not attached yet, queues it for the
+  /// target project's workbench to consume on attach.
+  void requestMarkdownSource(String path) {
+    if (_disposed || !isMarkdownPath(path)) return;
+    if (onReveal case final callback?) {
+      callback(path);
+    } else {
+      _queuePendingReveal(path, force: true);
+    }
+  }
+
+  void _revealed(String path) {
+    if (_disposed || !isMarkdownPath(path)) return;
+    if (onReveal case final callback?) {
+      callback(path);
+    } else {
+      _queuePendingReveal(path, force: false);
+    }
+  }
+
+  /// Markdown paths queued before [onReveal] attached. Pending agent-edit
+  /// reveals whose edit was already kept/undone before attach are skipped;
+  /// explicit [requestMarkdownSource] requests are always returned.
+  List<String> takePendingReveals() {
+    if (_pendingReveals.isEmpty) return const [];
+    final paths = [
+      for (final MapEntry(key: path, value: force) in _pendingReveals.entries)
+        if (force || of(path) != null) path,
+    ];
+    _pendingReveals.clear();
+    return paths;
+  }
 
   /// The next file with a change pending, opened at its first part.
   void _openPending(String path) {
@@ -175,6 +235,9 @@ class IdeAgentEdits extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    open = null;
+    onReveal = null;
+    _pendingReveals.clear();
     for (final hunks in _hunks.values) {
       hunks.dispose();
     }
@@ -250,12 +313,15 @@ String agentHunkKept(
 /// kept or undone, the caret goes on to the next; after a file's last, the
 /// next file with a change pending opens ([open]).
 class IdeAgentHunks extends ChangeNotifier {
-  IdeAgentHunks({this.open});
+  IdeAgentHunks({this.open, this.onReveal});
 
   /// Opens the next file with a change pending (see
   /// [IdeAgentEdit.nextPending]) once this one's is all kept or undone, at
   /// its first part.
   final ValueChanged<String>? open;
+
+  /// Called when [reveal] asks to show this file's diff.
+  final VoidCallback? onReveal;
 
   IdeAgentDiff? _agent;
   List<LineRangeMapping> _changes = const [];
@@ -301,6 +367,7 @@ class IdeAgentHunks extends ChangeNotifier {
   /// none), else the first: once the diff is known, and the editor is there.
   void reveal({int? line}) {
     _revealAt = line ?? 0;
+    onReveal?.call();
     _update();
   }
 

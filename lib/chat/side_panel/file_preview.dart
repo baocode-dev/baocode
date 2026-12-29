@@ -323,6 +323,7 @@ class _FilePreviewState extends State<FilePreview> {
     final old = oldWidget.request;
     if (old.path != _request.path ||
         old.diff != _request.diff ||
+        old.agentChange != _request.agentChange ||
         old.readOnly != _request.readOnly ||
         old.original != _request.original ||
         old.modified != _request.modified ||
@@ -412,8 +413,11 @@ class _FilePreviewState extends State<FilePreview> {
     final load = ++_load;
     _loaded = null;
     _colors = const [];
-    // The agent's change shows in the text.
-    if (_request.agentChange && isMarkdownPath(_request.path)) _source = true;
+    // Diffs and agent changes show in the markdown source.
+    if ((_request.agentChange || _request.diff) &&
+        isMarkdownPath(_request.path)) {
+      _source = true;
+    }
     _dropMarkdown();
     if (_image) return;
     // Its tab's edit shows as it is while the file is read anew.

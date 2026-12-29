@@ -11,6 +11,7 @@ import 'package:baocode/chat/composer/composer_files.dart'
     show CodeReference, ComposerFile;
 import 'package:baocode/debug/service/debug_service.dart';
 import 'package:baocode/ide/extensions/ide_extensions.dart';
+import 'package:baocode/ide/ide_agent_edits.dart';
 import 'package:baocode/ide/ide_workbench.dart';
 import 'package:baocode/ide/ide_workspace.dart';
 import 'package:baocode/ide/lsp/language_features.dart';
@@ -203,6 +204,7 @@ Future<IdeWorkspace> pumpWorkbench(
   Project? project,
   IdeExtensions? extensions,
   DebugService? debugService,
+  IdeAgentEdits? agentEdits,
   TerminalTasks? terminalTasks,
   ValueChanged<String>? onAskInChat,
   ValueChanged<List<ComposerFile>>? onAddToChat,
@@ -256,6 +258,7 @@ Future<IdeWorkspace> pumpWorkbench(
         textSearch: textSearch ?? ideSearchText,
         extensions: extensions,
         debugService: debugService,
+        agentEdits: agentEdits,
         // Never the real Claude Code under test.
         commitMessage: commitMessage ?? _noModel,
         onPinnedChanged: onPinnedChanged,
