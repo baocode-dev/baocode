@@ -16,6 +16,7 @@ import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/theme_optical_widgets.dart'
     show OpticalControlSurface, OpticalRunningBorder;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -1018,6 +1019,246 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('6/6'), findsOneWidget);
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'wide graph can pan to coordinator and rightmost worker and interact with off-screen nodes',
+      (tester) async {
+        final host = _TestHostDelegate();
+        final runtime = _makeRuntime(host: host, sessionId: 'graph-wide-pan');
+        addTearDown(runtime.dispose);
+
+        for (var i = 1; i <= 36; i++) {
+          final name = 'w-${i.toString().padLeft(2, '0')}';
+          await runtime.recordSpawn(
+            name: name,
+            sessionId: 'sid-$name',
+            agent: 'claude-code',
+            model: 'claude-sonnet-4-6',
+            brief: 'Worker $i',
+          );
+        }
+
+        final opened = <OrchestratorMemberView>[];
+        await tester.pumpWidget(
+          _wrapDock(
+            width: 560,
+            child: OrchestratorBoardDock(
+              runtime: runtime,
+              onOpenMember: opened.add,
+            ),
+          ),
+        );
+        await _settleDock(tester);
+
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-board-dock-header')),
+        );
+        await _settleDock(tester);
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
+        await _settleDock(tester);
+
+        final viewerFinder = find.byType(InteractiveViewer);
+        final coordFinder = find.byKey(
+          const ValueKey('graph-node-coordinator'),
+        );
+        final firstWorkerFinder = find.byKey(const ValueKey('graph-node-w-01'));
+        final lastWorkerFinder = find.byKey(const ValueKey('graph-node-w-36'));
+
+        final viewport = tester.getRect(viewerFinder);
+        final coordInit = tester.getRect(coordFinder);
+        // Wide graph clamps at 42% and starts centered, so both ends overflow
+        // beyond the original +/-240px margin.
+        expect(find.text('42%'), findsOneWidget);
+        expect(coordInit.right, lessThan(viewport.left));
+        expect(
+          tester.getRect(lastWorkerFinder).left,
+          greaterThan(viewport.right),
+        );
+
+        // Drag the top background strip rightward to reveal the far-left
+        // coordinator and first worker column.
+        final panY = viewport.top + 12;
+        for (var i = 0; i < 3; i++) {
+          await tester.dragFrom(
+            Offset(viewport.left + 20, panY),
+            const Offset(360, 0),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        final coordAfterPan = tester.getRect(coordFinder);
+        expect(coordAfterPan.left, greaterThanOrEqualTo(viewport.left));
+        expect(coordAfterPan.right, lessThanOrEqualTo(viewport.right));
+        expect(coordAfterPan.left - viewport.left, lessThanOrEqualTo(242.0));
+
+        final firstAfterPan = tester.getRect(firstWorkerFinder);
+        expect(firstAfterPan.left, greaterThanOrEqualTo(viewport.left));
+        expect(firstAfterPan.right, lessThanOrEqualTo(viewport.right));
+
+        // Nodes that started at negative x (outside the initial viewport) must
+        // remain tappable and draggable once panned into view.
+        final coordDrag = await tester.startGesture(
+          coordAfterPan.center,
+          kind: PointerDeviceKind.mouse,
+        );
+        await coordDrag.moveBy(const Offset(0, 10));
+        await tester.pump();
+        await coordDrag.moveBy(const Offset(0, 24));
+        await tester.pump();
+        await coordDrag.up();
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(coordFinder).center.dy,
+          greaterThan(coordAfterPan.center.dy + 12),
+        );
+
+        await tester.tapAt(firstAfterPan.center);
+        await tester.pump();
+        expect(opened.map((m) => m.name), ['w-01']);
+
+        // Reset restores the centered default view and clears node drag offsets.
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await tester.pumpAndSettle();
+        final coordAfterReset = tester.getRect(coordFinder);
+        expect(coordAfterReset.right, lessThan(viewport.left));
+        expect(coordAfterReset.center.dy, closeTo(coordInit.center.dy, 0.5));
+
+        // Drag leftward past the far-right column to verify both reachability
+        // and tight right-hand clamping (no oversized blank space past it).
+        for (var i = 0; i < 4; i++) {
+          await tester.dragFrom(
+            Offset(viewport.right - 20, panY),
+            const Offset(-360, 0),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        final lastAfterPan = tester.getRect(lastWorkerFinder);
+        expect(lastAfterPan.left, greaterThanOrEqualTo(viewport.left));
+        expect(lastAfterPan.right, lessThanOrEqualTo(viewport.right));
+        expect(viewport.right - lastAfterPan.right, lessThanOrEqualTo(242.0));
+
+        await tester.tapAt(lastAfterPan.center);
+        await tester.pump();
+        expect(opened.map((m) => m.name), ['w-01', 'w-36']);
+      },
+    );
+
+    testWidgets(
+      'small graph preserves +/-240 pan bounds and expands bounds for dragged nodes',
+      (tester) async {
+        final host = _TestHostDelegate();
+        final runtime = _makeRuntime(host: host, sessionId: 'graph-small-pan');
+        addTearDown(runtime.dispose);
+
+        await runtime.recordSpawn(
+          name: 'alpha',
+          sessionId: 'sid-alpha',
+          agent: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          brief: 'Alpha task',
+        );
+        await runtime.recordSpawn(
+          name: 'beta',
+          sessionId: 'sid-beta',
+          agent: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          brief: 'Beta task',
+        );
+
+        final opened = <OrchestratorMemberView>[];
+        await tester.pumpWidget(
+          _wrapDock(
+            width: 560,
+            child: OrchestratorBoardDock(
+              runtime: runtime,
+              onOpenMember: opened.add,
+            ),
+          ),
+        );
+        await _settleDock(tester);
+
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-board-dock-header')),
+        );
+        await _settleDock(tester);
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
+        await _settleDock(tester);
+
+        final viewerFinder = find.byType(InteractiveViewer);
+        final coordFinder = find.byKey(
+          const ValueKey('graph-node-coordinator'),
+        );
+        final betaFinder = find.byKey(const ValueKey('graph-node-beta'));
+        final viewport = tester.getRect(viewerFinder);
+        final coordInit = tester.getRect(coordFinder);
+        final panY = viewport.top + 12;
+
+        expect(find.text('100%'), findsOneWidget);
+        expect(coordInit.left, greaterThanOrEqualTo(viewport.left));
+
+        // Panning far right clamps at exactly +240px around the viewport.
+        for (var i = 0; i < 2; i++) {
+          await tester.dragFrom(
+            Offset(viewport.left + 20, panY),
+            const Offset(360, 0),
+          );
+          await tester.pumpAndSettle();
+        }
+        expect(
+          tester.getRect(coordFinder).left - coordInit.left,
+          closeTo(240.0, 2.0),
+        );
+
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await tester.pumpAndSettle();
+
+        // Panning far left clamps at exactly -240px around the viewport.
+        for (var i = 0; i < 2; i++) {
+          await tester.dragFrom(
+            Offset(viewport.right - 20, panY),
+            const Offset(-360, 0),
+          );
+          await tester.pumpAndSettle();
+        }
+        expect(
+          tester.getRect(coordFinder).left - coordInit.left,
+          closeTo(-240.0, 2.0),
+        );
+
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await tester.pumpAndSettle();
+
+        // Dragging a node past the initial scene width expands sceneSize and
+        // pan bounds so the moved node stays reachable and tappable.
+        for (var step = 0; step < 2; step++) {
+          final betaNow = tester.getRect(betaFinder);
+          final drag = await tester.startGesture(
+            betaNow.center,
+            kind: PointerDeviceKind.mouse,
+          );
+          await drag.moveBy(const Offset(10, 0));
+          await tester.pump();
+          await drag.moveBy(const Offset(260, 0));
+          await tester.pump();
+          await drag.up();
+          await tester.pumpAndSettle();
+
+          await tester.dragFrom(
+            Offset(viewport.right - 20, panY),
+            const Offset(-260, 0),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        final betaMoved = tester.getRect(betaFinder);
+        expect(betaMoved.left, greaterThanOrEqualTo(viewport.left));
+        expect(betaMoved.right, lessThanOrEqualTo(viewport.right));
+        await tester.tapAt(betaMoved.center);
+        await tester.pump();
+        expect(opened.map((m) => m.name), ['beta']);
       },
     );
   });
