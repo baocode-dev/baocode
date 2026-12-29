@@ -25896,6 +25896,12 @@ abstract class AppLocalizations {
   /// **'Hide'**
   String get pluginsPromptHideSecret;
 
+  /// No description provided for @pluginsPromptRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} is required.'**
+  String pluginsPromptRequired(String field);
+
   /// No description provided for @pluginsStatusHeading.
   ///
   /// In en, this message translates to:

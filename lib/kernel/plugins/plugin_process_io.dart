@@ -87,6 +87,7 @@ class PluginProcess {
     this._onCloseLoopback,
     this._onReadLocalCredentials,
     this._onPromptInput,
+    this._onPromptForm,
     this.onModelProxy,
     this._onMcpCall,
     this._onStoreNote,
@@ -201,6 +202,8 @@ class PluginProcess {
   final Future<void> Function(String id)? _onCloseLoopback;
   final Future<Map<String, Object?>?> Function()? _onReadLocalCredentials;
   final Future<String?> Function(PluginPromptRequest request)? _onPromptInput;
+  final Future<Map<String, Object>?> Function(PluginPromptFormRequest request)?
+  _onPromptForm;
   final Future<Map<String, Object?>?> Function({required bool prompt})?
   onModelProxy;
   final Future<Map<String, Object?>?> Function(
@@ -613,6 +616,17 @@ class PluginProcess {
       if (handler == null) return const {'value': null};
       final value = await handler(request);
       return {'value': value};
+    };
+
+    peer.handlers['host/promptForm'] = (params, _) async {
+      if (params is! Map) {
+        throw const FormatException('host/promptForm requires an object.');
+      }
+      final request = PluginPromptFormRequest.fromJson(params);
+      final handler = _onPromptForm;
+      if (handler == null) return const {'values': null};
+      final values = await handler(request);
+      return {'values': values};
     };
 
     peer.handlers['host/modelProxy'] = (params, _) async {

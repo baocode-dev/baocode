@@ -50,7 +50,8 @@ import 'customize/customize_opener.dart';
 import 'customize/customize_view.dart';
 import 'customize/plugin_model_proxy_ui.dart'
     show PluginModelProxyConsentModal, PluginModelProxyProviderOption;
-import 'customize/plugin_prompt_dialog.dart' show showPluginPromptDialog;
+import 'customize/plugin_prompt_dialog.dart'
+    show showPluginPromptDialog, showPluginPromptFormDialog;
 import 'customize/plugins_view.dart';
 import 'extensions/theme_extensions.dart';
 import 'ide/editor_minimap_setting.dart';
@@ -76,7 +77,7 @@ import 'ide/file_service.dart'
         readFileBytes;
 import 'kernel/claude_code/claude_settings_guard.dart';
 import 'kernel/plugins/kernel_plugin_manager.dart'
-    show KernelPluginManager, PluginPromptRequest;
+    show KernelPluginManager, PluginPromptFormRequest, PluginPromptRequest;
 import 'kernel/plugins/plugin_channel.dart' show PluginModelProxyConsentRequest;
 import 'ide/ide_agent_edits.dart';
 import 'ide/ide_chat_history.dart';
@@ -1284,6 +1285,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       if (previous.promptInputHandler == _askPluginPrompt) {
         previous.promptInputHandler = null;
       }
+      if (previous.promptFormHandler == _askPluginPromptForm) {
+        previous.promptFormHandler = null;
+      }
       if (previous.modelProxyConsentHandler == _askPluginModelProxyConsent) {
         previous.modelProxyConsentHandler = null;
       }
@@ -1291,12 +1295,17 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _pluginPromptManager = next;
     if (mounted) {
       next?.promptInputHandler = _askPluginPrompt;
+      next?.promptFormHandler = _askPluginPromptForm;
       next?.modelProxyConsentHandler = _askPluginModelProxyConsent;
     }
   }
 
   Future<String?> _askPluginPrompt(PluginPromptRequest request) async =>
       mounted ? showPluginPromptDialog(context, request) : null;
+
+  Future<Map<String, Object>?> _askPluginPromptForm(
+    PluginPromptFormRequest request,
+  ) async => mounted ? showPluginPromptFormDialog(context, request) : null;
 
   Future<Set<String>?> _askPluginModelProxyConsent(
     PluginModelProxyConsentRequest request,
@@ -1331,6 +1340,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (_pluginPromptManager case final manager?) {
       if (manager.promptInputHandler == _askPluginPrompt) {
         manager.promptInputHandler = null;
+      }
+      if (manager.promptFormHandler == _askPluginPromptForm) {
+        manager.promptFormHandler = null;
       }
       if (manager.modelProxyConsentHandler == _askPluginModelProxyConsent) {
         manager.modelProxyConsentHandler = null;

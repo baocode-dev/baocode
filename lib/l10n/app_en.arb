@@ -9974,6 +9974,14 @@
   "pluginsPromptConfirm": "Confirm",
   "pluginsPromptShowSecret": "Show",
   "pluginsPromptHideSecret": "Hide",
+  "pluginsPromptRequired": "{field} is required.",
+  "@pluginsPromptRequired": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
   "pluginsStatusHeading": "Status",
   "pluginsStatusLoading": "Loading status…",
   "pluginsStatusEmpty": "No status reported yet.",

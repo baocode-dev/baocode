@@ -223,6 +223,7 @@ Host → Runner cancellation notification: `$/cancel` with `{ id }` (aborts the 
   - `host/afterEdit`: `{ instanceId, path }` → `{}`
   - `host/openUrl`: `{ url }` → `{ opened: boolean } | boolean`
   - `host/promptInput` *(v2)*: `PromptInputOptions` → `{ value: string | null }`
+  - `host/promptForm` *(v2)*: `PromptFormOptions` → `{ values: Record<string, string | number | boolean> | null }`
   - `host/downloadAsset` *(v2)*: `DownloadAssetOptions` → `{ path: string, size?: number }` (used by remote plugins to have the desktop download, verify SHA-256/SHA-512, and upload assets)
   - `host/forwardLoopback` *(v2)*: `{ remotePort }` → `{ localPort: number, id: string }` (OAuth callback forwarding on remote hosts)
   - `host/closeLoopback` *(v2)*: `{ id }` → `{}`

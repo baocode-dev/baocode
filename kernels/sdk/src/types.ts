@@ -1075,6 +1075,14 @@ export interface PromptInputOptions {
   confirmLabel?: LocalizedText;
 }
 
+export type PromptFormField = { key: string; label: LocalizedText; description?: LocalizedText } & (
+  | { type: "string"; placeholder?: LocalizedText; defaultValue?: string; required?: boolean; secret?: boolean; multiline?: boolean }
+  | { type: "number"; placeholder?: LocalizedText; defaultValue?: number; required?: boolean }
+  | { type: "boolean"; defaultValue?: boolean }
+  | { type: "enum"; options: Array<{ value: string; label: LocalizedText }>; defaultValue?: string }
+);
+export interface PromptFormOptions { title: LocalizedText; message?: LocalizedText; fields: PromptFormField[]; confirmLabel?: LocalizedText; cancelLabel?: LocalizedText; }
+
 export interface DownloadAssetOptions {
   url: string;
   destPath: string;
@@ -1195,6 +1203,9 @@ export interface KernelHostContext {
   reportStatusUpdated(status: PluginStatusPanel): void;
   reportModelsUpdated(result: ModelListResult): void;
   promptInput(opts: PromptInputOptions): Promise<string | null>;
+  promptForm(
+    opts: PromptFormOptions,
+  ): Promise<Record<string, string | number | boolean> | null>;
   downloadAsset(
     opts: DownloadAssetOptions,
   ): Promise<{ path: string; size?: number }>;

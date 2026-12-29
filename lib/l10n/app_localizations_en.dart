@@ -15966,6 +15966,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get pluginsPromptHideSecret => 'Hide';
 
   @override
+  String pluginsPromptRequired(String field) {
+    return '$field is required.';
+  }
+
+  @override
   String get pluginsStatusHeading => 'Status';
 
   @override

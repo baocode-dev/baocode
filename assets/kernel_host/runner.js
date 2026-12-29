@@ -549,6 +549,18 @@ async function main() {
       }
       return null;
     },
+    async promptForm(opts) {
+      const result = await requestHost("host/promptForm", compactObject({ ...opts }), HOST_LONG_REQUEST_TIMEOUT_MS);
+      const raw = result && typeof result === "object" && "values" in result ? result.values : null;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw))
+        return null;
+      const out = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (typeof v === "string" || typeof v === "boolean" || typeof v === "number" && Number.isFinite(v))
+          out[k] = v;
+      }
+      return out;
+    },
     async downloadAsset(opts) {
       const result = await requestHost("host/downloadAsset", compactObject({ ...opts }), HOST_LONG_REQUEST_TIMEOUT_MS);
       const rec = asRecord(result);

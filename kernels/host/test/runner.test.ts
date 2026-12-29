@@ -716,6 +716,8 @@ describe("kernels/host runner", () => {
             title: { en: "Code" },
             secret: true,
           });
+          const form = await ctx.promptForm({ title: { en: "Connect" }, fields: [{ type: "string", key: "host", label: { en: "Host" }, required: true }, { type: "number", key: "port", label: { en: "Port" }, defaultValue: 8080 }, { type: "boolean", key: "tls", label: { en: "TLS" }, defaultValue: true }, { type: "enum", key: "mode", label: { en: "Mode" }, options: [{ value: "fast", label: { en: "Fast" } }] }] });
+          const formCancelled = await ctx.promptForm({ title: { en: "Skip" }, fields: [] });
           const dl = await ctx.downloadAsset({
             url: "https://example.com/a.tar.gz",
             destPath: "/remote/a.tar.gz",
@@ -738,7 +740,7 @@ describe("kernels/host runner", () => {
           return {
             ok: true,
             refreshStatus: true,
-            data: { params, input, dl, lb, proxy, creds, mcpRes, mcpScopedRes, sec, secAfter, hostInfo: ctx.hostInfo },
+            data: { params, input, form, formCancelled, dl, lb, proxy, creds, mcpRes, mcpScopedRes, sec, secAfter, hostInfo: ctx.hostInfo },
           };
         },
         async getModels(_ctx, opts) {
@@ -873,6 +875,10 @@ describe("kernels/host runner", () => {
         switch (method) {
           case "host/promptInput":
             return { value: "otp-123" };
+          case "host/promptForm":
+            return (p.fields as unknown[]).length === 0
+              ? { values: null }
+              : { values: { host: "example.com", port: 8080, tls: true, mode: "fast", bad: {} } };
           case "host/downloadAsset":
             return { path: p.destPath, size: 1024 };
           case "host/forwardLoopback":
@@ -1018,6 +1024,8 @@ describe("kernels/host runner", () => {
     expect(actionRes.data).toMatchObject({
       params: { mode: "code" },
       input: "otp-123",
+      form: { host: "example.com", port: 8080, tls: true, mode: "fast" },
+      formCancelled: null,
       dl: { path: "/remote/a.tar.gz", size: 1024 },
       lb: { localPort: 18080, id: "lb-1" },
       creds: { refresh: "r1" },

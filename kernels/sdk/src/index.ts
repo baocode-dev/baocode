@@ -103,6 +103,8 @@ export type {
   PluginStatusRow,
   ProjectRecord,
   PromptCache,
+  PromptFormField,
+  PromptFormOptions,
   PromptInputOptions,
   Question,
   QuestionOption,

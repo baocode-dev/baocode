@@ -16020,6 +16020,11 @@ class AppLocalizationsVi extends AppLocalizations {
   String get pluginsPromptHideSecret => 'Ẩn';
 
   @override
+  String pluginsPromptRequired(String field) {
+    return '$field là bắt buộc.';
+  }
+
+  @override
   String get pluginsStatusHeading => 'Trạng thái';
 
   @override

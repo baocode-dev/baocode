@@ -202,6 +202,11 @@ abstract class KernelPluginManager extends ChangeNotifier {
   /// requests from plugins.
   Future<String?> Function(PluginPromptRequest request)? promptInputHandler;
 
+  /// Optional UI handler wired by `Workbench` to answer `host/promptForm`
+  /// requests from plugins.
+  Future<Map<String, Object>?> Function(PluginPromptFormRequest request)?
+  promptFormHandler;
+
   /// Optional UI handler wired by `Workbench` to ask the user which
   /// configured providers a plugin declaring `usesAppModels` may reach through
   /// BaoCode's local model proxy. Returns approved provider IDs, or `null`

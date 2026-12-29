@@ -1,7 +1,7 @@
 import 'package:flutter/foundation.dart' show immutable, listEquals;
 
 import '../kernel_types.dart';
-import 'plugin_manifest.dart' show LocalizedText;
+import 'plugin_manifest.dart' show LocalizedText, PluginConfigField;
 
 /// Visual emphasis of a plugin action button.
 enum PluginActionStyle {
@@ -1345,6 +1345,82 @@ class PluginPromptRequest {
     if (secret) 'secret': true,
     if (confirmLabel case final c?) 'confirmLabel': c.toJson(),
   };
+}
+
+/// Multi-field form request received via `host/promptForm`.
+@immutable
+class PluginPromptFormRequest {
+  const PluginPromptFormRequest({
+    required this.title,
+    required this.fields,
+    this.multilineKeys = const {},
+    this.message,
+    this.confirmLabel,
+    this.cancelLabel,
+  });
+
+  factory PluginPromptFormRequest.fromJson(Map<Object?, Object?> json) {
+    final title = LocalizedText.parse(json['title']);
+    final rawFields = json['fields'];
+    if (title.isEmpty || rawFields is! List) {
+      throw const FormatException('promptForm requires title and fields.');
+    }
+    final fields = <PluginConfigField>[];
+    final seenKeys = <String>{};
+    final multilineKeys = <String>{};
+    for (final raw in rawFields) {
+      final key = raw is Map ? _optionalNonEmpty(raw['key']) : null;
+      if (raw is! Map || key == null) {
+        throw const FormatException('Invalid promptForm field.');
+      }
+      if (!seenKeys.add(key)) {
+        throw FormatException('Duplicate promptForm field key: "$key".');
+      }
+      final type = raw['type'];
+      if (type == 'string' && raw['multiline'] == true) multilineKeys.add(key);
+      final options = [
+        for (final option in (raw['options'] as List?) ?? const [])
+          if (option is Map && _optionalNonEmpty(option['value']) != null)
+            (_optionalNonEmpty(option['value'])!, option['label']),
+      ];
+      final defaultValue = raw['defaultValue'];
+      final validDefault =
+          (type == 'string' && defaultValue is String) ||
+          (type == 'number' && defaultValue is num && defaultValue.isFinite) ||
+          (type == 'boolean' && defaultValue is bool) ||
+          (type == 'enum' && options.any((o) => o.$1 == defaultValue));
+      fields.add(
+        PluginConfigField.fromJson(key, {
+          'type': type,
+          'title': raw['label'] ?? key,
+          'description': raw['description'],
+          'placeholder': raw['placeholder'],
+          'required': raw['required'],
+          'secret': raw['secret'],
+          if (options.isNotEmpty) ...{
+            'enum': [for (final (v, _) in options) v],
+            'enumLabels': {for (final (v, l) in options) v: l ?? v},
+          },
+          if (validDefault) 'default': defaultValue,
+        }),
+      );
+    }
+    return PluginPromptFormRequest(
+      title: title,
+      fields: List.unmodifiable(fields),
+      multilineKeys: Set.unmodifiable(multilineKeys),
+      message: LocalizedText.parseOptional(json['message']),
+      confirmLabel: LocalizedText.parseOptional(json['confirmLabel']),
+      cancelLabel: LocalizedText.parseOptional(json['cancelLabel']),
+    );
+  }
+
+  final LocalizedText title;
+  final LocalizedText? message;
+  final LocalizedText? confirmLabel;
+  final LocalizedText? cancelLabel;
+  final List<PluginConfigField> fields;
+  final Set<String> multilineKeys;
 }
 
 /// Asset download-and-upload request received via `host/downloadAsset`.

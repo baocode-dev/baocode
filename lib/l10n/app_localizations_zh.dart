@@ -15054,6 +15054,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get pluginsPromptHideSecret => '隐藏';
 
   @override
+  String pluginsPromptRequired(String field) {
+    return '$field 为必填项。';
+  }
+
+  @override
   String get pluginsStatusHeading => '状态';
 
   @override

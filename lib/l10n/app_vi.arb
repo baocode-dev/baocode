@@ -4297,6 +4297,7 @@
   "pluginsPromptConfirm": "Xác nhận",
   "pluginsPromptShowSecret": "Hiện",
   "pluginsPromptHideSecret": "Ẩn",
+  "pluginsPromptRequired": "{field} là bắt buộc.",
   "pluginsStatusHeading": "Trạng thái",
   "pluginsStatusLoading": "Đang tải trạng thái…",
   "pluginsStatusEmpty": "Chưa có trạng thái nào.",

@@ -49,6 +49,7 @@ import type {
   PluginHostInfo,
   PluginQuotaSnapshot,
   PluginStatusPanel,
+  PromptFormOptions,
   PromptInputOptions,
   RpcId,
   SessionEmitter,
@@ -771,6 +772,16 @@ async function main(): Promise<void> {
         return typeof value === "string" ? value : null;
       }
       return null;
+    },
+    async promptForm(opts: PromptFormOptions): Promise<Record<string, string | number | boolean> | null> {
+      const result = await requestHost("host/promptForm", compactObject({ ...opts }), HOST_LONG_REQUEST_TIMEOUT_MS);
+      const raw = result && typeof result === "object" && "values" in result ? (result as { values?: unknown }).values : null;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      const out: Record<string, string | number | boolean> = {};
+      for (const [k, v] of Object.entries(raw)) {
+        if (typeof v === "string" || typeof v === "boolean" || (typeof v === "number" && Number.isFinite(v))) out[k] = v;
+      }
+      return out;
     },
     async downloadAsset(
       opts: DownloadAssetOptions,

@@ -4306,6 +4306,7 @@
   "pluginsPromptConfirm": "确认",
   "pluginsPromptShowSecret": "显示",
   "pluginsPromptHideSecret": "隐藏",
+  "pluginsPromptRequired": "{field} 为必填项。",
   "pluginsStatusHeading": "状态",
   "pluginsStatusLoading": "正在加载状态…",
   "pluginsStatusEmpty": "暂无状态信息。",

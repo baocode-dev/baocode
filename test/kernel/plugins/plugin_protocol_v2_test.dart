@@ -738,6 +738,16 @@ void main() {
           onSetSecret: (key, value) async => secrets[key] = value,
           onDeleteSecret: (key) async => secrets.remove(key),
           onPromptInput: (req) async => 'typed:${req.title.fallback}',
+          onPromptForm: (req) async => req.fields.isEmpty
+              ? null
+              : {
+                  for (final f in req.fields)
+                    f.key:
+                        f.defaultValue ??
+                        (f.type == PluginConfigFieldType.boolean
+                            ? false
+                            : 'ok'),
+                },
           onDownloadAsset: (req) async => (path: req.destPath, size: 42),
           onForwardLoopback: (port) async => (localPort: port + 1, id: 'l1'),
           onCloseLoopback: (id) async => closedLoopbacks.add(id),
@@ -847,6 +857,71 @@ void main() {
               }))['result']
               as Map)['value'],
           'typed:Code',
+        );
+        expect(
+          ((await channel.callHost('host/promptForm', {
+                'title': {'en': 'Setup', 'zh': '配置'},
+                'fields': [
+                  {
+                    'key': 'name',
+                    'type': 'string',
+                    'label': 'Name',
+                    'defaultValue': 'demo',
+                    'required': true,
+                    'secret': true,
+                  },
+                  {
+                    'key': 'port',
+                    'type': 'number',
+                    'label': 'Port',
+                    'defaultValue': 8080,
+                  },
+                  {
+                    'key': 'tls',
+                    'type': 'boolean',
+                    'label': 'TLS',
+                    'defaultValue': true,
+                  },
+                  {
+                    'key': 'mode',
+                    'type': 'enum',
+                    'label': 'Mode',
+                    'options': [
+                      {'value': 'fast', 'label': 'Fast'},
+                    ],
+                    'defaultValue': 'fast',
+                  },
+                ],
+              }))['result']
+              as Map)['values'],
+          {'name': 'demo', 'port': 8080, 'tls': true, 'mode': 'fast'},
+        );
+        expect(
+          ((await channel.callHost('host/promptForm', {
+                'title': 'Cancel',
+                'fields': const [],
+              }))['result']
+              as Map)['values'],
+          isNull,
+        );
+        expect(
+          (await channel.callHost('host/promptForm', {
+            'title': 'Duplicate',
+            'fields': [
+              {'key': 'host', 'type': 'string', 'label': 'Host 1'},
+              {'key': 'host', 'type': 'string', 'label': 'Host 2'},
+            ],
+          }))['error'],
+          isNotNull,
+        );
+        expect(
+          (await channel.callHost('host/promptForm', {
+            'title': 'EmptyEnum',
+            'fields': [
+              {'key': 'mode', 'type': 'enum', 'label': 'Mode', 'options': []},
+            ],
+          }))['error'],
+          isNotNull,
         );
         expect(
           ((await channel.callHost('host/downloadAsset', {

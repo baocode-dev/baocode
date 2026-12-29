@@ -1,6 +1,7 @@
 import 'package:baocode/customize/plugin_prompt_dialog.dart';
 import 'package:baocode/ide/ide_button.dart';
 import 'package:baocode/ide/ide_input.dart';
+import 'package:baocode/ide/ide_switch.dart';
 import 'package:baocode/kernel/kernel_types.dart'
     show KernelHealth, KernelHealthStatus, KernelOption;
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
@@ -247,6 +248,155 @@ void main() {
       expect(await confirmed, 'kept-value');
       expect(find.byType(Tooltip), findsNothing);
       expect(find.byType(AlertDialog), findsNothing);
+    });
+  });
+
+  group('showPluginPromptFormDialog', () {
+    testWidgets(
+      'renders all field types, toggles secret, validates required/number, and submits typed map',
+      (tester) async {
+        final context = await _pumpHost(tester, locale: const Locale('zh'));
+        final future = showPluginPromptFormDialog(
+          context,
+          PluginPromptFormRequest.fromJson({
+            'title': {'en': 'Server', 'zh': '服务器配置'},
+            'message': {'en': 'Fill details', 'zh': '请填写连接信息'},
+            'confirmLabel': {'en': 'Save', 'zh': '保存'},
+            'cancelLabel': {'en': 'Back', 'zh': '返回'},
+            'fields': [
+              {
+                'key': 'host',
+                'type': 'string',
+                'label': {'en': 'Host', 'zh': '主机'},
+                'required': true,
+              },
+              {
+                'key': 'token',
+                'type': 'string',
+                'label': 'Token',
+                'defaultValue': 'sec-1',
+                'secret': true,
+              },
+              {
+                'key': 'notes',
+                'type': 'string',
+                'label': 'Notes',
+                'multiline': true,
+                'defaultValue': 'line1',
+              },
+              {
+                'key': 'port',
+                'type': 'number',
+                'label': {'en': 'Port', 'zh': '端口'},
+                'required': true,
+              },
+              {
+                'key': 'ratio',
+                'type': 'number',
+                'label': 'Ratio',
+                'defaultValue': 1.5,
+              },
+              {
+                'key': 'tls',
+                'type': 'boolean',
+                'label': 'TLS',
+                'defaultValue': false,
+              },
+              {
+                'key': 'mode',
+                'type': 'enum',
+                'label': 'Mode',
+                'options': [
+                  {'value': 'fast', 'label': 'Fast'},
+                  {'value': 'safe', 'label': 'Safe'},
+                ],
+                'defaultValue': 'fast',
+              },
+            ],
+          }),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('服务器配置'), findsOneWidget);
+        expect(find.text('请填写连接信息'), findsOneWidget);
+        expect(find.text('保存'), findsOneWidget);
+        expect(find.text('返回'), findsOneWidget);
+        expect(find.text('主机 *'), findsOneWidget);
+        expect(find.text('端口 *'), findsOneWidget);
+
+        // Secret field starts obscured and toggles visibility.
+        final inputs = find.byType(IdeInputBox);
+        expect(tester.widget<IdeInputBox>(inputs.at(1)).obscureText, isTrue);
+        await tester.tap(find.byIcon(Codicons.eye));
+        await tester.pump();
+        expect(tester.widget<IdeInputBox>(inputs.at(1)).obscureText, isFalse);
+
+        // Multiline field configures multi-line bounds.
+        expect(tester.widget<IdeInputBox>(inputs.at(2)).maxLines, 5);
+
+        // Submitting with empty required fields blocks close with inline errors.
+        await tester.tap(find.widgetWithText(IdeButton, '保存'));
+        await tester.pump();
+        expect(find.text('主机 为必填项。'), findsOneWidget);
+        expect(find.text('端口 为必填项。'), findsOneWidget);
+
+        // Invalid number blocks submission; editing clears error.
+        await tester.enterText(find.byType(EditableText).at(0), 'example.com');
+        await tester.enterText(find.byType(EditableText).at(3), 'abc');
+        await tester.tap(find.widgetWithText(IdeButton, '保存'));
+        await tester.pump();
+        expect(find.text('主机 为必填项。'), findsNothing);
+        expect(find.text('端口 必须是有效的数字。'), findsOneWidget);
+
+        await tester.enterText(find.byType(EditableText).at(3), '8443');
+        await tester.pump();
+        expect(find.text('端口 必须是有效的数字。'), findsNothing);
+
+        // Toggle boolean switch and change enum dropdown.
+        await tester.ensureVisible(find.byType(IdeSwitch));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byType(IdeSwitch));
+        await tester.pump();
+        await tester.ensureVisible(find.text('Fast'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Fast'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Safe'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.widgetWithText(IdeButton, '保存'));
+        await tester.pumpAndSettle();
+        expect(await future, {
+          'host': 'example.com',
+          'token': 'sec-1',
+          'notes': 'line1',
+          'port': 8443,
+          'ratio': 1.5,
+          'tls': true,
+          'mode': 'safe',
+        });
+      },
+    );
+
+    testWidgets('returns null on Cancel and Escape', (tester) async {
+      final context = await _pumpHost(tester);
+      final req = PluginPromptFormRequest.fromJson({
+        'title': 'Form',
+        'fields': [
+          {'key': 'a', 'type': 'string', 'label': 'A'},
+        ],
+      });
+      final cancelled = showPluginPromptFormDialog(context, req);
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(IdeButton, 'Cancel'));
+      await tester.pumpAndSettle();
+      expect(await cancelled, isNull);
+
+      final escaped = showPluginPromptFormDialog(context, req);
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(await escaped, isNull);
     });
   });
 
