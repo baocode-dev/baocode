@@ -580,6 +580,25 @@ async function main(): Promise<void> {
   let shuttingDown = false;
   let teardownPromise: Promise<void> | null = null;
   let initialized = false;
+  let initPromise: Promise<InitializeResult | undefined> | null = null;
+  let cachedInitResult: InitializeResult | undefined;
+
+  function buildInitializeResponse(
+    initResult: InitializeResult | undefined,
+  ): Record<string, unknown> {
+    const capabilities =
+      initResult?.capabilities ?? plugin.capabilities ?? [];
+    const response: Record<string, unknown> = {
+      protocolVersion: PROTOCOL_VERSION,
+      capabilities,
+      hasCatalog: Boolean(plugin.catalog),
+      hasAccounts: Boolean(plugin.accounts),
+    };
+    if (initResult?.descriptorOverrides) {
+      response.descriptorOverrides = initResult.descriptorOverrides;
+    }
+    return response;
+  }
 
   function requestHost(
     method: string,
@@ -1213,6 +1232,13 @@ async function main(): Promise<void> {
             `Unsupported protocolVersion: ${String(params.protocolVersion)}`,
           );
         }
+        if (initPromise) {
+          const initResult = await initPromise;
+          return buildInitializeResponse(initResult);
+        }
+        if (initialized) {
+          return buildInitializeResponse(cachedInitResult);
+        }
         hostCtx.protocolVersion =
           typeof params.protocolVersion === "number"
             ? params.protocolVersion
@@ -1244,32 +1270,25 @@ async function main(): Promise<void> {
           hostCtx.arch,
         );
 
-        let initResult: InitializeResult | undefined;
-        if (!initialized) {
+        const pending = (async (): Promise<InitializeResult | undefined> => {
+          const res = await plugin.initialize?.(hostCtx);
+          const initResult =
+            res && typeof res === "object"
+              ? (res as InitializeResult)
+              : undefined;
+          cachedInitResult = initResult;
           initialized = true;
-          try {
-            const res = await plugin.initialize?.(hostCtx);
-            if (res && typeof res === "object") {
-              initResult = res;
-            }
-          } catch (err) {
-            initialized = false;
-            throw err;
+          return initResult;
+        })();
+        initPromise = pending;
+        try {
+          const initResult = await pending;
+          return buildInitializeResponse(initResult);
+        } finally {
+          if (initPromise === pending) {
+            initPromise = null;
           }
         }
-
-        const capabilities =
-          initResult?.capabilities ?? plugin.capabilities ?? [];
-        const response: Record<string, unknown> = {
-          protocolVersion: PROTOCOL_VERSION,
-          capabilities,
-          hasCatalog: Boolean(plugin.catalog),
-          hasAccounts: Boolean(plugin.accounts),
-        };
-        if (initResult?.descriptorOverrides) {
-          response.descriptorOverrides = initResult.descriptorOverrides;
-        }
-        return response;
       }
 
       case "shutdown": {

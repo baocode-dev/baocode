@@ -1845,4 +1845,230 @@ describe("kernels/host runner", () => {
     await harness.request("shutdown");
     expect(await harness.proc.exited).toBe(0);
   });
+
+  test("blocks business RPCs and coalesces concurrent initialize while async plugin.initialize is pending", async () => {
+    const dir = makeTempDir("baocode-async-init-race-");
+    const initStarted = Promise.withResolvers<void>();
+    const releaseInit = Promise.withResolvers<void>();
+
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { defineKernel } from "@baocode/kernel-sdk";
+
+      let initCalls = 0;
+      const calls: string[] = [];
+
+      export default defineKernel({
+        capabilities: ["model"],
+        async initialize(ctx) {
+          initCalls++;
+          calls.push("initialize:" + initCalls + ":" + ctx.dataDir);
+          // Notify test harness that async initialize has started and block on host RPC.
+          await ctx.promptInput({ title: "hold-init" });
+          return {
+            capabilities: ["model", "accounts"],
+            descriptorOverrides: { label: "Custom Label" },
+          };
+        },
+        async getStatus(ctx) {
+          calls.push("getStatus:" + ctx.dataDir);
+          return { cards: [], actions: [], dataDir: ctx.dataDir, initCalls, calls };
+        },
+        accounts: {
+          async list() {
+            calls.push("accounts.list");
+            return { accounts: [] };
+          },
+        },
+        createSession() {
+          return { send() {} };
+        },
+      });
+      `,
+    );
+
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+      async onHostRequest(method) {
+        if (method === "host/promptInput") {
+          initStarted.resolve();
+          await releaseInit.promise;
+          return { value: "go" };
+        }
+        return {};
+      },
+    });
+
+    // Kick off first initialize without awaiting.
+    const init1 = harness.request("initialize", {
+      protocolVersion: 2,
+      dataDir: "/first/data-dir",
+    }) as Promise<{
+      protocolVersion: number;
+      capabilities: string[];
+      descriptorOverrides?: { label?: string };
+    }>;
+
+    // Wait until async plugin.initialize is actively suspended on await.
+    await initStarted.promise;
+
+    // Concurrent business RPCs must be rejected with -32002 while initialize is in flight.
+    for (const method of ["plugin/status", "plugin/accounts", "plugin/warm"]) {
+      let caught: (Error & { code?: number }) | null = null;
+      try {
+        await harness.request(method);
+      } catch (err) {
+        caught = err as Error & { code?: number };
+      }
+      expect(caught, method).not.toBeNull();
+      expect(caught?.code, method).toBe(-32002);
+      expect(caught?.message, method).toContain("Server not initialized");
+    }
+
+    // Concurrent second initialize must coalesce onto in-flight initPromise without
+    // overwriting hostCtx.dataDir or invoking plugin.initialize a second time.
+    const init2 = harness.request("initialize", {
+      protocolVersion: 2,
+      dataDir: "/second/should-not-overwrite",
+    }) as Promise<{
+      protocolVersion: number;
+      capabilities: string[];
+      descriptorOverrides?: { label?: string };
+    }>;
+
+    // Give init2 a tick to enter dispatch before releasing init1.
+    await Bun.sleep(20);
+    releaseInit.resolve();
+
+    const [res1, res2] = await Promise.all([init1, init2]);
+    expect(res1.capabilities).toEqual(["model", "accounts"]);
+    expect(res1.descriptorOverrides).toEqual({ label: "Custom Label" });
+    expect(res2).toEqual(res1);
+
+    // Business RPCs now succeed and see the first initialize's dataDir only.
+    const status = (await harness.request("plugin/status")) as {
+      dataDir: string;
+      initCalls: number;
+      calls: string[];
+    };
+    expect(status.dataDir).toBe("/first/data-dir");
+    expect(status.initCalls).toBe(1);
+    expect(status.calls).toEqual([
+      "initialize:1:/first/data-dir",
+      "getStatus:/first/data-dir",
+    ]);
+
+    // Subsequent initialize after completion also returns cached initResult without mutating hostCtx.
+    const init3 = (await harness.request("initialize", {
+      protocolVersion: 2,
+      dataDir: "/third/should-not-overwrite",
+    })) as typeof res1;
+    expect(init3).toEqual(res1);
+    const statusAfter = (await harness.request("plugin/status")) as typeof status;
+    expect(statusAfter.dataDir).toBe("/first/data-dir");
+    expect(statusAfter.initCalls).toBe(1);
+
+    await harness.request("shutdown");
+    expect(await harness.proc.exited).toBe(0);
+  });
+
+  test("rejects coalesced concurrent initialize callers and keeps gate closed when async init fails", async () => {
+    const dir = makeTempDir("baocode-async-init-fail-");
+    const initStarted = Promise.withResolvers<void>();
+    const releaseInit = Promise.withResolvers<void>();
+
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { defineKernel } from "@baocode/kernel-sdk";
+
+      let attempts = 0;
+
+      export default defineKernel({
+        async initialize(ctx) {
+          attempts++;
+          if (attempts === 1) {
+            await ctx.promptInput({ title: "hold-fail" });
+            throw new Error("async-boom:" + ctx.dataDir);
+          }
+          return {
+            capabilities: ["model"],
+            descriptorOverrides: { label: "Recovered:" + ctx.dataDir },
+          };
+        },
+        async getStatus(ctx) {
+          return { cards: [], actions: [], dataDir: ctx.dataDir };
+        },
+        createSession() {
+          return { send() {} };
+        },
+      });
+      `,
+    );
+
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+      async onHostRequest(method) {
+        if (method === "host/promptInput") {
+          initStarted.resolve();
+          await releaseInit.promise;
+          return { value: "fail" };
+        }
+        return {};
+      },
+    });
+
+    const init1 = harness.request("initialize", {
+      protocolVersion: 2,
+      dataDir: "/first",
+    });
+    await initStarted.promise;
+
+    const init2 = harness.request("initialize", {
+      protocolVersion: 2,
+      dataDir: "/second",
+    });
+    const init1Result = init1.then(
+      () => null,
+      (err: unknown) => err,
+    );
+    const init2Result = init2.then(
+      () => null,
+      (err: unknown) => err,
+    );
+    await Bun.sleep(20);
+    releaseInit.resolve();
+
+    const [err1, err2] = await Promise.all([init1Result, init2Result]);
+    expect(err1).toBeInstanceOf(Error);
+    expect((err1 as Error).message).toContain("async-boom:/first");
+    expect(err2).toBeInstanceOf(Error);
+    expect((err2 as Error).message).toContain("async-boom:/first");
+
+    let caught: (Error & { code?: number }) | null = null;
+    try {
+      await harness.request("plugin/status");
+    } catch (err) {
+      caught = err as Error & { code?: number };
+    }
+    expect(caught?.code).toBe(-32002);
+
+    const recovered = (await harness.request("initialize", {
+      protocolVersion: 2,
+      dataDir: "/recovered",
+    })) as { descriptorOverrides?: { label?: string } };
+    expect(recovered.descriptorOverrides).toEqual({
+      label: "Recovered:/recovered",
+    });
+
+    await harness.request("shutdown");
+    expect(await harness.proc.exited).toBe(0);
+  });
 });
