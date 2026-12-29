@@ -17,12 +17,13 @@ const String orchestratorInternalSessionMarker =
 /// Canonical display name of the main coordinator on the shared board.
 const String orchestratorCoordinatorName = '指挥官';
 
-/// Per-session setting key persisting whether Orchestrator Mode is enabled.
+/// Unified mode selector id representing Orchestrator Mode alongside
+/// kernel-provided modes (`agent`, `ask`, `plan`).
 ///
 /// Kept strictly per-session (never written to global new-chat defaults) so
 /// newly created, worker, sub-session, and bot conversations never inherit
 /// Orchestrator Mode implicitly.
-const String orchestratorModeSettingKey = 'orchestratorMode';
+const String orchestratorModeId = '__orchestrator__';
 
 /// Reserved sender name used for framework-generated board notices (such as
 /// automatic worker turn-error wakeups).
@@ -1927,19 +1928,29 @@ class OrchestratorBoardStore {
 
   static String _modeFile(String key) => '$key.board.mode.json';
 
-  /// Loads the persisted per-session Orchestrator Mode flag for [key], or
-  /// `null` when no explicit choice has been stored yet (legacy boards).
-  Future<bool?> readModeEnabled(String key) {
+  /// Loads the persisted unified session mode (`agent`, `ask`, `plan`, or
+  /// [orchestratorModeId]) for [key], or `null` when no explicit choice has
+  /// been stored yet (legacy boards).
+  ///
+  /// Backward-compatible with legacy `{ "enabled": bool }` files.
+  Future<String?> readSessionMode(String key) {
     final trimmed = key.trim();
-    if (trimmed.isEmpty) return Future<bool?>.value(null);
+    if (trimmed.isEmpty) return Future<String?>.value(null);
     final fileName = _modeFile(trimmed);
     return _serialize(fileName, () async {
       final raw = await _storage.readRaw(fileName);
       if (raw == null || raw.trim().isEmpty) return null;
       try {
         final decoded = jsonDecode(raw);
-        if (decoded is Map && decoded['enabled'] is bool) {
-          return decoded['enabled'] as bool;
+        if (decoded is Map) {
+          final mode = decoded['mode'];
+          if (mode is String && mode.trim().isNotEmpty) {
+            return mode.trim();
+          }
+          final enabled = decoded['enabled'];
+          if (enabled is bool) {
+            return enabled ? orchestratorModeId : 'agent';
+          }
         }
         return null;
       } on Object catch (error) {
@@ -1949,15 +1960,21 @@ class OrchestratorBoardStore {
     });
   }
 
-  /// Persists the per-session Orchestrator Mode flag for [key].
-  Future<void> writeModeEnabled(String key, bool enabled) {
+  /// Persists the unified session mode (`agent`, `ask`, `plan`, or
+  /// [orchestratorModeId]) for [key].
+  Future<void> writeSessionMode(String key, String mode) {
     final trimmed = key.trim();
-    if (trimmed.isEmpty) return Future<void>.value();
+    final trimmedMode = mode.trim();
+    if (trimmed.isEmpty || trimmedMode.isEmpty) return Future<void>.value();
     final fileName = _modeFile(trimmed);
     return _serialize(fileName, () async {
       await _storage.writeRaw(
         fileName,
-        jsonEncode({'version': 1, 'enabled': enabled}),
+        jsonEncode({
+          'version': 1,
+          'mode': trimmedMode,
+          'enabled': trimmedMode == orchestratorModeId,
+        }),
       );
     });
   }

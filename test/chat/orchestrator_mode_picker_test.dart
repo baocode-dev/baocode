@@ -29,7 +29,8 @@ class _ModeChoiceSource implements KernelChoiceSource {
   final _FakeModeKernel _kernel;
 
   @override
-  List<KernelOption> get options => _FakeModeKernel._modeOptions;
+  List<KernelOption> get options =>
+      _kernel._customModeOptions ?? _FakeModeKernel._modeOptions;
 
   @override
   String? get selected => _kernel._selectedMode;
@@ -65,8 +66,10 @@ class _FakeModeKernel implements AgentKernel, SelectsMode, SelectsModel {
     this.sid = 'fake-orch-v3-session',
     String initialMode = 'agent',
     String initialModel = 'neon-high',
+    List<KernelOption>? modeOptions,
   }) : _selectedMode = initialMode,
-       _selectedModel = initialModel;
+       _selectedModel = initialModel,
+       _customModeOptions = modeOptions;
 
   @override
   final KernelDescriptor descriptor;
@@ -78,7 +81,13 @@ class _FakeModeKernel implements AgentKernel, SelectsMode, SelectsModel {
   int _seq = 0;
   String _selectedMode;
   String _selectedModel;
+  List<KernelOption>? _customModeOptions;
   bool autoEndTurn = true;
+
+  void setModeOptions(List<KernelOption> options) {
+    _customModeOptions = options;
+    _events.add(KernelInfoChanged(++_seq));
+  }
 
   static const _modeOptions = [
     KernelOption(
@@ -775,13 +784,15 @@ void main() {
       );
       expect(env.session.orchestrator.isClosed, isFalse);
 
-      // User explicitly selects Plan mode -> exits Orchestrator mode.
+      // User explicitly selects Plan mode -> exits Orchestrator mode and persists `plan`.
       final planOpt = env.session.modes!.options.firstWhere(
         (o) => o.id == 'plan',
       );
       env.session.modes!.onSelected(planOpt);
       await env.session.orchestrator.flushPendingWrites();
       expect(env.session.isOrchestratorMode, isFalse);
+      expect(env.session.activeModeId, 'plan');
+      expect(await env.boardStore.readSessionMode('active-exited'), 'plan');
       env.session.dispose();
 
       final restored = _createEnv(
@@ -800,6 +811,7 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(restored.session.orchestrator.isClosed, isFalse);
       expect(restored.session.isOrchestratorMode, isFalse);
+      expect(restored.session.activeModeId, 'plan');
     });
 
     test('legacy boards without mode file keep closed=false and open=true compatibility', () async {
@@ -935,7 +947,10 @@ void main() {
       await session.orchestrator.flushPendingWrites();
       kernel.assignSessionId('assigned-real-sid');
       await session.orchestrator.flushPendingWrites();
-      expect(await store.readModeEnabled('assigned-real-sid'), isTrue);
+      expect(
+        await store.readSessionMode('assigned-real-sid'),
+        orchestratorModeId,
+      );
       session.dispose();
 
       final restored = _createEnv(
@@ -955,7 +970,94 @@ void main() {
       expect(restored.session.isOrchestratorMode, isTrue);
     });
 
-    test('Workspace persists orchestratorMode per-session only and never leaks to new, worker, bot, or fork sessions', () async {
+    test('keeps Agent/Ask/Plan across kernel switches and gracefully falls back when target kernel lacks mode', () async {
+      late _FakeModeKernel kFull;
+      late _FakeModeKernel kAgentOnly;
+      late _FakeModeKernel kAsync;
+      late final KernelDescriptor dFull;
+      late final KernelDescriptor dAgentOnly;
+      late final KernelDescriptor dAsync;
+      dFull = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (ctx) => kFull = _FakeModeKernel(
+          dFull,
+          sid: 'switch-modes-1',
+          initialMode: ctx.settings[KernelChoiceKind.mode.name] ?? 'agent',
+        ),
+      );
+      dAgentOnly = KernelDescriptor(
+        id: 'minimal-plugin',
+        label: 'Minimal',
+        icon: Icons.code_rounded,
+        description: '',
+        create: (ctx) => kAgentOnly = _FakeModeKernel(
+          dAgentOnly,
+          sid: 'switch-modes-1',
+          initialMode: ctx.settings[KernelChoiceKind.mode.name] ?? 'agent',
+          modeOptions: const [
+            KernelOption('agent', 'Agent', Icons.all_inclusive_rounded, ''),
+          ],
+        ),
+      );
+      dAsync = KernelDescriptor(
+        id: 'async-plugin',
+        label: 'Async Plugin',
+        icon: Icons.bolt_rounded,
+        description: '',
+        create: (_) => kAsync = _FakeModeKernel(
+          dAsync,
+          sid: 'switch-modes-1',
+          initialMode: 'agent',
+          modeOptions: const [],
+        ),
+      );
+
+      final session = ChatSession(
+        kernel: dFull,
+        kernels: [dFull, dAgentOnly, dAsync],
+        kernelContext: const KernelContext(cwd: '/workspace/orch-v3'),
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      // Select Plan on full kernel -> switch to kernel without Plan -> graceful fallback to agent.
+      session.modes!.onSelected(
+        session.modes!.options.firstWhere((o) => o.id == 'plan'),
+      );
+      expect(kFull.currentModeId, 'plan');
+      expect(session.activeModeId, 'plan');
+
+      session.setKernel(dAgentOnly);
+      expect(session.kernel.id, 'minimal-plugin');
+      expect(kAgentOnly.currentModeId, 'agent');
+      expect(session.activeModeId, 'agent');
+
+      // Remembered Ask on async plugin kernel -> applied once options arrive.
+      final resumeSession = ChatSession(
+        kernel: dAsync,
+        kernels: [dAsync],
+        kernelContext: const KernelContext(
+          cwd: '/workspace/orch-v3',
+          settings: {'mode': 'ask'},
+        ),
+        historyCount: 0,
+      );
+      addTearDown(resumeSession.dispose);
+
+      expect(resumeSession.modes, isNull);
+      kAsync.setModeOptions(const [
+        KernelOption('agent', 'Agent', Icons.all_inclusive_rounded, ''),
+        KernelOption('ask', 'Ask', Icons.chat_bubble_outline_rounded, ''),
+      ]);
+      await Future<void>.delayed(Duration.zero);
+      expect(resumeSession.modes!.selected.id, 'ask');
+      expect(resumeSession.activeModeId, 'ask');
+    });
+
+    test('Workspace persists unified mode (Agent/Ask/Plan/Orchestrator) per-session and isolates worker/bot/new chats', () async {
       final tmpDir = Directory.systemTemp
           .createTempSync('orch-mode-ws')
           .resolveSymbolicLinksSync();
@@ -968,14 +1070,16 @@ void main() {
       });
 
       final prefs = MemoryPreferenceStore({
-        // Even a stale global flag must be stripped on restore.
+        // Even a stale global Orchestrator mode must be stripped on restore.
         'settings': {
-          orchestratorModeSettingKey: 'true',
+          KernelChoiceKind.mode.name: orchestratorModeId,
           'permission': 'bypassPermissions',
         },
         'agents': {
-          'worker-dirty-sid': {orchestratorModeSettingKey: 'true'},
-          'bot-dirty-sid': {orchestratorModeSettingKey: 'true'},
+          'worker-dirty-sid': {KernelChoiceKind.mode.name: orchestratorModeId},
+          'bot-dirty-sid': {KernelChoiceKind.mode.name: orchestratorModeId},
+          'ask-ws-sid': {KernelChoiceKind.mode.name: 'ask'},
+          'plan-ws-sid': {KernelChoiceKind.mode.name: 'plan'},
         },
       });
       final catalog = _FakeSessionCatalog([
@@ -986,15 +1090,27 @@ void main() {
           cwd: tmpDir,
         ),
         SessionRecord(
+          id: 'ask-ws-sid',
+          title: 'Ask 会话',
+          updatedAt: DateTime(2026, 12, 29, 10, 1),
+          cwd: tmpDir,
+        ),
+        SessionRecord(
+          id: 'plan-ws-sid',
+          title: 'Plan 会话',
+          updatedAt: DateTime(2026, 12, 29, 10, 2),
+          cwd: tmpDir,
+        ),
+        SessionRecord(
           id: 'worker-dirty-sid',
           title: '脏 Worker',
-          updatedAt: DateTime(2026, 12, 29, 10, 1),
+          updatedAt: DateTime(2026, 12, 29, 10, 3),
           cwd: tmpDir,
         ),
         SessionRecord(
           id: 'bot-dirty-sid',
           title: '脏 Bot',
-          updatedAt: DateTime(2026, 12, 29, 10, 2),
+          updatedAt: DateTime(2026, 12, 29, 10, 4),
           cwd: botDir,
         ),
       ]);
@@ -1005,8 +1121,11 @@ void main() {
         icon: Icons.auto_awesome_rounded,
         description: '',
         catalog: catalog,
-        create: (ctx) =>
-            _FakeModeKernel(descriptor, sid: ctx.resume?.id ?? 'new-ws-sid'),
+        create: (ctx) => _FakeModeKernel(
+          descriptor,
+          sid: ctx.resume?.id ?? 'new-ws-sid',
+          initialMode: ctx.settings[KernelChoiceKind.mode.name] ?? 'agent',
+        ),
       );
       final project = Project('app', tmpDir);
 
@@ -1018,32 +1137,47 @@ void main() {
       await ws1.load();
       await ws1.refresh();
 
-      // Stale global flag is never handed to newly created conversations.
+      // Stale global Orchestrator mode is never handed to newly created conversations.
       final freshThread = ws1.create(project: project);
       expect(freshThread.session.isOrchestratorMode, isFalse);
+      expect(freshThread.session.activeModeId, 'agent');
       expect(
-        freshThread.session.kernelContext.settings,
-        isNot(contains(orchestratorModeSettingKey)),
+        freshThread.session.kernelContext.settings[KernelChoiceKind.mode.name],
+        isNull,
       );
 
-      // Turn on orchestrator mode in the coordinator session.
+      // Remembered Ask & Plan sessions restore synchronously.
+      expect(
+        ws1.threads
+            .firstWhere((t) => t.id == 'ask-ws-sid')
+            .session
+            .activeModeId,
+        'ask',
+      );
+      expect(
+        ws1.threads
+            .firstWhere((t) => t.id == 'plan-ws-sid')
+            .session
+            .activeModeId,
+        'plan',
+      );
+
+      // Turn on Orchestrator mode in the coordinator session.
       final coordThread = ws1.threads.firstWhere((t) => t.id == 'coord-ws-sid');
       coordThread.session.enterOrchestratorMode();
       await Future<void>.delayed(Duration.zero);
 
       expect(
-        (prefs.preferences['settings'] as Map?)?.containsKey(
-          orchestratorModeSettingKey,
-        ),
-        isFalse,
+        (prefs.preferences['settings'] as Map?)?[KernelChoiceKind.mode.name],
+        isNull,
       );
       expect(
         ((prefs.preferences['agents'] as Map)['coord-ws-sid']
-            as Map)[orchestratorModeSettingKey],
-        'true',
+            as Map)[KernelChoiceKind.mode.name],
+        orchestratorModeId,
       );
 
-      // A new chat, non-orchestrator child, worker, and bot stay out of orchestrator mode.
+      // New child, worker, and bot stay out of Orchestrator mode.
       final secondChat = ws1.startAgent(project);
       expect(secondChat.session.isOrchestratorMode, isFalse);
 
@@ -1059,7 +1193,7 @@ void main() {
       expect(bot.session.isOrchestratorMode, isFalse);
       ws1.dispose();
 
-      // Restart Workspace and reopen the coordinator session -> restored synchronously!
+      // Restart Workspace -> all 4 modes (Agent/Ask/Plan/Orchestrator) restored synchronously!
       final ws2 = Workspace(
         kernels: [descriptor],
         projects: [project],
@@ -1072,8 +1206,25 @@ void main() {
         (t) => t.id == 'coord-ws-sid',
       );
       expect(restoredCoord.session.isOrchestratorMode, isTrue);
+      expect(restoredCoord.session.activeModeId, orchestratorModeId);
+      // Kernel-facing mode remains executable `agent`.
+      expect(restoredCoord.session.selected(KernelChoiceKind.mode), 'agent');
+      expect(
+        ws2.threads
+            .firstWhere((t) => t.id == 'ask-ws-sid')
+            .session
+            .activeModeId,
+        'ask',
+      );
+      expect(
+        ws2.threads
+            .firstWhere((t) => t.id == 'plan-ws-sid')
+            .session
+            .activeModeId,
+        'plan',
+      );
 
-      // Persisted worker stays excluded from sidebar threads; opening it explicitly stays out of orchestrator mode.
+      // Persisted worker stays excluded from sidebar threads and never inherits Orchestrator.
       expect(ws2.threads.where((t) => t.id == 'worker-dirty-sid'), isEmpty);
       final reopenedWorker = ws2.ensureOrchestratorWorkerThread(
         project,
@@ -1083,19 +1234,22 @@ void main() {
       )!;
       expect(reopenedWorker.session.isOrchestratorMode, isFalse);
 
-      // Dirty bot entry is stripped on reopen.
+      // Dirty bot entry is sanitized back to `agent` on reopen.
       final reopenedBot = ws2.threads.firstWhere(
         (t) => t.id == 'bot-dirty-sid',
       );
       expect(reopenedBot.session.isOrchestratorMode, isFalse);
+      expect(reopenedBot.session.activeModeId, 'agent');
 
-      // Exit coordinator -> persisted as 'false' and stays false across restart.
-      restoredCoord.session.exitOrchestratorMode();
+      // Switch coordinator to Plan -> persisted as `plan` and restored across restart.
+      restoredCoord.session.modes!.onSelected(
+        restoredCoord.session.modes!.options.firstWhere((o) => o.id == 'plan'),
+      );
       await Future<void>.delayed(Duration.zero);
       expect(
         ((prefs.preferences['agents'] as Map)['coord-ws-sid']
-            as Map)[orchestratorModeSettingKey],
-        'false',
+            as Map)[KernelChoiceKind.mode.name],
+        'plan',
       );
       ws2.dispose();
 
@@ -1107,14 +1261,15 @@ void main() {
       addTearDown(ws3.dispose);
       await ws3.load();
       await ws3.refresh();
-      final afterExit = ws3.threads.firstWhere((t) => t.id == 'coord-ws-sid');
-      expect(afterExit.session.isOrchestratorMode, isFalse);
+      final afterSwitch = ws3.threads.firstWhere((t) => t.id == 'coord-ws-sid');
+      expect(afterSwitch.session.isOrchestratorMode, isFalse);
+      expect(afterSwitch.session.activeModeId, 'plan');
     });
 
     test('switching to Plan before async board restore completes prevents resurrection', () async {
       final boardStorage = MemoryOrchestratorBoardStorage();
       final seedStore = OrchestratorBoardStore(storage: boardStorage);
-      await seedStore.writeModeEnabled('race-restore-sid', true);
+      await seedStore.writeSessionMode('race-restore-sid', orchestratorModeId);
       await seedStore.appendEvent(
         'race-restore-sid',
         (seq) => OrchestratorEvent(

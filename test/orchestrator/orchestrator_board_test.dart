@@ -961,23 +961,33 @@ Also cc @typo.
       expect(finalIds, isNot(contains('concurrent-0')));
     });
 
-    test('readModeEnabled / writeModeEnabled persist per-session flag without touching board JSONL', () async {
+    test('readSessionMode / writeSessionMode persist unified mode without touching board JSONL and read legacy enabled format', () async {
       final storage = MemoryOrchestratorBoardStorage();
       final store = OrchestratorBoardStore(storage: storage);
 
-      expect(await store.readModeEnabled('sess-mode-1'), isNull);
+      expect(await store.readSessionMode('sess-mode-1'), isNull);
 
-      await store.writeModeEnabled('sess-mode-1', true);
-      expect(await store.readModeEnabled('sess-mode-1'), isTrue);
-      expect(await store.readEvents('sess-mode-1'), isEmpty);
+      for (final mode in ['agent', 'ask', 'plan', orchestratorModeId]) {
+        await store.writeSessionMode('sess-mode-1', mode);
+        expect(await store.readSessionMode('sess-mode-1'), mode);
+        expect(await store.readEvents('sess-mode-1'), isEmpty);
+      }
 
-      await store.writeModeEnabled('sess-mode-1', false);
-      expect(await store.readModeEnabled('sess-mode-1'), isFalse);
-      expect(await store.readEvents('sess-mode-1'), isEmpty);
+      // Backward-compatible with legacy `{ "enabled": bool }` files.
+      await storage.writeRaw(
+        'sess-legacy-on.board.mode.json',
+        jsonEncode({'version': 1, 'enabled': true}),
+      );
+      expect(await store.readSessionMode('sess-legacy-on'), orchestratorModeId);
+      await storage.writeRaw(
+        'sess-legacy-off.board.mode.json',
+        jsonEncode({'version': 1, 'enabled': false}),
+      );
+      expect(await store.readSessionMode('sess-legacy-off'), 'agent');
 
       // Corrupted file returns null safely (falls back to legacy behavior).
       await storage.writeRaw('sess-corrupt.board.mode.json', '{not json');
-      expect(await store.readModeEnabled('sess-corrupt'), isNull);
+      expect(await store.readSessionMode('sess-corrupt'), isNull);
     });
   });
 }
