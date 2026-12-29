@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 
 import '../kernel/claude_code/claude_environment.dart';
+import '../platform/data_dir.dart' show DataDirectory, removeLegacyManagedSkill;
 import 'stash_skill.dart';
 
 /// The picture at [path] (absolute), from its file.
@@ -138,21 +139,33 @@ Future<Uint8List?> readBytesFile(String path) async {
 }
 
 /// Writes the Stash skill ([StashSkill]), for the stash folder [root],
-/// into Claude Code's skills on this machine: where there is none, or
-/// BaoCode's is not the same.
-Future<void> installStashSkill(String root) async {
+/// into BaoCode's managed skills directory
+/// (`<DataDirectory>/bundled-skills/.claude/skills/baocode-stash/SKILL.md`),
+/// or `<configDir>/skills/baocode-stash/SKILL.md` when [configDir] is given.
+Future<void> installStashSkill(String root, {String? configDir}) async {
   try {
-    final path = p.join(
-      await ClaudeEnvironment.configDir(),
-      'skills',
-      StashSkill.name,
-      'SKILL.md',
-    );
+    final path = configDir != null
+        ? p.join(configDir, 'skills', StashSkill.name, 'SKILL.md')
+        : p.join(
+            DataDirectory.current.bundledSkillsDir,
+            '.claude',
+            'skills',
+            StashSkill.name,
+            'SKILL.md',
+          );
     final text = StashSkill.text(root);
-    if (!StashSkill.stale(await readTextFile(path), text)) return;
-    final file = File(path);
-    await file.parent.create(recursive: true);
-    await file.writeAsString(text);
+    if (StashSkill.stale(await readTextFile(path), text)) {
+      final file = File(path);
+      await file.parent.create(recursive: true);
+      await file.writeAsString(text);
+    }
+    if (configDir == null) {
+      await removeLegacyManagedSkill(
+        legacyConfigDir: await ClaudeEnvironment.configDir(),
+        name: StashSkill.name,
+        marker: StashSkill.marker,
+      );
+    }
   } on Object catch (error) {
     debugPrint('The Stash skill was not written: $error');
   }

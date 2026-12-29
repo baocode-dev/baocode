@@ -17,6 +17,7 @@ import 'claude_environment.dart';
 import 'claude_haiku.dart';
 import 'claude_settings_file.dart';
 import 'local_claude_io.dart';
+import 'process_transport_io.dart';
 
 /// `claude -p --model haiku`: the prompt on stdin, one JSON result on
 /// stdout. No tools, MCP servers or slash commands, and no session kept;
@@ -152,6 +153,8 @@ Future<(String, int)> _run(
     }),
   );
   final cli = await LocalClaude.locate(install: false);
+  if (cancelled) throw const ClaudeHaikuCancelled();
+  await ProcessTransport.ensureOnboarding(cli.environment);
   if (cancelled) throw const ClaudeHaikuCancelled();
   // In a file: it may hold a provider's key, and a shell (Windows') would
   // mangle it on the command line. Disable commit/PR attribution so auxiliary

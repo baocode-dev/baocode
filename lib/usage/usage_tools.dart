@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../kernel/claude_code/claude_environment.dart';
 import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../models/model_providers.dart';
+import '../platform/data_dir.dart';
 import 'usage_ledger.dart';
 import 'usage_prices.dart';
 import 'usage_query.dart';
@@ -67,26 +68,42 @@ abstract final class UsageTools {
     );
   }
 
-  /// Writes the skill (UsageSkill) into Claude Code's skills on this
-  /// machine: where there is none, or BaoCode's is not the same.
-  static Future<void> _installSkill() async {
+  /// Writes the skill (UsageSkill) into BaoCode's managed skills directory
+  /// (`<DataDirectory>/bundled-skills/.claude/skills/baocode-usage/SKILL.md`),
+  /// or into `<configDir>/skills/baocode-usage/SKILL.md` when [configDir] is
+  /// supplied explicitly.
+  @visibleForTesting
+  static Future<void> installSkill({String? configDir}) async {
     try {
-      final path = p.join(
-        await ClaudeEnvironment.configDir(),
-        'skills',
-        UsageSkill.name,
-        'SKILL.md',
-      );
+      final path = configDir != null
+          ? p.join(configDir, 'skills', UsageSkill.name, 'SKILL.md')
+          : p.join(
+              DataDirectory.current.bundledSkillsDir,
+              '.claude',
+              'skills',
+              UsageSkill.name,
+              'SKILL.md',
+            );
       final file = File(path);
       final existing = await file.exists() ? await file.readAsString() : null;
       final text = UsageSkill.text();
-      if (!UsageSkill.stale(existing, text)) return;
-      await file.parent.create(recursive: true);
-      await file.writeAsString(text);
+      if (UsageSkill.stale(existing, text)) {
+        await file.parent.create(recursive: true);
+        await file.writeAsString(text);
+      }
+      if (configDir == null) {
+        await removeLegacyManagedSkill(
+          legacyConfigDir: await ClaudeEnvironment.configDir(),
+          name: UsageSkill.name,
+          marker: UsageSkill.marker,
+        );
+      }
     } on Object catch (error) {
       debugPrint('The usage skill was not written: $error');
     }
   }
+
+  static Future<void> _installSkill() => installSkill();
 
   static const _reportDescription =
       "Reports the model calls BaoCode kept for the user's conversations, "

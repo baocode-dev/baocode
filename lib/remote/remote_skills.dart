@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import '../customize/customizations.dart' show parseFrontMatter;
 import '../kernel/claude_code/claude_environment.dart';
+import '../platform/data_dir.dart' show DataDirectory;
 import '../stash/stash_skill.dart';
 
 /// Whether local user-level skills (`~/.claude/skills`) are projected into a
@@ -52,87 +53,103 @@ abstract final class RemoteSkills {
   };
 
   /// Collects shareable local user-level skills from `<configDir>/skills/`
-  /// (defaulting to [ClaudeEnvironment.configDir]) together with a
-  /// deterministic content hash.
+  /// (defaulting to [ClaudeEnvironment.configDir]) together with BaoCode's
+  /// managed skills under [DataDirectory.bundledSkillsDir] (when [configDir]
+  /// is omitted), returning a deterministic content hash.
   static Future<({String hash, List<StagedSkill> skills})> collectLocal({
     String? configDir,
   }) async {
     final config = configDir ?? await ClaudeEnvironment.configDir();
-    if (config.isEmpty) return const (hash: '', skills: <StagedSkill>[]);
-    final root = Directory(p.join(config, 'skills'));
-    if (!root.existsSync()) return const (hash: '', skills: <StagedSkill>[]);
-
-    List<FileSystemEntity> entries;
-    try {
-      entries = root.listSync(followLinks: false);
-    } on FileSystemException {
-      return const (hash: '', skills: <StagedSkill>[]);
-    }
-    entries.sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
+    final roots = <Directory>[
+      if (config.isNotEmpty) Directory(p.join(config, 'skills')),
+      if (configDir == null)
+        if (DataDirectory.current.existingBundledSkillsPath case final bundled?)
+          Directory(bundled),
+    ];
 
     final skills = <StagedSkill>[];
+    final seenDirNames = <String>{};
+    final seenSkillNames = <String>{};
     var totalBytes = 0;
 
-    for (final entry in entries) {
-      final dirName = p.basename(entry.path);
-      if (dirName.isEmpty || ignoredEntries.contains(dirName)) continue;
-      final isDir =
-          entry is Directory ||
-          (entry is Link && FileSystemEntity.isDirectorySync(entry.path));
-      if (!isDir) continue;
-
-      final skillDir = Directory(entry.path);
-      final skillFile = File(p.join(skillDir.path, 'SKILL.md'));
-      if (!skillFile.existsSync()) continue;
-
-      final Uint8List skillBytes;
+    for (final root in roots) {
+      if (!root.existsSync()) continue;
+      List<FileSystemEntity> entries;
       try {
-        final stat = skillFile.statSync();
-        if (stat.size > maxFileBytes) continue;
-        skillBytes = await skillFile.readAsBytes();
+        entries = root.listSync(followLinks: false);
       } on FileSystemException {
         continue;
       }
+      entries.sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
 
-      final skillText = utf8.decode(skillBytes, allowMalformed: true);
-      // BaoCode's Stash skill hardcodes local machine paths that do not exist
-      // on the remote host.
-      if (dirName == StashSkill.name && skillText.contains(StashSkill.marker)) {
-        continue;
+      for (final entry in entries) {
+        final dirName = p.basename(entry.path);
+        if (dirName.isEmpty || ignoredEntries.contains(dirName)) continue;
+        if (seenDirNames.contains(dirName)) continue;
+        final isDir =
+            entry is Directory ||
+            (entry is Link && FileSystemEntity.isDirectorySync(entry.path));
+        if (!isDir) continue;
+
+        final skillDir = Directory(entry.path);
+        final skillFile = File(p.join(skillDir.path, 'SKILL.md'));
+        if (!skillFile.existsSync()) continue;
+
+        final Uint8List skillBytes;
+        try {
+          final stat = skillFile.statSync();
+          if (stat.size > maxFileBytes) continue;
+          skillBytes = await skillFile.readAsBytes();
+        } on FileSystemException {
+          continue;
+        }
+
+        final skillText = utf8.decode(skillBytes, allowMalformed: true);
+        // BaoCode's Stash skill hardcodes local machine paths that do not exist
+        // on the remote host.
+        if (dirName == StashSkill.name &&
+            skillText.contains(StashSkill.marker)) {
+          continue;
+        }
+
+        final front = parseFrontMatter(skillText);
+        final declared = front['name']?.trim();
+        final skillName = declared != null && declared.isNotEmpty
+            ? declared
+            : dirName;
+        if (seenSkillNames.contains(skillName)) continue;
+
+        final files = <StagedSkillFile>[];
+        final visitedDirs = <String>{};
+        var skillBytesCount = 0;
+        try {
+          visitedDirs.add(skillDir.resolveSymbolicLinksSync());
+        } on FileSystemException {
+          // Unresolvable root link: skip.
+          continue;
+        }
+
+        await _walkSkill(
+          dir: skillDir,
+          prefix: '',
+          visitedDirs: visitedDirs,
+          files: files,
+          budgetRemaining: () =>
+              (maxSkillBytes - skillBytesCount).clamp(0, maxSkillBytes),
+          onAdded: (size) => skillBytesCount += size,
+        );
+
+        if (!files.any((f) => f.path == 'SKILL.md')) continue;
+        if (totalBytes + skillBytesCount > maxTotalBytes) continue;
+
+        files.sort((a, b) => a.path.compareTo(b.path));
+        totalBytes += skillBytesCount;
+        seenDirNames.add(dirName);
+        seenSkillNames.add(skillName);
+        skills.add(
+          StagedSkill(directory: dirName, name: skillName, files: files),
+        );
       }
-
-      final front = parseFrontMatter(skillText);
-      final declared = front['name']?.trim();
-      final skillName = declared != null && declared.isNotEmpty
-          ? declared
-          : dirName;
-
-      final files = <StagedSkillFile>[];
-      final visitedDirs = <String>{};
-      var skillBytesCount = 0;
-      try {
-        visitedDirs.add(skillDir.resolveSymbolicLinksSync());
-      } on FileSystemException {
-        // Unresolvable root link: skip.
-        continue;
-      }
-
-      await _walkSkill(
-        dir: skillDir,
-        prefix: '',
-        visitedDirs: visitedDirs,
-        files: files,
-        budgetRemaining: () =>
-            (maxSkillBytes - skillBytesCount).clamp(0, maxSkillBytes),
-        onAdded: (size) => skillBytesCount += size,
-      );
-
-      if (!files.any((f) => f.path == 'SKILL.md')) continue;
-      if (totalBytes + skillBytesCount > maxTotalBytes) continue;
-
-      files.sort((a, b) => a.path.compareTo(b.path));
-      totalBytes += skillBytesCount;
-      skills.add(StagedSkill(directory: dirName, name: skillName, files: files));
     }
 
     if (skills.isEmpty) return const (hash: '', skills: <StagedSkill>[]);

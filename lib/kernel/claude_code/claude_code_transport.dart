@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:path/path.dart' as p;
+
 import '../../models/launch_environment.dart';
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
@@ -65,6 +67,7 @@ class ClaudeLaunch {
     this.promptPath,
     this.directories = const [],
     this.skillsDirectory,
+    this.extraSkillsDirectories = const [],
     this.folderInstructions = true,
     this.readable = const [],
     this.instructions,
@@ -118,6 +121,20 @@ class ClaudeLaunch {
   /// A temporary directory holding projected local user skills on a remote
   /// host: given as `--add-dir` without affecting [folderInstructions].
   final String? skillsDirectory;
+
+  /// Additional skill root directories (e.g. BaoCode's managed
+  /// `bundled-skills` root), passed as deduplicated `--add-dir` flags
+  /// alongside [skillsDirectory] without affecting [folderInstructions].
+  final List<String> extraSkillsDirectories;
+
+  List<String> get _skillAddDirs {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final dir in [?skillsDirectory, ...extraSkillsDirectories]) {
+      if (dir.isNotEmpty && seen.add(p.normalize(dir))) out.add(dir);
+    }
+    return out;
+  }
 
   /// Whether the `CLAUDE.md` of [directories] is read; not for those it
   /// only reaches into (a bot's, the user's projects).
@@ -244,6 +261,7 @@ class ClaudeLaunch {
     String? cwd,
     Map<String, String>? env,
     String? skillsDirectory,
+    List<String>? extraSkillsDirectories,
     String? settingsPath,
     String? promptPath,
     String? instructions,
@@ -266,6 +284,8 @@ class ClaudeLaunch {
     promptPath: promptPath ?? this.promptPath,
     directories: directories,
     skillsDirectory: skillsDirectory ?? this.skillsDirectory,
+    extraSkillsDirectories:
+        extraSkillsDirectories ?? this.extraSkillsDirectories,
     folderInstructions: folderInstructions,
     readable: readable,
     instructions: instructions ?? this.instructions,
@@ -407,7 +427,7 @@ class ClaudeLaunch {
     ],
     if (resume case final id?) ...['--resume', id],
     for (final directory in directories) ...['--add-dir', directory],
-    if (skillsDirectory case final dir?) ...['--add-dir', dir],
+    for (final dir in _skillAddDirs) ...['--add-dir', dir],
     if (!withSettings)
       ...const <String>[]
     else if (settingsPath case final path?) ...[

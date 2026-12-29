@@ -120,6 +120,7 @@ class SessionContext {
       cwd: session.cwd,
       plugins: session.plugins,
       additional: session.workingDirectories.skip(1).toList(),
+      extraSkillDirs: session.options.extraSkillDirs,
     );
     final names = {for (final command in loaded) command.name};
     // The agent's own after them; one of the same name gives way.

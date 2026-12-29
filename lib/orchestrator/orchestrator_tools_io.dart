@@ -1,11 +1,12 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:bao_remote/local.dart' show ClaudeEnvironment;
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path/path.dart' as p;
 
-import '../platform/data_dir.dart' show writeFileAtomically;
+import '../kernel/claude_code/claude_environment.dart';
+import '../platform/data_dir.dart'
+    show DataDirectory, removeLegacyManagedSkill, writeFileAtomically;
 import 'orchestrator_skill.dart';
 
 bool _started = false;
@@ -19,19 +20,36 @@ void startOrchestratorTools(void Function() register) {
   register();
 }
 
-/// Writes `SKILL.md` for [OrchestratorSkill] into
-/// `<configDir>/skills/baocode-orchestrator/` when missing or managed & stale.
+/// Writes `SKILL.md` for [OrchestratorSkill] into BaoCode's managed skills
+/// directory
+/// (`<DataDirectory>/bundled-skills/.claude/skills/baocode-orchestrator/`), or
+/// `<configDir>/skills/baocode-orchestrator/` when [configDir] is supplied.
 Future<void> installOrchestratorSkill({String? configDir}) async {
   try {
-    final root = configDir ?? await ClaudeEnvironment.configDir();
     final file = File(
-      p.join(root, 'skills', OrchestratorSkill.name, 'SKILL.md'),
+      configDir != null
+          ? p.join(configDir, 'skills', OrchestratorSkill.name, 'SKILL.md')
+          : p.join(
+              DataDirectory.current.bundledSkillsDir,
+              '.claude',
+              'skills',
+              OrchestratorSkill.name,
+              'SKILL.md',
+            ),
     );
     final existing = await file.exists() ? await file.readAsString() : null;
     final text = OrchestratorSkill.text();
-    if (!OrchestratorSkill.stale(existing, text)) return;
-    await file.parent.create(recursive: true);
-    await writeFileAtomically(file, text);
+    if (OrchestratorSkill.stale(existing, text)) {
+      await file.parent.create(recursive: true);
+      await writeFileAtomically(file, text);
+    }
+    if (configDir == null) {
+      await removeLegacyManagedSkill(
+        legacyConfigDir: await ClaudeEnvironment.configDir(),
+        name: OrchestratorSkill.name,
+        marker: OrchestratorSkill.marker,
+      );
+    }
   } on Object catch (error) {
     debugPrint('The orchestrator skill was not written: $error');
   }

@@ -26,6 +26,7 @@ import 'package:bao_remote/local.dart'
 import 'package:path/path.dart' as p;
 
 import '../../chat/chat_models.dart';
+import '../../platform/data_dir.dart';
 import '../agent_kernel.dart';
 import '../claude_code/claude_code_translator.dart' show ClaudeTranslator;
 import '../claude_code/claude_code_transport.dart';
@@ -3709,12 +3710,26 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         final additional = List<String>.of(launch.directories);
         final readAdditional = launch.folderInstructions;
         final flagSettings = Map<String, Object?>.of(_flagSettings);
-        final extraSkillDirs = <String>[
-          for (final entry
-              in KernelPluginManager.current?.enabledPluginSkillDirs ??
-                  const [])
-            entry.skillsDir,
-        ];
+        final seenSkillDirs = <String>{};
+        final extraSkillDirs = <String>[];
+        void addSkillDir(String path) {
+          if (seenSkillDirs.add(p.normalize(path))) extraSkillDirs.add(path);
+        }
+
+        for (final entry
+            in KernelPluginManager.current?.enabledPluginSkillDirs ??
+                const []) {
+          addSkillDir(entry.skillsDir);
+        }
+        if (launch.skillsDirectory case final dir?) {
+          addSkillDir(p.join(dir, '.claude', 'skills'));
+        }
+        for (final dir in launch.extraSkillsDirectories) {
+          addSkillDir(p.join(dir, '.claude', 'skills'));
+        }
+        if (DataDirectory.current.existingBundledSkillsPath case final dir?) {
+          addSkillDir(dir);
+        }
         brief = await Isolate.run(() {
           try {
             return ForeignBrief.of(
