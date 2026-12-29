@@ -1057,7 +1057,7 @@ void main() {
       expect(resumeSession.activeModeId, 'ask');
     });
 
-    test('Workspace persists unified mode (Agent/Ask/Plan/Orchestrator) per-session and isolates worker/bot/new chats', () async {
+    test('Workspace persists unified mode (Agent/Ask/Plan/Orchestrator) per-session and remembers Orchestrator for new user chats while isolating worker/bot/sub-session/fork', () async {
       final tmpDir = Directory.systemTemp
           .createTempSync('orch-mode-ws')
           .resolveSymbolicLinksSync();
@@ -1070,9 +1070,8 @@ void main() {
       });
 
       final prefs = MemoryPreferenceStore({
-        // Even a stale global Orchestrator mode must be stripped on restore.
         'settings': {
-          KernelChoiceKind.mode.name: orchestratorModeId,
+          KernelChoiceKind.mode.name: 'agent',
           'permission': 'bypassPermissions',
         },
         'agents': {
@@ -1114,6 +1113,7 @@ void main() {
           cwd: botDir,
         ),
       ]);
+      var nextNewSid = 0;
       late final KernelDescriptor descriptor;
       descriptor = KernelDescriptor(
         id: 'claude-code',
@@ -1123,7 +1123,7 @@ void main() {
         catalog: catalog,
         create: (ctx) => _FakeModeKernel(
           descriptor,
-          sid: ctx.resume?.id ?? 'new-ws-sid',
+          sid: ctx.resume?.id ?? 'new-ws-sid-${++nextNewSid}',
           initialMode: ctx.settings[KernelChoiceKind.mode.name] ?? 'agent',
         ),
       );
@@ -1136,15 +1136,6 @@ void main() {
       )..appFolderRoot = '$tmpDir/bots';
       await ws1.load();
       await ws1.refresh();
-
-      // Stale global Orchestrator mode is never handed to newly created conversations.
-      final freshThread = ws1.create(project: project);
-      expect(freshThread.session.isOrchestratorMode, isFalse);
-      expect(freshThread.session.activeModeId, 'agent');
-      expect(
-        freshThread.session.kernelContext.settings[KernelChoiceKind.mode.name],
-        isNull,
-      );
 
       // Remembered Ask & Plan sessions restore synchronously.
       expect(
@@ -1162,14 +1153,14 @@ void main() {
         'plan',
       );
 
-      // Turn on Orchestrator mode in the coordinator session.
+      // Turn on Orchestrator mode in the coordinator session -> remembered per-session AND globally for new user chats.
       final coordThread = ws1.threads.firstWhere((t) => t.id == 'coord-ws-sid');
       coordThread.session.enterOrchestratorMode();
       await Future<void>.delayed(Duration.zero);
 
       expect(
         (prefs.preferences['settings'] as Map?)?[KernelChoiceKind.mode.name],
-        isNull,
+        orchestratorModeId,
       );
       expect(
         ((prefs.preferences['agents'] as Map)['coord-ws-sid']
@@ -1177,9 +1168,20 @@ void main() {
         orchestratorModeId,
       );
 
-      // New child, worker, and bot stay out of Orchestrator mode.
-      final secondChat = ws1.startAgent(project);
-      expect(secondChat.session.isOrchestratorMode, isFalse);
+      // New user main chat inherits Orchestrator mode with executable `agent` on kernel.
+      final freshUserChat = ws1.create(project: project);
+      expect(freshUserChat.session.isOrchestratorMode, isTrue);
+      expect(freshUserChat.session.activeModeId, orchestratorModeId);
+      expect(freshUserChat.session.selected(KernelChoiceKind.mode), 'agent');
+
+      // Sub-session (`startAgent`), worker, and bot NEVER inherit Orchestrator mode.
+      final subSession = ws1.startAgent(project, cwd: '$tmpDir/sub');
+      expect(subSession.session.isOrchestratorMode, isFalse);
+      expect(subSession.session.activeModeId, 'agent');
+      expect(
+        subSession.session.kernelContext.settings[KernelChoiceKind.mode.name],
+        isNot(orchestratorModeId),
+      );
 
       final worker = ws1.ensureOrchestratorWorkerThread(
         project,
@@ -1189,11 +1191,16 @@ void main() {
       )!;
       expect(worker.session.isOrchestratorMode, isFalse);
 
+      final bgWorker = ws1.openOrchestratorWorkerSession(project);
+      addTearDown(bgWorker.dispose);
+      expect(bgWorker.isOrchestratorMode, isFalse);
+
       final bot = ws1.startAgent(ws1.projectAt(botDir));
       expect(bot.session.isOrchestratorMode, isFalse);
       ws1.dispose();
 
-      // Restart Workspace -> all 4 modes (Agent/Ask/Plan/Orchestrator) restored synchronously!
+      // Restart Workspace -> all 4 modes (Agent/Ask/Plan/Orchestrator) restored synchronously,
+      // and new user chat continues to inherit Orchestrator.
       final ws2 = Workspace(
         kernels: [descriptor],
         projects: [project],
@@ -1207,7 +1214,6 @@ void main() {
       );
       expect(restoredCoord.session.isOrchestratorMode, isTrue);
       expect(restoredCoord.session.activeModeId, orchestratorModeId);
-      // Kernel-facing mode remains executable `agent`.
       expect(restoredCoord.session.selected(KernelChoiceKind.mode), 'agent');
       expect(
         ws2.threads
@@ -1223,6 +1229,10 @@ void main() {
             .activeModeId,
         'plan',
       );
+
+      final ws2NewChat = ws2.create(project: project);
+      expect(ws2NewChat.session.isOrchestratorMode, isTrue);
+      expect(ws2NewChat.session.activeModeId, orchestratorModeId);
 
       // Persisted worker stays excluded from sidebar threads and never inherits Orchestrator.
       expect(ws2.threads.where((t) => t.id == 'worker-dirty-sid'), isEmpty);
@@ -1241,7 +1251,8 @@ void main() {
       expect(reopenedBot.session.isOrchestratorMode, isFalse);
       expect(reopenedBot.session.activeModeId, 'agent');
 
-      // Switch coordinator to Plan -> persisted as `plan` and restored across restart.
+      // Switch coordinator from Orchestrator -> Plan: session keeps `plan`,
+      // global default clears Orchestrator so new chats do not stay stuck in Orchestrator.
       restoredCoord.session.modes!.onSelected(
         restoredCoord.session.modes!.options.firstWhere((o) => o.id == 'plan'),
       );
@@ -1250,6 +1261,20 @@ void main() {
         ((prefs.preferences['agents'] as Map)['coord-ws-sid']
             as Map)[KernelChoiceKind.mode.name],
         'plan',
+      );
+      expect(
+        (prefs.preferences['settings'] as Map?)?[KernelChoiceKind.mode.name],
+        isNull,
+      );
+
+      // Switch another session to Ask -> global default updates to `ask`.
+      ws2NewChat.session.modes!.onSelected(
+        ws2NewChat.session.modes!.options.firstWhere((o) => o.id == 'ask'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        (prefs.preferences['settings'] as Map?)?[KernelChoiceKind.mode.name],
+        'ask',
       );
       ws2.dispose();
 
@@ -1264,6 +1289,9 @@ void main() {
       final afterSwitch = ws3.threads.firstWhere((t) => t.id == 'coord-ws-sid');
       expect(afterSwitch.session.isOrchestratorMode, isFalse);
       expect(afterSwitch.session.activeModeId, 'plan');
+      final afterAskNewChat = ws3.create(project: project);
+      expect(afterAskNewChat.session.isOrchestratorMode, isFalse);
+      expect(afterAskNewChat.session.activeModeId, 'ask');
     });
 
     test('switching to Plan before async board restore completes prevents resurrection', () async {

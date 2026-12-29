@@ -680,8 +680,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         _preferredSessionMode = option.id;
         _pendingModeToApply = null;
         if (isOrchestratorMode) {
+          source.select(option.id);
           exitOrchestratorMode(nextMode: option.id);
-        } else if (kernelContext.resume != null || _customBoardStore != null) {
+          return;
+        }
+        if (kernelContext.resume != null || _customBoardStore != null) {
           _exitBeforeRestore = true;
           _exitBeforeRestoreMode = option.id;
         }
