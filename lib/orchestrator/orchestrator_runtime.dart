@@ -392,8 +392,7 @@ abstract final class OrchestratorRuntimeRegistry {
   static final Map<String, OrchestratorRuntime> _byCwd = {};
   static final List<OrchestratorRuntime> _all = [];
 
-  static bool _isActive(OrchestratorRuntime runtime) =>
-      runtime.isEnabled || runtime.hasActivity;
+  static bool _isActive(OrchestratorRuntime runtime) => runtime.isScopeActive;
 
   static String _normDir(String path) =>
       path.trim().replaceAll('\\', '/').replaceAll(RegExp(r'/+$'), '');
@@ -664,6 +663,16 @@ class OrchestratorRuntime extends ChangeNotifier {
 
   /// Whether this session has any recorded board events or live running workers.
   bool get hasActivity => _events.isNotEmpty || runningMemberCount > 0;
+
+  /// Whether the board has been explicitly closed (e.g. coordinator posted
+  /// `[done]` without `@mentions`).
+  bool get isClosed => snapshot.closed;
+
+  /// Whether this orchestration currently isolates its coordinator session and
+  /// directory from ordinary conversations. Releases immediately once the user
+  /// turns Orchestrator Mode off with no running workers, while board history
+  /// remains readable via [hasActivity].
+  bool get isScopeActive => _enabled || runningMemberCount > 0;
 
   /// Enables Orchestrator Mode on this conversation (zero confirmation gate).
   void enter() {

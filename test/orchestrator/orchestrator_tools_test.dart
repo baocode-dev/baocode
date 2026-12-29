@@ -694,4 +694,187 @@ void main() {
       orchestratorCoordinatorName,
     );
   });
+
+  test(
+    'closing and exiting orchestration releases coordinator and cwd scope '
+    'while keeping board_read history and permanent worker boundaries',
+    () async {
+      var workerStreaming = false;
+      final runtime = OrchestratorRuntime(
+        host: _MutableProbeHost(
+          probe: (name) => OrchestratorLiveProbe(
+            isOpen: true,
+            isStreaming: name == 'worker-a' && workerStreaming,
+          ),
+        ),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: 'coord-1875',
+        cwd: '/repo-1875',
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      runtime.enter();
+
+      await runtime.recordSpawn(
+        name: 'worker-a',
+        sessionId: 'w-1875',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        filesOwned: const ['lib/locked/'],
+        brief: 'Fix bug',
+      );
+      await runtime.postMessageWithDelivery(
+        from: 'worker-a',
+        text: '@指挥官 [done] finished slice',
+      );
+
+      final bridge = RuntimeOrchestratorSessionBridge();
+      final tools = {for (final t in OrchestratorTools.buildTools()) t.name: t};
+      const coordCall = ClaudeSdkCall(
+        cwd: '/repo-1875',
+        sessionId: 'coord-1875',
+      );
+
+      // Active while enabled.
+      expect(runtime.isScopeActive, isTrue);
+      expect(runtime.isClosed, isFalse);
+      expect(bridge.isOrchestratorMember('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-1875'), isTrue);
+      expect(
+        bridge.shouldSuppressAutoReport('coord-1875', 'external-1'),
+        isTrue,
+      );
+      expect(bridge.isOrchestratorMember('w-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('w-1875'), isFalse);
+
+      // 1. Coordinator posts [done] (closes board) and exits with no running workers.
+      await runtime.postMessageWithDelivery(
+        from: orchestratorCoordinatorName,
+        text: '[done] all complete',
+      );
+      expect(runtime.isClosed, isTrue);
+      expect(runtime.hasActivity, isTrue);
+      runtime.exit();
+
+      expect(runtime.isScopeActive, isFalse);
+      expect(
+        OrchestratorRuntimeRegistry.isCoordinatorSession('coord-1875'),
+        isFalse,
+      );
+      expect(OrchestratorRuntimeRegistry.hasActiveInCwd('/repo-1875'), isFalse);
+      expect(bridge.isOrchestratorMember('coord-1875'), isFalse);
+      expect(bridge.isOrchestratorCoordinator('coord-1875'), isFalse);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-1875'), isFalse);
+      expect(
+        bridge.shouldSuppressAutoReport('coord-1875', 'external-1'),
+        isFalse,
+      );
+      expect(
+        bridge.validateFileEdit(
+          workerSessionId: 'w-1875',
+          filePath: '/repo-1875/lib/locked/a.dart',
+        ),
+        isNull,
+      );
+
+      // Worker identity & isolation remain permanent regardless of coordinator exit.
+      expect(bridge.isOrchestratorMember('w-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('w-1875'), isFalse);
+      expect(bridge.shouldSuppressAutoReport('coord-1875', 'w-1875'), isTrue);
+
+      // board_read still returns historical events after exit.
+      final history =
+          await tools['board_read']!.run({'since': 0}, coordCall) as String;
+      expect(history, contains('finished slice'));
+      expect(history, contains('all complete'));
+
+      // 2. Re-enter restores isolation immediately.
+      runtime.enter();
+      expect(runtime.isScopeActive, isTrue);
+      expect(bridge.isOrchestratorMember('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-1875'), isTrue);
+
+      // 3. Exit while a worker is still streaming keeps isolation until idle.
+      workerStreaming = true;
+      runtime.notifyLiveChanged();
+      runtime.exit();
+      expect(runtime.runningMemberCount, 1);
+      expect(runtime.isScopeActive, isTrue);
+      expect(bridge.isOrchestratorMember('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-1875'), isTrue);
+
+      // Once the worker stops streaming (without needing a [done] close event),
+      // isolation releases immediately.
+      workerStreaming = false;
+      runtime.notifyLiveChanged();
+      expect(runtime.runningMemberCount, 0);
+      expect(runtime.isScopeActive, isFalse);
+      expect(bridge.isOrchestratorMember('coord-1875'), isFalse);
+      expect(bridge.isOrchestratorCoordinator('coord-1875'), isFalse);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-1875'), isFalse);
+      expect(bridge.isOrchestratorMember('w-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('w-1875'), isFalse);
+    },
+  );
+
+  test(
+    'exit without [done] releases isolation immediately when no worker runs',
+    () async {
+      final runtime = OrchestratorRuntime(
+        host: _StubHost(),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: 'coord-no-done',
+        cwd: '/repo-no-done',
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      runtime.enter();
+      await runtime.recordSpawn(
+        name: 'helper',
+        sessionId: 'w-no-done',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'One-shot check',
+      );
+      final bridge = RuntimeOrchestratorSessionBridge();
+
+      expect(runtime.isClosed, isFalse);
+      expect(bridge.isOrchestratorMember('coord-no-done'), isTrue);
+
+      runtime.exit();
+      expect(runtime.isClosed, isFalse);
+      expect(runtime.hasActivity, isTrue);
+      expect(runtime.isScopeActive, isFalse);
+      expect(bridge.isOrchestratorMember('coord-no-done'), isFalse);
+      expect(bridge.isOrchestratorCoordinator('coord-no-done'), isFalse);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-no-done'), isFalse);
+      expect(
+        bridge.shouldSuppressAutoReport('coord-no-done', 'ext-1'),
+        isFalse,
+      );
+      expect(bridge.isOrchestratorMember('w-no-done'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('w-no-done'), isFalse);
+    },
+  );
+}
+
+class _MutableProbeHost extends NoopOrchestratorHostDelegate {
+  _MutableProbeHost({required this.probe});
+
+  final OrchestratorLiveProbe Function(String name) probe;
+
+  @override
+  OrchestratorLiveProbe probeMember(String name, String? sessionId) =>
+      probe(name);
 }
