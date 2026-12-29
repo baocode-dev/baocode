@@ -189,7 +189,15 @@ class FileStashDisk implements StashDisk {
     }
   }
 
-  Future<Directory> _assetFolder(int id) => _assets(id).create(recursive: true);
+  /// Asset folders created by [copyAssets] so a failed merge can remove them
+  /// if rolling back leaves them empty.
+  final Set<String> _createdAssetFolders = {};
+
+  Future<Directory> _assetFolder(int id) async {
+    final folder = await _assets(id).create(recursive: true);
+    _createdAssetFolders.remove(p.normalize(folder.path));
+    return folder;
+  }
 
   @override
   Future<String> writeAsset(int id, String name, Uint8List bytes) async {
@@ -232,24 +240,88 @@ class FileStashDisk implements StashDisk {
   }
 
   @override
-  Future<Map<String, String>> moveAssets(int from, int to) async {
+  Future<void> copyAssets(int from, int to, Map<String, String> copies) async {
     final source = _assets(from);
-    final moved = <String, String>{};
-    if (!await source.exists()) return moved;
-    final target = await _assetFolder(to);
+    if (!await source.exists()) return;
+    Directory? target;
     await for (final entity in source.list(followLinks: false)) {
+      if (target == null) {
+        final dir = _assets(to);
+        final dirPath = p.normalize(dir.path);
+        if (FileSystemEntity.typeSync(dirPath, followLinks: false) ==
+            FileSystemEntityType.notFound) {
+          await dir.create(recursive: true);
+          _createdAssetFolders.add(dirPath);
+        }
+        target = dir;
+      }
       final name = p.basename(entity.path);
       final free = freeAssetName(
         name,
         (n) =>
-            FileSystemEntity.typeSync(p.join(target.path, n)) !=
+            FileSystemEntity.typeSync(
+              p.join(target!.path, n),
+              followLinks: false,
+            ) !=
             FileSystemEntityType.notFound,
       );
-      await entity.rename(p.join(target.path, free));
-      moved['$from/$name'] = '$to/$free';
+      copies['$from/$name'] = '$to/$free';
+      await _copy(entity, p.join(target.path, free));
     }
-    await source.delete(recursive: true);
-    return moved;
+  }
+
+  Future<void> _copy(FileSystemEntity source, String path) async {
+    if (source is File) {
+      await source.copy(path);
+    } else if (source is Link) {
+      await Link(path).create(await source.target());
+    } else if (source is Directory) {
+      await Directory(path).create();
+      await for (final child in source.list(followLinks: false)) {
+        await _copy(child, p.join(path, p.basename(child.path)));
+      }
+    }
+  }
+
+  @override
+  Future<void> discardAssets(Iterable<String> paths) async {
+    final base = p.normalize(root);
+    final parents = <String>{};
+    for (final path in paths) {
+      if (path.isEmpty) continue;
+      final full = p.normalize(p.join(base, path));
+      if (!p.isWithin(base, full)) continue;
+      final parent = p.dirname(full);
+      if (p.isWithin(base, parent) && _createdAssetFolders.contains(parent)) {
+        parents.add(parent);
+      }
+      try {
+        switch (FileSystemEntity.typeSync(full, followLinks: false)) {
+          case FileSystemEntityType.link:
+            await Link(full).delete();
+          case FileSystemEntityType.directory:
+            await Directory(full).delete(recursive: true);
+          case FileSystemEntityType.file:
+            await File(full).delete();
+          case FileSystemEntityType.notFound:
+          case FileSystemEntityType.pipe:
+          case FileSystemEntityType.unixDomainSock:
+            break;
+        }
+      } on FileSystemException {
+        // A failed copy may have left no file.
+      }
+    }
+    for (final parent in parents) {
+      try {
+        if (await Directory(parent).list(followLinks: false).isEmpty) {
+          await Directory(parent).delete();
+          _createdAssetFolders.remove(parent);
+        }
+      } on FileSystemException {
+        // Leave the folder alone if another process changed or removed it.
+      }
+    }
   }
 
   @override

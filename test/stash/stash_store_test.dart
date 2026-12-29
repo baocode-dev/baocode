@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:baocode/stash/stash_disk.dart';
@@ -5,6 +6,59 @@ import 'package:baocode/stash/stash_note.dart';
 import 'package:baocode/stash/stash_settings.dart';
 import 'package:baocode/stash/stash_store.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _MergeDisk extends MemoryStashDisk {
+  void Function(int id)? beforeWrite;
+  void Function(Map<String, Object?> meta)? beforeWriteMeta;
+  String? failedAsset;
+  final Set<int> failDeleteIds = {};
+  final List<int> deletedIds = [];
+  final List<String> discarded = [];
+  int lockDepth = 0;
+
+  @override
+  Future<T> locked<T>(Future<T> Function() body) => super.locked(() async {
+    lockDepth++;
+    try {
+      return await body();
+    } finally {
+      lockDepth--;
+    }
+  });
+
+  @override
+  Future<void> write(int id, String text) async {
+    beforeWrite?.call(id);
+    await super.write(id, text);
+  }
+
+  @override
+  Future<void> writeMeta(Map<String, Object?> meta) async {
+    beforeWriteMeta?.call(meta);
+    await super.writeMeta(meta);
+  }
+
+  @override
+  Future<void> delete(int id) async {
+    deletedIds.add(id);
+    if (failDeleteIds.contains(id)) {
+      throw FileSystemException('Busy', '$id');
+    }
+    await super.delete(id);
+  }
+
+  @override
+  Future<String> copyAsset(int id, String source) async {
+    if (source == failedAsset) throw StateError('Disk full');
+    return super.copyAsset(id, source);
+  }
+
+  @override
+  Future<void> discardAssets(Iterable<String> paths) async {
+    discarded.addAll(paths);
+    await super.discardAssets(paths);
+  }
+}
 
 void main() {
   group('StashNote', () {
@@ -131,6 +185,133 @@ void main() {
       final again = StashStore(disk);
       await again.load();
       expect(again.byId(2)?.id, 1);
+    });
+
+    test('a failed merge keeps both originals for a retry', () async {
+      final disk = _MergeDisk();
+      final store = StashStore(disk);
+      final a = await store.create(body: 'first ![](1/x.png)');
+      final b = await store.create(body: 'second ![](2/x.png)', project: '/p');
+      const issue = 'https://github.com/o/r/issues/2';
+      const thread = StashThreadLink(session: 's', project: '/p');
+      await store.update(b.id, (note) {
+        note.pinned = true;
+        note.issue = issue;
+        note.issues.add(const StashIssueLink(url: issue));
+        note.threads.add(thread);
+      });
+      disk.assets['1/x.png'] = Uint8List.fromList([1]);
+      disk.assets['2/x.png'] = Uint8List.fromList([2]);
+      final files = {...disk.files};
+      final meta = await disk.readMeta();
+      var told = 0;
+      store.addListener(() => told++);
+
+      final failure = StateError('Disk full');
+      disk.beforeWrite = (id) {
+        expect(id, a.id);
+        expect(disk.files, files);
+        expect(disk.meta, meta);
+        expect(disk.assets['2/x.png'], [2]);
+        expect(a.encode(), files[a.id]);
+        throw failure;
+      };
+      await expectLater(store.merge([a.id, b.id]), throwsA(same(failure)));
+      final again = StashStore(disk);
+      await again.load();
+      for (final loaded in [again, store]) {
+        expect(loaded.notes, hasLength(2));
+        expect(loaded.byId(a.id)!.encode(), files[a.id]);
+        expect(loaded.byId(b.id)!.encode(), files[b.id]);
+      }
+      expect(told, 0);
+      expect(disk.files, files);
+      expect(disk.meta, meta);
+      expect(disk.assets, {
+        '1/x.png': [1],
+        '2/x.png': [2],
+      });
+
+      disk.beforeWrite = null;
+      final merged = (await store.merge([a.id, b.id]))!;
+      expect(merged.body, 'first ![](1/x.png)\n\n---\n\nsecond ![](1/x-2.png)');
+      expect(merged.issues.single.mergedFrom, b.id);
+      expect(merged.threads, [thread]);
+      expect(merged.pinned, isTrue);
+      expect(merged.project, '/p');
+      expect(told, 1);
+      expect(store.byId(b.id), same(merged));
+      expect(disk.assets, {
+        '1/x.png': [1],
+        '1/x-2.png': [2],
+      });
+      expect(await store.merge([a.id, b.id]), same(merged));
+    });
+
+    test('a partial copy leaves only the original attachments', () async {
+      final disk = _MergeDisk();
+      final store = StashStore(disk);
+      final a = await store.create(body: 'first');
+      final b = await store.create(body: '![](2/x.png) ![](2/y.png)');
+      disk.assets['2/x.png'] = Uint8List.fromList([1]);
+      disk.assets['2/y.png'] = Uint8List.fromList([2]);
+      disk.failedAsset = '2/y.png';
+      await expectLater(store.merge([a.id, b.id]), throwsStateError);
+      expect(disk.assets, {
+        '2/x.png': [1],
+        '2/y.png': [2],
+      });
+      expect(disk.files.keys, unorderedEquals([a.id, b.id]));
+      expect(disk.meta['redirects'], isNull);
+      expect(store.byId(a.id)!.body, 'first');
+    });
+
+    test('restores inside the lock, preserves the original error if restore '
+        'fails, and still discards copied assets', () async {
+      final disk = _MergeDisk();
+      final store = StashStore(disk);
+      final a = await store.create(body: 'first');
+      final b = await store.create(body: 'second ![](2/x.png)');
+      disk.assets['2/x.png'] = Uint8List.fromList([2]);
+      final metaFailure = StateError('meta write failed');
+      var sawMetaFailure = false;
+      var restoreRanInLock = false;
+      disk.beforeWriteMeta = (_) {
+        sawMetaFailure = true;
+        throw metaFailure;
+      };
+      disk.beforeWrite = (id) {
+        if (id == a.id && sawMetaFailure) {
+          restoreRanInLock = disk.lockDepth > 0;
+          throw StateError('restore write failed');
+        }
+      };
+
+      await expectLater(store.merge([a.id, b.id]), throwsA(same(metaFailure)));
+      expect(restoreRanInLock, isTrue);
+      expect(disk.discarded, ['1/x.png']);
+      expect(disk.assets, {
+        '2/x.png': [2],
+      });
+      expect(disk.meta['redirects'], isNull);
+    });
+
+    test('continues deleting remaining source notes when one delete throws '
+        'FileSystemException', () async {
+      final disk = _MergeDisk();
+      final store = StashStore(disk);
+      final a = await store.create(body: 'first');
+      final b = await store.create(body: 'second');
+      final c = await store.create(body: 'third');
+      disk.failDeleteIds.add(b.id);
+
+      final merged = (await store.merge([a.id, b.id, c.id]))!;
+      expect(merged.body, 'first\n\n---\n\nsecond\n\n---\n\nthird');
+      expect(disk.deletedIds, [b.id, c.id]);
+      expect(disk.files.containsKey(b.id), isTrue);
+      expect(disk.files.containsKey(c.id), isFalse);
+      expect(store.byId(b.id), same(merged));
+      expect(store.byId(c.id), same(merged));
     });
 
     test('merged, the issues each was are kept with it', () async {

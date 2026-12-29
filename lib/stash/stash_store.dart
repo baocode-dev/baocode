@@ -358,23 +358,14 @@ class StashStore extends ChangeNotifier {
   /// it from then on (`#5` in a text finds it); their pictures and files
   /// move into its folder.
   Future<StashNote?> merge(List<int> ids) async {
-    final merging = [for (final id in ids.toSet()) ?byId(id)]
+    final merging = {for (final id in ids) ?byId(id)}.toList()
       ..sort((a, b) => a.created.compareTo(b.created));
     if (merging.length < 2) return merging.firstOrNull;
-    final kept = merging.reduce((a, b) => a.id < b.id ? a : b);
-    final parts = <String>[];
-    for (final note in merging) {
-      var body = note.body.trim();
-      if (!identical(note, kept)) {
-        final moved = await disk.moveAssets(note.id, kept.id);
-        body = rewriteAssetPaths(body, moved);
-      }
-      if (body.isNotEmpty) parts.add(body);
-    }
+    final kept = merging.reduce((a, b) => a.id < b.id ? a : b).copy();
+    final others = merging.where((note) => note.id != kept.id).toList();
     // Their issues and conversations kept with it: an issue that was one
     // of them, a stash again, would be its double.
-    for (final note in merging) {
-      if (identical(note, kept)) continue;
+    for (final note in others) {
       final own = note.ownIssue;
       for (final link in note.issues) {
         if (kept.issueOf(link.url) != null) continue;
@@ -395,36 +386,66 @@ class StashStore extends ChangeNotifier {
       }
     }
     kept
-      ..body = parts.join('\n\n---\n\n')
       ..pinned = merging.any((note) => note.pinned)
       ..project =
           kept.project ??
           merging.map((note) => note.project).nonNulls.firstOrNull;
-    if (kept.title.isNotEmpty &&
-        merging.any((n) => !identical(n, kept) && n.title.isNotEmpty)) {
+    if (kept.title.isNotEmpty && others.any((n) => n.title.isNotEmpty)) {
       // The titles were each one's.
       kept.title = '';
     }
-    final gone = [
-      for (final note in merging)
-        if (!identical(note, kept)) note.id,
-    ];
-    await disk.locked(() async {
-      final meta = await disk.readMeta();
-      final redirects = {
-        ...?(meta['redirects'] as Map?)?.cast<String, Object?>(),
-        for (final id in gone) '$id': kept.id,
-      };
-      meta['redirects'] = redirects;
-      await disk.writeMeta(meta);
-    });
-    for (final id in gone) {
-      _redirects[id] = kept.id;
-      _notes.remove(id);
-      _sorted = null;
-      await disk.delete(id);
+    // Keep the originals in place until both the text and its redirects
+    // are on disk. A retry then starts with the same files and names.
+    final copies = <String, String>{};
+    try {
+      for (final note in others) {
+        await disk.copyAssets(note.id, kept.id, copies);
+      }
+      final parts = merging
+          .map((note) => note.body.trim())
+          .where((s) => s.isNotEmpty);
+      kept
+        ..body = rewriteAssetPaths(parts.join('\n\n---\n\n'), copies)
+        ..updated = _clock();
+      await disk.locked(() async {
+        final meta = await disk.readMeta();
+        meta['redirects'] = {
+          ...?(meta['redirects'] as Map?)?.cast<String, Object?>(),
+          for (final note in others) '${note.id}': kept.id,
+        };
+        final original = await disk.read(kept.id);
+        if (original == null) throw StateError('Could not read ${kept.id}.md');
+        await disk.write(kept.id, kept.encode());
+        try {
+          await disk.writeMeta(meta);
+        } on Object {
+          try {
+            await disk.write(kept.id, original);
+          } on Object {
+            // Preserve the original failure and still discard copied assets.
+          }
+          rethrow;
+        }
+      });
+    } on Object {
+      await disk.discardAssets(copies.values);
+      rethrow;
     }
-    await save(kept);
+
+    _writtenAt[kept.id] = DateTime.now();
+    _notes[kept.id] = kept;
+    for (final note in others) {
+      _redirects[note.id] = kept.id;
+      _notes.remove(note.id);
+    }
+    notifyListeners();
+    for (final note in others) {
+      try {
+        await disk.delete(note.id);
+      } on Exception {
+        // The redirect is already saved; keep cleaning up the remaining sources.
+      }
+    }
     return kept;
   }
 
