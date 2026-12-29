@@ -19,6 +19,7 @@ import '../chat/widgets/code_citation.dart' show CodeBlockColorizer;
 import '../chat/widgets/hover_builder.dart';
 import '../chat/widgets/image_thumbnails.dart' show showImageGallery;
 import '../chat/widgets/markdown_math.dart';
+import '../chat/widgets/mermaid_code_block.dart';
 import '../chat/widgets/scroll_edge_fade.dart';
 import '../forge/forge_api.dart' show ForgeState;
 import '../forge/forge_view.dart' show ForgeStateIcon;
@@ -1127,7 +1128,8 @@ class _RefOption {
 // --- What is not text ------------------------------------------------------------
 
 /// What a stash shows for what is not text: pictures, files and cards as
-/// tags, formulas, tables, tasks' boxes and rules as the app draws them.
+/// tags, diagrams, formulas, tables, tasks' boxes and rules as the app draws
+/// them.
 class _StashEmbeds extends MarkdownEmbeds {
   _StashEmbeds(this.state);
 
@@ -1191,16 +1193,48 @@ class _StashEmbeds extends MarkdownEmbeds {
       kind == MdLineKind.mathLine;
 
   @override
+  bool showsCode(String? language) =>
+      language?.trim().split(RegExp(r'\s')).first.toLowerCase() == 'mermaid';
+
+  @override
   Widget? block(
     BuildContext context,
     MdBlockEmbed embed,
     MarkdownEditorStyle style,
   ) {
     if (embed.isTable) return super.block(context, embed, style);
+    if (embed.kind == MdLineKind.fenceOpen) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 2),
+        child: MdEmbedRegion(
+          child: MermaidCodeBlock(
+            code: embed.code,
+            onEdit: state.widget.readOnly ? null : () => _editMermaid(embed),
+          ),
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: MathView(embed.tex, display: true),
     );
+  }
+
+  void _editMermaid(MdBlockEmbed embed) {
+    if (state.widget.readOnly) return;
+    final controller = embed.controller;
+    final line = controller.lines.indexOfId(embed.lineId);
+    if (line < 0) return;
+    final target =
+        line + 1 < controller.lines.lineCount &&
+            controller.infoOf(line + 1).kind == MdLineKind.fence
+        ? line + 1
+        : line;
+    final offset = target == line
+        ? controller.lineEnd(line)
+        : controller.lineStart(target);
+    state._focus.requestFocus();
+    controller.selection = TextSelection.collapsed(offset: offset);
   }
 
   @override

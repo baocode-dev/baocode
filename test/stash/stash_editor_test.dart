@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:bao_markdown/bao_markdown.dart';
+import 'package:baocode/chat/widgets/code_citation.dart';
+import 'package:baocode/chat/widgets/mermaid_code_block.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_spinning.dart';
 import 'package:baocode/l10n/l10n.dart';
@@ -14,6 +16,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mermaid_flutter/mermaid_flutter.dart';
 import 'package:baocode/models/model_providers.dart';
 
 void main() {
@@ -933,6 +936,179 @@ void main() {
     await tester.pumpAndSettle();
     expect(controller.text, 'a ![](/pics/a.png) ba ![](/pics/a.png) b');
   });
+
+  testWidgets('mermaid code blocks preview offline (case-insensitive); '
+      'other languages stay source', (tester) async {
+    final scenePaint = find.byWidgetPredicate(
+      (widget) => widget is CustomPaint && widget.painter is ScenePainter,
+    );
+    final controller = StashEditor.controllerFor(
+      'intro\n'
+      '```MERMAID title\n'
+      'graph LR; A --> B\n'
+      '```\n'
+      '```dart\n'
+      'final x = 1;\n'
+      '```\n'
+      '```\n'
+      'plain text\n'
+      '```',
+    );
+    controller.selection = const TextSelection.collapsed(offset: 0);
+    await _edit(tester, controller);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(MermaidCodeBlock), findsOneWidget);
+    expect(scenePaint, findsOneWidget);
+    expect(find.text('final x = 1;', findRichText: true), findsOneWidget);
+    expect(find.text('plain text', findRichText: true), findsOneWidget);
+    expect(find.text('graph LR; A --> B', findRichText: true), findsNothing);
+  });
+
+  testWidgets('mermaid block switches to source when caret enters or Source '
+      'is clicked, and restores preview after editing', (tester) async {
+    final scenePaint = find.byWidgetPredicate(
+      (widget) => widget is CustomPaint && widget.painter is ScenePainter,
+    );
+    final controller = StashEditor.controllerFor(
+      'before\n```mermaid\ngraph LR; A --> B\n```\nafter',
+    );
+    controller.selection = const TextSelection.collapsed(offset: 0);
+    await _edit(tester, controller);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(MermaidCodeBlock), findsOneWidget);
+    expect(scenePaint, findsOneWidget);
+
+    // Clicking the toolbar Source button enters editable source mode with the
+    // caret at the start of the first mermaid code line.
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(find.byType(MermaidCodeBlock)));
+    await tester.pump();
+    await tester.tap(find.byIcon(Codicons.code));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(MermaidCodeBlock), findsNothing);
+    expect(find.byType(MarkdownCodeBlock), findsNothing);
+    expect(controller.selection.isCollapsed, isTrue);
+    expect(controller.lineAt(controller.selection.baseOffset), 2);
+    expect(controller.selection.baseOffset, controller.lineStart(2));
+
+    // Edit the diagram source and move the caret out: preview updates.
+    final end = controller.lineEnd(2);
+    controller.replace(end, end, ' --> C');
+    controller.selection = TextSelection.collapsed(offset: controller.length);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(MermaidCodeBlock), findsOneWidget);
+    expect(
+      tester.widget<MermaidCodeBlock>(find.byType(MermaidCodeBlock)).code,
+      'graph LR; A --> B --> C',
+    );
+    expect(scenePaint, findsOneWidget);
+
+    // Moving the caret back inside via selection shows source again.
+    controller.selection = TextSelection.collapsed(
+      offset: controller.lineStart(2),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(MermaidCodeBlock), findsNothing);
+    expect(
+      find.text('graph LR; A --> B --> C', findRichText: true),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('empty and invalid mermaid blocks fall back safely and remain '
+      'clickable to edit', (tester) async {
+    final empty = StashEditor.controllerFor('```mermaid\n```\nafter');
+    empty.selection = TextSelection.collapsed(offset: empty.length);
+    await _edit(tester, empty);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(MermaidCodeBlock), findsOneWidget);
+    expect(find.byType(MarkdownCodeBlock), findsOneWidget);
+    await tester.tap(find.byType(MarkdownCodeBlock));
+    await tester.pumpAndSettle();
+    expect(find.byType(MermaidCodeBlock), findsNothing);
+    expect(empty.selection.baseOffset, empty.lineEnd(0));
+
+    final invalid = StashEditor.controllerFor(
+      '```mermaid\nnot valid mermaid\n```\nafter',
+    );
+    invalid.selection = TextSelection.collapsed(offset: invalid.length);
+    await _edit(tester, invalid);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(MermaidCodeBlock), findsOneWidget);
+    expect(find.byType(MarkdownCodeBlock), findsOneWidget);
+    await tester.tap(find.byType(MarkdownCodeBlock));
+    await tester.pumpAndSettle();
+    expect(find.byType(MermaidCodeBlock), findsNothing);
+    expect(invalid.selection.baseOffset, invalid.lineStart(1));
+  });
+
+  testWidgets('read-only stash keeps mermaid preview, supports local source '
+      'toggle and zoom preview', (tester) async {
+    final scenePaint = find.byWidgetPredicate(
+      (widget) => widget is CustomPaint && widget.painter is ScenePainter,
+    );
+    final controller = StashEditor.controllerFor(
+      'before\n```mermaid\ngraph LR; A --> B\n```\nafter',
+    );
+    // Selection inside the block still stays in preview mode when read-only.
+    controller.selection = TextSelection.collapsed(
+      offset: controller.lineStart(2),
+    );
+    await _edit(tester, controller, readOnly: true);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(MermaidCodeBlock), findsOneWidget);
+    expect(scenePaint, findsOneWidget);
+    expect(
+      tester.widget<MermaidCodeBlock>(find.byType(MermaidCodeBlock)).onEdit,
+      isNull,
+    );
+
+    // Toolbar Source button toggles the local read-only code card and back.
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(find.byType(MermaidCodeBlock)));
+    await tester.pump();
+    await tester.tap(find.byIcon(Codicons.code));
+    await tester.pumpAndSettle();
+    expect(find.byType(MarkdownCodeBlock), findsOneWidget);
+    await tester.tap(find.byIcon(Codicons.preview));
+    await tester.pumpAndSettle();
+    expect(scenePaint, findsOneWidget);
+
+    // Clicking the rendered diagram opens the zoomable image preview.
+    await tester.runAsync(() async {
+      await tester.tap(scenePaint);
+      // The picture is made off the frame.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    await tester.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(InteractiveViewer), findsNothing);
+
+    // Switching from read-only source view back to editable resets local source.
+    await mouse.moveTo(tester.getCenter(find.byType(MermaidCodeBlock)));
+    await tester.pump();
+    await tester.tap(find.byIcon(Codicons.code));
+    await tester.pumpAndSettle();
+    expect(find.byType(MarkdownCodeBlock), findsOneWidget);
+    controller.selection = const TextSelection.collapsed(offset: 0);
+    await _edit(tester, controller, readOnly: false);
+    await tester.pumpAndSettle();
+    expect(find.byType(MarkdownCodeBlock), findsNothing);
+    expect(scenePaint, findsOneWidget);
+  });
 }
 
 MarkdownEditorState _editor(WidgetTester tester) =>
@@ -969,8 +1145,9 @@ TextEditingValue _valueOf(Map<String, dynamic> state) {
 /// [controller] in an editor, focused.
 Future<FocusNode> _edit(
   WidgetTester tester,
-  MarkdownController controller,
-) async {
+  MarkdownController controller, {
+  bool readOnly = false,
+}) async {
   final focus = FocusNode();
   await tester.pumpWidget(
     MaterialApp(
@@ -982,6 +1159,7 @@ Future<FocusNode> _edit(
           ensureNote: () async => 1,
           focusNode: focus,
           autofocus: true,
+          readOnly: readOnly,
         ),
       ),
     ),

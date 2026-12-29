@@ -42,7 +42,12 @@ typedef _MermaidCachedScene = ({
 /// Native, offline Mermaid rendering, with the ordinary code block as fallback.
 /// Shown whole, a right click's menu and its copy are a picture's.
 class MermaidCodeBlock extends StatefulWidget {
-  const MermaidCodeBlock({super.key, required this.code, this.writing = false});
+  const MermaidCodeBlock({
+    super.key,
+    required this.code,
+    this.writing = false,
+    this.onEdit,
+  });
 
   final String code;
 
@@ -50,6 +55,10 @@ class MermaidCodeBlock extends StatefulWidget {
   /// picture's placeholder shows, not its source half written, until it
   /// is closed or [quietFor] goes by without more.
   final bool writing;
+
+  /// Switches to the host editor's editable source for this block instead of
+  /// showing a read-only code card.
+  final VoidCallback? onEdit;
 
   /// How long a fence left open is still taken to be being written.
   static const quietFor = Duration(seconds: 3);
@@ -131,6 +140,7 @@ class _MermaidCodeBlockState extends State<MermaidCodeBlock> {
   @override
   void didUpdateWidget(MermaidCodeBlock oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.onEdit == null && widget.onEdit != null) _showSource = false;
     final closedNow = oldWidget.writing && !widget.writing;
     if (oldWidget.writing != widget.writing) {
       _listen();
@@ -464,13 +474,24 @@ class _MermaidCodeBlockState extends State<MermaidCodeBlock> {
       );
     }
     if (scene == null || _showSource) {
-      return MarkdownCodeBlock(
+      final block = MarkdownCodeBlock(
         code: widget.code,
         language: 'mermaid',
         onPreview: scene == null
             ? null
             : () => setState(() => _showSource = false),
       );
+      if (widget.onEdit case final onEdit?) {
+        return MouseRegion(
+          cursor: SystemMouseCursors.text,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onEdit,
+            child: block,
+          ),
+        );
+      }
+      return block;
     }
     final l10n = context.l10n;
     return ChatUnselectable(
@@ -519,7 +540,9 @@ class _MermaidCodeBlockState extends State<MermaidCodeBlock> {
                       CodeBlockIconButton(
                         icon: Codicons.code,
                         tooltip: l10n.sidePanelSource,
-                        onTap: () => setState(() => _showSource = true),
+                        onTap:
+                            widget.onEdit ??
+                            () => setState(() => _showSource = true),
                       ),
                       CodeBlockIconButton(
                         icon: Codicons.screenFull,
