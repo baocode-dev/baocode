@@ -245,77 +245,78 @@ void main() {
       expect(MemoryLoader(paths).nested(p.join(cwd, 'lib'), {}), isEmpty);
     });
 
-    test('ForeignBrief includes auto memory index, instructions, and toggles', () {
-      final cwd = p.join(root.path, 'work', 'app');
-      Directory(cwd).createSync(recursive: true);
-      final env = {
-        'HOME': paths.home,
-        'CLAUDE_CONFIG_DIR': paths.configDir,
-      };
-      final realCwd = Directory(cwd).resolveSymbolicLinksSync();
-      final expectedDir = p.join(paths.projectDir(realCwd), 'memory');
+    test(
+      'ForeignBrief includes auto memory index, instructions, and toggles',
+      () {
+        final cwd = p.join(root.path, 'work', 'app');
+        Directory(cwd).createSync(recursive: true);
+        final env = {'HOME': paths.home, 'CLAUDE_CONFIG_DIR': paths.configDir};
+        final realCwd = Directory(cwd).resolveSymbolicLinksSync();
+        final expectedDir = p.join(paths.projectDir(realCwd), 'memory');
 
-      // prepareAutoMemory: false does not create the folder yet.
-      final dry = ForeignBrief.of(
-        environment: env,
-        cwd: cwd,
-        prepareAutoMemory: false,
-      );
-      expect(dry.autoMemoryDir, expectedDir);
-      expect(Directory(expectedDir).existsSync(), isFalse);
-      expect(dry.text, allOf(contains('# Memory'), contains(expectedDir)));
+        // prepareAutoMemory: false does not create the folder yet.
+        final dry = ForeignBrief.of(
+          environment: env,
+          cwd: cwd,
+          prepareAutoMemory: false,
+        );
+        expect(dry.autoMemoryDir, expectedDir);
+        expect(Directory(expectedDir).existsSync(), isFalse);
+        expect(dry.text, allOf(contains('# Memory'), contains(expectedDir)));
 
-      // Default prepares the folder and includes # Memory instructions.
-      final fresh = ForeignBrief.of(environment: env, cwd: cwd);
-      expect(Directory(expectedDir).existsSync(), isTrue);
-      expect(fresh.text, allOf(contains('# Memory'), contains(expectedDir)));
-      expect(fresh.files, isEmpty);
+        // Default prepares the folder and includes # Memory instructions.
+        final fresh = ForeignBrief.of(environment: env, cwd: cwd);
+        expect(Directory(expectedDir).existsSync(), isTrue);
+        expect(fresh.text, allOf(contains('# Memory'), contains(expectedDir)));
+        expect(fresh.files, isEmpty);
 
-      // Existing MEMORY.md is loaded as an auto memory file.
-      final indexFile = File(p.join(expectedDir, 'MEMORY.md'));
-      indexFile.writeAsStringSync('- [Prefs](prefs.md) — speak Chinese\n');
-      final loaded = ForeignBrief.of(environment: env, cwd: cwd);
-      expect(
-        loaded.files.any(
-          (f) => f.type == 'auto' && f.path == indexFile.path,
-        ),
-        isTrue,
-      );
-      expect(
-        loaded.text,
-        allOf(contains('speak Chinese'), contains('# Memory')),
-      );
+        // Existing MEMORY.md is loaded as an auto memory file.
+        final indexFile = File(p.join(expectedDir, 'MEMORY.md'));
+        indexFile.writeAsStringSync('- [Prefs](prefs.md) — speak Chinese\n');
+        final loaded = ForeignBrief.of(environment: env, cwd: cwd);
+        expect(
+          loaded.files.any((f) => f.type == 'auto' && f.path == indexFile.path),
+          isTrue,
+        );
+        expect(
+          loaded.text,
+          allOf(contains('speak Chinese'), contains('# Memory')),
+        );
 
-      // Disabled via flagSettings.autoMemoryEnabled = false.
-      final offBySetting = ForeignBrief.of(
-        environment: env,
-        cwd: cwd,
-        flagSettings: const {'autoMemoryEnabled': false},
-      );
-      expect(offBySetting.autoMemoryDir, isNull);
-      expect(offBySetting.files, isEmpty);
-      expect(offBySetting.text, isNull);
+        // Disabled via flagSettings.autoMemoryEnabled = false.
+        final offBySetting = ForeignBrief.of(
+          environment: env,
+          cwd: cwd,
+          flagSettings: const {'autoMemoryEnabled': false},
+        );
+        expect(offBySetting.autoMemoryDir, isNull);
+        expect(offBySetting.files, isEmpty);
+        expect(offBySetting.text, isNull);
 
-      // Disabled via CLAUDE_CODE_DISABLE_AUTO_MEMORY env var.
-      final offByEnv = ForeignBrief.of(
-        environment: {...env, 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'},
-        cwd: cwd,
-      );
-      expect(offByEnv.autoMemoryDir, isNull);
-      expect(offByEnv.text, isNull);
+        // Disabled via CLAUDE_CODE_DISABLE_AUTO_MEMORY env var.
+        final offByEnv = ForeignBrief.of(
+          environment: {...env, 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'},
+          cwd: cwd,
+        );
+        expect(offByEnv.autoMemoryDir, isNull);
+        expect(offByEnv.text, isNull);
 
-      // Custom autoMemoryDirectory setting.
-      final customDir = p.join(root.path, 'custom-mem');
-      Directory(customDir).createSync(recursive: true);
-      File(p.join(customDir, 'MEMORY.md')).writeAsStringSync('- [X](x.md)\n');
-      final custom = ForeignBrief.of(
-        environment: env,
-        cwd: cwd,
-        flagSettings: {'autoMemoryDirectory': customDir},
-      );
-      expect(custom.autoMemoryDir, p.normalize(customDir));
-      expect(custom.text, allOf(contains('- [X](x.md)'), contains(customDir)));
-    });
+        // Custom autoMemoryDirectory setting.
+        final customDir = p.join(root.path, 'custom-mem');
+        Directory(customDir).createSync(recursive: true);
+        File(p.join(customDir, 'MEMORY.md')).writeAsStringSync('- [X](x.md)\n');
+        final custom = ForeignBrief.of(
+          environment: env,
+          cwd: cwd,
+          flagSettings: {'autoMemoryDirectory': customDir},
+        );
+        expect(custom.autoMemoryDir, p.normalize(customDir));
+        expect(
+          custom.text,
+          allOf(contains('- [X](x.md)'), contains(customDir)),
+        );
+      },
+    );
   });
 
   group('settings', () {
@@ -639,6 +640,24 @@ void main() {
         await process.exitCode.timeout(const Duration(seconds: 5)),
         isNot(0),
       );
+    });
+
+    test('already-exited process with completed exited future does not '
+        'signal a reused PID', () async {
+      final unrelated = await Process.start('sleep', ['30']);
+      addTearDown(() async {
+        unrelated.kill(ProcessSignal.sigkill);
+        await unrelated.exitCode;
+      });
+      // Pass a completed exited future alongside an unrelated live PID to
+      // prove killTree never signals a recycled PID after root exit.
+      await killTree(
+        unrelated.pid,
+        exited: Future<void>.value(),
+        escalationDelay: const Duration(milliseconds: 50),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(posixIsProcessAlive(unrelated.pid), isTrue);
     });
 
     test('Windows\' way, where there is no taskkill: the process', () async {

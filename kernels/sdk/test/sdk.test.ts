@@ -996,11 +996,14 @@ describe("@baocode/kernel-sdk AccountBalancer", () => {
 
 import {
   getOwnProcessGroupId,
+  getTrackedProcessCount,
   isProcessGroupAlive,
+  isSafeExternalPgid,
   killProcessGroupSafe,
   spawnProcessTree,
   terminateAllTrackedProcesses,
   terminateProcessTree,
+  trackManagedProcess,
 } from "../src/index.ts";
 
 function isPidAlive(pid: number): boolean {
@@ -1022,6 +1025,26 @@ async function waitPidDead(pid: number, timeoutMs = 4_000): Promise<boolean> {
 }
 
 describe("@baocode/kernel-sdk process tree helpers", () => {
+  test("isSafeExternalPgid fails closed when ownPgid is unknown or matches target", () => {
+    // Fail-closed when ownPgid is null (e.g. libc FFI unavailable) or invalid.
+    expect(isSafeExternalPgid(99999, null)).toBe(false);
+    expect(isSafeExternalPgid(99999, 0)).toBe(false);
+    expect(isSafeExternalPgid(99999, 1)).toBe(false);
+    expect(isSafeExternalPgid(0, 5000)).toBe(false);
+    expect(isSafeExternalPgid(1, 5000)).toBe(false);
+    expect(isSafeExternalPgid(-42, 5000)).toBe(false);
+    expect(isSafeExternalPgid(process.pid, 5000)).toBe(false);
+    expect(isSafeExternalPgid(5000, 5000)).toBe(false);
+    if (process.platform !== "win32") {
+      // Pick a candidate distinct from ownPid, ppid, and synthetic ownPgid=5000.
+      const safePgid =
+        [99999, 99998, 99997].find(
+          (id) => id !== process.pid && id !== process.ppid && id !== 5000,
+        ) ?? 99996;
+      expect(isSafeExternalPgid(safePgid, 5000)).toBe(true);
+    }
+  });
+
   test("killProcessGroupSafe refuses invalid PGIDs, own PID, parent PID, and own PGID", () => {
     expect(killProcessGroupSafe(0, "SIGKILL")).toBe(false);
     expect(killProcessGroupSafe(1, "SIGKILL")).toBe(false);
@@ -1037,6 +1060,92 @@ describe("@baocode/kernel-sdk process tree helpers", () => {
   });
 
   if (process.platform !== "win32") {
+    test("terminateProcessTree never signals an already-exited untracked process (PID reuse safety)", async () => {
+      const proc = spawnProcessTree(["/bin/sh", "-c", "exit 0"], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      await proc.exited;
+      // Give the exit microtask a tick to remove the cleanly exited record.
+      await Bun.sleep(20);
+
+      const signalsSent: Array<{ pid: number; signal: unknown }> = [];
+      const origKill = process.kill;
+      (process as { kill: typeof process.kill }).kill = ((
+        targetPid: number,
+        sig?: string | number,
+      ) => {
+        if (sig !== 0) {
+          signalsSent.push({ pid: targetPid, signal: sig });
+        }
+        return origKill.call(process, targetPid, sig as never);
+      }) as typeof process.kill;
+
+      try {
+        const result = await terminateProcessTree(proc, { graceMs: 100 });
+        expect(result).toBe(true);
+        expect(signalsSent).toEqual([]);
+      } finally {
+        (process as { kill: typeof process.kill }).kill = origKill;
+      }
+    });
+
+    test("terminateProcessTree aborts orphan-group signal if leader PID is alive (PID/PGID reused)", async () => {
+      // Spawn a real unrelated live detached process to represent a recycled
+      // PID/PGID leader that must NOT be harmed.
+      const unrelated = Bun.spawn(["/bin/sh", "-c", "sleep 30"], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        detached: true,
+      });
+
+      try {
+        // Fake an exited tracked subprocess whose old pid collides with `unrelated.pid`.
+        let resolveExited!: (code: number) => void;
+        const exitedPromise = new Promise<number>((r) => {
+          resolveExited = r;
+        });
+        const fakeOldProc = {
+          pid: unrelated.pid,
+          exitCode: 0,
+          signalCode: null,
+          exited: exitedPromise,
+          kill: () => {
+            throw new Error("must not call proc.kill on exited reused PID");
+          },
+        } as unknown as ReturnType<typeof Bun.spawn>;
+
+        const untrack = trackManagedProcess(fakeOldProc, { detached: true });
+        try {
+          const countBefore = getTrackedProcessCount();
+          expect(countBefore).toBeGreaterThanOrEqual(1);
+
+          const terminated = await terminateProcessTree(fakeOldProc, {
+            graceMs: 100,
+          });
+          expect(terminated).toBe(true);
+          // Unrelated process with the same PID/PGID MUST still be alive!
+          expect(isPidAlive(unrelated.pid)).toBe(true);
+        } finally {
+          untrack();
+          resolveExited(0);
+        }
+      } finally {
+        try {
+          process.kill(-unrelated.pid, "SIGKILL");
+        } catch {
+          // Ignore.
+        }
+        try {
+          unrelated.kill("SIGKILL");
+        } catch {
+          // Ignore.
+        }
+        await unrelated.exited;
+      }
+    });
     test("spawnProcessTree isolates POSIX PGID with working pipes and terminateProcessTree reaps SIGTERM-ignoring grandchildren", async () => {
       const proc = spawnProcessTree(
         [

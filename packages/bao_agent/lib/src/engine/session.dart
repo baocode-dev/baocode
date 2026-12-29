@@ -575,7 +575,12 @@ class AgentSession {
         return key;
       }
     } on TimeoutException {
-      if (process != null) await killTree(process.pid);
+      if (process != null) {
+        await killTree(
+          process.pid,
+          exited: process.exitCode.then<void>((_) {}),
+        );
+      }
       return null;
     } on ProcessException {
       return null;

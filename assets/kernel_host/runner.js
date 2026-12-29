@@ -84,7 +84,7 @@ function enterOwnProcessGroup() {
   } catch {}
   return null;
 }
-function isSafeExternalPgid(pgid) {
+function isSafeExternalPgid(pgid, ownPgid = getOwnProcessGroupId()) {
   if (process.platform === "win32")
     return false;
   if (!Number.isInteger(pgid) || pgid <= 1)
@@ -93,10 +93,25 @@ function isSafeExternalPgid(pgid) {
     return false;
   if (process.ppid > 1 && pgid === process.ppid)
     return false;
-  const ownPgid = getOwnProcessGroupId();
-  if (ownPgid !== null && pgid === ownPgid)
+  if (ownPgid === null || !Number.isInteger(ownPgid) || ownPgid <= 1 || pgid === ownPgid) {
     return false;
+  }
   return true;
+}
+function isSinglePidAlive(pid) {
+  if (process.platform === "win32" || !Number.isInteger(pid) || pid <= 1) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = err?.code;
+    return code === "EPERM";
+  }
+}
+function hasSubprocessExited(proc) {
+  return proc.exitCode !== null || proc.signalCode !== null;
 }
 function killProcessGroupSafe(pgid, signal = "SIGTERM") {
   if (!isSafeExternalPgid(pgid))
@@ -215,10 +230,37 @@ function listPosixDescendantsSync(rootPid) {
 }
 async function terminateProcessTree(proc, opts) {
   const pid = proc.pid;
-  const record = trackedProcesses.get(pid);
+  const candidate = trackedProcesses.get(pid);
+  const record = candidate?.proc === proc ? candidate : undefined;
   const graceMs = opts?.graceMs ?? DEFAULT_GRACE_MS;
   const force = opts?.force === true;
   const detached = opts?.detached ?? record?.detached ?? process.platform !== "win32";
+  const alreadyExited = hasSubprocessExited(proc) || record?.exited === true;
+  if (alreadyExited && !record) {
+    return true;
+  }
+  if (alreadyExited && record) {
+    if (process.platform === "win32") {
+      trackedProcesses.delete(pid);
+      return true;
+    }
+    if (detached && isSafeExternalPgid(pid) && !isSinglePidAlive(pid) && isProcessGroupAlive(pid)) {
+      killProcessGroupSafe(pid, force ? "SIGKILL" : "SIGTERM");
+      if (!force) {
+        const deadline = Date.now() + Math.min(graceMs, 400);
+        while (Date.now() < deadline && !isSinglePidAlive(pid) && isProcessGroupAlive(pid)) {
+          await Bun.sleep(25);
+        }
+        if (!isSinglePidAlive(pid) && isProcessGroupAlive(pid)) {
+          killProcessGroupSafe(pid, "SIGKILL");
+        }
+      }
+    }
+    if (trackedProcesses.get(pid) === record) {
+      trackedProcesses.delete(pid);
+    }
+    return true;
+  }
   const closeStdinQuietly = () => {
     if (opts?.closeStdin) {
       try {
@@ -237,7 +279,7 @@ async function terminateProcessTree(proc, opts) {
     const killed = await killWindowsProcessTree(pid);
     closeStdinQuietly();
     let dead = killed && await settledWithin(proc.exited, graceMs);
-    if (!dead) {
+    if (!dead && !hasSubprocessExited(proc)) {
       try {
         proc.kill();
       } catch {}
@@ -249,14 +291,15 @@ async function terminateProcessTree(proc, opts) {
     return dead;
   }
   closeStdinQuietly();
+  const useGroupKill = detached && isSafeExternalPgid(pid);
   const initialSignal = force ? "SIGKILL" : "SIGTERM";
-  const preDescendants = detached ? [] : listPosixDescendantsSync(pid);
+  const preDescendants = useGroupKill ? [] : listPosixDescendantsSync(pid);
   for (let i = preDescendants.length - 1;i >= 0; i--) {
     try {
       process.kill(preDescendants[i], initialSignal);
     } catch {}
   }
-  if (detached) {
+  if (useGroupKill) {
     killProcessGroupSafe(pid, initialSignal);
   }
   try {
@@ -264,35 +307,38 @@ async function terminateProcessTree(proc, opts) {
   } catch {}
   if (force) {
     const dead = await settledWithin(proc.exited, FORCE_EXIT_WAIT_MS);
-    if (detached && isProcessGroupAlive(pid)) {
+    const canKillGroup = useGroupKill && (!dead || !isSinglePidAlive(pid)) && isProcessGroupAlive(pid);
+    if (canKillGroup) {
       killProcessGroupSafe(pid, "SIGKILL");
     }
-    if (trackedProcesses.get(pid) === record && (!detached || !isProcessGroupAlive(pid))) {
+    if (trackedProcesses.get(pid) === record && (!useGroupKill || isSinglePidAlive(pid) || !isProcessGroupAlive(pid))) {
       trackedProcesses.delete(pid);
     }
     return dead;
   }
   let dead = await settledWithin(proc.exited, graceMs);
-  if (dead && detached && isProcessGroupAlive(pid)) {
+  if (dead && useGroupKill && !isSinglePidAlive(pid) && isProcessGroupAlive(pid)) {
     const deadline = Date.now() + Math.min(graceMs, 400);
-    while (Date.now() < deadline && isProcessGroupAlive(pid)) {
+    while (Date.now() < deadline && !isSinglePidAlive(pid) && isProcessGroupAlive(pid)) {
       await Bun.sleep(25);
     }
   }
-  const groupSurvivors = detached && isProcessGroupAlive(pid);
-  const remainingDescendants = detached ? [] : listPosixDescendantsSync(pid);
+  const groupSurvivors = useGroupKill && (!dead || !isSinglePidAlive(pid)) && isProcessGroupAlive(pid);
+  const remainingDescendants = useGroupKill || dead ? [] : listPosixDescendantsSync(pid);
   if (!dead || groupSurvivors || remainingDescendants.length > 0) {
     for (let i = remainingDescendants.length - 1;i >= 0; i--) {
       try {
         process.kill(remainingDescendants[i], "SIGKILL");
       } catch {}
     }
-    for (let i = preDescendants.length - 1;i >= 0; i--) {
-      try {
-        process.kill(preDescendants[i], "SIGKILL");
-      } catch {}
+    if (!dead) {
+      for (let i = preDescendants.length - 1;i >= 0; i--) {
+        try {
+          process.kill(preDescendants[i], "SIGKILL");
+        } catch {}
+      }
     }
-    if (detached) {
+    if (groupSurvivors) {
       killProcessGroupSafe(pid, "SIGKILL");
     }
     if (!dead) {
@@ -302,7 +348,7 @@ async function terminateProcessTree(proc, opts) {
       dead = await settledWithin(proc.exited, FORCE_EXIT_WAIT_MS);
     }
   }
-  if (trackedProcesses.get(pid) === record && (!detached || !isProcessGroupAlive(pid))) {
+  if (trackedProcesses.get(pid) === record && (!useGroupKill || isSinglePidAlive(pid) || !isProcessGroupAlive(pid))) {
     trackedProcesses.delete(pid);
   }
   return dead;
@@ -310,7 +356,10 @@ async function terminateProcessTree(proc, opts) {
 function killProcessTreeSync(pid, opts) {
   if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid)
     return;
+  const leaderExited = opts?.leaderExited === true;
   if (process.platform === "win32") {
+    if (leaderExited)
+      return;
     try {
       Bun.spawnSync(["taskkill", "/pid", String(pid), "/T", "/F"], {
         stdin: "ignore",
@@ -326,7 +375,14 @@ function killProcessTreeSync(pid, opts) {
     return;
   }
   const detached = opts?.detached ?? true;
-  if (detached) {
+  const useGroupKill = detached && isSafeExternalPgid(pid);
+  if (leaderExited) {
+    if (useGroupKill && !isSinglePidAlive(pid) && isProcessGroupAlive(pid)) {
+      killProcessGroupSafe(pid, "SIGKILL");
+    }
+    return;
+  }
+  if (useGroupKill) {
     killProcessGroupSafe(pid, "SIGKILL");
   } else {
     for (const desc of listPosixDescendantsSync(pid).reverse()) {
@@ -344,20 +400,6 @@ async function terminateAllTrackedProcesses(graceMs = DEFAULT_GRACE_MS) {
   if (records.length === 0)
     return;
   await Promise.allSettled(records.map(async (record) => {
-    if (record.exited) {
-      if (record.detached && isProcessGroupAlive(record.pid)) {
-        killProcessGroupSafe(record.pid, "SIGTERM");
-        const deadline = Date.now() + Math.min(graceMs, 400);
-        while (Date.now() < deadline && isProcessGroupAlive(record.pid)) {
-          await Bun.sleep(25);
-        }
-        if (isProcessGroupAlive(record.pid)) {
-          killProcessGroupSafe(record.pid, "SIGKILL");
-        }
-      }
-      trackedProcesses.delete(record.pid);
-      return;
-    }
     await terminateProcessTree(record.proc, {
       graceMs,
       detached: record.detached
@@ -368,7 +410,11 @@ function killAllTrackedProcessesSync() {
   const records = [...trackedProcesses.values()];
   trackedProcesses.clear();
   for (const record of records) {
-    if (record.exited && (!record.detached || !isProcessGroupAlive(record.pid))) {
+    const leaderExited = record.exited || hasSubprocessExited(record.proc);
+    if (leaderExited) {
+      if (process.platform !== "win32" && record.detached && !isSinglePidAlive(record.pid) && isProcessGroupAlive(record.pid)) {
+        killProcessTreeSync(record.pid, { detached: true, leaderExited: true });
+      }
       continue;
     }
     killProcessTreeSync(record.pid, { detached: record.detached });

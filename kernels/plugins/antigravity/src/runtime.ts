@@ -302,9 +302,11 @@ export class AgyProcessTransport {
     this.closing = true;
     this.closePromise = (async () => {
       if (this.exitCode !== null) {
-        await terminateProcessTree(this.proc, {
-          graceMs: Math.min(graceMs, 400),
-        });
+        if (process.platform !== "win32") {
+          await terminateProcessTree(this.proc, {
+            graceMs: Math.min(graceMs, 400),
+          });
+        }
         return;
       }
       await terminateProcessTree(this.proc, {

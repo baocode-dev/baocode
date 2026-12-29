@@ -120,7 +120,14 @@ class FileIndex {
         environment: executable == ripgrep ? _ripgrepEnvironment : environment,
       );
       trackManagedChildProcess(process.pid);
-      unawaited(cancel?.whenCancelled.then((_) => killTree(process.pid)));
+      unawaited(
+        cancel?.whenCancelled.then(
+          (_) => killTree(
+            process.pid,
+            exited: process.exitCode.then<void>((_) {}),
+          ),
+        ),
+      );
       final stdout = process.stdout.transform(utf8.decoder).join();
       unawaited(process.stderr.drain<void>());
       final code = await process.exitCode;

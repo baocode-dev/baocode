@@ -275,9 +275,13 @@ export class AcpClient {
     this.markClosed("ACP client closed");
     this.closePromise = (async () => {
       if (this._exitCode !== null) {
-        // Root exited already; still sweep any reparented grandchildren in its
-        // isolated POSIX process group.
-        await terminateProcessTree(this.proc, { graceMs: Math.min(graceMs, 400) });
+        // Root exited already; terminateProcessTree only sweeps a tracked
+        // POSIX leaderless orphan group (no-op on Windows or if PID reused).
+        if (process.platform !== "win32") {
+          await terminateProcessTree(this.proc, {
+            graceMs: Math.min(graceMs, 400),
+          });
+        }
         return;
       }
       await terminateProcessTree(this.proc, {

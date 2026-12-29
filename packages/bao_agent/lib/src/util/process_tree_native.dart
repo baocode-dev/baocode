@@ -12,6 +12,15 @@ typedef ProcessTreePlan = ({
   Set<int> rootIsolatedPgids,
 });
 
+/// Pure escalation plan computed before sending follow-up `SIGTERM`/`SIGKILL`
+/// signals on POSIX so reused PIDs and reused PGID leaders are never targeted.
+typedef PosixEscalationPlan = ({
+  bool killRoot,
+  List<int> descendants,
+  Set<int> childGroups,
+  Set<int> rootGroups,
+});
+
 /// Live identity of a Windows process obtained via Win32 FFI without spawning
 /// any helper subprocess.
 typedef WindowsProcessIdentity = ({
@@ -144,6 +153,142 @@ ProcessTreePlan collectProcessTree(
     descendants: descendants,
     childIsolatedPgids: childIsolatedPgids,
     rootIsolatedPgids: rootIsolatedPgids,
+  );
+}
+
+/// Computes which POSIX PIDs and isolated process groups are safe to signal
+/// during follow-up cleanup or `SIGKILL` escalation.
+///
+/// Safety invariants against PID/PGID reuse:
+/// - When [rootExited] is true, [targetPid] is NEVER targeted (`killRoot` is
+///   false), children of a live [targetPid] in [liveTable] are NEVER followed,
+///   and any group in `rootIsolatedPgids` whose leader PID is alive (in
+///   [liveTable] or via [isPidAlive]) is skipped as a reused PGID.
+/// - Descendants in [merged] whose live command line differs from
+///   [initialCommands] (when both are supplied) are skipped as reused PIDs.
+/// - Only isolated groups with `pgid > 1 && pgid != ownPgid` are returned.
+PosixEscalationPlan planPosixEscalation({
+  required int targetPid,
+  required bool rootExited,
+  required ProcessTreeSnapshot merged,
+  required List<ProcessTableEntry> liveTable,
+  int? ownPid,
+  int? ownPgid,
+  int? knownPgid,
+  Map<int, String>? initialCommands,
+  Map<int, String>? liveCommands,
+  bool Function(int pid)? isPidAlive,
+}) {
+  final selfPid = ownPid ?? pid;
+  final byPid = {for (final entry in liveTable) entry.pid: entry};
+  final afterPlan = rootExited
+      ? null
+      : collectProcessTree(
+          targetPid,
+          liveTable,
+          ownPid: selfPid,
+          ownPgid: ownPgid,
+          knownPgid: knownPgid,
+        );
+
+  bool sameCommandIfKnown(int target) {
+    final before = initialCommands?[target];
+    final after = liveCommands?[target];
+    if (before == null || before.isEmpty || after == null || after.isEmpty) {
+      return true;
+    }
+    return before == after;
+  }
+
+  final allGroups = <int>{
+    ...merged.allIsolatedPgids,
+    ...?afterPlan?.childIsolatedPgids,
+    ...?afterPlan?.rootIsolatedPgids,
+  };
+  final mergedDescSet = merged.descendants.toSet();
+
+  final confirmedRoots = <int>{
+    if (!rootExited) targetPid,
+    ...?afterPlan?.descendants,
+  };
+
+  for (final descPid in merged.descendants) {
+    if (descPid <= 1 || descPid == selfPid) continue;
+    final entry = byPid[descPid];
+    if (entry == null) continue;
+    if (!sameCommandIfKnown(descPid)) continue;
+    final attachedToKnown =
+        (!rootExited && entry.ppid == targetPid) ||
+        mergedDescSet.contains(entry.ppid) ||
+        confirmedRoots.contains(entry.ppid);
+    final reparentedFromTree =
+        entry.ppid == 1 && (allGroups.contains(entry.pgid) || rootExited);
+    if (attachedToKnown || reparentedFromTree) {
+      confirmedRoots.add(descPid);
+    }
+  }
+
+  final escalatedDescendants = <int>[];
+  final escalatedSeen = <int>{};
+  final candidateChildGroups = <int>{
+    ...merged.childIsolatedPgids,
+    ...?afterPlan?.childIsolatedPgids,
+  };
+  for (final root in confirmedRoots) {
+    if (root != targetPid && escalatedSeen.add(root)) {
+      escalatedDescendants.add(root);
+    }
+    final subPlan = collectProcessTree(
+      root,
+      liveTable,
+      ownPid: selfPid,
+      ownPgid: ownPgid,
+    );
+    for (final d in subPlan.descendants) {
+      if (escalatedSeen.add(d)) escalatedDescendants.add(d);
+    }
+    candidateChildGroups.addAll(subPlan.childIsolatedPgids);
+  }
+
+  bool isSafeGroup(int group) =>
+      group > 1 && ownPgid != null && ownPgid > 1 && group != ownPgid;
+
+  final safeChildGroups = <int>{};
+  for (final group in candidateChildGroups) {
+    if (!isSafeGroup(group)) continue;
+    final leader = byPid[group];
+    if (leader != null) {
+      if (!confirmedRoots.contains(group) && !escalatedSeen.contains(group)) {
+        continue;
+      }
+      if (!sameCommandIfKnown(group)) continue;
+    } else if (isPidAlive?.call(group) ?? false) {
+      continue;
+    }
+    safeChildGroups.add(group);
+  }
+
+  final safeRootGroups = <int>{};
+  for (final group in {
+    ...merged.rootIsolatedPgids,
+    ...?afterPlan?.rootIsolatedPgids,
+  }) {
+    if (!isSafeGroup(group)) continue;
+    if (rootExited) {
+      // If the leader PID is alive after root exited, the PID/PGID was reused
+      // by an unrelated process — never signal its process group.
+      if (byPid.containsKey(group) || (isPidAlive?.call(group) ?? false)) {
+        continue;
+      }
+    }
+    safeRootGroups.add(group);
+  }
+
+  return (
+    killRoot: !rootExited,
+    descendants: escalatedDescendants,
+    childGroups: safeChildGroups,
+    rootGroups: safeRootGroups,
   );
 }
 
@@ -436,6 +581,7 @@ const _processTerminate = 0x0001;
 const _processSetQuota = 0x0100;
 const _processQueryLimitedInformation = 0x1000;
 const _stillActive = 259;
+const _errorAccessDenied = 5;
 const _th32csSnapProcess = 0x00000002;
 const _jobObjectExtendedLimitInformation = 9;
 const _jobObjectLimitBreakawayOk = 0x00000800;
@@ -571,6 +717,11 @@ final class _Win32 {
             'CloseHandle',
             isLeaf: true,
           ),
+      _getLastError = kernel32
+          .lookupFunction<Uint32 Function(), int Function()>(
+            'GetLastError',
+            isLeaf: true,
+          ),
       _openProcess = kernel32
           .lookupFunction<
             IntPtr Function(Uint32, Int32, Uint32),
@@ -657,6 +808,7 @@ final class _Win32 {
   final Pointer<Void> Function(int, int, int) _heapAlloc;
   final int Function(int, int, Pointer<Void>) _heapFree;
   final int Function(int) _closeHandle;
+  final int Function() _getLastError;
   final int Function(int, int, int) _openProcess;
   final int Function(int, int) _terminateProcess;
   final int Function(int, Pointer<Uint32>) _getExitCodeProcess;
@@ -773,7 +925,12 @@ final class _Win32 {
 
   bool isProcessAlive(int targetPid) {
     final handle = _openProcess(_processQueryLimitedInformation, 0, targetPid);
-    if (handle == 0) return false;
+    if (handle == 0) {
+      // ERROR_ACCESS_DENIED (5) means the process exists at a higher privilege
+      // or integrity level; treat as alive so cross-privilege app instances are
+      // never misclassified as dead.
+      return _getLastError() == _errorAccessDenied;
+    }
     final heap = _getProcessHeap();
     final codePtr = _heapAlloc(
       heap,

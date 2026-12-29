@@ -124,7 +124,11 @@ class StdioTransport extends McpTransport {
       onTimeout: () => -1,
     );
     if (exited == -1 || !snapshot.isEmpty) {
-      await killTree(process.pid, initialSnapshot: snapshot);
+      await killTree(
+        process.pid,
+        exited: process.exitCode.then<void>((_) {}),
+        initialSnapshot: snapshot,
+      );
     }
   }
 }

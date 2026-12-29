@@ -7,6 +7,7 @@ import 'process_tree_native.dart';
 
 export 'process_tree_native.dart'
     show
+        PosixEscalationPlan,
         ProcessTableEntry,
         ProcessTreePlan,
         ProcessTreeSnapshot,
@@ -14,6 +15,7 @@ export 'process_tree_native.dart'
         collectProcessTree,
         parsePosixEtimeSeconds,
         parseProcessTable,
+        planPosixEscalation,
         posixIsProcessAlive,
         posixKillPid,
         posixKillProcessGroup,
@@ -37,21 +39,33 @@ Future<void> killTree(
   bool force = false,
   bool? windows,
   int? pgid,
+  Future<void>? exited,
   ProcessTreeSnapshot? initialSnapshot,
   Duration escalationDelay = const Duration(seconds: 2),
 }) async {
   if (targetPid <= 1 || targetPid == pid) return;
+  var rootExited = false;
+  if (exited != null) {
+    unawaited(
+      exited.then<void>(
+        (_) => rootExited = true,
+        onError: (Object _) => rootExited = true,
+      ),
+    );
+  }
   if (windows ?? Platform.isWindows) {
     final snapshot =
         initialSnapshot ??
         (Platform.isWindows ? snapshotProcessTreeSync(targetPid) : null);
-    try {
-      await Process.run('taskkill', ['/T', '/F', '/PID', '$targetPid']);
-    } on ProcessException {
-      if (Platform.isWindows) {
-        if (!windowsTerminatePid(targetPid)) Process.killPid(targetPid);
-      } else {
-        Process.killPid(targetPid);
+    if (!rootExited) {
+      try {
+        await Process.run('taskkill', ['/T', '/F', '/PID', '$targetPid']);
+      } on ProcessException {
+        if (Platform.isWindows) {
+          if (!windowsTerminatePid(targetPid)) Process.killPid(targetPid);
+        } else {
+          Process.killPid(targetPid);
+        }
       }
     }
     if (Platform.isWindows && snapshot != null) {
@@ -60,145 +74,181 @@ Future<void> killTree(
     return;
   }
 
-  final snapshot = await _snapshotPosix(targetPid, knownPgid: pgid);
+  final initialRead = await _readPosixProcessTableWithCommands();
+  final ownPgid = posixOwnPgid();
+  final livePgid = rootExited ? pgid : (pgid ?? posixPgidOf(targetPid));
+  final snapshotPlan = rootExited
+      ? (
+          descendants: const <int>[],
+          childIsolatedPgids: const <int>{},
+          rootIsolatedPgids: const <int>{},
+        )
+      : collectProcessTree(
+          targetPid,
+          initialRead.table,
+          ownPgid: ownPgid,
+          knownPgid: livePgid,
+        );
   final descendants = <int>[
     ...?initialSnapshot?.descendants,
-    for (final d in snapshot.descendants)
+    for (final d in snapshotPlan.descendants)
       if (!(initialSnapshot?.descendants.contains(d) ?? false)) d,
   ];
   final childGroups = <int>{
     ...?initialSnapshot?.childIsolatedPgids,
-    ...snapshot.childIsolatedPgids,
+    ...snapshotPlan.childIsolatedPgids,
   };
   final rootGroups = <int>{
     ...?initialSnapshot?.rootIsolatedPgids,
-    ...snapshot.rootIsolatedPgids,
+    ...snapshotPlan.rootIsolatedPgids,
   };
+  final mergedSnapshot = ProcessTreeSnapshot(
+    rootPid: targetPid,
+    descendants: descendants,
+    childIsolatedPgids: childGroups,
+    rootIsolatedPgids: rootGroups,
+  );
   final signal = force ? ProcessSignal.sigkill : ProcessSignal.sigterm;
 
-  // Signal descendants and their isolated process groups bottom-up BEFORE the
-  // parent so the parent exiting cannot reparent survivors to PID 1 before we
-  // reach them.
-  for (final group in childGroups) {
-    posixKillProcessGroup(group, signal);
+  if (rootExited) {
+    final initialEscalation = planPosixEscalation(
+      targetPid: targetPid,
+      rootExited: true,
+      merged: mergedSnapshot,
+      liveTable: initialRead.table,
+      ownPgid: ownPgid,
+      knownPgid: pgid,
+      isPidAlive: posixIsProcessAlive,
+    );
+    for (final group in initialEscalation.childGroups) {
+      posixKillProcessGroup(group, signal, ownPgid: ownPgid);
+    }
+    for (var i = initialEscalation.descendants.length - 1; i >= 0; i--) {
+      posixKillPid(initialEscalation.descendants[i], signal);
+    }
+    for (final group in initialEscalation.rootGroups) {
+      posixKillProcessGroup(group, signal, ownPgid: ownPgid);
+    }
+  } else {
+    // Signal descendants and their isolated process groups bottom-up BEFORE the
+    // parent so the parent exiting cannot reparent survivors to PID 1 before we
+    // reach them.
+    for (final group in childGroups) {
+      posixKillProcessGroup(group, signal, ownPgid: ownPgid);
+    }
+    for (var i = descendants.length - 1; i >= 0; i--) {
+      posixKillPid(descendants[i], signal);
+    }
+    for (final group in rootGroups) {
+      posixKillProcessGroup(group, signal, ownPgid: ownPgid);
+    }
+    posixKillPid(targetPid, signal);
   }
-  for (var i = descendants.length - 1; i >= 0; i--) {
-    posixKillPid(descendants[i], signal);
-  }
-  for (final group in rootGroups) {
-    posixKillProcessGroup(group, signal);
-  }
-  posixKillPid(targetPid, signal);
   if (force) return;
 
-  // Escalate any survivors after [escalationDelay], checking live process
-  // relationships so reused PIDs are never signaled.
+  final initialCommands = initialRead.commands;
+  final initialRootCommand = initialCommands[targetPid];
+
+  // Escalate any survivors after [escalationDelay], checking exit status and
+  // live command identity so reused PIDs/PGIDs are never signaled.
   unawaited(
     Future<void>.delayed(escalationDelay, () async {
-      final liveTable = await _readPosixProcessTable();
-      final ownPgid = posixOwnPgid();
-      final livePlan = collectProcessTree(
-        targetPid,
-        liveTable,
-        ownPgid: ownPgid,
+      final liveRead = await _readPosixProcessTableWithCommands();
+      final currentOwnPgid = posixOwnPgid();
+      final byPid = {for (final entry in liveRead.table) entry.pid: entry};
+      var effectiveRootExited = rootExited || !byPid.containsKey(targetPid);
+      if (!effectiveRootExited &&
+          initialRootCommand != null &&
+          initialRootCommand.isNotEmpty) {
+        final liveRootCommand = liveRead.commands[targetPid];
+        if (liveRootCommand != null && liveRootCommand != initialRootCommand) {
+          effectiveRootExited = true;
+        }
+      }
+
+      final escalation = planPosixEscalation(
+        targetPid: targetPid,
+        rootExited: effectiveRootExited,
+        merged: mergedSnapshot,
+        liveTable: liveRead.table,
+        ownPgid: currentOwnPgid,
         knownPgid: pgid,
+        initialCommands: initialCommands,
+        liveCommands: liveRead.commands,
+        isPidAlive: posixIsProcessAlive,
       );
-      final byPid = {for (final entry in liveTable) entry.pid: entry};
-      final allGroups = {
-        ...childGroups,
-        ...rootGroups,
-        ...livePlan.childIsolatedPgids,
-        ...livePlan.rootIsolatedPgids,
-      };
-      final descSet = descendants.toSet();
-      final confirmedRoots = <int>{
-        if (byPid.containsKey(targetPid)) targetPid,
-        ...livePlan.descendants,
-      };
-      for (final d in descendants) {
-        final entry = byPid[d];
-        if (entry == null) continue;
-        final attachedToKnown =
-            entry.ppid == targetPid ||
-            descSet.contains(entry.ppid) ||
-            confirmedRoots.contains(entry.ppid);
-        final reparentedFromTree =
-            entry.ppid == 1 &&
-            (allGroups.contains(entry.pgid) || !byPid.containsKey(targetPid));
-        if (attachedToKnown || reparentedFromTree) {
-          confirmedRoots.add(d);
-        }
-      }
 
-      final escalated = <int>[];
-      final seen = <int>{};
-      final escalatedGroups = <int>{
-        ...childGroups,
-        ...livePlan.childIsolatedPgids,
-      };
-      for (final root in confirmedRoots) {
-        if (root != targetPid && seen.add(root)) escalated.add(root);
-        final sub = collectProcessTree(root, liveTable, ownPgid: ownPgid);
-        for (final d in sub.descendants) {
-          if (seen.add(d)) escalated.add(d);
-        }
-        escalatedGroups.addAll(sub.childIsolatedPgids);
-      }
-
-      for (final group in escalatedGroups) {
-        if (!posixProcessGroupHasMembers(group, ownPgid: ownPgid)) continue;
-        final leader = byPid[group];
-        if (leader != null &&
-            !confirmedRoots.contains(group) &&
-            !seen.contains(group) &&
-            !descSet.contains(group)) {
+      for (final group in escalation.childGroups) {
+        if (!posixProcessGroupHasMembers(group, ownPgid: currentOwnPgid)) {
           continue;
         }
-        posixKillProcessGroup(group, ProcessSignal.sigkill, ownPgid: ownPgid);
+        posixKillProcessGroup(
+          group,
+          ProcessSignal.sigkill,
+          ownPgid: currentOwnPgid,
+        );
       }
-      for (var i = escalated.length - 1; i >= 0; i--) {
-        posixKillPid(escalated[i], ProcessSignal.sigkill);
+      for (var i = escalation.descendants.length - 1; i >= 0; i--) {
+        posixKillPid(escalation.descendants[i], ProcessSignal.sigkill);
       }
-      for (final group in {...rootGroups, ...livePlan.rootIsolatedPgids}) {
-        if (!posixProcessGroupHasMembers(group, ownPgid: ownPgid)) continue;
-        posixKillProcessGroup(group, ProcessSignal.sigkill, ownPgid: ownPgid);
+      for (final group in escalation.rootGroups) {
+        if (!posixProcessGroupHasMembers(group, ownPgid: currentOwnPgid)) {
+          continue;
+        }
+        posixKillProcessGroup(
+          group,
+          ProcessSignal.sigkill,
+          ownPgid: currentOwnPgid,
+        );
       }
-      if (byPid.containsKey(targetPid)) {
+      if (escalation.killRoot && byPid.containsKey(targetPid)) {
         posixKillPid(targetPid, ProcessSignal.sigkill);
       }
     }),
   );
 }
 
-Future<List<ProcessTableEntry>> _readPosixProcessTable() async {
+Future<({List<ProcessTableEntry> table, Map<int, String> commands})>
+_readPosixProcessTableWithCommands() async {
   try {
-    final result = await Process.run('ps', const ['-eo', 'pid=,ppid=,pgid=']);
-    if (result.exitCode != 0) return const [];
-    return parseProcessTable('${result.stdout}');
+    final result = await Process.run('ps', const [
+      '-ewwo',
+      'pid=,ppid=,pgid=,command=',
+    ]);
+    if (result.exitCode != 0) {
+      return (
+        table: const <ProcessTableEntry>[],
+        commands: const <int, String>{},
+      );
+    }
+    final table = <ProcessTableEntry>[];
+    final commands = <int, String>{};
+    final pattern = RegExp(r'^(\d+)\s+(\d+)\s+(\d+)\s*(.*)$');
+    for (final rawLine in '${result.stdout}'.split('\n')) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      final match = pattern.firstMatch(line);
+      if (match == null) continue;
+      final entryPid = int.tryParse(match.group(1)!);
+      final entryPpid = int.tryParse(match.group(2)!);
+      final entryPgid = int.tryParse(match.group(3)!);
+      if (entryPid == null ||
+          entryPpid == null ||
+          entryPgid == null ||
+          entryPid <= 0) {
+        continue;
+      }
+      table.add((pid: entryPid, ppid: entryPpid, pgid: entryPgid));
+      final cmd = match.group(4)!.trim();
+      if (cmd.isNotEmpty) commands[entryPid] = cmd;
+    }
+    return (table: table, commands: commands);
   } on Object {
-    return const [];
+    return (
+      table: const <ProcessTableEntry>[],
+      commands: const <int, String>{},
+    );
   }
-}
-
-Future<ProcessTreeSnapshot> _snapshotPosix(
-  int targetPid, {
-  int? knownPgid,
-}) async {
-  final table = await _readPosixProcessTable();
-  final ownPgid = posixOwnPgid();
-  final livePgid = knownPgid ?? posixPgidOf(targetPid);
-  final plan = collectProcessTree(
-    targetPid,
-    table,
-    ownPgid: ownPgid,
-    knownPgid: livePgid,
-  );
-  return ProcessTreeSnapshot(
-    rootPid: targetPid,
-    descendants: plan.descendants,
-    childIsolatedPgids: plan.childIsolatedPgids,
-    rootIsolatedPgids: plan.rootIsolatedPgids,
-  );
 }
 
 /// [environment] as a process is given it on Windows (when [windows];

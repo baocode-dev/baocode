@@ -7,6 +7,7 @@ import 'package:bao_agent/bao_agent.dart'
         ProcessTreeSnapshot,
         collectProcessTree,
         parseProcessTable,
+        planPosixEscalation,
         posixIsProcessAlive,
         posixKillPid,
         posixKillProcessGroup,
@@ -24,6 +25,7 @@ import 'process_isolate.dart';
 
 export 'package:bao_agent/bao_agent.dart'
     show
+        PosixEscalationPlan,
         ProcessTableEntry,
         ProcessTreePlan,
         ProcessTreeSnapshot,
@@ -31,6 +33,7 @@ export 'package:bao_agent/bao_agent.dart'
         collectProcessTree,
         parsePosixEtimeSeconds,
         parseProcessTable,
+        planPosixEscalation,
         posixIsProcessAlive,
         posixKillPid,
         posixKillProcessGroup,
@@ -313,37 +316,69 @@ Future<void> stopProcessTree(
   }
 
   // POSIX path.
-  final liveSnapshot = await snapshotProcessTree(
-    targetPid,
-    knownPgid: pgid,
-    useIsolate: useIsolate,
-  );
-  final merged = _mergeSnapshots(targetPid, preSnapshot, liveSnapshot);
   final ownPgid = posixOwnPgid();
   final signal = force ? ProcessSignal.sigkill : ProcessSignal.sigterm;
+  final ProcessTreeSnapshot merged;
 
-  // If the root already exited during gracefulClose, check whether anything in
-  // the pre-close snapshot is actually still alive before sending signals.
-  if (alreadyExited && !_hasAnyPosixSurvivor(merged, ownPgid: ownPgid)) {
+  if (alreadyExited) {
+    // Root already exited during gracefulClose: do NOT snapshot by targetPid
+    // (it may have been reused by an unrelated process). Validate preSnapshot
+    // survivors against the live table instead.
+    merged = preSnapshot ?? ProcessTreeSnapshot(rootPid: targetPid);
+    final liveTable = await _readPosixTable(useIsolate: useIsolate);
+    final initialPlan = planPosixEscalation(
+      targetPid: targetPid,
+      rootExited: true,
+      merged: merged,
+      liveTable: liveTable,
+      ownPgid: ownPgid,
+      knownPgid: pgid,
+      isPidAlive: posixIsProcessAlive,
+    );
+    final hasTargets =
+        initialPlan.descendants.isNotEmpty ||
+        initialPlan.childGroups.any(
+          (g) => posixProcessGroupHasMembers(g, ownPgid: ownPgid),
+        ) ||
+        initialPlan.rootGroups.any(
+          (g) => posixProcessGroupHasMembers(g, ownPgid: ownPgid),
+        );
+    if (!hasTargets) {
+      onSignaled?.call();
+      return;
+    }
+    for (final group in initialPlan.childGroups) {
+      posixKillProcessGroup(group, signal, ownPgid: ownPgid);
+    }
+    for (var i = initialPlan.descendants.length - 1; i >= 0; i--) {
+      posixKillPid(initialPlan.descendants[i], signal);
+    }
+    for (final group in initialPlan.rootGroups) {
+      posixKillProcessGroup(group, signal, ownPgid: ownPgid);
+    }
     onSignaled?.call();
-    return;
-  }
+  } else {
+    final liveSnapshot = await snapshotProcessTree(
+      targetPid,
+      knownPgid: pgid,
+      useIsolate: useIsolate,
+    );
+    merged = _mergeSnapshots(targetPid, preSnapshot, liveSnapshot);
 
-  // Signal leaves and isolated child groups first, then the root and its own
-  // isolated group, preventing parent-exit reparenting races.
-  for (final group in merged.childIsolatedPgids) {
-    posixKillProcessGroup(group, signal, ownPgid: ownPgid);
-  }
-  for (var i = merged.descendants.length - 1; i >= 0; i--) {
-    posixKillPid(merged.descendants[i], signal);
-  }
-  for (final group in merged.rootIsolatedPgids) {
-    posixKillProcessGroup(group, signal, ownPgid: ownPgid);
-  }
-  if (!alreadyExited) {
+    // Signal leaves and isolated child groups first, then the root and its own
+    // isolated group, preventing parent-exit reparenting races.
+    for (final group in merged.childIsolatedPgids) {
+      posixKillProcessGroup(group, signal, ownPgid: ownPgid);
+    }
+    for (var i = merged.descendants.length - 1; i >= 0; i--) {
+      posixKillPid(merged.descendants[i], signal);
+    }
+    for (final group in merged.rootIsolatedPgids) {
+      posixKillProcessGroup(group, signal, ownPgid: ownPgid);
+    }
     posixKillPid(targetPid, signal);
+    onSignaled?.call();
   }
-  onSignaled?.call();
 
   if (force) {
     if (!alreadyExited && exited != null) {
@@ -377,87 +412,30 @@ Future<void> stopProcessTree(
   }
 
   // Re-scan to catch any newly spawned descendants and escalate survivors to
-  // SIGKILL without signaling unrelated reused PIDs.
+  // SIGKILL without signaling unrelated reused PIDs or PGIDs.
   final afterTable = await _readPosixTable(useIsolate: useIsolate);
-  final afterPlan = collectProcessTree(
-    targetPid,
-    afterTable,
+  final escalation = planPosixEscalation(
+    targetPid: targetPid,
+    rootExited: rootExited,
+    merged: merged,
+    liveTable: afterTable,
     ownPgid: ownPgid,
     knownPgid: pgid,
+    isPidAlive: posixIsProcessAlive,
   );
-  final byPid = {for (final entry in afterTable) entry.pid: entry};
-  final allGroups = <int>{
-    ...merged.allIsolatedPgids,
-    ...afterPlan.childIsolatedPgids,
-    ...afterPlan.rootIsolatedPgids,
-  };
-  final mergedDescSet = merged.descendants.toSet();
 
-  // Confirm every surviving root of the original tree (either still attached to
-  // targetPid / a known ancestor, or reparented to PID 1 after targetPid exited
-  // / inside an isolated PGID), then expand any newly spawned descendants of
-  // those confirmed survivors so multi-level SIGTERM-ignoring trees (e.g.
-  // parent -> child -> grandchild) never escape escalation.
-  final confirmedRoots = <int>{
-    if (!rootExited || byPid.containsKey(targetPid)) targetPid,
-    ...afterPlan.descendants,
-  };
-  for (final descPid in merged.descendants) {
-    final entry = byPid[descPid];
-    if (entry == null) continue;
-    final attachedToKnown =
-        entry.ppid == targetPid ||
-        mergedDescSet.contains(entry.ppid) ||
-        confirmedRoots.contains(entry.ppid);
-    final reparentedFromTree =
-        entry.ppid == 1 &&
-        (allGroups.contains(entry.pgid) || !byPid.containsKey(targetPid));
-    if (attachedToKnown || reparentedFromTree) {
-      confirmedRoots.add(descPid);
-    }
-  }
-
-  final escalatedDescendants = <int>[];
-  final escalatedSeen = <int>{};
-  final escalatedChildGroups = <int>{
-    ...merged.childIsolatedPgids,
-    ...afterPlan.childIsolatedPgids,
-  };
-  for (final root in confirmedRoots) {
-    if (root != targetPid && escalatedSeen.add(root)) {
-      escalatedDescendants.add(root);
-    }
-    final subPlan = collectProcessTree(root, afterTable, ownPgid: ownPgid);
-    for (final d in subPlan.descendants) {
-      if (escalatedSeen.add(d)) escalatedDescendants.add(d);
-    }
-    escalatedChildGroups.addAll(subPlan.childIsolatedPgids);
-  }
-
-  for (final group in escalatedChildGroups) {
+  for (final group in escalation.childGroups) {
     if (!posixProcessGroupHasMembers(group, ownPgid: ownPgid)) continue;
-    final leader = byPid[group];
-    if (leader != null &&
-        !confirmedRoots.contains(group) &&
-        !escalatedSeen.contains(group) &&
-        !mergedDescSet.contains(group)) {
-      continue;
-    }
     posixKillProcessGroup(group, ProcessSignal.sigkill, ownPgid: ownPgid);
   }
-  for (var i = escalatedDescendants.length - 1; i >= 0; i--) {
-    posixKillPid(escalatedDescendants[i], ProcessSignal.sigkill);
+  for (var i = escalation.descendants.length - 1; i >= 0; i--) {
+    posixKillPid(escalation.descendants[i], ProcessSignal.sigkill);
   }
-  for (final group in {
-    ...merged.rootIsolatedPgids,
-    ...afterPlan.rootIsolatedPgids,
-  }) {
+  for (final group in escalation.rootGroups) {
     if (!posixProcessGroupHasMembers(group, ownPgid: ownPgid)) continue;
-    // Skip if a brand-new unrelated leader now holds this PID/PGID.
-    if (rootExited && byPid.containsKey(group)) continue;
     posixKillProcessGroup(group, ProcessSignal.sigkill, ownPgid: ownPgid);
   }
-  if (!rootExited || byPid.containsKey(targetPid)) {
+  if (escalation.killRoot) {
     posixKillPid(targetPid, ProcessSignal.sigkill);
   }
   if (!rootExited && exited != null) {

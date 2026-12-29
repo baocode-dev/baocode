@@ -162,24 +162,52 @@ final class WindowsPty extends Pty {
           detail: 'Windows error $lastError',
         );
       }
-      // Assign the suspended child to a dedicated Job Object before resuming
-      // so every process started in this terminal inherits the job atomically
-      // and is destroyed on kill() or if the parent app crashes.
-      final job = _createKillOnCloseJob(info.ref.hProcess);
-      _resumeThread(info.ref.hThread);
-      _closeHandle(info.ref.hThread);
-      final pty = WindowsPty._(
-        info.ref.dwProcessId,
-        info.ref.hProcess,
-        console,
-        inputWrite,
-        outputRead,
-        job,
-      );
-      opened.clear();
-      console = 0;
-      await pty._serve();
-      return pty;
+      var processHandle = info.ref.hProcess;
+      var threadHandle = info.ref.hThread;
+      var job = 0;
+      try {
+        // Assign the suspended child to a dedicated Job Object before resuming
+        // so every process started in this terminal inherits the job atomically
+        // and is destroyed on kill() or if the parent app crashes.
+        job = _createKillOnCloseJob(processHandle);
+        if (_resumeThread(threadHandle) == _resumeThreadFailed) {
+          throw _error('$executable could not resume');
+        }
+        _closeHandle(threadHandle);
+        threadHandle = 0;
+        final pty = WindowsPty._(
+          info.ref.dwProcessId,
+          processHandle,
+          console,
+          inputWrite,
+          outputRead,
+          job,
+        );
+        // Transfer handle ownership to [pty]; if [_serve] throws, abort startup
+        // cleanly so neither the child nor any Win32 handles leak.
+        processHandle = 0;
+        job = 0;
+        opened.clear();
+        console = 0;
+        try {
+          await pty._serve();
+        } on Object {
+          pty._abortStartup();
+          rethrow;
+        }
+        return pty;
+      } on Object {
+        if (processHandle != 0) {
+          _terminateProcess(processHandle, 1);
+          _closeHandle(processHandle);
+        }
+        if (threadHandle != 0) _closeHandle(threadHandle);
+        if (job != 0) {
+          _terminateJobObject(job, 1);
+          _closeHandle(job);
+        }
+        rethrow;
+      }
     } finally {
       // After a failure. The output's read end goes first, or closing the
       // console could wait on it.
@@ -273,12 +301,41 @@ final class WindowsPty extends Pty {
 
   Future<void> _serve() async {
     final writer = ReceivePort();
-    await Isolate.spawn(_writeConsole, (
-      writer.sendPort,
-      _inputHandle,
-    ), debugName: 'conpty input');
-    _writer = await writer.first as SendPort;
+    try {
+      await Isolate.spawn(_writeConsole, (
+        writer.sendPort,
+        _inputHandle,
+      ), debugName: 'conpty input');
+      _writer = await writer.first as SendPort;
+    } finally {
+      writer.close();
+    }
     _poll.start();
+  }
+
+  /// Cleans up the child process and every Win32 handle if [_serve] fails
+  /// after [WindowsPty._] has taken ownership of them.
+  void _abortStartup() {
+    _finished = true;
+    _poll.stop();
+    _io.free();
+    if (_job != 0) {
+      _terminateJobObject(_job, 1);
+      _closeHandle(_job);
+      _job = 0;
+    }
+    _terminateProcess(_process, 1);
+    _closeHandle(_process);
+    // Close the pipe ends before closing the console so ClosePseudoConsole
+    // never blocks on unread output.
+    _closeHandle(_outputHandle);
+    if (_writer != null) {
+      _writer!.send(null);
+      _writer = null;
+    } else {
+      _closeHandle(_inputHandle);
+    }
+    _closePseudoConsole(_console);
   }
 
   /// The bytes waiting in the output pipe; -1 once it is broken, the console
@@ -689,6 +746,7 @@ const _waitObject0 = 0;
 const _heapZeroMemory = 0x00000008;
 const _startfUseStdHandles = 0x00000100;
 const _createSuspended = 0x00000004;
+const _resumeThreadFailed = 0xFFFFFFFF;
 const _extendedStartupInfoPresent = 0x00080000;
 const _createUnicodeEnvironment = 0x00000400;
 const _procThreadAttributePseudoConsole = 0x00020016;

@@ -250,15 +250,25 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
         return _backgroundOutput(task);
       case 'timeout':
         timedOut = true;
-        await killTree(process.pid);
+        await killTree(
+          process.pid,
+          exited: process.exitCode.then<void>((_) {}),
+        );
       case 'cancel':
         interrupted = true;
-        await killTree(process.pid);
+        await killTree(
+          process.pid,
+          exited: process.exitCode.then<void>((_) {}),
+        );
     }
     final code = await process.exitCode.timeout(
       const Duration(seconds: 5),
       onTimeout: () async {
-        await killTree(process.pid, force: true);
+        await killTree(
+          process.pid,
+          force: true,
+          exited: process.exitCode.then<void>((_) {}),
+        );
         return -9;
       },
     );

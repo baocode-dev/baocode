@@ -4,11 +4,13 @@ import 'dart:io';
 
 import 'package:bao_remote/local.dart'
     show
+        ProcessTreeSnapshot,
         collectProcessTree,
         isProcessAlive,
         parseDescendantPids,
         parsePosixEtimeSeconds,
         parseProcessTable,
+        planPosixEscalation,
         posixKillProcessGroup,
         posixOwnPgid,
         stopProcessTree;
@@ -75,6 +77,94 @@ void main() {
       expect(parsePosixEtimeSeconds('01:02:03'), 3723);
       expect(parsePosixEtimeSeconds('2-01:02:03'), 2 * 86400 + 3723);
       expect(parsePosixEtimeSeconds('bad'), isNull);
+    });
+  });
+
+  group('planPosixEscalation PID/PGID reuse guards', () {
+    test('never kills reused targetPid, its new children, or its reused PGID '
+        'when rootExited is true', () {
+      // Original root 200 (pgid=200) exited, then OS recycled PID 200 to an
+      // unrelated process leading PGID 200 with a new child 901.
+      const reusedTable = '''
+   1    0    1
+ 100   99  100
+ 200    1  200
+ 901  200  200
+''';
+      final merged = ProcessTreeSnapshot(
+        rootPid: 200,
+        descendants: const [201],
+        rootIsolatedPgids: const {200},
+      );
+      final plan = planPosixEscalation(
+        targetPid: 200,
+        rootExited: true,
+        merged: merged,
+        liveTable: parseProcessTable(reusedTable),
+        ownPid: 100,
+        ownPgid: 100,
+        knownPgid: 200,
+        isPidAlive: (p) => p == 200 || p == 901,
+      );
+      expect(plan.killRoot, isFalse);
+      expect(plan.descendants, isEmpty);
+      expect(plan.rootGroups, isEmpty);
+      expect(plan.childGroups, isEmpty);
+    });
+
+    test('still reaps genuine leaderless orphan group & reparented descendants '
+        'when rootExited is true and leader PID is dead', () {
+      const orphanTable = '''
+   1    0    1
+ 100   99  100
+ 201    1  200
+ 202  201  200
+''';
+      final merged = ProcessTreeSnapshot(
+        rootPid: 200,
+        descendants: const [201],
+        rootIsolatedPgids: const {200},
+      );
+      final plan = planPosixEscalation(
+        targetPid: 200,
+        rootExited: true,
+        merged: merged,
+        liveTable: parseProcessTable(orphanTable),
+        ownPid: 100,
+        ownPgid: 100,
+        knownPgid: 200,
+        isPidAlive: (p) => p == 201 || p == 202,
+      );
+      expect(plan.killRoot, isFalse);
+      expect(plan.rootGroups, {200});
+      expect(plan.descendants, [201, 202]);
+    });
+
+    test('skips descendant PID reused by a different command', () {
+      const reusedChildTable = '''
+   1    0    1
+ 100   99  100
+ 201    1  201
+''';
+      final merged = ProcessTreeSnapshot(
+        rootPid: 200,
+        descendants: const [201],
+        childIsolatedPgids: const {201},
+      );
+      final plan = planPosixEscalation(
+        targetPid: 200,
+        rootExited: true,
+        merged: merged,
+        liveTable: parseProcessTable(reusedChildTable),
+        ownPid: 100,
+        ownPgid: 100,
+        initialCommands: const {201: 'node mcp-server.js'},
+        liveCommands: const {201: '/usr/bin/vim notes.txt'},
+        isPidAlive: (p) => p == 201,
+      );
+      expect(plan.killRoot, isFalse);
+      expect(plan.descendants, isEmpty);
+      expect(plan.childGroups, isEmpty);
     });
   });
 

@@ -6,6 +6,7 @@ import 'package:bao_remote/local.dart'
     show
         WindowsProcessIdentity,
         parsePosixEtimeSeconds,
+        posixIsProcessAlive,
         posixKillProcessGroup,
         posixOwnPgid,
         posixPgidOf,
@@ -15,6 +16,7 @@ import 'package:bao_remote/local.dart'
         trackManagedChildProcess,
         windowsIsProcessAlive,
         windowsProcessIdentity;
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import 'data_dir.dart' show writeFileAtomically;
@@ -201,7 +203,9 @@ class ChildProcessRegistry {
     required int? recordedStartedAt,
     required int reapStartedMs,
   }) {
-    if (members.isEmpty) return false;
+    // Fail-closed: require a recorded launch timestamp so stale or legacy
+    // entries without time bounds can never reap an unrelated orphan group.
+    if (members.isEmpty || recordedStartedAt == null) return false;
     final memberPids = <int>{for (final m in members) m.pid};
     for (final member in members) {
       // Never touch invalid PIDs, ourselves, mismatched PGIDs, or a group
@@ -222,12 +226,13 @@ class ChildProcessRegistry {
           memberPids.contains(member.ppid);
       if (!orphanParent) return false;
 
-      if (recordedStartedAt != null && member.etimeSeconds != null) {
-        final memberStartMs = reapStartedMs - member.etimeSeconds! * 1000;
-        if (memberStartMs < recordedStartedAt - 15000 ||
-            memberStartMs > reapStartedMs + 5000) {
-          return false;
-        }
+      // Fail-closed when elapsed time cannot be parsed.
+      final etimeSeconds = member.etimeSeconds;
+      if (etimeSeconds == null) return false;
+      final memberStartMs = reapStartedMs - etimeSeconds * 1000;
+      if (memberStartMs < recordedStartedAt - 15000 ||
+          memberStartMs > reapStartedMs + 5000) {
+        return false;
       }
     }
     return true;
@@ -523,15 +528,35 @@ class ChildProcessRegistry {
     return true;
   }
 
-  static bool _defaultSignalGroup(int pgid) {
-    final ownPgid = posixOwnPgid();
-    if (!posixKillProcessGroup(pgid, ProcessSignal.sigterm, ownPgid: ownPgid)) {
+  static bool _defaultSignalGroup(int pgid) =>
+      signalOrphanGroupWithEscalation(pgid, ownPgid: posixOwnPgid());
+
+  /// Sends `SIGTERM` to a verified leaderless orphan POSIX process group and
+  /// escalates to `SIGKILL` after [escalationDelay] only if the leader PID is
+  /// still dead (not reused by a new leader) and group members remain alive.
+  @visibleForTesting
+  static bool signalOrphanGroupWithEscalation(
+    int pgid, {
+    required int? ownPgid,
+    Duration escalationDelay = const Duration(milliseconds: 1500),
+    bool Function(int pgid, ProcessSignal signal, {int? ownPgid})? killGroup,
+    bool Function(int pgid, {int? ownPgid})? hasMembers,
+    bool Function(int pid)? isLeaderAlive,
+  }) {
+    final sendGroup = killGroup ?? posixKillProcessGroup;
+    final checkMembers = hasMembers ?? posixProcessGroupHasMembers;
+    final checkLeaderAlive = isLeaderAlive ?? posixIsProcessAlive;
+    if (checkLeaderAlive(pgid)) return false;
+    if (!sendGroup(pgid, ProcessSignal.sigterm, ownPgid: ownPgid)) {
       return false;
     }
     unawaited(
-      Future<void>.delayed(const Duration(milliseconds: 1500), () {
-        if (posixProcessGroupHasMembers(pgid, ownPgid: ownPgid)) {
-          posixKillProcessGroup(pgid, ProcessSignal.sigkill, ownPgid: ownPgid);
+      Future<void>.delayed(escalationDelay, () {
+        // Re-verify the leader PID has not been recycled before escalating
+        // `-pgid` to SIGKILL.
+        if (checkLeaderAlive(pgid)) return;
+        if (checkMembers(pgid, ownPgid: ownPgid)) {
+          sendGroup(pgid, ProcessSignal.sigkill, ownPgid: ownPgid);
         }
       }),
     );

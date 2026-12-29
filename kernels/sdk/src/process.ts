@@ -115,14 +115,48 @@ export function enterOwnProcessGroup(): number | null {
   return null;
 }
 
-function isSafeExternalPgid(pgid: number): boolean {
+/**
+ * Returns whether `pgid` is strictly safe to target with POSIX process-group
+ * signals (`kill(-pgid, ...)`).
+ *
+ * Fail-closed: returns `false` when `ownPgid` is unknown (`null` / `<= 1`,
+ * e.g. libc FFI unavailable) so callers degrade to per-PID descendant cleanup
+ * rather than risking signaling BaoCode's own process group.
+ */
+export function isSafeExternalPgid(
+  pgid: number,
+  ownPgid: number | null = getOwnProcessGroupId(),
+): boolean {
   if (process.platform === "win32") return false;
   if (!Number.isInteger(pgid) || pgid <= 1) return false;
   if (pgid === process.pid) return false;
   if (process.ppid > 1 && pgid === process.ppid) return false;
-  const ownPgid = getOwnProcessGroupId();
-  if (ownPgid !== null && pgid === ownPgid) return false;
+  if (
+    ownPgid === null ||
+    !Number.isInteger(ownPgid) ||
+    ownPgid <= 1 ||
+    pgid === ownPgid
+  ) {
+    return false;
+  }
   return true;
+}
+
+function isSinglePidAlive(pid: number): boolean {
+  if (process.platform === "win32" || !Number.isInteger(pid) || pid <= 1) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    return code === "EPERM";
+  }
+}
+
+function hasSubprocessExited(proc: ReturnType<typeof Bun.spawn>): boolean {
+  return proc.exitCode !== null || proc.signalCode !== null;
 }
 
 /**
@@ -237,10 +271,15 @@ export function trackManagedProcess(
       record.exited = true;
       const current = trackedProcesses.get(pid);
       if (current !== record) return;
-      // If a POSIX detached child exited cleanly without leaving group
-      // survivors, unregister immediately; if reparented grandchildren remain
-      // in its process group, keep the record so teardown/exit sweeps them.
-      if (!detached || !isProcessGroupAlive(pid)) {
+      // Keep an exited record ONLY on POSIX when the child led an isolated
+      // process group whose leader PID is dead (not reused) while reparented
+      // grandchildren still remain in `-pid`.
+      const hasLeaderlessOrphanGroup =
+        process.platform !== "win32" &&
+        detached &&
+        !isSinglePidAlive(pid) &&
+        isProcessGroupAlive(pid);
+      if (!hasLeaderlessOrphanGroup) {
         trackedProcesses.delete(pid);
       }
     });
@@ -367,24 +406,70 @@ export interface TerminateProcessTreeOptions {
 /**
  * Terminates a spawned child process and its entire descendant tree on all
  * platforms:
+ * - Already-exited process guard: if `proc` already exited and has no active
+ *   leaderless orphan-group record in the tracker, returns immediately without
+ *   sending signals or invoking `taskkill` (preventing PID/PGID reuse kills).
  * - Windows: runs `taskkill /pid <pid> /T /F` (with `windowsHide: true`) while
  *   the parent PID is still alive so `node.exe` / MCP grandchildren are reaped,
- *   then falls back to `proc.kill()`.
+ *   then falls back to `proc.kill()`. Never runs `taskkill` for exited procs.
  * - POSIX: signals the child's entire process group (`kill(-pid, SIGTERM)`)
- *   and any discovered descendants, waits up to `graceMs`, and escalates to
- *   `SIGKILL` on both the process and `-pgid` whenever either the root or any
- *   reparented grandchild remains alive.
+ *   when `isSafeExternalPgid(pid)` holds (degrading to `ps` descendant kills
+ *   if libc FFI is unavailable), waits up to `graceMs`, and escalates to
+ *   `SIGKILL` while verifying a dead leader PID was not reused.
  */
 export async function terminateProcessTree(
   proc: ReturnType<typeof Bun.spawn>,
   opts?: TerminateProcessTreeOptions,
 ): Promise<boolean> {
   const pid = proc.pid;
-  const record = trackedProcesses.get(pid);
+  const candidate = trackedProcesses.get(pid);
+  const record = candidate?.proc === proc ? candidate : undefined;
   const graceMs = opts?.graceMs ?? DEFAULT_GRACE_MS;
   const force = opts?.force === true;
   const detached =
     opts?.detached ?? record?.detached ?? process.platform !== "win32";
+  const alreadyExited = hasSubprocessExited(proc) || record?.exited === true;
+
+  // Never signal or taskkill an already-exited process that is no longer
+  // tracked (PID/PGID may have been recycled by the OS).
+  if (alreadyExited && !record) {
+    return true;
+  }
+
+  if (alreadyExited && record) {
+    if (process.platform === "win32") {
+      trackedProcesses.delete(pid);
+      return true;
+    }
+    // POSIX leaderless orphan-group sweep: only signal `-pid` when the group
+    // is safe, the leader PID itself is confirmed dead (not reused), and
+    // members still exist in `-pid`.
+    if (
+      detached &&
+      isSafeExternalPgid(pid) &&
+      !isSinglePidAlive(pid) &&
+      isProcessGroupAlive(pid)
+    ) {
+      killProcessGroupSafe(pid, force ? "SIGKILL" : "SIGTERM");
+      if (!force) {
+        const deadline = Date.now() + Math.min(graceMs, 400);
+        while (
+          Date.now() < deadline &&
+          !isSinglePidAlive(pid) &&
+          isProcessGroupAlive(pid)
+        ) {
+          await Bun.sleep(25);
+        }
+        if (!isSinglePidAlive(pid) && isProcessGroupAlive(pid)) {
+          killProcessGroupSafe(pid, "SIGKILL");
+        }
+      }
+    }
+    if (trackedProcesses.get(pid) === record) {
+      trackedProcesses.delete(pid);
+    }
+    return true;
+  }
 
   const closeStdinQuietly = () => {
     if (opts?.closeStdin) {
@@ -411,7 +496,7 @@ export async function terminateProcessTree(
     const killed = await killWindowsProcessTree(pid);
     closeStdinQuietly();
     let dead = killed && (await settledWithin(proc.exited, graceMs));
-    if (!dead) {
+    if (!dead && !hasSubprocessExited(proc)) {
       try {
         proc.kill();
       } catch {
@@ -427,8 +512,9 @@ export async function terminateProcessTree(
 
   closeStdinQuietly();
 
+  const useGroupKill = detached && isSafeExternalPgid(pid);
   const initialSignal: NodeJS.Signals = force ? "SIGKILL" : "SIGTERM";
-  const preDescendants = detached ? [] : listPosixDescendantsSync(pid);
+  const preDescendants = useGroupKill ? [] : listPosixDescendantsSync(pid);
   for (let i = preDescendants.length - 1; i >= 0; i--) {
     try {
       process.kill(preDescendants[i], initialSignal);
@@ -436,7 +522,7 @@ export async function terminateProcessTree(
       // Already exited.
     }
   }
-  if (detached) {
+  if (useGroupKill) {
     killProcessGroupSafe(pid, initialSignal);
   }
   try {
@@ -447,10 +533,15 @@ export async function terminateProcessTree(
 
   if (force) {
     const dead = await settledWithin(proc.exited, FORCE_EXIT_WAIT_MS);
-    if (detached && isProcessGroupAlive(pid)) {
+    const canKillGroup =
+      useGroupKill && (!dead || !isSinglePidAlive(pid)) && isProcessGroupAlive(pid);
+    if (canKillGroup) {
       killProcessGroupSafe(pid, "SIGKILL");
     }
-    if (trackedProcesses.get(pid) === record && (!detached || !isProcessGroupAlive(pid))) {
+    if (
+      trackedProcesses.get(pid) === record &&
+      (!useGroupKill || isSinglePidAlive(pid) || !isProcessGroupAlive(pid))
+    ) {
       trackedProcesses.delete(pid);
     }
     return dead;
@@ -459,16 +550,23 @@ export async function terminateProcessTree(
   let dead = await settledWithin(proc.exited, graceMs);
 
   // Even if the root exited quickly, give signaled grandchildren in its
-  // process group a brief grace window before escalating to SIGKILL.
-  if (dead && detached && isProcessGroupAlive(pid)) {
+  // process group a brief grace window before escalating to SIGKILL, verifying
+  // the dead leader PID was not reused in the interim.
+  if (dead && useGroupKill && !isSinglePidAlive(pid) && isProcessGroupAlive(pid)) {
     const deadline = Date.now() + Math.min(graceMs, 400);
-    while (Date.now() < deadline && isProcessGroupAlive(pid)) {
+    while (
+      Date.now() < deadline &&
+      !isSinglePidAlive(pid) &&
+      isProcessGroupAlive(pid)
+    ) {
       await Bun.sleep(25);
     }
   }
 
-  const groupSurvivors = detached && isProcessGroupAlive(pid);
-  const remainingDescendants = detached ? [] : listPosixDescendantsSync(pid);
+  const groupSurvivors =
+    useGroupKill && (!dead || !isSinglePidAlive(pid)) && isProcessGroupAlive(pid);
+  const remainingDescendants =
+    useGroupKill || dead ? [] : listPosixDescendantsSync(pid);
   if (!dead || groupSurvivors || remainingDescendants.length > 0) {
     for (let i = remainingDescendants.length - 1; i >= 0; i--) {
       try {
@@ -477,14 +575,16 @@ export async function terminateProcessTree(
         // Already exited.
       }
     }
-    for (let i = preDescendants.length - 1; i >= 0; i--) {
-      try {
-        process.kill(preDescendants[i], "SIGKILL");
-      } catch {
-        // Already exited.
+    if (!dead) {
+      for (let i = preDescendants.length - 1; i >= 0; i--) {
+        try {
+          process.kill(preDescendants[i], "SIGKILL");
+        } catch {
+          // Already exited.
+        }
       }
     }
-    if (detached) {
+    if (groupSurvivors) {
       killProcessGroupSafe(pid, "SIGKILL");
     }
     if (!dead) {
@@ -497,7 +597,10 @@ export async function terminateProcessTree(
     }
   }
 
-  if (trackedProcesses.get(pid) === record && (!detached || !isProcessGroupAlive(pid))) {
+  if (
+    trackedProcesses.get(pid) === record &&
+    (!useGroupKill || isSinglePidAlive(pid) || !isProcessGroupAlive(pid))
+  ) {
     trackedProcesses.delete(pid);
   }
   return dead;
@@ -512,15 +615,31 @@ export function killProcessTreeBestEffort(
   opts?: { signal?: NodeJS.Signals; graceMs?: number; detached?: boolean },
 ): void {
   const pid = proc.pid;
-  const record = trackedProcesses.get(pid);
+  const candidate = trackedProcesses.get(pid);
+  const record = candidate?.proc === proc ? candidate : undefined;
   const signal = opts?.signal ?? "SIGTERM";
   const graceMs = opts?.graceMs ?? DEFAULT_GRACE_MS;
   const detached =
     opts?.detached ?? record?.detached ?? process.platform !== "win32";
+  const alreadyExited = hasSubprocessExited(proc) || record?.exited === true;
+
+  if (alreadyExited) {
+    if (
+      process.platform !== "win32" &&
+      record &&
+      detached &&
+      isSafeExternalPgid(pid) &&
+      !isSinglePidAlive(pid) &&
+      isProcessGroupAlive(pid)
+    ) {
+      killProcessGroupSafe(pid, signal);
+    }
+    return;
+  }
 
   if (process.platform === "win32") {
     void killWindowsProcessTree(pid).then((killed) => {
-      if (!killed) {
+      if (!killed && !hasSubprocessExited(proc)) {
         try {
           proc.kill();
         } catch {
@@ -531,7 +650,8 @@ export function killProcessTreeBestEffort(
     return;
   }
 
-  if (detached) {
+  const useGroupKill = detached && isSafeExternalPgid(pid);
+  if (useGroupKill) {
     killProcessGroupSafe(pid, signal);
   } else {
     const descendants = listPosixDescendantsSync(pid);
@@ -551,13 +671,13 @@ export function killProcessTreeBestEffort(
 
   if (signal !== "SIGKILL" && graceMs > 0) {
     const timer = setTimeout(() => {
-      const needsKill =
-        (record ? !record.exited : true) ||
-        (detached && isProcessGroupAlive(pid));
-      if (!needsKill) return;
-      if (detached) {
+      const rootExited = hasSubprocessExited(proc) || record?.exited === true;
+      const groupAlive =
+        useGroupKill && (!rootExited || !isSinglePidAlive(pid)) && isProcessGroupAlive(pid);
+      if (rootExited && !groupAlive) return;
+      if (groupAlive) {
         killProcessGroupSafe(pid, "SIGKILL");
-      } else {
+      } else if (!rootExited) {
         for (const desc of listPosixDescendantsSync(pid).reverse()) {
           try {
             process.kill(desc, "SIGKILL");
@@ -566,10 +686,12 @@ export function killProcessTreeBestEffort(
           }
         }
       }
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // Ignore.
+      if (!rootExited) {
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          // Ignore.
+        }
       }
     }, graceMs);
     timer.unref?.();
@@ -582,10 +704,12 @@ export function killProcessTreeBestEffort(
  */
 export function killProcessTreeSync(
   pid: number,
-  opts?: { detached?: boolean },
+  opts?: { detached?: boolean; leaderExited?: boolean },
 ): void {
   if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return;
+  const leaderExited = opts?.leaderExited === true;
   if (process.platform === "win32") {
+    if (leaderExited) return;
     try {
       Bun.spawnSync(["taskkill", "/pid", String(pid), "/T", "/F"], {
         stdin: "ignore",
@@ -604,7 +728,14 @@ export function killProcessTreeSync(
   }
 
   const detached = opts?.detached ?? true;
-  if (detached) {
+  const useGroupKill = detached && isSafeExternalPgid(pid);
+  if (leaderExited) {
+    if (useGroupKill && !isSinglePidAlive(pid) && isProcessGroupAlive(pid)) {
+      killProcessGroupSafe(pid, "SIGKILL");
+    }
+    return;
+  }
+  if (useGroupKill) {
     killProcessGroupSafe(pid, "SIGKILL");
   } else {
     for (const desc of listPosixDescendantsSync(pid).reverse()) {
@@ -634,20 +765,6 @@ export async function terminateAllTrackedProcesses(
   if (records.length === 0) return;
   await Promise.allSettled(
     records.map(async (record) => {
-      if (record.exited) {
-        if (record.detached && isProcessGroupAlive(record.pid)) {
-          killProcessGroupSafe(record.pid, "SIGTERM");
-          const deadline = Date.now() + Math.min(graceMs, 400);
-          while (Date.now() < deadline && isProcessGroupAlive(record.pid)) {
-            await Bun.sleep(25);
-          }
-          if (isProcessGroupAlive(record.pid)) {
-            killProcessGroupSafe(record.pid, "SIGKILL");
-          }
-        }
-        trackedProcesses.delete(record.pid);
-        return;
-      }
       await terminateProcessTree(record.proc, {
         graceMs,
         detached: record.detached,
@@ -664,7 +781,16 @@ export function killAllTrackedProcessesSync(): void {
   const records = [...trackedProcesses.values()];
   trackedProcesses.clear();
   for (const record of records) {
-    if (record.exited && (!record.detached || !isProcessGroupAlive(record.pid))) {
+    const leaderExited = record.exited || hasSubprocessExited(record.proc);
+    if (leaderExited) {
+      if (
+        process.platform !== "win32" &&
+        record.detached &&
+        !isSinglePidAlive(record.pid) &&
+        isProcessGroupAlive(record.pid)
+      ) {
+        killProcessTreeSync(record.pid, { detached: true, leaderExited: true });
+      }
       continue;
     }
     killProcessTreeSync(record.pid, { detached: record.detached });

@@ -162,6 +162,7 @@ export {
   getOwnProcessGroupId,
   getTrackedProcessCount,
   isProcessGroupAlive,
+  isSafeExternalPgid,
   killAllTrackedProcessesSync,
   killProcessGroupSafe,
   killProcessTreeBestEffort,

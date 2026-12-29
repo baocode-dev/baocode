@@ -151,7 +151,7 @@ void main() {
     );
 
     test('refuses to reap PGID when equal to ownPgid, leader reused, '
-        'non-orphan member, or timestamp predates launch', () async {
+        'non-orphan member, missing startedAt/etime, or timestamp predates launch', () async {
       final baseMs = 1_700_000_050_000;
       file.writeAsStringSync(
         jsonEncode([
@@ -163,6 +163,10 @@ void main() {
           {'pid': 7201, 'parent': 4000, 'pgid': 7201, 'startedAt': baseMs},
           // Case 4: member predates recorded startedAt by > 15s.
           {'pid': 7301, 'parent': 4000, 'pgid': 7301, 'startedAt': baseMs},
+          // Case 5: missing startedAt (fail-closed).
+          {'pid': 7401, 'parent': 4000, 'pgid': 7401},
+          // Case 6: member etimeSeconds is null (fail-closed).
+          {'pid': 7501, 'parent': 4000, 'pgid': 7501, 'startedAt': baseMs},
         ]),
       );
 
@@ -201,6 +205,24 @@ void main() {
               command: 'ancient-unrelated-daemon',
             ),
           ],
+          7401 => [
+            (
+              pid: 7402,
+              ppid: 1,
+              pgid: 7401,
+              etimeSeconds: 5,
+              command: 'no-started-at-orphan',
+            ),
+          ],
+          7501 => [
+            (
+              pid: 7502,
+              ppid: 1,
+              pgid: 7501,
+              etimeSeconds: null,
+              command: 'unparseable-etime-orphan',
+            ),
+          ],
           _ => const [],
         },
         signal: (_) => false,
@@ -212,6 +234,53 @@ void main() {
       );
       await reaper.reaped;
       expect(signaledGroups, isEmpty);
+    });
+
+    test('signalOrphanGroupWithEscalation skips delayed SIGKILL when leader '
+        'PID is recycled during grace period', () async {
+      final signals = <(int, ProcessSignal)>[];
+      var leaderAlive = false;
+      final sent = ChildProcessRegistry.signalOrphanGroupWithEscalation(
+        7777,
+        ownPgid: 5000,
+        escalationDelay: const Duration(milliseconds: 30),
+        killGroup: (pgid, sig, {int? ownPgid}) {
+          signals.add((pgid, sig));
+          return true;
+        },
+        hasMembers: (_, {int? ownPgid}) => true,
+        isLeaderAlive: (_) => leaderAlive,
+      );
+      expect(sent, isTrue);
+      expect(signals, [(7777, ProcessSignal.sigterm)]);
+
+      // Simulate group emptying and OS recycling PID 7777 to a new leader
+      // before the SIGKILL escalation fires.
+      leaderAlive = true;
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(signals, [(7777, ProcessSignal.sigterm)]);
+    });
+
+    test('signalOrphanGroupWithEscalation escalates to SIGKILL when leader '
+        'stays dead and orphan members survive', () async {
+      final signals = <(int, ProcessSignal)>[];
+      final sent = ChildProcessRegistry.signalOrphanGroupWithEscalation(
+        7778,
+        ownPgid: 5000,
+        escalationDelay: const Duration(milliseconds: 30),
+        killGroup: (pgid, sig, {int? ownPgid}) {
+          signals.add((pgid, sig));
+          return true;
+        },
+        hasMembers: (_, {int? ownPgid}) => true,
+        isLeaderAlive: (_) => false,
+      );
+      expect(sent, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(signals, [
+        (7778, ProcessSignal.sigterm),
+        (7778, ProcessSignal.sigkill),
+      ]);
     });
 
     test('parseGroupMembers extracts only matching pgid with etime', () {

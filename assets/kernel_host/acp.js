@@ -215,7 +215,11 @@ class AcpClient {
     this.markClosed("ACP client closed");
     this.closePromise = (async () => {
       if (this._exitCode !== null) {
-        await terminateProcessTree(this.proc, { graceMs: Math.min(graceMs, 400) });
+        if (process.platform !== "win32") {
+          await terminateProcessTree(this.proc, {
+            graceMs: Math.min(graceMs, 400)
+          });
+        }
         return;
       }
       await terminateProcessTree(this.proc, {
@@ -380,7 +384,7 @@ import {
   resolve,
   sep
 } from "path";
-import process from "process";
+import process2 from "process";
 import { fileURLToPath } from "url";
 import {
   findExecutable,
@@ -1173,7 +1177,7 @@ function spawnManagedTerminal(id, params, workspaceRoot, baseEnv) {
   }
   let argv;
   if (!hasArgs && /[\s|&;<>()$`"']/.test(command) && !existsSync(command)) {
-    argv = process.platform === "win32" ? ["cmd.exe", "/c", command] : ["/bin/sh", "-c", command];
+    argv = process2.platform === "win32" ? ["cmd.exe", "/c", command] : ["/bin/sh", "-c", command];
   } else {
     argv = [command, ...args];
   }
@@ -1333,7 +1337,7 @@ function createAcpKernel(opts) {
     if (opts.resolveLaunch) {
       let spec;
       try {
-        spec = await opts.resolveLaunch(host, process.cwd(), {}, "health");
+        spec = await opts.resolveLaunch(host, process2.cwd(), {}, "health");
       } catch (err) {
         return {
           status: "failed",
@@ -1397,7 +1401,7 @@ function createAcpKernel(opts) {
   async function queryAcpSessions(host, cwd) {
     let spec;
     try {
-      spec = await resolveLaunch(host, cwd ?? process.cwd(), {}, "catalog");
+      spec = await resolveLaunch(host, cwd ?? process2.cwd(), {}, "catalog");
     } catch {
       return [];
     }
@@ -1485,7 +1489,7 @@ function createAcpKernel(opts) {
     }
   } : undefined;
   function createSession(ctx) {
-    const workspaceRoot = ctx.cwd ? resolve(ctx.cwd) : process.cwd();
+    const workspaceRoot = ctx.cwd ? resolve(ctx.cwd) : process2.cwd();
     const { emit, host } = ctx;
     let client = null;
     let startPromise = null;

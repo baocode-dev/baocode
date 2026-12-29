@@ -3,7 +3,11 @@ import 'dart:io';
 
 import 'package:bao_remote/files.dart' show windowsAppExecutionAliasExists;
 import 'package:bao_remote/local.dart'
-    show posixKillProcessGroup, stopProcessTree, trackManagedChildProcess;
+    show
+        posixKillProcessGroup,
+        posixPgidOf,
+        stopProcessTree,
+        trackManagedChildProcess;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -26,9 +30,12 @@ abstract final class PtyProcesses {
 
   static bool _reapTerminal(int childPid) {
     if (!Platform.isWindows) {
-      // Shells spawned by bao_pty call setsid() so pgid == pid; hang up the
-      // whole process group before escalating via stopProcessTree.
-      posixKillProcessGroup(childPid, ProcessSignal.sighup);
+      // Shells spawned by bao_pty call setsid() so pgid == pid; verify before
+      // signaling the process group so a non-leader PID never targets another
+      // group.
+      if (posixPgidOf(childPid) == childPid) {
+        posixKillProcessGroup(childPid, ProcessSignal.sighup);
+      }
       Process.killPid(childPid, ProcessSignal.sighup);
     }
     unawaited(

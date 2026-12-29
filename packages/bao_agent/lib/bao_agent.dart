@@ -61,6 +61,7 @@ export 'src/util/cancel.dart' show CancelToken, Cancelled;
 export 'src/util/ids.dart' show isSafeId, newUuid, randomId;
 export 'src/util/processes.dart'
     show
+        PosixEscalationPlan,
         ProcessOutput,
         ProcessTableEntry,
         ProcessTreePlan,
@@ -73,6 +74,7 @@ export 'src/util/processes.dart'
         killTree,
         parsePosixEtimeSeconds,
         parseProcessTable,
+        planPosixEscalation,
         posixIsProcessAlive,
         posixKillPid,
         posixKillProcessGroup,
