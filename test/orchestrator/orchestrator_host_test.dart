@@ -620,6 +620,104 @@ void main() {
       expect(after.sessionId, isNot(cross.sessionId));
     });
 
+    test('explanatory reason on same-kernel switch preserves context (Path A) and still records reason', () async {
+      setupWorkspace();
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '调研',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Read codebase and summarize',
+      );
+      host.attachWorkerThread('调研', wThread);
+
+      final event = await runtime.switchMemberModel(
+        nameOrSession: '调研',
+        agent: 'claude-code',
+        model: 'gpt-6.3-astra',
+        effort: 'high',
+        reason: '升级更高推理强度',
+      );
+      expect(event.sessionId, isNull);
+      expect(event.reason, '升级更高推理强度');
+      expect(host.threadForMember('调研'), same(wThread));
+      expect(wThread.session.models!.selected.id, '@provider/gpt-6.3-astra');
+      expect(wKernel.effort.selected, 'high');
+    });
+
+    test('cross-kernel switch, switchRestarts, and explicit forceRestart take Path B and preserve reason in handover prompt', () async {
+      setupWorkspace(restartingModels: const {'@provider/gpt-6.3-astra'});
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Implement service',
+      );
+      host.attachWorkerThread('后端', wThread);
+
+      // 1. switchRestarts == true triggers Path B with reason in handover.
+      final restarted = await runtime.switchMemberModel(
+        nameOrSession: '后端',
+        agent: 'claude-code',
+        model: 'gpt-6.3-astra',
+        effort: 'high',
+        reason: '需要重启进程以切换模型',
+      );
+      expect(restarted.sessionId, isNotNull);
+      expect(restarted.sessionId, isNot(wKernel.sessionId));
+      expect(restarted.reason, '需要重启进程以切换模型');
+      final restartedThread = host.threadForMember('后端')!;
+      expect(restartedThread, isNot(same(wThread)));
+      expect(
+        spawnedKernels.last.receivedTurns.single.text,
+        contains('需要重启进程以切换模型'),
+      );
+
+      // 2. Explicit forceRestart: true triggers Path B even on same kernel
+      //    and non-restarting model, preserving reason in handover prompt.
+      final forced = await runtime.switchMemberModel(
+        nameOrSession: '后端',
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        reason: '手动重置会话',
+        forceRestart: true,
+      );
+      expect(forced.sessionId, isNotNull);
+      expect(forced.sessionId, isNot(restarted.sessionId));
+      expect(forced.reason, '手动重置会话');
+      final forcedThread = host.threadForMember('后端')!;
+      expect(forcedThread, isNot(same(restartedThread)));
+      expect(spawnedKernels.last.receivedTurns.single.text, contains('手动重置会话'));
+
+      // 3. Cross-kernel switch triggers Path B and preserves reason.
+      final cross = await runtime.switchMemberModel(
+        nameOrSession: '后端',
+        agent: 'codex',
+        model: 'gpt-5.4-codex',
+        reason: '切换到 Codex 内核',
+      );
+      expect(cross.sessionId, isNotNull);
+      expect(cross.sessionId, isNot(forced.sessionId));
+      expect(cross.reason, '切换到 Codex 内核');
+      final codexThread = host.threadForMember('后端')!;
+      expect(codexThread, isNot(same(forcedThread)));
+      expect(
+        spawnedKernels.last.receivedTurns.single.text,
+        contains('切换到 Codex 内核'),
+      );
+    });
+
     test('pauseMember/resumeMember and pauseCoordinator/resumeCoordinator work kernel-agnostically via stop() + send()', () async {
       setupWorkspace();
       final project = workspace.projectAt('/repo');
@@ -777,7 +875,7 @@ void main() {
       bareHost.attachWorkerThread('后端', workerThread);
       final eventsBefore = bareRt.events.length;
 
-      // Cross-kernel / reason replacement fails with no_project BEFORE
+      // Explicit forceRestart replacement fails with no_project BEFORE
       // detaching/stopping old worker and WITHOUT recording a bogus model event.
       await expectLater(
         () => bareRt.switchMemberModel(
@@ -785,6 +883,7 @@ void main() {
           agent: 'codex',
           model: 'gpt-5.4-codex',
           reason: 'manual switch',
+          forceRestart: true,
         ),
         throwsA(
           isA<OrchestratorGateException>().having(
