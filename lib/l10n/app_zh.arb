@@ -4473,5 +4473,15 @@
   "tagPickerColorBlue": "蓝色",
   "tagPickerColorPurple": "紫色",
   "tagPickerColorMagenta": "品红",
-  "tagPickerColorNeutral": "中性灰"
+  "tagPickerColorNeutral": "中性灰",
+  "voiceModelDownloading": "正在下载 {model}…",
+  "voiceModelUnpacking": "正在解压 {model}…",
+  "voiceAutoDetectLanguage": "自动检测 · {language}",
+  "voiceListening": "正在聆听…",
+  "voiceFinalizing": "正在整理…",
+  "voiceReleaseSpaceHint": "松开空格完成 · Esc 取消",
+  "voiceMicPermissionDenied": "麦克风权限被拒绝，请在系统隐私设置中允许 BaoCode 使用麦克风。",
+  "voiceNoMicDevice": "未检测到可用的麦克风设备。",
+  "voiceNoLinuxAudioBackend": "未找到 Linux 录音工具，请安装 PipeWire (pw-record)、PulseAudio (parec) 或 ALSA (arecord)。",
+  "voiceInputFailed": "语音输入失败：{error}"
 }

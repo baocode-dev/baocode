@@ -1,0 +1,21 @@
+[package]
+name = "bao_asr"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+description = "BaoCode's on-device speech recognition and language ID C FFI wrapping dkaraush/tinyasr."
+
+[lib]
+# native_toolchain_rust reads the crate's name here.
+name = "bao_asr"
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+tinyasr = { path = "vendor/tinyasr", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

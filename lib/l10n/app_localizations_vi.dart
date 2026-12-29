@@ -16597,4 +16597,44 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get tagPickerColorNeutral => 'Trung tính';
+
+  @override
+  String voiceModelDownloading(String model) {
+    return 'Đang tải $model…';
+  }
+
+  @override
+  String voiceModelUnpacking(String model) {
+    return 'Đang chuẩn bị $model…';
+  }
+
+  @override
+  String voiceAutoDetectLanguage(String language) {
+    return 'Tự động · $language';
+  }
+
+  @override
+  String get voiceListening => 'Đang nghe…';
+
+  @override
+  String get voiceFinalizing => 'Đang hoàn tất…';
+
+  @override
+  String get voiceReleaseSpaceHint => 'Thả Space để xong · Esc để hủy';
+
+  @override
+  String get voiceMicPermissionDenied =>
+      'Quyền micro bị từ chối. Hãy bật trong cài đặt quyền riêng tư của hệ thống.';
+
+  @override
+  String get voiceNoMicDevice => 'Không tìm thấy thiết bị micro khả dụng.';
+
+  @override
+  String get voiceNoLinuxAudioBackend =>
+      'Không tìm thấy công cụ thu âm Linux. Hãy cài đặt PipeWire (pw-record), PulseAudio (parec) hoặc ALSA (arecord).';
+
+  @override
+  String voiceInputFailed(String error) {
+    return 'Nhập giọng nói thất bại: $error';
+  }
 }

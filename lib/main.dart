@@ -138,6 +138,7 @@ import 'forge/forge_io_stub.dart'
     show IoForgeHttp;
 import 'stash/stash_controller.dart';
 import 'stash/stash_forge.dart';
+import 'voice/voice_runtime.dart';
 import 'stash/stash_disk.dart';
 import 'stash/stash_panel_view.dart';
 import 'stash/stash_settings.dart';
@@ -1125,6 +1126,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
         stopLspProcesses(),
         ?widget.themeExtensions?.dispose(),
         stopPtyProcesses(),
+        VoiceRuntime.disposeShared(),
         (KernelPluginManager.current?.disposeAll() ??
                 disposeAllPluginProcesses())
             .catchError((Object error) {

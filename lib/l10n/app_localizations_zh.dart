@@ -15621,4 +15621,43 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get tagPickerColorNeutral => '中性灰';
+
+  @override
+  String voiceModelDownloading(String model) {
+    return '正在下载 $model…';
+  }
+
+  @override
+  String voiceModelUnpacking(String model) {
+    return '正在解压 $model…';
+  }
+
+  @override
+  String voiceAutoDetectLanguage(String language) {
+    return '自动检测 · $language';
+  }
+
+  @override
+  String get voiceListening => '正在聆听…';
+
+  @override
+  String get voiceFinalizing => '正在整理…';
+
+  @override
+  String get voiceReleaseSpaceHint => '松开空格完成 · Esc 取消';
+
+  @override
+  String get voiceMicPermissionDenied => '麦克风权限被拒绝，请在系统隐私设置中允许 BaoCode 使用麦克风。';
+
+  @override
+  String get voiceNoMicDevice => '未检测到可用的麦克风设备。';
+
+  @override
+  String get voiceNoLinuxAudioBackend =>
+      '未找到 Linux 录音工具，请安装 PipeWire (pw-record)、PulseAudio (parec) 或 ALSA (arecord)。';
+
+  @override
+  String voiceInputFailed(String error) {
+    return '语音输入失败：$error';
+  }
 }

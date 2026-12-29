@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/painting.dart';
 
 import '../md_blocks.dart';
@@ -111,6 +113,7 @@ MdLineDisplay buildLineDisplay(
   InlineSpan Function(MdInline run, TextStyle style)? atomic,
   List<InlineSpan>? code,
   bool Function(MdInline run)? revealed,
+  (int, int)? muted,
 }) {
   final base = lineStyle ?? lineStyleOf(info, style);
   final builder = _Builder(
@@ -122,6 +125,7 @@ MdLineDisplay buildLineDisplay(
     grounds: true,
     revealed: revealed,
     hideHtmlComments: hideHtmlComments,
+    muted: muted,
   );
   final length = text.length;
   final marks = base.copyWith(color: style.marks);
@@ -227,6 +231,7 @@ class _Builder {
     this.grounds = false,
     this.revealed,
     this.hideHtmlComments = false,
+    this.muted,
   });
 
   final String text;
@@ -245,6 +250,9 @@ class _Builder {
   /// Whether inline HTML comments (`<!-- … -->`) are hidden outside the caret.
   final bool hideHtmlComments;
 
+  /// Line-local `[start, end)` range rendered in [MarkdownEditorStyle.muted].
+  final (int, int)? muted;
+
   /// The ground of the run being shown, with [grounds].
   Color? _ground;
 
@@ -255,6 +263,22 @@ class _Builder {
 
   void show(int from, int to, TextStyle textStyle) {
     if (from >= to) return;
+    final range = muted;
+    if (range != null && range.$1 < to && range.$2 > from) {
+      final mutedStyle = textStyle.merge(
+        style.muted ?? TextStyle(color: style.marks),
+      );
+      final mStart = math.max(from, range.$1);
+      final mEnd = math.min(to, range.$2);
+      if (from < mStart) _emitText(from, mStart, textStyle);
+      _emitText(mStart, mEnd, mutedStyle);
+      if (mEnd < to) _emitText(mEnd, to, textStyle);
+      return;
+    }
+    _emitText(from, to, textStyle);
+  }
+
+  void _emitText(int from, int to, TextStyle textStyle) {
     final shown = text.substring(from, to);
     _spans.add(switch (_ground) {
       final ground? => MdGroundSpan(

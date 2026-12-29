@@ -16,6 +16,7 @@
 #include "open_requests.h"
 #include "stash_channel.h"
 #include "view_window.h"
+#include "voice_audio.h"
 
 // The main window: the chat's, the one the app starts with, which hosts the
 // engine's first view (the implicit one) and owns the engine; it answers the
@@ -67,6 +68,9 @@ class FlutterWindow : public ViewWindow {
 
   // The channel build's login window (see login_window.h).
   std::unique_ptr<LoginWindow> login_window_;
+
+  // On-device voice input microphone capture over WASAPI (see voice_audio.h).
+  std::unique_ptr<VoiceAudioChannel> voice_audio_;
 
   // Where Flutter says the logs go (see log_folder.h).
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> logs_;
