@@ -180,6 +180,7 @@ class TaskManager {
       includeParentEnvironment: false,
     );
     task.process = process;
+    trackManagedChildProcess(process.pid);
     unawaited(process.stdin.close().catchError((_) {}));
     final sink = File(task.outputFile).openWrite(mode: FileMode.append);
     final output = ProcessOutput(process, sink.add, sink.add);

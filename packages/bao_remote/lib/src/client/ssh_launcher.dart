@@ -9,6 +9,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:meta/meta.dart';
 
 import '../platform/process_isolate.dart';
+import '../platform/process_tree.dart';
 import '../protocol.dart';
 import '../rpc/resumable_channel.dart';
 import '../rpc/rpc_peer.dart';
@@ -1486,27 +1487,18 @@ class SshLauncher {
   /// of spawning a doomed `ssh` run that hammers the jump host.
   final bool Function(SshTarget target)? requiresInteractiveAuth;
 
-  /// Terminates [process] and, on Windows, its entire child process tree
-  /// (including `ProxyJump` child `ssh.exe` and `askpass` helpers) so
+  /// Terminates [process] and its entire child process tree (including
+  /// `ProxyJump` child `ssh` and `askpass` helpers) on all platforms so
   /// cancelled/deferred runs do not leave orphan jump-host processes retrying
   /// authentication in the background.
   void _killProcessTree(Process process) {
-    if (_usesRealProcess && Platform.isWindows) {
+    if (_usesRealProcess) {
       unawaited(
-        runCommandOnProcessIsolate('taskkill', [
-              '/PID',
-              '${process.pid}',
-              '/T',
-              '/F',
-            ], timeout: const Duration(seconds: 5))
-            .catchError((Object _) => ProcessResult(process.pid, 1, '', ''))
-            .whenComplete(() {
-              try {
-                process.kill();
-              } on Object {
-                // Already exited.
-              }
-            }),
+        stopProcessTree(
+          process.pid,
+          exited: process.exitCode.then<void>((_) {}),
+          timeout: const Duration(seconds: 2),
+        ),
       );
       return;
     }
@@ -1713,7 +1705,7 @@ class SshLauncher {
     final code = await process.exitCode.timeout(
       const Duration(seconds: 10),
       onTimeout: () {
-        process.kill();
+        _killProcessTree(process);
         return -1;
       },
     );
@@ -3114,7 +3106,7 @@ exit 2
         code = await process.exitCode.timeout(
           const Duration(minutes: 10),
           onTimeout: () {
-            process.kill();
+            _killProcessTree(process);
             return -1;
           },
         );

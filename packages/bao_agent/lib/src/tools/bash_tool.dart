@@ -190,6 +190,7 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
         'Could not start ${shell.executable}: ${error.message}',
       );
     }
+    trackManagedChildProcess(process.pid);
     unawaited(process.stdin.close().catchError((_) {}));
     final running = ForegroundCommand(
       process: process,
@@ -256,8 +257,8 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
     }
     final code = await process.exitCode.timeout(
       const Duration(seconds: 5),
-      onTimeout: () {
-        Process.killPid(process.pid, ProcessSignal.sigkill);
+      onTimeout: () async {
+        await killTree(process.pid, force: true);
         return -9;
       },
     );
@@ -278,8 +279,14 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
     final maxOutput =
         asInt(session.environment['BASH_MAX_OUTPUT_LENGTH']) ??
         defaultMaxOutput;
-    final stdout = truncateOutput(_trimEnd(running.stdout.toString()), maxOutput);
-    final stderr = truncateOutput(_trimEnd(running.stderr.toString()), maxOutput);
+    final stdout = truncateOutput(
+      _trimEnd(running.stdout.toString()),
+      maxOutput,
+    );
+    final stderr = truncateOutput(
+      _trimEnd(running.stderr.toString()),
+      maxOutput,
+    );
     final parts = <String>[
       if (stdout.isNotEmpty) stdout,
       if (stderr.isNotEmpty) stderr,

@@ -60,5 +60,31 @@ export 'src/tools/tool.dart' show ToolOutput;
 export 'src/util/cancel.dart' show CancelToken, Cancelled;
 export 'src/util/ids.dart' show isSafeId, newUuid, randomId;
 export 'src/util/processes.dart'
-    show ProcessOutput, Shell, ShellKind, caseFoldedEnvironment, killTree;
+    show
+        ProcessOutput,
+        ProcessTableEntry,
+        ProcessTreePlan,
+        ProcessTreeSnapshot,
+        Shell,
+        ShellKind,
+        WindowsProcessIdentity,
+        caseFoldedEnvironment,
+        collectProcessTree,
+        killTree,
+        parsePosixEtimeSeconds,
+        parseProcessTable,
+        posixIsProcessAlive,
+        posixKillPid,
+        posixKillProcessGroup,
+        posixOwnPgid,
+        posixPgidOf,
+        posixProcessGroupHasMembers,
+        posixSignalNumber,
+        reapWindowsSnapshotSurvivors,
+        snapshotProcessTreeSync,
+        trackManagedChildProcess,
+        windowsIsProcessAlive,
+        windowsListProcessRelations,
+        windowsProcessIdentity,
+        windowsTerminatePid;
 export 'src/util/windows_paths.dart' show windowsDrivePath;

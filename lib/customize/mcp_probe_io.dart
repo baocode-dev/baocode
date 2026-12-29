@@ -4,7 +4,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart' show SseDecoder;
-import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
+import 'package:bao_remote/local.dart'
+    show stopProcessTree, trackManagedChildProcess;
 
 import '../kernel/claude_code/claude_environment.dart';
 import 'mcp_probe.dart';
@@ -103,6 +104,7 @@ Future<McpProbeResult> _probeCommand(
   } on ProcessException catch (error) {
     return McpProbeResult(McpProbeStatus.failed, message: error.message);
   }
+  trackManagedChildProcess(process.pid);
   final stderr = McpLogTail();
   final answered = Completer<McpProbeResult>();
   final listed = Completer<List<McpProbeTool>?>();
@@ -235,24 +237,17 @@ McpProbeResult _answer(Map<String, Object?> message) {
   );
 }
 
-/// Ends [process]: its input closed, which ends a server that keeps to
-/// MCP; then killed, with what it started (Windows' shell's children).
-Future<void> _stop(Process process) async {
-  unawaited(process.stdin.close().catchError((Object _) {}));
-  final ended = await process.exitCode
-      .timeout(const Duration(seconds: 1))
-      .then((_) => true, onError: (Object _) => false);
-  if (ended) return;
-  if (Platform.isWindows) {
-    await runCommandOnProcessIsolate(
-      'taskkill',
-      ['/pid', '${process.pid}', '/T', '/F'],
-      timeout: const Duration(seconds: 5),
-    ).catchError((Object _) => ProcessResult(0, 1, '', ''));
-  } else {
-    process.kill();
-  }
-}
+/// Ends [process] and its entire descendant tree (`npx` / `uvx` / `node` MCP
+/// servers): snapshots descendants before closing stdin, waits briefly for a
+/// polite MCP exit, then terminates the tree and sweeps any surviving
+/// descendants on all platforms.
+Future<void> _stop(Process process) => stopProcessTree(
+  process.pid,
+  exited: process.exitCode.then<void>((_) {}),
+  timeout: const Duration(seconds: 2),
+  gracefulClose: () => process.stdin.close().catchError((Object _) {}),
+  gracefulTimeout: const Duration(seconds: 1),
+);
 
 /// Greets a remote server at [url]: Streamable HTTP's POST of
 /// `initialize`, or the old SSE transport's stream opened ([sse]).

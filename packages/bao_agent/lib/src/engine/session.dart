@@ -560,6 +560,7 @@ class AgentSession {
         environment: commandEnvironment,
         includeParentEnvironment: false,
       );
+      trackManagedChildProcess(process.pid);
       final stdoutFuture = process.stdout
           .transform(const Utf8Decoder(allowMalformed: true))
           .join();

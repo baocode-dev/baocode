@@ -4,7 +4,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/local.dart'
-    show ClaudeEnvironment, machinePlatform, runCommandOnProcessIsolate;
+    show
+        ClaudeEnvironment,
+        machinePlatform,
+        stopProcessTree,
+        trackManagedChildProcess;
 import 'package:bao_remote/protocol.dart'
     show RemoteException, RpcCancelled, RpcPeer;
 import 'package:path/path.dart' as p;
@@ -399,9 +403,16 @@ class PluginProcess {
         );
       }
 
+      trackManagedChildProcess(process.pid);
       if (_generation != gen) {
         process.stdin.done.ignore();
-        unawaited(_killProcessTree(process.pid));
+        unawaited(
+          stopProcessTree(
+            process.pid,
+            exited: process.exitCode.then<void>((_) {}),
+            force: true,
+          ),
+        );
         throw StateError('Plugin "$pluginId" was stopped while starting.');
       }
       final platform = _safePlatform();
@@ -510,6 +521,11 @@ class PluginProcess {
         }
       }
       _initialized = true;
+      if (channel is _LocalProcessChannel) {
+        // Refresh registry metadata after initialize so the child's isolated
+        // POSIX PGID (set by runner.ts at startup) is captured reliably.
+        unawaited(_processRegistry.add(channel.pid));
+      }
     } on Object catch (error) {
       if (_generation != gen) rethrow;
       await _terminateChannel(
@@ -1411,26 +1427,6 @@ class PluginProcess {
       return '$value';
     }
   }
-
-  static Future<void> _killProcessTree(
-    int childPid, [
-    ProcessSignal signal = ProcessSignal.sigterm,
-  ]) async {
-    if (!Platform.isWindows) {
-      Process.killPid(childPid, signal);
-      return;
-    }
-    try {
-      await runCommandOnProcessIsolate('taskkill', [
-        '/T',
-        '/F',
-        '/PID',
-        '$childPid',
-      ], timeout: const Duration(seconds: 5));
-    } on Object {
-      Process.killPid(childPid);
-    }
-  }
 }
 
 class _LocalProcessChannel implements PluginTransportChannel {
@@ -1448,6 +1444,8 @@ class _LocalProcessChannel implements PluginTransportChannel {
   final Process _process;
   final ChildProcessRegistry _registry;
   final Duration _shutdownGrace;
+
+  int get pid => _process.pid;
 
   @override
   late final Stream<String> stdoutLines = _process.stdout
@@ -1473,29 +1471,16 @@ class _LocalProcessChannel implements PluginTransportChannel {
 
   @override
   Future<void> close() async {
-    try {
-      await _process.stdin.close().timeout(const Duration(milliseconds: 500));
-    } on Object {
-      // Stdin may already be closed.
-    }
-    var exited = false;
-    try {
-      await _process.exitCode.timeout(_shutdownGrace);
-      exited = true;
-    } on TimeoutException {
-      exited = false;
-    }
-    if (!exited) {
-      await PluginProcess._killProcessTree(_process.pid, ProcessSignal.sigterm);
-      try {
-        await _process.exitCode.timeout(const Duration(seconds: 1));
-      } on TimeoutException {
-        await PluginProcess._killProcessTree(
-          _process.pid,
-          ProcessSignal.sigkill,
-        );
-      }
-    }
+    await stopProcessTree(
+      _process.pid,
+      exited: _process.exitCode.then<void>((_) {}),
+      timeout: const Duration(seconds: 1),
+      gracefulClose: () => _process.stdin
+          .close()
+          .timeout(const Duration(milliseconds: 500))
+          .catchError((Object _) {}),
+      gracefulTimeout: _shutdownGrace,
+    );
     await _registry.remove(_process.pid);
   }
 }

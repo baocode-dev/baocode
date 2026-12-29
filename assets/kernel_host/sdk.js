@@ -850,6 +850,472 @@ function buildMcpEnvBindings(servers, prefix = "BAOCODE_MCP_TOKEN_") {
   }
   return { bindings, env };
 }
+// sdk/src/process.ts
+import { dlopen, FFIType } from "bun:ffi";
+var WIN32_TASKKILL_TIMEOUT_MS = 4000;
+var DEFAULT_GRACE_MS = 1500;
+var FORCE_EXIT_WAIT_MS = 500;
+var TRACKED_PROCESSES_KEY = Symbol.for("baocode.kernel.trackedProcesses");
+var trackedProcesses = (() => {
+  const g = globalThis;
+  const existing = g[TRACKED_PROCESSES_KEY];
+  if (existing instanceof Map) {
+    return existing;
+  }
+  const map = new Map;
+  g[TRACKED_PROCESSES_KEY] = map;
+  return map;
+})();
+var posixPgrpAttempted = false;
+var posixPgrpLib = null;
+var cachedOwnPgid = null;
+function loadPosixPgrpLib() {
+  if (process.platform === "win32")
+    return null;
+  if (posixPgrpAttempted)
+    return posixPgrpLib;
+  posixPgrpAttempted = true;
+  const candidates = process.platform === "darwin" ? ["libSystem.B.dylib"] : ["libc.so.6", "libc.musl-x86_64.so.1", "libc.musl-aarch64.so.1", null];
+  for (const name of candidates) {
+    try {
+      const lib = dlopen(name, {
+        setpgid: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+        getpgrp: { args: [], returns: FFIType.i32 }
+      });
+      posixPgrpLib = {
+        setpgid: (p, g) => lib.symbols.setpgid(p, g),
+        getpgrp: () => lib.symbols.getpgrp()
+      };
+      return posixPgrpLib;
+    } catch {}
+  }
+  return null;
+}
+function getOwnProcessGroupId() {
+  if (process.platform === "win32")
+    return null;
+  const lib = loadPosixPgrpLib();
+  if (!lib)
+    return cachedOwnPgid;
+  try {
+    const pgid = lib.getpgrp();
+    if (pgid > 1) {
+      cachedOwnPgid = pgid;
+      return pgid;
+    }
+  } catch {}
+  return cachedOwnPgid;
+}
+function enterOwnProcessGroup() {
+  if (process.platform === "win32")
+    return null;
+  const lib = loadPosixPgrpLib();
+  if (!lib)
+    return null;
+  try {
+    const before = lib.getpgrp();
+    if (before === process.pid) {
+      cachedOwnPgid = before;
+      return before;
+    }
+    const rc = lib.setpgid(0, 0);
+    const after = lib.getpgrp();
+    if (rc === 0 || after === process.pid) {
+      cachedOwnPgid = after > 1 ? after : process.pid;
+      return cachedOwnPgid;
+    }
+    if (before > 1)
+      cachedOwnPgid = before;
+  } catch {}
+  return null;
+}
+function isSafeExternalPgid(pgid) {
+  if (process.platform === "win32")
+    return false;
+  if (!Number.isInteger(pgid) || pgid <= 1)
+    return false;
+  if (pgid === process.pid)
+    return false;
+  if (process.ppid > 1 && pgid === process.ppid)
+    return false;
+  const ownPgid = getOwnProcessGroupId();
+  if (ownPgid !== null && pgid === ownPgid)
+    return false;
+  return true;
+}
+function killProcessGroupSafe(pgid, signal = "SIGTERM") {
+  if (!isSafeExternalPgid(pgid))
+    return false;
+  try {
+    process.kill(-pgid, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function isProcessGroupAlive(pgid) {
+  if (!isSafeExternalPgid(pgid))
+    return false;
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (err) {
+    const code = err?.code;
+    return code === "EPERM";
+  }
+}
+async function settledWithin(promise, ms) {
+  if (ms <= 0)
+    return false;
+  let timer;
+  try {
+    return await Promise.race([
+      promise.then(() => true, () => true),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(false), ms);
+        timer.unref?.();
+      })
+    ]);
+  } finally {
+    if (timer !== undefined)
+      clearTimeout(timer);
+  }
+}
+async function killWindowsProcessTree(pid, timeoutMs = WIN32_TASKKILL_TIMEOUT_MS) {
+  if (process.platform !== "win32" || !Number.isInteger(pid) || pid <= 1) {
+    return false;
+  }
+  try {
+    const killer = Bun.spawn(["taskkill", "/pid", String(pid), "/T", "/F"], {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      windowsHide: true
+    });
+    const settled = await settledWithin(killer.exited, timeoutMs);
+    if (!settled) {
+      try {
+        killer.kill();
+      } catch {}
+      return false;
+    }
+    return await killer.exited.catch(() => -1) === 0;
+  } catch {
+    return false;
+  }
+}
+function trackManagedProcess(proc, opts) {
+  const pid = proc.pid;
+  if (!Number.isInteger(pid) || pid <= 1)
+    return () => {};
+  const detached = opts?.detached ?? process.platform !== "win32";
+  const record = {
+    pid,
+    proc,
+    detached,
+    exited: false
+  };
+  trackedProcesses.set(pid, record);
+  proc.exited.catch(() => -1).finally(() => {
+    record.exited = true;
+    const current = trackedProcesses.get(pid);
+    if (current !== record)
+      return;
+    if (!detached || !isProcessGroupAlive(pid)) {
+      trackedProcesses.delete(pid);
+    }
+  });
+  return () => {
+    if (trackedProcesses.get(pid) === record) {
+      trackedProcesses.delete(pid);
+    }
+  };
+}
+function getTrackedProcessCount() {
+  return trackedProcesses.size;
+}
+function spawnProcessTree(cmd, options) {
+  const isWindows = process.platform === "win32";
+  const spawnOptions = {
+    ...options,
+    windowsHide: options?.windowsHide ?? true
+  };
+  let detached = false;
+  if (!isWindows) {
+    detached = options?.detached ?? true;
+    spawnOptions.detached = detached;
+  } else {
+    delete spawnOptions.detached;
+  }
+  const proc = Bun.spawn(cmd, spawnOptions);
+  trackManagedProcess(proc, { detached });
+  return proc;
+}
+function listPosixDescendantsSync(rootPid) {
+  if (process.platform === "win32" || !Number.isInteger(rootPid) || rootPid <= 1) {
+    return [];
+  }
+  try {
+    const res = Bun.spawnSync(["ps", "-eo", "pid=,ppid="], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore"
+    });
+    if (res.exitCode !== 0)
+      return [];
+    const text = new TextDecoder().decode(res.stdout);
+    const childrenByParent = new Map;
+    for (const rawLine of text.split(`
+`)) {
+      const line = rawLine.trim();
+      if (!line)
+        continue;
+      const parts = line.split(/\s+/);
+      if (parts.length < 2)
+        continue;
+      const child = Number.parseInt(parts[0], 10);
+      const parent = Number.parseInt(parts[1], 10);
+      if (!Number.isInteger(child) || !Number.isInteger(parent) || child <= 1 || child === process.pid) {
+        continue;
+      }
+      const list = childrenByParent.get(parent);
+      if (list)
+        list.push(child);
+      else
+        childrenByParent.set(parent, [child]);
+    }
+    const out = [];
+    const visited = new Set([rootPid]);
+    const queue = [rootPid];
+    for (let head = 0;head < queue.length; head++) {
+      const cur = queue[head];
+      const children = childrenByParent.get(cur);
+      if (!children)
+        continue;
+      for (const child of children) {
+        if (!visited.has(child)) {
+          visited.add(child);
+          out.push(child);
+          queue.push(child);
+        }
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+async function terminateProcessTree(proc, opts) {
+  const pid = proc.pid;
+  const record = trackedProcesses.get(pid);
+  const graceMs = opts?.graceMs ?? DEFAULT_GRACE_MS;
+  const force = opts?.force === true;
+  const detached = opts?.detached ?? record?.detached ?? process.platform !== "win32";
+  const closeStdinQuietly = () => {
+    if (opts?.closeStdin) {
+      try {
+        Promise.resolve(opts.closeStdin()).catch(() => {});
+      } catch {}
+      return;
+    }
+    const stdin = proc.stdin;
+    if (stdin && typeof stdin !== "number" && typeof stdin.end === "function") {
+      try {
+        Promise.resolve(stdin.end()).catch(() => {});
+      } catch {}
+    }
+  };
+  if (process.platform === "win32") {
+    const killed = await killWindowsProcessTree(pid);
+    closeStdinQuietly();
+    let dead = killed && await settledWithin(proc.exited, graceMs);
+    if (!dead) {
+      try {
+        proc.kill();
+      } catch {}
+      dead = await settledWithin(proc.exited, graceMs);
+    }
+    if (trackedProcesses.get(pid) === record) {
+      trackedProcesses.delete(pid);
+    }
+    return dead;
+  }
+  closeStdinQuietly();
+  const initialSignal = force ? "SIGKILL" : "SIGTERM";
+  const preDescendants = detached ? [] : listPosixDescendantsSync(pid);
+  for (let i = preDescendants.length - 1;i >= 0; i--) {
+    try {
+      process.kill(preDescendants[i], initialSignal);
+    } catch {}
+  }
+  if (detached) {
+    killProcessGroupSafe(pid, initialSignal);
+  }
+  try {
+    proc.kill(initialSignal);
+  } catch {}
+  if (force) {
+    const dead = await settledWithin(proc.exited, FORCE_EXIT_WAIT_MS);
+    if (detached && isProcessGroupAlive(pid)) {
+      killProcessGroupSafe(pid, "SIGKILL");
+    }
+    if (trackedProcesses.get(pid) === record && (!detached || !isProcessGroupAlive(pid))) {
+      trackedProcesses.delete(pid);
+    }
+    return dead;
+  }
+  let dead = await settledWithin(proc.exited, graceMs);
+  if (dead && detached && isProcessGroupAlive(pid)) {
+    const deadline = Date.now() + Math.min(graceMs, 400);
+    while (Date.now() < deadline && isProcessGroupAlive(pid)) {
+      await Bun.sleep(25);
+    }
+  }
+  const groupSurvivors = detached && isProcessGroupAlive(pid);
+  const remainingDescendants = detached ? [] : listPosixDescendantsSync(pid);
+  if (!dead || groupSurvivors || remainingDescendants.length > 0) {
+    for (let i = remainingDescendants.length - 1;i >= 0; i--) {
+      try {
+        process.kill(remainingDescendants[i], "SIGKILL");
+      } catch {}
+    }
+    for (let i = preDescendants.length - 1;i >= 0; i--) {
+      try {
+        process.kill(preDescendants[i], "SIGKILL");
+      } catch {}
+    }
+    if (detached) {
+      killProcessGroupSafe(pid, "SIGKILL");
+    }
+    if (!dead) {
+      try {
+        proc.kill("SIGKILL");
+      } catch {}
+      dead = await settledWithin(proc.exited, FORCE_EXIT_WAIT_MS);
+    }
+  }
+  if (trackedProcesses.get(pid) === record && (!detached || !isProcessGroupAlive(pid))) {
+    trackedProcesses.delete(pid);
+  }
+  return dead;
+}
+function killProcessTreeBestEffort(proc, opts) {
+  const pid = proc.pid;
+  const record = trackedProcesses.get(pid);
+  const signal = opts?.signal ?? "SIGTERM";
+  const graceMs = opts?.graceMs ?? DEFAULT_GRACE_MS;
+  const detached = opts?.detached ?? record?.detached ?? process.platform !== "win32";
+  if (process.platform === "win32") {
+    killWindowsProcessTree(pid).then((killed) => {
+      if (!killed) {
+        try {
+          proc.kill();
+        } catch {}
+      }
+    });
+    return;
+  }
+  if (detached) {
+    killProcessGroupSafe(pid, signal);
+  } else {
+    const descendants = listPosixDescendantsSync(pid);
+    for (let i = descendants.length - 1;i >= 0; i--) {
+      try {
+        process.kill(descendants[i], signal);
+      } catch {}
+    }
+  }
+  try {
+    proc.kill(signal);
+  } catch {}
+  if (signal !== "SIGKILL" && graceMs > 0) {
+    const timer = setTimeout(() => {
+      const needsKill = (record ? !record.exited : true) || detached && isProcessGroupAlive(pid);
+      if (!needsKill)
+        return;
+      if (detached) {
+        killProcessGroupSafe(pid, "SIGKILL");
+      } else {
+        for (const desc of listPosixDescendantsSync(pid).reverse()) {
+          try {
+            process.kill(desc, "SIGKILL");
+          } catch {}
+        }
+      }
+      try {
+        proc.kill("SIGKILL");
+      } catch {}
+    }, graceMs);
+    timer.unref?.();
+  }
+}
+function killProcessTreeSync(pid, opts) {
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid)
+    return;
+  if (process.platform === "win32") {
+    try {
+      Bun.spawnSync(["taskkill", "/pid", String(pid), "/T", "/F"], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        windowsHide: true
+      });
+    } catch {
+      try {
+        process.kill(pid);
+      } catch {}
+    }
+    return;
+  }
+  const detached = opts?.detached ?? true;
+  if (detached) {
+    killProcessGroupSafe(pid, "SIGKILL");
+  } else {
+    for (const desc of listPosixDescendantsSync(pid).reverse()) {
+      try {
+        process.kill(desc, "SIGKILL");
+      } catch {}
+    }
+  }
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {}
+}
+async function terminateAllTrackedProcesses(graceMs = DEFAULT_GRACE_MS) {
+  const records = [...trackedProcesses.values()];
+  if (records.length === 0)
+    return;
+  await Promise.allSettled(records.map(async (record) => {
+    if (record.exited) {
+      if (record.detached && isProcessGroupAlive(record.pid)) {
+        killProcessGroupSafe(record.pid, "SIGTERM");
+        const deadline = Date.now() + Math.min(graceMs, 400);
+        while (Date.now() < deadline && isProcessGroupAlive(record.pid)) {
+          await Bun.sleep(25);
+        }
+        if (isProcessGroupAlive(record.pid)) {
+          killProcessGroupSafe(record.pid, "SIGKILL");
+        }
+      }
+      trackedProcesses.delete(record.pid);
+      return;
+    }
+    await terminateProcessTree(record.proc, {
+      graceMs,
+      detached: record.detached
+    });
+  }));
+}
+function killAllTrackedProcessesSync() {
+  const records = [...trackedProcesses.values()];
+  trackedProcesses.clear();
+  for (const record of records) {
+    if (record.exited && (!record.detached || !isProcessGroupAlive(record.pid))) {
+      continue;
+    }
+    killProcessTreeSync(record.pid, { detached: record.detached });
+  }
+}
 // sdk/src/utils.ts
 import { accessSync, constants as fsConstants, readFileSync, statSync } from "fs";
 import { homedir } from "os";
@@ -1344,17 +1810,30 @@ export {
   createSessionEmitter,
   defaultAccountUsedFraction,
   defineKernel,
+  enterOwnProcessGroup,
   extractBearerToken,
   findExecutable,
   formatForeignBriefBody,
   formatForeignBriefReminder,
+  getOwnProcessGroupId,
+  getTrackedProcessCount,
   isAccountAvailable,
   isBuiltinBalanceStrategy,
+  isProcessGroupAlive,
+  killAllTrackedProcessesSync,
+  killProcessGroupSafe,
+  killProcessTreeBestEffort,
+  killProcessTreeSync,
+  killWindowsProcessTree,
   parseCliArgs,
   parseUnifiedDiff,
   resolveLocalized,
   resolveSessionMcpServers,
   resolveSpawnCommand,
+  spawnProcessTree,
   splitPath,
-  startLocalMcpEndpoint
+  startLocalMcpEndpoint,
+  terminateAllTrackedProcesses,
+  terminateProcessTree,
+  trackManagedProcess
 };

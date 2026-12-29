@@ -13,7 +13,11 @@ import {
   writeSync,
 } from "node:fs";
 import path from "node:path";
-import type { CredentialSyncResult } from "@baocode/kernel-sdk";
+import {
+  killProcessTreeBestEffort,
+  spawnProcessTree,
+  type CredentialSyncResult,
+} from "@baocode/kernel-sdk";
 import {
   appHome,
   isLinuxPlatform,
@@ -160,18 +164,14 @@ export async function readMacOsKeychainAgyMetadata(opts?: {
   const timeoutMs = opts?.timeoutMs ?? 2_000;
   const bin = opts?.securityBin ?? "/usr/bin/security";
   try {
-    const proc = Bun.spawn(
+    const proc = spawnProcessTree(
       [bin, "find-generic-password", "-s", "gemini", "-a", "antigravity"],
       { stdin: "ignore", stdout: "pipe", stderr: "pipe" },
     );
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // Ignore.
-      }
+      killProcessTreeBestEffort(proc, { signal: "SIGKILL" });
     }, timeoutMs);
     timer.unref?.();
     try {

@@ -28,6 +28,10 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
+import {
+  killProcessTreeBestEffort,
+  spawnProcessTree,
+} from "@baocode/kernel-sdk";
 
 /** Official Google Antigravity CLI release manifest feed base URL. */
 export const DEFAULT_RELEASE_FEED =
@@ -1433,7 +1437,7 @@ async function runSimpleCommand(
   cmd: string[],
   timeoutMs = 60_000,
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-  const proc = Bun.spawn(cmd, {
+  const proc = spawnProcessTree(cmd, {
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -1444,11 +1448,7 @@ async function runSimpleCommand(
   if (timeoutMs > 0) {
     timer = setTimeout(() => {
       timedOut = true;
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // Ignore.
-      }
+      killProcessTreeBestEffort(proc, { signal: "SIGKILL" });
     }, timeoutMs);
     timer.unref?.();
   }
@@ -1473,7 +1473,7 @@ async function runVersionCommand(
   timeoutMs = 5_000,
 ): Promise<string | null> {
   try {
-    const proc = Bun.spawn([executable, "--version"], {
+    const proc = spawnProcessTree([executable, "--version"], {
       env: { ...environment, AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
       stdin: "ignore",
       stdout: "pipe",
@@ -1484,11 +1484,7 @@ async function runVersionCommand(
     let timedOut = false;
     timer = setTimeout(() => {
       timedOut = true;
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // Ignore.
-      }
+      killProcessTreeBestEffort(proc, { signal: "SIGKILL" });
     }, timeoutMs);
     timer.unref?.();
     try {

@@ -158,6 +158,22 @@ export type {
   ResolvedMcpEndpoints,
 } from "./mcp.ts";
 export {
+  enterOwnProcessGroup,
+  getOwnProcessGroupId,
+  getTrackedProcessCount,
+  isProcessGroupAlive,
+  killAllTrackedProcessesSync,
+  killProcessGroupSafe,
+  killProcessTreeBestEffort,
+  killProcessTreeSync,
+  killWindowsProcessTree,
+  spawnProcessTree,
+  terminateAllTrackedProcesses,
+  terminateProcessTree,
+  trackManagedProcess,
+} from "./process.ts";
+export type { TerminateProcessTreeOptions } from "./process.ts";
+export {
   findExecutable,
   parseCliArgs,
   parseUnifiedDiff,

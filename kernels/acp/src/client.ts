@@ -1,4 +1,8 @@
-import { resolveSpawnCommand } from "@baocode/kernel-sdk";
+import {
+  resolveSpawnCommand,
+  spawnProcessTree,
+  terminateProcessTree,
+} from "@baocode/kernel-sdk";
 import type { AcpClientOptions, AcpRequestOptions } from "./types.ts";
 
 export const ACP_CLOSED_CODE = -32099;
@@ -127,7 +131,7 @@ export class AcpClient {
     const spawnSpec = resolveSpawnCommand(options.command, options.args, {
       env: options.env,
     });
-    this.proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
+    this.proc = spawnProcessTree([spawnSpec.command, ...spawnSpec.args], {
       cwd: options.cwd,
       env: cleanEnv(options.env),
       stdin: "pipe",
@@ -270,39 +274,16 @@ export class AcpClient {
     if (this.closePromise) return this.closePromise;
     this.markClosed("ACP client closed");
     this.closePromise = (async () => {
-      try {
-        await this.stdin.end?.();
-      } catch {
-        // Ignore already-closed stdin.
+      if (this._exitCode !== null) {
+        // Root exited already; still sweep any reparented grandchildren in its
+        // isolated POSIX process group.
+        await terminateProcessTree(this.proc, { graceMs: Math.min(graceMs, 400) });
+        return;
       }
-      if (this._exitCode !== null) return;
-      try {
-        this.proc.kill("SIGTERM");
-      } catch {
-        // Process may already have exited.
-      }
-      const waitWithTimeout = async (ms: number): Promise<boolean> => {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          return await Promise.race([
-            this.exited.then(() => true),
-            new Promise<boolean>((r) => {
-              timer = setTimeout(() => r(false), ms);
-            }),
-          ]);
-        } finally {
-          if (timer !== undefined) clearTimeout(timer);
-        }
-      };
-      const exitedInTime = await waitWithTimeout(graceMs);
-      if (!exitedInTime && this._exitCode === null) {
-        try {
-          this.proc.kill("SIGKILL");
-        } catch {
-          // Process may have exited between timer and kill.
-        }
-        await waitWithTimeout(500);
-      }
+      await terminateProcessTree(this.proc, {
+        graceMs,
+        closeStdin: () => this.stdin.end?.(),
+      });
     })();
     return this.closePromise;
   }

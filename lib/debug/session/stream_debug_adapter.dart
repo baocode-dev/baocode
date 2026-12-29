@@ -20,6 +20,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_remote/local.dart'
+    show stopProcessTree, trackManagedChildProcess;
+
 import '../common/debug_types.dart';
 import 'dap_framing.dart';
 import 'debug_adapter.dart';
@@ -64,6 +67,7 @@ final class StdioDebugAdapterTransport extends EmitterDebugAdapterTransport {
       rethrow;
     }
     _process = process;
+    trackManagedChildProcess(process.pid);
     final reader = DapMessageReader(
       onMessage: acceptMessage,
       onError: fireError,
@@ -97,25 +101,30 @@ final class StdioDebugAdapterTransport extends EmitterDebugAdapterTransport {
   Future<void> stop() async {
     final process = _process;
     if (process == null) return;
-    try {
-      await process.stdin.close();
-    } on Object {
-      // Gone already.
-    }
-    // Give it a moment to exit on its own (after `disconnect`).
-    final exited = await process.exitCode.timeout(
-      const Duration(seconds: 2),
-      onTimeout: () => -1,
+    await stopProcessTree(
+      process.pid,
+      exited: process.exitCode.then<void>((_) {}),
+      timeout: const Duration(seconds: 2),
+      gracefulClose: () => process.stdin.close().catchError((Object _) {}),
+      gracefulTimeout: const Duration(seconds: 2),
     );
-    if (exited == -1) process.kill();
   }
 
   @override
   void dispose() {
     unawaited(_stdout?.cancel());
     unawaited(_stderr?.cancel());
-    _process?.kill();
+    final process = _process;
     _process = null;
+    if (process != null) {
+      unawaited(
+        stopProcessTree(
+          process.pid,
+          exited: process.exitCode.then<void>((_) {}),
+          force: true,
+        ),
+      );
+    }
     super.dispose();
   }
 }

@@ -4,8 +4,10 @@ import { join, resolve } from "node:path";
 import { replaceManagedCliDirectory, stageRemote, remoteVersion } from "./remote_install.ts";
 import {
   findExecutable,
+  killProcessTreeBestEffort,
   parseCliArgs,
   resolveSpawnCommand,
+  spawnProcessTree,
   type KernelDefinition,
   type KernelHostContext,
   type LocalizedText,
@@ -950,7 +952,7 @@ async function npm(ctx: KernelHostContext, args: string[], signal: AbortSignal):
     [...args, "--ignore-scripts", "--fetch-retries=1"],
     { env: ctx.env },
   );
-  const proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
+  const proc = spawnProcessTree([spawnSpec.command, ...spawnSpec.args], {
     cwd: pluginDataDir,
     env: ctx.env,
     stdin: "ignore",
@@ -959,11 +961,7 @@ async function npm(ctx: KernelHostContext, args: string[], signal: AbortSignal):
     windowsHide: true,
   });
   const abort = () => {
-    try {
-      proc.kill("SIGKILL");
-    } catch {
-      /* already exited */
-    }
+    killProcessTreeBestEffort(proc, { signal: "SIGKILL" });
   };
   signal.addEventListener("abort", abort, { once: true });
   try {

@@ -67,6 +67,7 @@ abstract final class Worktrees {
       environment: {...environment, 'GIT_OPTIONAL_LOCKS': '0'},
       includeParentEnvironment: false,
     );
+    trackManagedChildProcess(process.pid);
     unawaited(process.stdin.close().catchError((_) {}));
     final stdoutFuture = process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))

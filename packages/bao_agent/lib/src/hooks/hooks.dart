@@ -498,6 +498,7 @@ class HookRunner {
       },
       includeParentEnvironment: false,
     );
+    trackManagedChildProcess(process.pid);
     final stdout = process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .join();

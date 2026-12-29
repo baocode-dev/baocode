@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart' show Shell;
-import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
+import 'package:bao_remote/local.dart'
+    show stopProcessTree, trackManagedChildProcess;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../bash_exe/bao_bash.dart';
@@ -23,6 +24,7 @@ import 'local_claude_io.dart';
 class ProcessTransport implements ClaudeCodeTransport {
   ProcessTransport._(this._process, {this.executable}) {
     _live.add(this);
+    trackManagedChildProcess(_process.pid);
     unawaited(registry.add(_process.pid));
     _process.stdout
         .transform(_decoder)
@@ -80,11 +82,13 @@ class ProcessTransport implements ClaudeCodeTransport {
   static Future<void> reapLeftovers() => registry.reaped;
 
   Future<void> _stop(Duration timeout) async {
-    close();
-    try {
-      await _process.exitCode.timeout(timeout);
-    } on TimeoutException {
-      _process.kill(ProcessSignal.sigkill);
+    await _closeTree(grace: timeout);
+    if (_exitCode == null) {
+      await stopProcessTree(
+        _process.pid,
+        exited: _process.exitCode.then<void>((_) {}),
+        force: true,
+      );
     }
   }
 
@@ -248,6 +252,7 @@ class ProcessTransport implements ClaudeCodeTransport {
 
   int? _exitCode;
   bool _stdoutClosed = false;
+  Future<void>? _closing;
 
   @override
   Stream<Map<String, Object?>> get messages => _messages.stream;
@@ -309,32 +314,29 @@ class ProcessTransport implements ClaudeCodeTransport {
   @override
   void close() {
     if (_exitCode != null) return;
-    unawaited(_process.stdin.close().catchError((_) {}));
-    if (Platform.isWindows) {
-      unawaited(_endTree());
-    } else {
-      _process.kill();
-    }
+    unawaited(_closeTree(grace: const Duration(seconds: 1)));
   }
 
-  /// Windows ends a killed process alone, and the MCP servers it started
-  /// go on without it: given a moment to end them itself, its input
-  /// closed, then ended with all it started.
-  Future<void> _endTree() async {
-    final ended = await _process.exitCode
-        .timeout(const Duration(seconds: 1))
-        .then((_) => true, onError: (Object _) => false);
-    if (ended) return;
-    try {
-      await runCommandOnProcessIsolate('taskkill', [
-        '/pid',
-        '${_process.pid}',
-        '/T',
-        '/F',
-      ], timeout: const Duration(seconds: 5));
-    } on Object {
-      _process.kill();
-    }
+  /// Snapshots the descendant tree (MCP servers, sub-shells) before closing
+  /// stdin, waits briefly for a polite exit, then terminates the entire tree
+  /// and sweeps any verified surviving descendants on all platforms.
+  Future<void> _closeTree({required Duration grace}) {
+    if (_exitCode != null) return Future.value();
+    return _closing ??= () async {
+      final gracefulTimeout = grace < const Duration(seconds: 1)
+          ? grace
+          : const Duration(seconds: 1);
+      final killTimeout = grace > gracefulTimeout
+          ? grace - gracefulTimeout
+          : grace;
+      await stopProcessTree(
+        _process.pid,
+        exited: _process.exitCode.then<void>((_) {}),
+        timeout: killTimeout,
+        gracefulClose: () => _process.stdin.close().catchError((Object _) {}),
+        gracefulTimeout: gracefulTimeout,
+      );
+    }();
   }
 }
 

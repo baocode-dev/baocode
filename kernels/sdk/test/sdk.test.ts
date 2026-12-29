@@ -993,3 +993,129 @@ describe("@baocode/kernel-sdk AccountBalancer", () => {
     });
   });
 });
+
+import {
+  getOwnProcessGroupId,
+  isProcessGroupAlive,
+  killProcessGroupSafe,
+  spawnProcessTree,
+  terminateAllTrackedProcesses,
+  terminateProcessTree,
+} from "../src/index.ts";
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as { code?: unknown } | null)?.code === "EPERM";
+  }
+}
+
+async function waitPidDead(pid: number, timeoutMs = 4_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) return true;
+    await Bun.sleep(25);
+  }
+  return !isPidAlive(pid);
+}
+
+describe("@baocode/kernel-sdk process tree helpers", () => {
+  test("killProcessGroupSafe refuses invalid PGIDs, own PID, parent PID, and own PGID", () => {
+    expect(killProcessGroupSafe(0, "SIGKILL")).toBe(false);
+    expect(killProcessGroupSafe(1, "SIGKILL")).toBe(false);
+    expect(killProcessGroupSafe(-42, "SIGKILL")).toBe(false);
+    expect(killProcessGroupSafe(process.pid, "SIGKILL")).toBe(false);
+    if (process.ppid > 1) {
+      expect(killProcessGroupSafe(process.ppid, "SIGKILL")).toBe(false);
+    }
+    const ownPgid = getOwnProcessGroupId();
+    if (ownPgid !== null) {
+      expect(killProcessGroupSafe(ownPgid, "SIGKILL")).toBe(false);
+    }
+  });
+
+  if (process.platform !== "win32") {
+    test("spawnProcessTree isolates POSIX PGID with working pipes and terminateProcessTree reaps SIGTERM-ignoring grandchildren", async () => {
+      const proc = spawnProcessTree(
+        [
+          "/bin/sh",
+          "-c",
+          'sh -c \'trap "" TERM; sleep 60 & echo GC:$!; wait\' & echo PG:$(ps -o pgid= -p $$ | tr -d " "); read line; echo GOT:$line; wait',
+        ],
+        {
+          stdin: "pipe",
+          stdout: "pipe",
+          stderr: "ignore",
+        },
+      );
+
+      let childPgid: number | null = null;
+      let grandchildPid: number | null = null;
+      let gotLine = false;
+
+      if (proc.stdin && typeof proc.stdin !== "number") {
+        proc.stdin.write("ping\n");
+        proc.stdin.flush?.();
+      }
+
+      const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      try {
+        while (childPgid === null || grandchildPid === null || !gotLine) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          for (const line of buf.split("\n")) {
+            const trimmed = line.trim();
+            if (trimmed.startsWith("PG:")) {
+              childPgid = Number.parseInt(trimmed.slice(3), 10);
+            } else if (trimmed.startsWith("GC:")) {
+              grandchildPid = Number.parseInt(trimmed.slice(3), 10);
+            } else if (trimmed === "GOT:ping") {
+              gotLine = true;
+            }
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+
+      expect(gotLine).toBe(true);
+      expect(childPgid).toBe(proc.pid);
+      expect(grandchildPid).not.toBeNull();
+      expect(isPidAlive(grandchildPid!)).toBe(true);
+
+      await terminateProcessTree(proc, { graceMs: 250 });
+
+      expect(await waitPidDead(proc.pid)).toBe(true);
+      expect(await waitPidDead(grandchildPid!)).toBe(true);
+      expect(isProcessGroupAlive(proc.pid)).toBe(false);
+    });
+
+    test("terminateProcessTree reaps reparented grandchild even after parent already died", async () => {
+      const proc = spawnProcessTree(
+        ["/bin/sh", "-c", "sleep 60 </dev/null >/dev/null 2>&1 & echo GC:$!; exit 0"],
+        {
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "ignore",
+        },
+      );
+      const out = await new Response(proc.stdout as ReadableStream<Uint8Array>).text();
+      await proc.exited;
+      const match = /GC:(\d+)/.exec(out);
+      expect(match).not.toBeNull();
+      const grandchildPid = Number.parseInt(match![1], 10);
+      expect(isPidAlive(grandchildPid)).toBe(true);
+      expect(isProcessGroupAlive(proc.pid)).toBe(true);
+
+      await terminateAllTrackedProcesses(250);
+
+      expect(await waitPidDead(grandchildPid)).toBe(true);
+      expect(isProcessGroupAlive(proc.pid)).toBe(false);
+    });
+  }
+});
