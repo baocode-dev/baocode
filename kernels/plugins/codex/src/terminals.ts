@@ -84,6 +84,20 @@ export class CodexTerminals {
     this.schedule(item.status === "inProgress" ? 500 : 50);
   }
 
+  /** Handles `item/commandExecution/terminalInteraction` notifications to track interactive PTYs. */
+  observeInteraction(params: Record<string, unknown>): void {
+    const thread = this.current();
+    if (!thread || (params.threadId && params.threadId !== thread)) return;
+    const itemId = params.itemId;
+    if (typeof itemId === "string" && itemId && !this.starts.has(itemId)) {
+      this.starts.set(itemId, Date.now());
+      if (this.starts.size > 256) this.starts.delete(this.starts.keys().next().value!);
+    }
+    if (typeof params.processId !== "string" || !params.processId) return;
+    this.dirty = true;
+    this.schedule(50);
+  }
+
   /** Coalesce probes and keep the previous complete snapshot on partial reads. */
   async refresh(): Promise<boolean> {
     const thread = this.current();
@@ -186,6 +200,30 @@ export class CodexTerminals {
     } finally {
       if (this.stopping.get(taskId) === job) this.stopping.delete(taskId);
     }
+  }
+
+  /** Requests Codex to clean all background terminals on the active thread. */
+  async clean(): Promise<boolean> {
+    const thread = this.current();
+    if (!thread) return false;
+    const epoch = this.epoch;
+    try {
+      await this.client.request(
+        "thread/backgroundTerminals/clean",
+        { threadId: thread },
+        RPC_TIMEOUT_MS,
+      );
+    } catch (error) {
+      if (epoch === this.epoch && unsupported(error)) return false;
+      return false;
+    }
+    if (epoch !== this.epoch || thread !== this.current()) return false;
+    clearTimeout(this.timer);
+    if (this.live.size) {
+      this.live.clear();
+      this.publish([]);
+    }
+    return true;
   }
 
   private async terminate(thread: string, id: string, epoch: number): Promise<void> {

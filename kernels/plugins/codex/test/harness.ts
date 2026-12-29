@@ -1,5 +1,5 @@
 import { afterEach } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -24,23 +24,74 @@ export async function until(condition: () => boolean, ms = 3500) {
   }
 }
 
+function posixShellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Writes a cross-platform fake executable script runnable by Bun on both POSIX
+ * and Windows (using a `.cmd` shim pointing to `<name>.mjs` on Windows so
+ * `resolveSpawnCommand` runs `[bun, script, ...args]` directly without `cmd.exe`,
+ * and falling back to a `#!/bin/sh` wrapper on POSIX when `process.execPath`
+ * contains whitespace or exceeds kernel shebang length limits).
+ */
+export function writeFakeExecutable(dir: string, name: string, jsBody: string): string {
+  if (process.platform === "win32") {
+    const scriptPath = join(dir, `${name}.mjs`);
+    const shimPath = join(dir, `${name}.cmd`);
+    writeFileSync(scriptPath, jsBody, "utf8");
+    writeFileSync(shimPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, "utf8");
+    return shimPath;
+  }
+  const executable = join(dir, name);
+  let shebangExec = process.execPath;
+  if (/\s/.test(shebangExec) || shebangExec.length > 100) {
+    const linkPath = join(dir, ".bun-exec");
+    if (!/\s/.test(linkPath) && linkPath.length <= 100) {
+      if (!existsSync(linkPath)) {
+        try {
+          symlinkSync(process.execPath, linkPath);
+        } catch {
+          // Concurrent create or unsupported filesystem; fallback below.
+        }
+      }
+      if (existsSync(linkPath)) shebangExec = linkPath;
+    }
+  }
+  if (/\s/.test(shebangExec) || shebangExec.length > 100) {
+    const scriptPath = join(dir, `${name}.mjs`);
+    writeFileSync(scriptPath, jsBody, "utf8");
+    writeFileSync(
+      executable,
+      `#!/bin/sh\nexec ${posixShellQuote(process.execPath)} ${posixShellQuote(scriptPath)} "$@"\n`,
+      "utf8",
+    );
+  } else {
+    writeFileSync(executable, `#!${shebangExec}\n${jsBody}`, "utf8");
+  }
+  chmodSync(executable, 0o755);
+  return executable;
+}
+
 // Only the external Codex executable is substituted. Exercise real pipes,
 // framing, session callbacks, request IDs, cleanup and process lifetimes.
 export function fixture(script = "", overrides: Partial<KernelHostContext> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "baocode-codex-"));
-  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
-  const executable = join(dir, "codex");
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }));
   const log = join(dir, "rpc.jsonl");
   writeFileSync(log, "");
-  writeFileSync(
-    executable,
-    `#!${process.execPath}
-import { appendFileSync } from "node:fs";
-if (process.argv.includes("--version")) { console.log("codex-cli 0.179.0"); process.exit(0); }
+  const executable = writeFakeExecutable(
+    dir,
+    "codex",
+    `import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+if (process.argv.includes("--version")) { console.log("codex-cli 0.180.0"); process.exit(0); }
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
 const event = (method, params) => send({method,params});
 let n = 0;
-for await (const line of console) {
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+for await (const line of rl) {
+  if (!line.trim()) continue;
   const msg = JSON.parse(line);
   appendFileSync(${JSON.stringify(log)}, JSON.stringify(msg) + "\\n");
   const {method, id, params = {}} = msg;
@@ -62,12 +113,11 @@ for await (const line of console) {
   else if (method && id !== undefined) fail("Unknown method " + method);
 }
 `,
-    { mode: 0o755 },
   );
   const hostInfo = { isRemote: false, platform: process.platform, arch: process.arch };
   const host: KernelHostContext = {
     protocolVersion: 2,
-    appVersion: "2.0.15",
+    appVersion: "2.0.19",
     ...hostInfo,
     hostInfo,
     dataDir: dir,

@@ -80,10 +80,146 @@ export interface GoalVerdict {
   reason: string;
 }
 
+export interface GoalTokenCounts {
+  totalTokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+}
+
+export interface GoalTokenUsageEvent {
+  total?: GoalTokenCounts | null;
+  last?: GoalTokenCounts | null;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null;
+}
+
+function nonNegativeFinite(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function readTokenTotal(counts: Record<string, unknown> | null): number | undefined {
+  if (!counts) return undefined;
+  const direct = nonNegativeFinite(counts.totalTokens);
+  if (direct !== undefined) return direct;
+  const input = nonNegativeFinite(counts.inputTokens);
+  const output = nonNegativeFinite(counts.outputTokens);
+  if (input === undefined && output === undefined) return undefined;
+  return (input ?? 0) + (output ?? 0);
+}
+
+/**
+ * Computes the incremental token delta from a `thread/tokenUsage/updated` payload.
+ * Never double-counts cumulative `tokenUsage.total` snapshots across multiple events.
+ */
+export function accumulateGoalTokenUsage(
+  state: { lastSeenTotal: number | null; accumulated: number },
+  tokenUsage: GoalTokenUsageEvent | Record<string, unknown> | null | undefined,
+): number {
+  const usageRec = asRecord(tokenUsage);
+  if (!usageRec) return 0;
+
+  const totalTokens = readTokenTotal(asRecord(usageRec.total));
+  const lastTokens = readTokenTotal(asRecord(usageRec.last));
+
+  let delta = 0;
+  if (totalTokens !== undefined) {
+    if (state.lastSeenTotal === null) {
+      delta = totalTokens;
+    } else if (totalTokens >= state.lastSeenTotal) {
+      delta = totalTokens - state.lastSeenTotal;
+    } else {
+      // Counter rolled over or restarted on a fresh thread/turn.
+      delta = totalTokens;
+    }
+    state.lastSeenTotal = totalTokens;
+  } else if (lastTokens !== undefined) {
+    delta = lastTokens;
+  }
+
+  if (delta > 0) {
+    state.accumulated += delta;
+  }
+  return delta;
+}
+
+/** Tracks cumulative goal-verification tokens without double-counting `tokenUsage.total`. */
+export class GoalTokenCounter {
+  private readonly state: { lastSeenTotal: number | null; accumulated: number } = {
+    lastSeenTotal: null,
+    accumulated: 0,
+  };
+
+  record(tokenUsage: GoalTokenUsageEvent | Record<string, unknown> | null | undefined): number {
+    return accumulateGoalTokenUsage(this.state, tokenUsage);
+  }
+
+  /** Resets the per-thread cumulative watermark when starting a new check thread. */
+  resetThreadBaseline(): void {
+    this.state.lastSeenTotal = null;
+  }
+
+  /** Resets both watermark and accumulated count (e.g. on `/new`). */
+  resetAll(): void {
+    this.state.lastSeenTotal = null;
+    this.state.accumulated = 0;
+  }
+
+  get total(): number {
+    return this.state.accumulated;
+  }
+}
+
+/** Phases that represent intermediate commentary or partial answers, excluded from final goal verdicts. */
+export function isIgnoredGoalMessagePhase(phase: unknown): boolean {
+  return phase === "commentary" || phase === "partial_answer";
+}
+
+/** Collects goal-check assistant text while filtering out `commentary`, `partial_answer`, and moderated hidden messages. */
+export class GoalCheckAnswerCollector {
+  private finalText = "";
+  private readonly messages = new Map<string, string>();
+  private readonly ignoredIds = new Set<string>();
+
+  onItemStarted(item: Record<string, unknown>): void {
+    if (item.type !== "agentMessage" || typeof item.id !== "string") return;
+    if (isIgnoredGoalMessagePhase(item.phase)) {
+      this.ignoredIds.add(item.id);
+      this.messages.delete(item.id);
+    }
+  }
+
+  onDelta(itemId: string, delta: string): void {
+    if (!itemId || !delta || this.ignoredIds.has(itemId)) return;
+    this.messages.set(itemId, (this.messages.get(itemId) ?? "") + delta);
+  }
+
+  onItemCompleted(item: Record<string, unknown>): void {
+    if (item.type !== "agentMessage" || typeof item.id !== "string") return;
+    if (isIgnoredGoalMessagePhase(item.phase)) {
+      this.ignoredIds.add(item.id);
+      this.messages.delete(item.id);
+      return;
+    }
+    const moderation = asRecord(item.moderation);
+    const display = asRecord(moderation?.display);
+    if (display?.mode === "hide" || display?.mode === "block") {
+      this.ignoredIds.add(item.id);
+      this.messages.delete(item.id);
+      return;
+    }
+    if (typeof item.text === "string" && item.text.trim()) {
+      this.messages.set(item.id, item.text);
+      if (item.phase === "final_answer") this.finalText = item.text;
+    }
+  }
+
+  getAnswer(): string {
+    return (this.finalText || [...this.messages.values()].join("\n")).trim();
+  }
 }
 
 export function extractJsonObject(raw: string): Record<string, unknown> | null {
@@ -234,6 +370,7 @@ export function extractTranscriptFromChain(chain: readonly Record<string, unknow
     if (type !== "user" && type !== "assistant") continue;
     const msg = asRecord(entry.message);
     if (!msg || msg.model === "<synthetic>") continue;
+    if (type === "assistant" && isIgnoredGoalMessagePhase(msg.phase ?? entry.phase)) continue;
     const text = extractMessageText(msg.content);
     if (!text) continue;
     const role = type === "user" ? "User" : "Assistant";

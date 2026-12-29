@@ -1,6 +1,6 @@
 {
   "name": "@baocode/kernel-codex",
-  "version": "0.2.10",
+  "version": "0.3.0",
   "description": "BaoCode kernel plugin for OpenAI Codex CLI (native app-server JSON-RPC)",
   "type": "module",
   "license": "GPL-3.0-only",
@@ -22,9 +22,9 @@
     "id": "codex",
     "label": "Codex",
     "description": {
-      "en": "OpenAI Codex CLI with native app-server streaming, plans, approvals, subagents, MCP and account quotas",
-      "zh": "基于原生 app-server 的 OpenAI Codex CLI，支持流式对话、计划、审批、子代理、MCP 与账号额度",
-      "vi": "OpenAI Codex CLI qua app-server gốc với kế hoạch, phê duyệt, tác nhân phụ, MCP và hạn mức tài khoản"
+      "en": "OpenAI Codex CLI with native app-server streaming, plans, approvals, subagents, MCP, custom API gateway and account quotas",
+      "zh": "基于原生 app-server 的 OpenAI Codex CLI，支持流式对话、计划、审批、子代理、MCP、自定义网关与账号额度",
+      "vi": "OpenAI Codex CLI qua app-server gốc với kế hoạch, phê duyệt, tác nhân phụ, MCP, cổng API tùy chỉnh và hạn mức tài khoản"
     },
     "icon": {
       "svg": "./icon.svg"
@@ -94,22 +94,133 @@
       }
     },
     "configSchema": {
+      "authMode": {
+        "type": "enum",
+        "enum": [
+          "oauth",
+          "apiKey"
+        ],
+        "default": "oauth",
+        "group": {
+          "en": "Authentication",
+          "zh": "认证设置",
+          "vi": "Xác thực"
+        },
+        "title": {
+          "en": "Authentication mode",
+          "zh": "认证方式",
+          "vi": "Phương thức xác thực"
+        },
+        "description": {
+          "en": "Switch between ChatGPT / Codex OAuth accounts and an OpenAI API Key / custom HTTPS gateway without touching saved OAuth slots.",
+          "zh": "在 ChatGPT / Codex OAuth 账号与 OpenAI API Key / 自定义 HTTPS 网关之间切换，不影响已保存的 OAuth 账号槽位。",
+          "vi": "Chuyển giữa tài khoản ChatGPT / Codex OAuth và OpenAI API Key / cổng HTTPS tùy chỉnh mà không ảnh hưởng các tài khoản OAuth đã lưu."
+        },
+        "enumLabels": {
+          "oauth": {
+            "en": "Codex Account (OAuth)",
+            "zh": "Codex 账号（OAuth）",
+            "vi": "Tài khoản Codex (OAuth)"
+          },
+          "apiKey": {
+            "en": "API Key / Custom Gateway",
+            "zh": "API Key / 自定义网关",
+            "vi": "API Key / Cổng tùy chỉnh"
+          }
+        }
+      },
+      "apiKey": {
+        "type": "string",
+        "secret": true,
+        "group": {
+          "en": "Authentication",
+          "zh": "认证设置",
+          "vi": "Xác thực"
+        },
+        "title": {
+          "en": "OpenAI / Gateway API Key",
+          "zh": "OpenAI / 网关 API Key",
+          "vi": "OpenAI / Gateway API Key"
+        },
+        "description": {
+          "en": "API key used when Authentication mode is set to API Key / Custom Gateway. Stored securely in the OS keychain and injected via isolated child environment only.",
+          "zh": "认证方式为「API Key / 自定义网关」时使用的密钥，加密存于系统密钥链，仅通过隔离环境变量注入子进程。",
+          "vi": "Khóa API dùng khi chọn chế độ API Key / Cổng tùy chỉnh. Lưu an toàn trong keychain hệ thống và chỉ truyền qua biến môi trường cô lập."
+        },
+        "placeholder": {
+          "en": "sk-... or custom gateway key",
+          "zh": "sk-... 或自定义网关密钥",
+          "vi": "sk-... hoặc khóa cổng tùy chỉnh"
+        }
+      },
+      "apiBaseUrl": {
+        "type": "string",
+        "group": {
+          "en": "Authentication",
+          "zh": "认证设置",
+          "vi": "Xác thực"
+        },
+        "title": {
+          "en": "API Base URL",
+          "zh": "自定义网关地址 (Base URL)",
+          "vi": "URL cơ sở API (Base URL)"
+        },
+        "description": {
+          "en": "Optional custom HTTPS Responses API gateway URL (local loopback HTTP allowed for testing). Leave blank to use https://api.openai.com/v1.",
+          "zh": "可选的自定义 HTTPS Responses API 网关地址（测试环境允许本机回环 HTTP）。留空则直连 https://api.openai.com/v1。",
+          "vi": "URL cổng Responses API HTTPS tùy chỉnh (cho phép HTTP loopback cục bộ khi kiểm thử). Để trống để dùng https://api.openai.com/v1."
+        },
+        "placeholder": {
+          "en": "https://api.openai.com/v1",
+          "zh": "https://api.openai.com/v1",
+          "vi": "https://api.openai.com/v1"
+        }
+      },
       "binaryPath": {
         "type": "string",
+        "group": {
+          "en": "Runtime",
+          "zh": "运行环境",
+          "vi": "Môi trường chạy"
+        },
         "title": {
           "en": "CLI path",
           "zh": "CLI 路径",
           "vi": "Đường dẫn CLI"
         },
         "description": {
-          "en": "Optional Codex CLI executable. Otherwise use PATH, the managed install or the local macOS desktop CLI.",
-          "zh": "可选的 Codex CLI 路径。默认依次查找 PATH、插件管理的安装和 macOS 桌面端附带的 CLI。",
-          "vi": "Để trống để tìm CLI qua PATH, bản được quản lý hoặc ứng dụng macOS."
+          "en": "Optional Codex CLI executable. Otherwise uses the managed install, PATH, or desktop app CLI.",
+          "zh": "可选的 Codex CLI 路径。留空依次查找插件托管安装、PATH 及桌面端附带的 CLI。",
+          "vi": "Để trống để tìm CLI qua bản quản lý, PATH hoặc ứng dụng desktop."
         },
         "pathKind": "file"
       },
+      "preferSystemCli": {
+        "type": "boolean",
+        "default": false,
+        "group": {
+          "en": "Runtime",
+          "zh": "运行环境",
+          "vi": "Môi trường chạy"
+        },
+        "title": {
+          "en": "Prefer system CLI",
+          "zh": "优先使用本机终端 CLI",
+          "vi": "Ưu tiên CLI hệ thống"
+        },
+        "description": {
+          "en": "Prefer an existing `codex` CLI on PATH before using the plugin-managed installation.",
+          "zh": "优先复用 PATH 上已安装的 `codex` CLI，而非插件托管目录中的副本。",
+          "vi": "Ưu tiên dùng `codex` CLI sẵn có trong PATH trước bản do plugin quản lý."
+        }
+      },
       "contextWindow": {
         "type": "number",
+        "group": {
+          "en": "Advanced",
+          "zh": "高级设置",
+          "vi": "Nâng cao"
+        },
         "title": {
           "en": "Default context window",
           "zh": "默认上下文窗口",
@@ -124,6 +235,11 @@
       },
       "extraArgs": {
         "type": "string",
+        "group": {
+          "en": "Advanced",
+          "zh": "高级设置",
+          "vi": "Nâng cao"
+        },
         "title": {
           "en": "Extra arguments",
           "zh": "额外参数",

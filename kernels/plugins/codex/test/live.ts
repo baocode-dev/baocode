@@ -4,30 +4,56 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import type { KernelEvent, KernelStatePatch } from "@baocode/kernel-sdk";
 
 const { values } = parseArgs({
   args: process.argv.slice(2),
-  options: { codex: { type: "string" }, plugin: { type: "string" }, replay: { type: "boolean" } },
+  options: {
+    codex: { type: "string" },
+    plugin: { type: "string" },
+    runtime: { type: "string" },
+    replay: { type: "boolean" },
+  },
 });
 const pluginDir = resolve(values.plugin ?? join(import.meta.dir, ".."));
-const host = resolve(import.meta.dir, "../../../../assets/kernel_host");
+const appData = process.env.APPDATA ?? join(homedir(), "AppData", "Roaming");
+const host = resolve(
+  values.runtime ??
+    process.env.BAOCODE_RUNTIME_DIR ??
+    join(appData, "baocode", "kernels", ".runtime", "769f45e6774502af"),
+);
 const manifest = JSON.parse(readFileSync(join(pluginDir, "package.json"), "utf8")).baocode;
 assert.equal(manifest.id, "codex");
+const defaultLocalCodex = join(
+  appData,
+  "baocode",
+  "kernels",
+  "data",
+  "codex",
+  "codex-cli",
+  "node_modules",
+  "@openai",
+  "codex-win32-x64",
+  "vendor",
+  "x86_64-pc-windows-msvc",
+  "bin",
+  "codex.exe",
+);
 const binary = values.replay
   ? join(import.meta.dir, "fixtures/replay.ts")
   : values.codex
     ? resolve(values.codex)
-    : (Bun.which("codex") ??
+    : (existsSync(defaultLocalCodex) ? defaultLocalCodex : undefined) ??
+      Bun.which("codex") ??
       (process.platform === "darwin" &&
         [
           "/Applications/Codex.app/Contents/Resources/codex",
           "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
-        ].find((path) => existsSync(path))));
+        ].find((path) => existsSync(path)));
 assert(binary && existsSync(binary), "Specify the Codex CLI with --codex <path>.");
 
 const home = mkdtempSync(join(tmpdir(), "baocode-codex-live-"));
@@ -53,6 +79,7 @@ requires_openai_auth = false
 request_max_retries = 0
 `,
   );
+  const acpPath = join(host, "acp.js");
   const proc = spawn(
     process.execPath,
     [
@@ -64,14 +91,15 @@ request_max_retries = 0
       manifest.entry,
       "--sdk",
       join(host, "sdk.js"),
-      "--acp",
-      join(host, "acp.js"),
+      ...(existsSync(acpPath) ? ["--acp", acpPath] : []),
     ],
     {
       cwd,
       // Explicit allowlist: never forward API keys, session ids, or user config.
       env: {
-        PATH: values.replay ? dirname(process.execPath) + ":" + process.env.PATH : process.env.PATH,
+        PATH: values.replay
+          ? dirname(process.execPath) + delimiter + (process.env.PATH ?? "")
+          : process.env.PATH,
         HOME: home,
         USERPROFILE: home,
         CODEX_HOME: codexHome,

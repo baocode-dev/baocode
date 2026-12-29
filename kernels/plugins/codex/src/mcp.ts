@@ -7,8 +7,16 @@ import {
   type KernelSessionContext,
 } from "@baocode/kernel-sdk";
 import { resolveEffectiveCodexHome } from "./connection.ts";
+import {
+  createMcpNameMap,
+  sanitizeCodexMcpKey,
+  type McpNameMap,
+} from "./shared_contracts.ts";
 
-const VALID_CODEX_MCP_NAME = /^[A-Za-z0-9_-]+$/;
+/** Strict Codex MCP server key pattern: ASCII alphanumerics and underscores only (no hyphens). */
+const VALID_CODEX_MCP_KEY = /^[A-Za-z0-9_]+$/;
+/** TOML bare keys allow hyphens (used for HTTP header map keys). */
+const VALID_TOML_BARE_KEY = /^[A-Za-z0-9_-]+$/;
 const FORWARDED_REQUEST_HEADERS = [
   "content-type",
   "accept",
@@ -68,6 +76,8 @@ export interface CodexMcpConfig {
   env: Record<string, string>;
   /** Mapping from original BaoCode MCP server name to the sanitized Codex key. */
   serverKeys: Map<string, string>;
+  /** Bidirectional map for display-layer reverse lookup from sanitized Codex keys to original names. */
+  nameMap: McpNameMap;
   /** Idempotently stops any local SDK endpoints and loopback token-hiding relay. */
   close(): Promise<void>;
 }
@@ -79,28 +89,20 @@ export function formatTomlString(value: string): string {
 
 /** Formats a TOML key, quoting whenever it is not a bare key. */
 export function formatTomlKey(key: string): string {
-  return VALID_CODEX_MCP_NAME.test(key) ? key : formatTomlString(key);
-}
-
-function sanitizeCodexKeyBase(name: string): string {
-  return (
-    name
-      .replace(/[^A-Za-z0-9_-]+/g, "_")
-      .replace(/^_+|_+$/g, "") || "mcp_server"
-  );
+  return VALID_TOML_BARE_KEY.test(key) ? key : formatTomlString(key);
 }
 
 /**
- * Assigns collision-free Codex MCP server keys matching Codex's strict
- * `^[A-Za-z0-9_-]+$` validation (also valid TOML bare keys). Exact valid names
+ * Assigns collision-free Codex MCP server keys normalized strictly to
+ * `^[A-Za-z0-9_]+$` (converting `-`, `.`, `:`, etc. to `_`). Exact valid names
  * are reserved first so sanitized names cannot steal them.
  */
-function assignCodexServerKeys(names: readonly string[]): Map<string, string> {
+export function assignCodexServerKeys(names: readonly string[]): Map<string, string> {
   const assigned = new Map<string, string>();
   const used = new Set<string>();
 
   for (const name of names) {
-    if (!assigned.has(name) && VALID_CODEX_MCP_NAME.test(name)) {
+    if (!assigned.has(name) && VALID_CODEX_MCP_KEY.test(name)) {
       assigned.set(name, name);
       used.add(name);
     }
@@ -108,7 +110,7 @@ function assignCodexServerKeys(names: readonly string[]): Map<string, string> {
 
   for (const name of names) {
     if (assigned.has(name)) continue;
-    const base = sanitizeCodexKeyBase(name);
+    const base = sanitizeCodexMcpKey(name);
     let candidate = base;
     let suffix = 2;
     while (used.has(candidate)) {
@@ -404,19 +406,34 @@ function startTokenHidingRelay(
   };
 }
 
-function readExistingCodexMcpServers(
+export interface ExistingCodexMcpServers {
+  /** Union of raw TOML keys and sanitized `[A-Za-z0-9_]` keys for collision checks. */
+  keys: Set<string>;
+  rawKeys: Set<string>;
+  sanitizedKeys: Set<string>;
+  configPath: string | null;
+}
+
+/**
+ * Reads `CODEX_HOME/config.toml` `mcp_servers` keys and registers both the raw
+ * key and its sanitized `[A-Za-z0-9_]` key so `a-b` / `a_b` / native config
+ * entries never collide or silently drop host bridges.
+ */
+export function readExistingCodexMcpServers(
   codexHome: string | undefined,
   log?: (level: "debug" | "info" | "warn" | "error", msg: string) => void,
-): { keys: Set<string>; configPath: string | null } {
+): ExistingCodexMcpServers {
   const keys = new Set<string>();
-  if (!codexHome) return { keys, configPath: null };
+  const rawKeys = new Set<string>();
+  const sanitizedKeys = new Set<string>();
+  if (!codexHome) return { keys, rawKeys, sanitizedKeys, configPath: null };
   const configPath = path.join(codexHome, "config.toml");
-  if (!existsSync(configPath)) return { keys, configPath };
+  if (!existsSync(configPath)) return { keys, rawKeys, sanitizedKeys, configPath };
   let raw: string;
   try {
     raw = readFileSync(configPath, "utf8");
   } catch {
-    return { keys, configPath };
+    return { keys, rawKeys, sanitizedKeys, configPath };
   }
   try {
     const parsed = Bun.TOML.parse(raw) as unknown;
@@ -424,7 +441,11 @@ function readExistingCodexMcpServers(
       const servers = (parsed as Record<string, unknown>).mcp_servers;
       if (servers && typeof servers === "object" && !Array.isArray(servers)) {
         for (const key of Object.keys(servers)) {
+          const sanitized = sanitizeCodexMcpKey(key);
+          rawKeys.add(key);
+          sanitizedKeys.add(sanitized);
           keys.add(key);
+          keys.add(sanitized);
         }
       }
     }
@@ -434,16 +455,27 @@ function readExistingCodexMcpServers(
       `Failed to parse ${configPath} for MCP collision check: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  return { keys, configPath };
+  return { keys, rawKeys, sanitizedKeys, configPath };
+}
+
+function buildNameMap(serverKeys: ReadonlyMap<string, string>): McpNameMap {
+  return createMcpNameMap(
+    [...serverKeys.entries()].map(([displayName, codexKey]) => ({
+      displayName,
+      codexKey,
+    })),
+  );
 }
 
 /**
  * Resolves `ctx.mcpServers` and `ctx.sdkServers` into Codex CLI `-c` inline
  * table overrides and companion environment variables.
  *
- * - Skips any server whose key already exists under `mcp_servers` in the
- *   effective `CODEX_HOME/config.toml` so Codex CLI never merges a bridged
- *   HTTP `url` onto a native stdio `command` entry and fails to load config.
+ * - Skips any non-bridge server whose raw or sanitized key already exists under
+ *   `mcp_servers` in the effective `CODEX_HOME/config.toml` so Codex CLI never
+ *   merges a bridged HTTP `url` onto a native stdio `command` entry.
+ * - Preserves host bridges (`remote` and `sdkServers`) under a collision-free
+ *   `*_baocode` fallback key whenever `config.toml` already claims that name.
  * - Keeps bearer tokens and other HTTP header values strictly in environment
  *   variables (`bearer_token_env_var` and `env_http_headers`), never in argv.
  * - When a loopback server URL embeds its bearer token in the path (such as
@@ -474,6 +506,7 @@ export function prepareCodexMcpConfig(
       args: [],
       env: {},
       serverKeys: new Map(),
+      nameMap: createMcpNameMap([]),
       close: resolved.close,
     };
   }
@@ -491,13 +524,19 @@ export function prepareCodexMcpConfig(
     const usedKeys = new Set<string>([...existing.keys, ...serverKeys.values()]);
     const servers = existing.keys.size
       ? resolved.servers.filter((server) => {
-          const key = serverKeys.get(server.name) ?? sanitizeCodexKeyBase(server.name);
-          if (!existing.keys.has(key)) return true;
+          const key = serverKeys.get(server.name) ?? sanitizeCodexMcpKey(server.name);
+          const sanitizedRaw = sanitizeCodexMcpKey(server.name);
+          const collides =
+            existing.keys.has(key) ||
+            existing.keys.has(server.name) ||
+            existing.keys.has(sanitizedRaw);
+          if (!collides) return true;
           if (server.name === "remote" || sdkNames.has(server.name)) {
-            let fallback = `${key}_baocode`;
+            const base = sanitizeCodexMcpKey(server.name);
+            let fallback = `${base}_baocode`;
             let suffix = 2;
             while (usedKeys.has(fallback)) {
-              fallback = `${key}_baocode_${suffix++}`;
+              fallback = `${base}_baocode_${suffix++}`;
             }
             usedKeys.add(fallback);
             serverKeys.set(server.name, fallback);
@@ -516,11 +555,14 @@ export function prepareCodexMcpConfig(
         })
       : resolved.servers;
 
+    const nameMap = buildNameMap(serverKeys);
+
     if (servers.length === 0) {
       return {
         args: [],
         env: {},
         serverKeys,
+        nameMap,
         close: resolved.close,
       };
     }
@@ -534,14 +576,14 @@ export function prepareCodexMcpConfig(
     const relayRoutes = new Map<string, RelayRoute>();
     const relayPathByIndex = new Map<number, string>();
     for (let i = 0; i < bindings.length; i++) {
-      const { server, token } = bindings[i];
+      const { server, token } = bindings[i]!;
       if (!token) continue;
       if (!isLoopbackUrl(server.url) || !urlEmbedsSecret(server.url, token)) continue;
-      // Use the sanitized `[A-Za-z0-9_-]+` key so clients normalizing percent-encoded
+      // Use the sanitized `[A-Za-z0-9_]+` key so clients normalizing percent-encoded
       // RFC 3986 pchars (e.g. `%3A` -> `:`) cannot cause 404 mismatches.
-      const key = serverKeys.get(server.name) ?? sanitizeCodexKeyBase(server.name);
-      const path = `/mcp/${i}/${key}`;
-      relayRoutes.set(path, {
+      const key = serverKeys.get(server.name) ?? sanitizeCodexMcpKey(server.name);
+      const relayPath = `/mcp/${i}/${key}`;
+      relayRoutes.set(relayPath, {
         targetUrl: server.url,
         headers: { ...(server.headers ?? {}) },
         expectedAuth: `Bearer ${token}`,
@@ -550,7 +592,7 @@ export function prepareCodexMcpConfig(
             ? relayTimeouts.remoteHeadersTimeoutMs
             : relayTimeouts.headersTimeoutMs,
       });
-      relayPathByIndex.set(i, path);
+      relayPathByIndex.set(i, relayPath);
     }
 
     if (relayRoutes.size > 0) {
@@ -559,8 +601,8 @@ export function prepareCodexMcpConfig(
 
     const args: string[] = [];
     for (let i = 0; i < bindings.length; i++) {
-      const { server, envVar } = bindings[i];
-      const key = serverKeys.get(server.name) ?? sanitizeCodexKeyBase(server.name);
+      const { server, envVar } = bindings[i]!;
+      const key = serverKeys.get(server.name) ?? sanitizeCodexMcpKey(server.name);
       const relayPath = relayPathByIndex.get(i);
       const effectiveUrl =
         relay && relayPath ? `http://127.0.0.1:${relay.port}${relayPath}` : server.url;
@@ -609,7 +651,7 @@ export function prepareCodexMcpConfig(
       return closePromise;
     };
 
-    return { args, env, serverKeys, close };
+    return { args, env, serverKeys, nameMap, close };
   } catch (err) {
     if (relay) void relay.close();
     void resolved.close();

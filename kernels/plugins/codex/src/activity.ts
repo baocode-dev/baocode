@@ -19,6 +19,17 @@ import { visibleMessage } from "./items.ts";
 type RecordValue = Record<string, unknown>;
 type Tool = Omit<ToolCallItem, "t">;
 
+export interface ThreadImageReadRequest {
+  threadId: string;
+  turnId: string;
+  itemId: string;
+  index: number;
+}
+
+export type ReadThreadImageFn = (
+  params: ThreadImageReadRequest,
+) => Promise<{ url?: string; result?: string } | null | undefined>;
+
 function record(value: unknown): RecordValue | undefined {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as RecordValue)
@@ -155,6 +166,7 @@ interface AgentRun {
  */
 export class CodexActivity {
   private sequence = 0;
+  private epoch = 0;
   private previousPlan?: string;
   private readonly runs = new Map<string, AgentRun>();
   private readonly workerNicknames = new Map<string, string>();
@@ -168,6 +180,7 @@ export class CodexActivity {
     private readonly mainThread: () => string | null = () => null,
     private readonly publishTasks: (tasks: KernelTask[]) => void = (tasks) =>
       this.emit().tasks(tasks),
+    private readonly readThreadImage?: ReadThreadImageFn,
   ) {}
 
   notification(method: string, params: RecordValue): boolean {
@@ -194,7 +207,11 @@ export class CodexActivity {
     }
 
     const thread = text(
-      params.threadId ?? params.thread_id ?? record(params.thread)?.id ?? record(params.item)?.threadId ?? record(params.item)?.thread_id,
+      params.threadId ??
+        params.thread_id ??
+        record(params.thread)?.id ??
+        record(params.item)?.threadId ??
+        record(params.item)?.thread_id,
     );
     if (thread && thread !== main) {
       const run = this.runs.get(thread);
@@ -238,11 +255,21 @@ export class CodexActivity {
       return true;
     }
 
-    if (!done && method !== "item/started" && method !== "item/updated") return false;
+    if (!done && method !== "item/started") return false;
     const id = text(item?.id);
     if (!item || !id) return false;
 
     switch (item.type) {
+      case "hookPrompt": {
+        if (!done) return true;
+        const fragments = list(item.fragments)
+          .map((f) => text(record(f)?.text))
+          .filter((s): s is string => Boolean(s));
+        if (fragments.length > 0) {
+          this.emit().notice(id, "info", fragments.join("\n"));
+        }
+        return true;
+      }
       case "collabAgentToolCall":
         this.collaboration(id, item, done);
         return true;
@@ -285,6 +312,41 @@ export class CodexActivity {
     if (tool.status === "running") this.openTools.set(id, tool);
     else this.openTools.delete(id);
     this.emit().tool(id, tool);
+
+    // Fetch generated image bytes via `thread/images/read` when no inline image was included.
+    if (
+      item.type === "imageGeneration" &&
+      done &&
+      !failed &&
+      (!tool.images || tool.images.length === 0) &&
+      this.readThreadImage
+    ) {
+      const targetThreadId = thread ?? main;
+      const turnId = text(params.turnId ?? params.turn_id);
+      if (targetThreadId && turnId) {
+        const capturedEpoch = this.epoch;
+        const snapshotTool: Tool = { ...tool };
+        void Promise.resolve(
+          this.readThreadImage({
+            threadId: targetThreadId,
+            turnId,
+            itemId: id,
+            index: 0,
+          }),
+        )
+          .then((res) => {
+            if (capturedEpoch !== this.epoch || !res) return;
+            const fetched =
+              typeof res.result === "string" && res.result
+                ? inlineImage(res.result, true)
+                : inlineImage(res.url, false);
+            if (fetched.length > 0) {
+              this.emit().tool(id, { ...snapshotTool, images: fetched });
+            }
+          })
+          .catch(() => {});
+      }
+    }
     return true;
   }
 
@@ -529,7 +591,12 @@ export class CodexActivity {
     );
   }
 
-  endTurn(interrupted: boolean): void {
+  /**
+   * Ends an intermediate Codex sub-turn (e.g. inside `/goal` or async-question continuation).
+   * Clears leaked `streamingItems` so deferred swarm updates are never permanently blocked,
+   * closes dangling open tools from the finished sub-turn, and preserves running sub-agents.
+   */
+  endSubTurn(interrupted: boolean): void {
     this.streamingItems.clear();
     this.flushAgents();
     for (const [id, tool] of this.openTools) {
@@ -540,6 +607,12 @@ export class CodexActivity {
       });
     }
     this.openTools.clear();
+  }
+
+  /** Ends the outer host turn, failing and clearing any still-running sub-agents. */
+  endTurn(interrupted: boolean): void {
+    this.epoch++;
+    this.endSubTurn(interrupted);
     let failedAny = false;
     for (const run of this.runs.values()) {
       if (run.card.status !== "running") continue;

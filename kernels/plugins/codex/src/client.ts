@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { resolveSpawnCommand, type RpcId } from "@baocode/kernel-sdk";
+import { codexClientRegistry, type RegisteredCodexClient } from "./shared_contracts.ts";
 
 const CODEX_WINDOWS_PLATFORMS: Record<string, { triple: string; pkg: string }> = {
   x64: { triple: "x86_64-pc-windows-msvc", pkg: "@openai/codex-win32-x64" },
@@ -83,18 +84,53 @@ export interface CodexRpcMessage {
   error?: { code?: number; message?: string; data?: unknown };
 }
 
-export interface CodexClientOptions {
+export interface CodexClientCallbacks {
+  onNotification?: (method: string, params: Record<string, unknown>) => void;
+  onRequest?: (id: RpcId, method: string, params: Record<string, unknown>) => void;
+  onExit?: (code: number | null, stderrTail: string) => void;
+  onLog?: (line: string) => void;
+}
+
+export interface CodexInitializeCapabilities {
+  experimentalApi: boolean;
+  requiredHumanApproval?: boolean;
+  requestAttestation: boolean;
+  explicitGatewayOauth?: boolean;
+  mcpServerOpenaiFormElicitation?: boolean;
+  optOutNotificationMethods?: string[] | null;
+  extensions?: Record<string, unknown> | null;
+}
+
+export interface CodexInitializeResponse {
+  userAgent?: string;
+  codexHome?: string;
+  platformFamily?: string;
+  platformOs?: string;
+  [key: string]: unknown;
+}
+
+export interface CodexInitializeOptions {
+  clientInfo?: { name: string; title?: string; version: string };
+  capabilities?: Partial<CodexInitializeCapabilities>;
+}
+
+export interface CodexClientCloseOptions {
+  /** When true, invokes `onExit` after stopping (used for maintenance/forced stops). */
+  notifyExit?: boolean;
+  /** Optional diagnostic reason surfaced to pending callers and `onExit`. */
+  reason?: string;
+}
+
+export interface CodexClientOptions extends CodexClientCallbacks {
   executable: string;
+  /** Explicit CODEX_HOME associated with this client for maintenance-lock matching. */
+  codexHome?: string;
   /** Aborting also stops an already running server and cancels pending requests. */
   signal?: AbortSignal;
   extraArgs?: string[];
   cwd?: string;
   env?: Record<string, string | undefined>;
   requestTimeoutMs?: number;
-  onNotification?: (method: string, params: Record<string, unknown>) => void;
-  onRequest?: (id: RpcId, method: string, params: Record<string, unknown>) => void;
-  onExit?: (code: number | null, stderrTail: string) => void;
-  onLog?: (line: string) => void;
 }
 
 export class CodexRpcError extends Error {
@@ -118,6 +154,11 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_STDERR_LINES = 200;
 const MAX_STDERR_CHARS = 32 * 1024;
 const EXIT_GRACE_MS = 1_000;
+const WIN32_TASKKILL_TIMEOUT_MS = 3_000;
+const UNSUPPORTED_INIT_CAP_PATTERN =
+  /requiredHumanApproval|requestAttestation|unknown field|unrecognized field/i;
+
+let nextClientSeq = 0;
 
 function abortError(): Error {
   const error = new Error("Codex app-server aborted");
@@ -129,7 +170,10 @@ async function settledWithin(promise: Promise<unknown>, ms: number): Promise<boo
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      promise.then(() => true, () => true),
+      promise.then(
+        () => true,
+        () => true,
+      ),
       new Promise<boolean>((resolve) => {
         timer = setTimeout(() => resolve(false), ms);
       }),
@@ -150,6 +194,33 @@ function cleanEnv(
   return out;
 }
 
+/** Terminates a Windows process tree via `taskkill /pid <pid> /T /F` without flashing a console. */
+export async function killWindowsProcessTree(pid: number): Promise<boolean> {
+  if (process.platform !== "win32" || !Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    const killer = Bun.spawn(["taskkill", "/pid", String(pid), "/T", "/F"], {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      windowsHide: true,
+    });
+    const settled = await settledWithin(killer.exited, WIN32_TASKKILL_TIMEOUT_MS);
+    if (!settled) {
+      try {
+        killer.kill();
+      } catch {
+        // Ignore already-exited killer.
+      }
+      return false;
+    }
+    return (await killer.exited.catch(() => -1)) === 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Bidirectional newline-delimited JSON-RPC client for `codex app-server --stdio`.
  *
@@ -157,43 +228,149 @@ function cleanEnv(
  * `codex app-server` omits the envelope field on responses and notifications.
  */
 export class CodexClient {
-  private readonly proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
+  private proc: Bun.Subprocess<"pipe", "pipe", "pipe"> | null = null;
   private readonly pending = new Map<RpcId, PendingRequest>();
   private readonly stderrLines: string[] = [];
   private stderrLength = 0;
   private readonly requestTimeoutMs: number;
   private readonly opts: CodexClientOptions;
+  private readonly clientId: string;
+  private readonly executablePath: string;
+  private effectiveCodexHome: string | undefined;
+  private callbacks: CodexClientCallbacks;
+  private _initializeResponse?: CodexInitializeResponse;
+  private registryEntry?: RegisteredCodexClient;
+  private unregisterRegistry?: () => void;
   private nextId = 0;
   private closed = false;
+  private exitReported = false;
+  private spawnError?: Error;
+  private writeChain: Promise<void> = Promise.resolve();
+  private readonly startup: Promise<void>;
   private readonly exited: Promise<void>;
   private closing: Promise<void> | null = null;
-  private readonly onAbort = () => { void this.stop(abortError()); };
+  private readonly onAbort = () => {
+    void this.stop(abortError());
+  };
 
   constructor(opts: CodexClientOptions) {
     if (opts.signal?.aborted) throw abortError();
     this.opts = opts;
     this.requestTimeoutMs = opts.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const rawArgs = ["app-server", "--stdio", ...(opts.extraArgs ?? [])];
-    const spawnSpec = resolveCodexSpawnCommand(opts.executable, rawArgs, { env: opts.env });
-    const mergedEnv = spawnSpec.env ? { ...opts.env, ...spawnSpec.env } : opts.env;
-    this.proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
-      ...(opts.cwd && existsSync(opts.cwd) ? { cwd: opts.cwd } : {}),
-      env: cleanEnv(mergedEnv),
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "pipe",
-      windowsHide: true,
-    });
+    this.clientId = `codex-client-${++nextClientSeq}`;
+    this.executablePath = opts.executable;
+    this.effectiveCodexHome = opts.codexHome ?? opts.env?.CODEX_HOME;
+    this.callbacks = {
+      onNotification: opts.onNotification,
+      onRequest: opts.onRequest,
+      onExit: opts.onExit,
+      onLog: opts.onLog,
+    };
     opts.signal?.addEventListener("abort", this.onAbort, { once: true });
-    this.exited = this.monitor();
+    this.startup = this.boot();
+    this.exited = this.startup.then(
+      () => this.monitor(),
+      () => {},
+    );
+  }
+
+  /** Awaits maintenance barriers and spawns the app-server before returning the ready transport. */
+  static async create(opts: CodexClientOptions): Promise<CodexClient> {
+    const client = new CodexClient(opts);
+    await client.startup;
+    return client;
   }
 
   get isClosed(): boolean {
     return this.closed;
   }
 
+  get pid(): number | undefined {
+    return this.proc?.pid;
+  }
+
+  get executable(): string {
+    return this.executablePath;
+  }
+
+  get codexHome(): string | undefined {
+    return this.effectiveCodexHome;
+  }
+
+  get initializeResponse(): CodexInitializeResponse | undefined {
+    return this._initializeResponse;
+  }
+
+  get serverCodexHome(): string | undefined {
+    const raw = this._initializeResponse?.codexHome;
+    return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+  }
+
   get stderrTail(): string {
     return this.stderrLines.join("\n").trim();
+  }
+
+  setInitializeResponse(response: CodexInitializeResponse | undefined): void {
+    this._initializeResponse = response;
+    const serverHome = this.serverCodexHome;
+    if (serverHome && !this.effectiveCodexHome) {
+      this.effectiveCodexHome = serverHome;
+      if (this.registryEntry) this.registryEntry.codexHome = serverHome;
+      if (!this.closed && codexClientRegistry.isMaintenanceActive(serverHome, this.executablePath)) {
+        void this.close({ notifyExit: true, reason: "maintenance" });
+      }
+    }
+  }
+
+  /**
+   * Negotiates 0.180.0 capabilities (`experimentalApi`, `requiredHumanApproval`,
+   * `requestAttestation: false`), saves `InitializeResponse`, and sends `initialized`.
+   */
+  async initialize(
+    opts?: CodexInitializeOptions,
+    timeoutMs?: number,
+  ): Promise<CodexInitializeResponse> {
+    const clientInfo = opts?.clientInfo ?? {
+      name: "baocode",
+      title: "BaoCode",
+      version: "0.1.0",
+    };
+    const capabilities: CodexInitializeCapabilities = {
+      experimentalApi: true,
+      requiredHumanApproval: true,
+      requestAttestation: false,
+      ...opts?.capabilities,
+    };
+    let response: CodexInitializeResponse;
+    try {
+      response = await this.request<CodexInitializeResponse>(
+        "initialize",
+        { clientInfo, capabilities },
+        timeoutMs,
+      );
+    } catch (err) {
+      if (
+        err instanceof CodexRpcError &&
+        err.code === -32602 &&
+        UNSUPPORTED_INIT_CAP_PATTERN.test(err.message)
+      ) {
+        response = await this.request<CodexInitializeResponse>(
+          "initialize",
+          {
+            clientInfo,
+            capabilities: { experimentalApi: capabilities.experimentalApi },
+          },
+          timeoutMs,
+        );
+      } else {
+        throw err;
+      }
+    }
+    const normalized =
+      response && typeof response === "object" && !Array.isArray(response) ? response : {};
+    this.setInitializeResponse(normalized);
+    this.notify("initialized");
+    return normalized;
   }
 
   request<T = Record<string, unknown>>(
@@ -202,7 +379,9 @@ export class CodexClient {
     timeoutMs?: number,
   ): Promise<T> {
     if (this.closed) {
-      return Promise.reject(new Error(`Codex app-server is closed (calling ${method})`));
+      return Promise.reject(
+        this.spawnError ?? new Error(`Codex app-server is closed (calling ${method})`),
+      );
     }
     const id = ++this.nextId;
     return new Promise<T>((resolve, reject) => {
@@ -217,7 +396,7 @@ export class CodexClient {
       });
       const payload: Record<string, unknown> = { jsonrpc: "2.0", id, method };
       if (params !== undefined) payload.params = params;
-      void this.write(payload, id);
+      this.write(payload, id);
     });
   }
 
@@ -225,54 +404,240 @@ export class CodexClient {
     if (this.closed) return;
     const payload: Record<string, unknown> = { jsonrpc: "2.0", method };
     if (params !== undefined) payload.params = params;
-    void this.write(payload);
+    this.write(payload);
   }
 
   respond(id: RpcId, result: unknown): void {
     if (this.closed) return;
-    void this.write({ jsonrpc: "2.0", id, result });
+    this.write({ jsonrpc: "2.0", id, result });
   }
 
   respondError(id: RpcId, code: number, message: string): void {
     if (this.closed) return;
-    void this.write({ jsonrpc: "2.0", id, error: { code, message } });
+    this.write({ jsonrpc: "2.0", id, error: { code, message } });
   }
 
-  close(): Promise<void> {
-    return this.stop(new Error("Codex app-server closed"));
+  close(opts?: CodexClientCloseOptions): Promise<void> {
+    const reason = opts?.reason?.trim();
+    const message = reason ? `Codex app-server stopped (${reason})` : "Codex app-server closed";
+    return this.stop(new Error(message), {
+      notifyExit: opts?.notifyExit === true,
+      strictTerminate: reason === "maintenance",
+      reason,
+    });
   }
 
-  private stop(error: Error): Promise<void> {
-    if (this.closing) return this.closing;
-    if (this.closed) return this.exited;
+  private async boot(): Promise<void> {
+    const rawArgs = ["app-server", "--stdio", ...(this.opts.extraArgs ?? [])];
+    const spawnSpec = resolveCodexSpawnCommand(this.executablePath, rawArgs, {
+      env: this.opts.env,
+    });
+    const mergedEnv = spawnSpec.env ? { ...this.opts.env, ...spawnSpec.env } : this.opts.env;
+
+    while (true) {
+      await codexClientRegistry.waitForMaintenance(this.effectiveCodexHome, this.executablePath);
+      if (this.closed) return;
+      if (this.opts.signal?.aborted) {
+        const err = abortError();
+        this.markClosed(err);
+        throw err;
+      }
+      if (codexClientRegistry.isMaintenanceActive(this.effectiveCodexHome, this.executablePath)) {
+        continue;
+      }
+
+      let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
+      try {
+        proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
+          ...(this.opts.cwd && existsSync(this.opts.cwd) ? { cwd: this.opts.cwd } : {}),
+          env: cleanEnv(mergedEnv),
+          stdin: "pipe",
+          stdout: "pipe",
+          stderr: "pipe",
+          windowsHide: true,
+        });
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err));
+        this.spawnError = error;
+        this.pushStderr(`Codex app-server spawn error: ${error.message}`);
+        if (!this.closed) {
+          this.markClosed(error);
+          this.reportExit(null);
+        }
+        throw error;
+      }
+
+      if (this.closed || this.opts.signal?.aborted) {
+        await this.terminateProcess(proc);
+        if (!this.closed) {
+          const err = abortError();
+          this.markClosed(err);
+          throw err;
+        }
+        return;
+      }
+
+      const entry: RegisteredCodexClient = {
+        id: this.clientId,
+        codexHome: this.effectiveCodexHome,
+        binaryPath: this.executablePath,
+        stop: (reason?: string) =>
+          this.close({
+            notifyExit: reason === "maintenance" || reason === "shutdown",
+            reason: reason ?? "maintenance",
+          }),
+      };
+      const unregister = codexClientRegistry.tryRegister(entry);
+      if (!unregister) {
+        // A maintenance barrier became active while spawning; force-kill immediately and wait again.
+        await this.terminateProcess(proc);
+        if (this.closed) return;
+        if (this.opts.signal?.aborted) {
+          const err = abortError();
+          this.markClosed(err);
+          throw err;
+        }
+        continue;
+      }
+
+      this.proc = proc;
+      this.registryEntry = entry;
+      this.unregisterRegistry = unregister;
+      return;
+    }
+  }
+
+  private stop(
+    error: Error,
+    opts?: { notifyExit?: boolean; strictTerminate?: boolean; reason?: string },
+  ): Promise<void> {
+    if (this.closing) {
+      const existing = this.closing;
+      const waitClosing = async (): Promise<void> => {
+        try {
+          await existing;
+          if (opts?.strictTerminate && this.proc) {
+            const dead = await settledWithin(this.proc.exited, EXIT_GRACE_MS);
+            if (!dead) {
+              throw new Error(`Codex app-server (pid ${this.proc.pid}) failed to terminate`);
+            }
+            this.unregisterFromRegistry();
+          }
+        } finally {
+          if (opts?.notifyExit && !this.exitReported) {
+            if (opts.reason) this.pushStderr(error.message);
+            await this.reportExitAsync(null);
+          }
+        }
+      };
+      return waitClosing();
+    }
+    if (this.closed) {
+      const waitClosed = async (): Promise<void> => {
+        try {
+          await this.exited;
+          if (opts?.strictTerminate && this.proc) {
+            const dead = await settledWithin(this.proc.exited, EXIT_GRACE_MS);
+            if (!dead) {
+              throw new Error(`Codex app-server (pid ${this.proc.pid}) failed to terminate`);
+            }
+            this.unregisterFromRegistry();
+          }
+        } finally {
+          if (opts?.notifyExit && !this.exitReported) {
+            if (opts.reason) this.pushStderr(error.message);
+            await this.reportExitAsync(null);
+          }
+        }
+      };
+      return waitClosed();
+    }
+    if (opts?.notifyExit && opts.reason) {
+      this.pushStderr(error.message);
+    }
     this.markClosed(error);
-    this.closing = this.terminate();
+    const run = async (): Promise<void> => {
+      try {
+        await this.terminate(opts?.strictTerminate === true);
+      } finally {
+        if (opts?.notifyExit) {
+          await this.reportExitAsync(null);
+        }
+      }
+    };
+    this.closing = run();
     return this.closing;
   }
 
-  private async terminate(): Promise<void> {
+  private async terminateProcess(
+    proc: Bun.Subprocess<"pipe", "pipe", "pipe">,
+    strict = false,
+  ): Promise<boolean> {
+    if (process.platform === "win32") {
+      // Kill the full process tree while the parent PID is still alive so grandchildren are reaped.
+      const killed = await killWindowsProcessTree(proc.pid);
+      try {
+        void Promise.resolve(proc.stdin.end()).catch(() => {});
+      } catch {
+        // Already closed.
+      }
+      let dead = killed && (await settledWithin(proc.exited, EXIT_GRACE_MS));
+      if (!dead) {
+        try {
+          proc.kill();
+        } catch {
+          // Process already exited.
+        }
+        dead = await settledWithin(proc.exited, EXIT_GRACE_MS);
+      }
+      if (!dead && strict) {
+        throw new Error(`Codex app-server (pid ${proc.pid}) failed to terminate`);
+      }
+      return dead;
+    }
+
     // A stuck child may never drain stdin, so never await end() before killing.
     try {
-      void Promise.resolve(this.proc.stdin.end()).catch(() => {});
+      void Promise.resolve(proc.stdin.end()).catch(() => {});
     } catch {
       // Already closed.
     }
     try {
-      this.proc.kill("SIGTERM");
+      proc.kill("SIGTERM");
     } catch {
       // Already exited.
     }
-    if (!(await settledWithin(this.proc.exited, EXIT_GRACE_MS))) {
+    let dead = await settledWithin(proc.exited, EXIT_GRACE_MS);
+    if (!dead) {
       try {
-        this.proc.kill("SIGKILL");
+        proc.kill("SIGKILL");
       } catch {
         // The process exited during the grace period.
       }
+      dead = await settledWithin(proc.exited, EXIT_GRACE_MS);
     }
-    await settledWithin(this.exited, EXIT_GRACE_MS);
+    if (!dead && strict) {
+      throw new Error(`Codex app-server (pid ${proc.pid}) failed to terminate`);
+    }
+    return dead;
   }
 
-  private async write(message: Record<string, unknown>, requestId?: RpcId): Promise<void> {
+  private async terminate(strict = false): Promise<void> {
+    const proc = this.proc;
+    if (!proc) {
+      this.unregisterFromRegistry();
+      return;
+    }
+    // Keep the client registered until OS process exit is confirmed so maintenance
+    // locks cannot enter while termination is still in flight or if termination fails.
+    const dead = await this.terminateProcess(proc, strict);
+    if (dead) {
+      await settledWithin(this.exited, EXIT_GRACE_MS);
+      this.unregisterFromRegistry();
+    }
+  }
+
+  private write(message: Record<string, unknown>, requestId?: RpcId): void {
     let frame: string;
     try {
       frame = JSON.stringify(message) + "\n";
@@ -283,32 +648,50 @@ export class CodexClient {
       else this.pushStderr(error.message);
       return;
     }
-    try {
-      await this.proc.stdin.write(frame);
-      await this.proc.stdin.flush();
-    } catch (err) {
-      if (this.closed) return;
-      const error = new Error(`Codex app-server write error: ${String(err)}`);
-      this.pushStderr(error.message);
-      void this.stop(error);
-      this.reportExit(null);
-    }
+
+    // Serialize all stdin writes & flushes through a single FIFO promise chain
+    // so concurrent requests cannot interleave or drop frames under backpressure.
+    this.writeChain = this.writeChain.then(async () => {
+      try {
+        await this.startup;
+      } catch {
+        return;
+      }
+      const proc = this.proc;
+      if (this.closed || !proc) return;
+      // Drop requests that already timed out or were cancelled while waiting in the queue.
+      if (requestId !== undefined && !this.pending.has(requestId)) return;
+      try {
+        await proc.stdin.write(frame);
+        if (this.closed || !this.proc) return;
+        await proc.stdin.flush();
+      } catch (err) {
+        if (this.closed) return;
+        const error = new Error(`Codex app-server write error: ${String(err)}`);
+        this.pushStderr(error.message);
+        void this.stop(error);
+        this.reportExit(null);
+      }
+    });
   }
 
   private async monitor(): Promise<void> {
-    const stdout = this.proc.stdout.getReader();
-    const stderr = this.proc.stderr.getReader();
+    const proc = this.proc;
+    if (!proc) return;
+    const stdout = proc.stdout.getReader();
+    const stderr = proc.stderr.getReader();
     const drained = Promise.allSettled([
       this.readLines(stdout, "stdout"),
       this.readLines(stderr, "stderr"),
     ]);
-    const code = await this.proc.exited.catch(() => null);
+    const code = await proc.exited.catch(() => null);
     // Bun can observe process exit before the final response and diagnostics.
     // A descendant may inherit a pipe, so also bound the wait for EOF.
     if (!(await settledWithin(drained, EXIT_GRACE_MS))) {
       void stdout.cancel().catch(() => {});
       void stderr.cancel().catch(() => {});
     }
+    this.unregisterFromRegistry();
     if (this.closed) return;
     // Callers surface these errors in chat and status cards. Keep diagnostics
     // on the dedicated exit observer so raw CLI logs never reach those views.
@@ -364,7 +747,8 @@ export class CodexClient {
     while (this.stderrLines.length > MAX_STDERR_LINES || this.stderrLength > MAX_STDERR_CHARS + 1) {
       this.stderrLength -= this.stderrLines.shift()!.length + 1;
     }
-    if (this.opts.onLog) void observe(() => this.opts.onLog?.(tail));
+    const onLog = this.callbacks.onLog;
+    if (onLog) void observe(() => onLog(tail));
   }
 
   private takePending(id: RpcId): PendingRequest | undefined {
@@ -407,17 +791,18 @@ export class CodexClient {
       return;
     }
 
-    const params = parsed.params && typeof parsed.params === "object" && !Array.isArray(parsed.params)
-      ? parsed.params
-      : {};
+    const params =
+      parsed.params && typeof parsed.params === "object" && !Array.isArray(parsed.params)
+        ? parsed.params
+        : {};
     const id = typeof parsed.id === "string" || typeof parsed.id === "number" ? parsed.id : undefined;
     void this.dispatch(method, params, id);
   }
 
   private async dispatch(method: string, params: Record<string, unknown>, id?: RpcId): Promise<void> {
     try {
-      if (id === undefined) await this.opts.onNotification?.(method, params);
-      else if (this.opts.onRequest) await this.opts.onRequest(id, method, params);
+      if (id === undefined) await this.callbacks.onNotification?.(method, params);
+      else if (this.callbacks.onRequest) await this.callbacks.onRequest(id, method, params);
       else this.respondError(id, -32601, `Unsupported server request: ${method}`);
     } catch (err) {
       this.pushStderr(`Codex handler failed for ${method}: ${String(err)}`);
@@ -426,8 +811,25 @@ export class CodexClient {
   }
 
   private reportExit(code: number | null): void {
+    if (this.exitReported) return;
+    this.exitReported = true;
     const tail = this.stderrTail;
-    void observe(() => this.opts.onExit?.(code, tail));
+    const onExit = this.callbacks.onExit;
+    void observe(() => onExit?.(code, tail));
+  }
+
+  private async reportExitAsync(code: number | null): Promise<void> {
+    if (this.exitReported) return;
+    this.exitReported = true;
+    const tail = this.stderrTail;
+    const onExit = this.callbacks.onExit;
+    await observe(() => onExit?.(code, tail));
+  }
+
+  private unregisterFromRegistry(): void {
+    this.unregisterRegistry?.();
+    this.unregisterRegistry = undefined;
+    this.registryEntry = undefined;
   }
 
   private markClosed(error: Error): void {
