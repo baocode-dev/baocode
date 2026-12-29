@@ -609,6 +609,8 @@ class OrchestratorRuntime extends ChangeNotifier {
   final DateTime Function() _clock;
 
   bool _enabled = false;
+  bool _modeExplicitlySet = false;
+  bool? _restoredModeHint;
   String? _sessionId;
   String? _cwd;
   String _boardKey;
@@ -680,7 +682,10 @@ class OrchestratorRuntime extends ChangeNotifier {
   void enter() {
     if (_disposed) return;
     _enabled = true;
+    _modeExplicitlySet = true;
+    _restoredModeHint = true;
     _pendingExitNote = false;
+    _schedulePersistModeEnabled(true);
     _bumpStructure();
     OrchestratorRuntimeRegistry.register(
       this,
@@ -693,11 +698,44 @@ class OrchestratorRuntime extends ChangeNotifier {
 
   /// Exits Orchestrator Mode and schedules a one-shot exit reminder note.
   void exit() {
-    if (_disposed || !_enabled) return;
+    if (_disposed) return;
+    final wasEnabled = _enabled;
+    _modeExplicitlySet = true;
+    _restoredModeHint = false;
+    _schedulePersistModeEnabled(false);
+    if (!wasEnabled) return;
     _enabled = false;
     _pendingExitNote = true;
     _bumpStructure();
     _notify();
+  }
+
+  /// Applies a synchronously restored per-session mode flag (e.g. from
+  /// `Workspace` preferences) without overwriting an explicit user toggle or
+  /// triggering a redundant disk write.
+  void restoreEnabled(bool enabled) {
+    if (_disposed || _modeExplicitlySet) return;
+    _restoredModeHint = enabled;
+    if (_enabled == enabled) return;
+    _enabled = enabled;
+    _bumpStructure();
+    OrchestratorRuntimeRegistry.register(
+      this,
+      sessionId: _sessionId,
+      cwd: _cwd,
+    );
+    if (_enabled) {
+      OrchestratorRuntimeRegistry.promote(this);
+    }
+    _notify();
+  }
+
+  void _schedulePersistModeEnabled(bool enabled) {
+    final key = _sessionId?.trim() ?? '';
+    if (_disposed || key.isEmpty) return;
+    final write = boardStore.writeModeEnabled(key, enabled);
+    _pendingBackgroundWrites.add(write);
+    unawaited(write.whenComplete(() => _pendingBackgroundWrites.remove(write)));
   }
 
   /// Updates the bound coordinator [sessionId] and/or [cwd].
@@ -719,6 +757,9 @@ class OrchestratorRuntime extends ChangeNotifier {
         if (_lastReadSeq.isNotEmpty) {
           _schedulePersistReadCursors();
         }
+      }
+      if (_modeExplicitlySet) {
+        _schedulePersistModeEnabled(_enabled);
       }
       changed = true;
     }
@@ -753,14 +794,38 @@ class OrchestratorRuntime extends ChangeNotifier {
     }
   }
 
-  /// Replays `<sessionId>.board.jsonl` from disk and rebinds all worker
-  /// sessions in [OrchestratorRuntimeRegistry]. Returns `true` when at least
-  /// one event was loaded.
+  /// Replays `<sessionId>.board.jsonl` and `<sessionId>.board.mode.json` from
+  /// disk and rebinds all worker sessions in [OrchestratorRuntimeRegistry].
+  /// Returns `true` when events or an explicit persisted mode flag were loaded.
   Future<bool> loadFromDisk(String sessionId) async {
     final cleanSid = _nonEmpty(sessionId);
     if (cleanSid == null || _disposed) return false;
     final loaded = await boardStore.readEvents(cleanSid);
-    if (loaded.isEmpty || _disposed) return false;
+    if (_disposed) return false;
+    final persistedEnabled = await boardStore.readModeEnabled(cleanSid);
+    if (_disposed) return false;
+    if (loaded.isEmpty && persistedEnabled == null) return false;
+
+    if (loaded.isEmpty) {
+      _sessionId = cleanSid;
+      _boardKey = cleanSid;
+      if (!_modeExplicitlySet && persistedEnabled != null) {
+        _enabled = persistedEnabled;
+        _restoredModeHint = persistedEnabled;
+      }
+      _bumpStructure();
+      OrchestratorRuntimeRegistry.register(
+        this,
+        sessionId: _sessionId,
+        cwd: _cwd,
+      );
+      if (_enabled) {
+        OrchestratorRuntimeRegistry.promote(this);
+      }
+      _notify();
+      return true;
+    }
+
     final loadedCursors = await boardStore.readReadCursors(cleanSid);
     if (_disposed) return false;
 
@@ -787,8 +852,15 @@ class OrchestratorRuntime extends ChangeNotifier {
       _lastReadSeq[orchestratorCoordinatorName] = snap.head;
       _invalidateSnapshot();
     }
-    if (!snap.closed) {
-      _enabled = true;
+    if (!_modeExplicitlySet) {
+      if (persistedEnabled != null) {
+        _enabled = persistedEnabled;
+        _restoredModeHint = persistedEnabled;
+      } else if (_restoredModeHint != null) {
+        _enabled = _restoredModeHint!;
+      } else if (!snap.closed) {
+        _enabled = true;
+      }
     }
 
     OrchestratorRuntimeRegistry.register(

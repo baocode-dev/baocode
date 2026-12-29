@@ -176,6 +176,16 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       runtime.addListener(_orchestratorChanged);
     }
     _connect(kernel ?? this.kernels.first);
+    final initialModeSetting =
+        kernelContext.settings[orchestratorModeSettingKey];
+    if (initialModeSetting == 'true') {
+      _initialOrchestratorMode = true;
+      _ensureAgentKernelMode();
+      orchestrator.restoreEnabled(true);
+    } else if (initialModeSetting == 'false') {
+      _initialOrchestratorMode = false;
+      _orchestrator?.restoreEnabled(false);
+    }
     final restoreId =
         kernelContext.resume?.id ??
         (_customBoardStore != null ? _kernel.sessionId : null);
@@ -191,6 +201,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   String? _boundOrchestratorSessionId;
   String? _restoredOrchestratorSessionId;
   int? _lastOrchestratorStructureRevision;
+  bool? _initialOrchestratorMode;
+  bool _exitBeforeRestore = false;
 
   /// Whether its messages sent while the agent works show where they
   /// were sent ([KernelWorkspace.queuedInPlace]).
@@ -545,6 +557,10 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       queuedInPlace: _queuedInPlace,
     );
     _connect(descriptor);
+    if (isOrchestratorMode) {
+      _ensureAgentKernelMode();
+    }
+    _syncOrchestratorBinding();
     notifyListeners();
   }
 
@@ -619,6 +635,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       onSelected: (option) {
         if (isOrchestratorMode) {
           exitOrchestratorMode();
+        } else if (kernelContext.resume != null || _customBoardStore != null) {
+          _exitBeforeRestore = true;
         }
         source.select(option.id);
       },
@@ -677,13 +695,32 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Enters Orchestrator mode (keeping the underlying kernel in executable
   /// `Agent` mode).
   void enterOrchestratorMode() {
+    _exitBeforeRestore = false;
     _ensureAgentKernelMode();
-    orchestrator.enter();
+    final runtime = orchestrator;
+    final targetId = sessionId ?? kernelContext.resume?.id;
+    if (targetId != null &&
+        targetId.isNotEmpty &&
+        _boundOrchestratorSessionId != targetId) {
+      _boundOrchestratorSessionId = targetId;
+      runtime.bindSession(sessionId: targetId, cwd: kernelContext.cwd);
+    }
+    runtime.enter();
   }
 
   /// Exits Orchestrator mode and returns to regular single-agent mode.
   void exitOrchestratorMode() {
-    _orchestrator?.exit();
+    _exitBeforeRestore = true;
+    final runtime = _orchestrator;
+    if (runtime == null) return;
+    final targetId = sessionId ?? kernelContext.resume?.id;
+    if (targetId != null &&
+        targetId.isNotEmpty &&
+        _boundOrchestratorSessionId != targetId) {
+      _boundOrchestratorSessionId = targetId;
+      runtime.bindSession(sessionId: targetId, cwd: kernelContext.cwd);
+    }
+    runtime.exit();
   }
 
   /// Selects a model and/or effort on this session while strictly respecting
@@ -872,12 +909,23 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     _restoredOrchestratorSessionId = targetSessionId;
     final store = _customBoardStore ?? OrchestratorBoardStore.instance;
     final existing = await store.readEvents(targetSessionId);
-    if (_disposed || existing.isEmpty) return;
+    if (_disposed) return;
+    final persistedMode = await store.readModeEnabled(targetSessionId);
+    if (_disposed) return;
+    if (existing.isEmpty && persistedMode != true) return;
     if (_orchestrator != null && _orchestrator!.hasActivity) return;
 
     final runtime = orchestrator;
     _boundOrchestratorSessionId = targetSessionId;
+    if (_exitBeforeRestore) {
+      runtime.exit();
+    } else if (_initialOrchestratorMode case final initial?) {
+      runtime.restoreEnabled(initial);
+    }
     await runtime.loadFromDisk(targetSessionId);
+    if (!_disposed && runtime.isEnabled) {
+      _ensureAgentKernelMode();
+    }
   }
 
   KernelChoice? get permissions => switch (_kernel) {

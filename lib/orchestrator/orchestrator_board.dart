@@ -17,6 +17,13 @@ const String orchestratorInternalSessionMarker =
 /// Canonical display name of the main coordinator on the shared board.
 const String orchestratorCoordinatorName = '指挥官';
 
+/// Per-session setting key persisting whether Orchestrator Mode is enabled.
+///
+/// Kept strictly per-session (never written to global new-chat defaults) so
+/// newly created, worker, sub-session, and bot conversations never inherit
+/// Orchestrator Mode implicitly.
+const String orchestratorModeSettingKey = 'orchestratorMode';
+
 /// Reserved sender name used for framework-generated board notices (such as
 /// automatic worker turn-error wakeups).
 const String orchestratorSystemName = 'system';
@@ -1914,6 +1921,43 @@ class OrchestratorBoardStore {
       await _storage.writeRaw(
         _workerIdsFile,
         jsonEncode({'version': 1, 'ids': ids.toList()}),
+      );
+    });
+  }
+
+  static String _modeFile(String key) => '$key.board.mode.json';
+
+  /// Loads the persisted per-session Orchestrator Mode flag for [key], or
+  /// `null` when no explicit choice has been stored yet (legacy boards).
+  Future<bool?> readModeEnabled(String key) {
+    final trimmed = key.trim();
+    if (trimmed.isEmpty) return Future<bool?>.value(null);
+    final fileName = _modeFile(trimmed);
+    return _serialize(fileName, () async {
+      final raw = await _storage.readRaw(fileName);
+      if (raw == null || raw.trim().isEmpty) return null;
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map && decoded['enabled'] is bool) {
+          return decoded['enabled'] as bool;
+        }
+        return null;
+      } on Object catch (error) {
+        debugPrint('Failed to decode orchestrator mode state: $error');
+        return null;
+      }
+    });
+  }
+
+  /// Persists the per-session Orchestrator Mode flag for [key].
+  Future<void> writeModeEnabled(String key, bool enabled) {
+    final trimmed = key.trim();
+    if (trimmed.isEmpty) return Future<void>.value();
+    final fileName = _modeFile(trimmed);
+    return _serialize(fileName, () async {
+      await _storage.writeRaw(
+        fileName,
+        jsonEncode({'version': 1, 'enabled': enabled}),
       );
     });
   }

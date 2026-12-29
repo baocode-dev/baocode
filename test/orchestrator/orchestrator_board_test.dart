@@ -960,5 +960,24 @@ Also cc @typo.
       expect(finalIds, isNot(contains('preexisting-1')));
       expect(finalIds, isNot(contains('concurrent-0')));
     });
+
+    test('readModeEnabled / writeModeEnabled persist per-session flag without touching board JSONL', () async {
+      final storage = MemoryOrchestratorBoardStorage();
+      final store = OrchestratorBoardStore(storage: storage);
+
+      expect(await store.readModeEnabled('sess-mode-1'), isNull);
+
+      await store.writeModeEnabled('sess-mode-1', true);
+      expect(await store.readModeEnabled('sess-mode-1'), isTrue);
+      expect(await store.readEvents('sess-mode-1'), isEmpty);
+
+      await store.writeModeEnabled('sess-mode-1', false);
+      expect(await store.readModeEnabled('sess-mode-1'), isFalse);
+      expect(await store.readEvents('sess-mode-1'), isEmpty);
+
+      // Corrupted file returns null safely (falls back to legacy behavior).
+      await storage.writeRaw('sess-corrupt.board.mode.json', '{not json');
+      expect(await store.readModeEnabled('sess-corrupt'), isNull);
+    });
   });
 }

@@ -28,7 +28,8 @@ import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../models/model_providers.dart';
-import '../orchestrator/orchestrator_board.dart' show OrchestratorBoardStore;
+import '../orchestrator/orchestrator_board.dart'
+    show OrchestratorBoardStore, orchestratorModeSettingKey;
 import '../orchestrator/orchestrator_runtime.dart'
     show OrchestratorRuntimeRegistry;
 import '../theme/workbench_theme.dart' show ColorThemeStorage;
@@ -419,6 +420,7 @@ class AgentThread {
     diff: diff,
     kernel: kernel.id,
     mode: _session?.selected(KernelChoiceKind.mode),
+    orchestratorMode: _session?.isOrchestratorMode ?? false,
     permission: _session?.selected(KernelChoiceKind.permission),
     model: _session?.selected(KernelChoiceKind.model),
     effort: _session?.selected(KernelChoiceKind.effort),
@@ -437,6 +439,7 @@ typedef _Snapshot = ({
   ({int added, int removed})? diff,
   String kernel,
   String? mode,
+  bool orchestratorMode,
   String? permission,
   String? model,
   String? effort,
@@ -1116,10 +1119,16 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
               cwd: session.cwd,
               resume: session,
               // As it was left, or as a new agent starts.
-              settings: _setUp(session.cwd, {
-                ..._preferredSettingsFor(session.cwd),
-                ...?_agentSettings[session.id],
-              }),
+              settings:
+                  _setUp(session.cwd, {
+                    ..._preferredSettingsFor(session.cwd),
+                    ...?_agentSettings[session.id],
+                  })..removeWhere(
+                    (key, _) =>
+                        key == orchestratorModeSettingKey &&
+                        (isAppFolder(session.cwd) ||
+                            _orchestratorWorkerIds.contains(session.id)),
+                  ),
               workspace: () => _kernelWorkspace(session.cwd),
             ),
             historyCount: 0,
@@ -3794,11 +3803,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _layout = WorkspaceLayout.ide;
     }
     _settings.addAll(strings(kept['settings']));
-    // Plan mode is scoped to a single session; ignore any stale global `plan`
-    // default so new conversations never start trapped in Plan mode.
+    // Plan and Orchestrator modes are scoped to a single session; ignore any
+    // stale global defaults so new conversations never inherit them.
     if (_settings[KernelChoiceKind.mode.name] == 'plan') {
       _settings.remove(KernelChoiceKind.mode.name);
     }
+    _settings.remove(orchestratorModeSettingKey);
     _hostModels.addAll(strings(kept['hostModels']));
     // A provider's model's context (by its number of tokens) was kept as
     // shown, picked or not, before #914: let go once, for each to follow
@@ -4124,6 +4134,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       if (snapshot.model case final model? when snapshot.fast != null)
         modelSettingKey(KernelChoiceKind.fast, model): snapshot.fast!,
     };
+    final disallowOrchestrator =
+        isAppFolder(thread.project.path) || isOrchestratorWorkerThread(thread);
+    if (!disallowOrchestrator) {
+      if (snapshot.orchestratorMode) {
+        choices[orchestratorModeSettingKey] = 'true';
+      } else if (_agentSettings[id]?[orchestratorModeSettingKey] != null) {
+        choices[orchestratorModeSettingKey] = 'false';
+      }
+    }
     if (choices.isEmpty || mapEquals(choices, _agentSettings[id])) {
       return false;
     }
@@ -4757,7 +4776,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
       if (noQuestions) KernelChoiceKind.mode.name: 'agent',
       if (approvesAll) KernelChoiceKind.permission.name: 'bypassPermissions',
-    });
+    })..remove(orchestratorModeSettingKey);
     if (resume != null && resume.id.trim().isNotEmpty) {
       markOrchestratorWorkerSession(resume.id);
     }
@@ -4935,7 +4954,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
       KernelChoiceKind.mode.name: 'agent',
       KernelChoiceKind.permission.name: 'bypassPermissions',
-    });
+    })..remove(orchestratorModeSettingKey);
     final thread = AgentThread._(
       project: project,
       kernel: resolvedKernel,
@@ -5049,7 +5068,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
       if (noQuestions) KernelChoiceKind.mode.name: 'agent',
       if (approvesAll) KernelChoiceKind.permission.name: 'bypassPermissions',
-    });
+    })..remove(orchestratorModeSettingKey);
     final agentCwd = cwd ?? project.path;
     final thread = AgentThread._(
       project: project,
@@ -5173,7 +5192,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
           settings: _setUp(record.cwd, {
             ..._preferredSettingsFor(record.cwd),
             ...?_agentSettings[record.id],
-          }),
+          })..remove(orchestratorModeSettingKey),
           workspace: () => _kernelWorkspace(record.cwd),
         ),
         historyCount: 0,

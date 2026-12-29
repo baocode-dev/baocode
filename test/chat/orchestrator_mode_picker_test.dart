@@ -16,6 +16,7 @@ import 'package:baocode/orchestrator/ui/orchestrator_board_dock.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/workbench.dart' show resolveOrchestratorParentThread;
 import 'package:baocode/workspace/orchestrator_session_bridge.dart';
+import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/session_tools.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
@@ -40,18 +41,43 @@ class _ModeChoiceSource implements KernelChoiceSource {
   }
 }
 
-class _FakeModeKernel implements AgentKernel, SelectsMode {
-  _FakeModeKernel(this.descriptor, {this.sid = 'fake-orch-v3-session'});
+class _ModelChoiceSource implements KernelChoiceSource {
+  _ModelChoiceSource(this._kernel);
+
+  final _FakeModeKernel _kernel;
+
+  @override
+  List<KernelOption> get options => _FakeModeKernel._modelOptions;
+
+  @override
+  String? get selected => _kernel._selectedModel;
+
+  @override
+  void select(String id) {
+    _kernel._selectedModel = id;
+    _kernel._events.add(KernelInfoChanged(++_kernel._seq));
+  }
+}
+
+class _FakeModeKernel implements AgentKernel, SelectsMode, SelectsModel {
+  _FakeModeKernel(
+    this.descriptor, {
+    this.sid = 'fake-orch-v3-session',
+    String initialMode = 'agent',
+    String initialModel = 'neon-high',
+  }) : _selectedMode = initialMode,
+       _selectedModel = initialModel;
 
   @override
   final KernelDescriptor descriptor;
-  final String sid;
+  String? sid;
 
   final StreamController<KernelEvent> _events =
       StreamController<KernelEvent>.broadcast();
   final List<KernelTurn> sentTurns = [];
   int _seq = 0;
-  String _selectedMode = 'agent';
+  String _selectedMode;
+  String _selectedModel;
   bool autoEndTurn = true;
 
   static const _modeOptions = [
@@ -75,10 +101,24 @@ class _FakeModeKernel implements AgentKernel, SelectsMode {
     ),
   ];
 
+  static const _modelOptions = [
+    KernelOption('neon-high', 'Neon High', Icons.auto_awesome_rounded, ''),
+    KernelOption('neon-xhigh', 'Neon XHigh', Icons.auto_awesome_rounded, ''),
+  ];
+
   @override
   late final KernelChoiceSource mode = _ModeChoiceSource(this);
 
+  @override
+  late final KernelChoiceSource model = _ModelChoiceSource(this);
+
   String get currentModeId => _selectedMode;
+  String get currentModelId => _selectedModel;
+
+  void assignSessionId(String nextSid) {
+    sid = nextSid;
+    _events.add(KernelInfoChanged(++_seq));
+  }
 
   void emit(KernelEvent event) => _events.add(event);
 
@@ -100,7 +140,9 @@ class _FakeModeKernel implements AgentKernel, SelectsMode {
   void send(KernelTurn turn) {
     sentTurns.add(turn);
     _events.add(TurnStarted(++_seq, turn.id));
-    _events.add(ItemUpserted(++_seq, turn.id, UserMessageItem(text: turn.text)));
+    _events.add(
+      ItemUpserted(++_seq, turn.id, UserMessageItem(text: turn.text)),
+    );
     if (autoEndTurn) {
       _events.add(TurnEnded(++_seq, turn.id));
     }
@@ -431,10 +473,7 @@ void main() {
       env.host.streamingMembers.add('后端');
       env.session.orchestrator.notifyLiveChanged();
 
-      env.kernel.emitItem(
-        'u1',
-        const UserMessageItem(text: '并行实现接口'),
-      );
+      env.kernel.emitItem('u1', const UserMessageItem(text: '并行实现接口'));
       env.kernel.emitItem('a1', const AssistantTextItem('已派出后端，等待进展。'));
       env.kernel.emitItem(
         'peer-1',
@@ -542,10 +581,7 @@ void main() {
           home: ChatScreen(
             session: worker.session,
             title: worker.title,
-            back: (
-              label: resolvedParent!.title,
-              onBack: () => backPressed++,
-            ),
+            back: (label: resolvedParent!.title, onBack: () => backPressed++),
           ),
         ),
       );
@@ -562,82 +598,559 @@ void main() {
     },
   );
 
-  test(
-    'resolveOrchestratorParentThread never eagerly opens closed sidebar threads and falls back to Workspace persisted parent mapping when bridge is null',
-    () async {
+  test('resolveOrchestratorParentThread never eagerly opens closed sidebar threads and falls back to Workspace persisted parent mapping when bridge is null', () async {
+    final tmpDir = Directory.systemTemp
+        .createTempSync('orch-back-lazy')
+        .resolveSymbolicLinksSync();
+    addTearDown(() {
+      if (Directory(tmpDir).existsSync()) {
+        Directory(tmpDir).deleteSync(recursive: true);
+      }
+    });
+
+    final openedSids = <String>[];
+    final catalog = _FakeSessionCatalog([
+      SessionRecord(
+        id: 'closed-sibling-sid',
+        title: '普通未打开会话',
+        updatedAt: DateTime(2026, 12, 25, 10, 0),
+        cwd: tmpDir,
+      ),
+      SessionRecord(
+        id: 'closed-coord-sid',
+        title: '冷启动指挥官',
+        updatedAt: DateTime(2026, 12, 25, 10, 5),
+        cwd: tmpDir,
+      ),
+    ]);
+
+    late KernelDescriptor descriptor;
+    descriptor = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      catalog: catalog,
+      create: (ctx) {
+        final sid = ctx.resume?.id ?? 'new-sid';
+        openedSids.add(sid);
+        return _FakeModeKernel(descriptor, sid: sid);
+      },
+    );
+
+    final project = Project('app', tmpDir);
+    final workspace = Workspace(kernels: [descriptor], projects: [project]);
+    addTearDown(workspace.dispose);
+
+    await workspace.refresh();
+    final closedSibling = workspace.threads.firstWhere(
+      (t) => t.id == 'closed-sibling-sid',
+    );
+    final closedCoordinator = workspace.threads.firstWhere(
+      (t) => t.id == 'closed-coord-sid',
+    );
+    expect(closedSibling.isOpen, isFalse);
+    expect(closedCoordinator.isOpen, isFalse);
+
+    final worker = workspace.ensureOrchestratorWorkerThread(
+      project,
+      sessionId: 'cold-worker-no-bridge',
+      title: '后端',
+      parentSessionId: 'closed-coord-sid',
+    )!;
+    expect(workspace.parentOf(worker), isNull);
+
+    final prevBridge = SessionTools.orchestratorBridge;
+    SessionTools.orchestratorBridge = null;
+    addTearDown(() => SessionTools.orchestratorBridge = prevBridge);
+
+    final resolved = resolveOrchestratorParentThread(workspace, worker);
+    expect(identical(resolved, closedCoordinator), isTrue);
+    expect(closedSibling.isOpen, isFalse);
+    expect(closedCoordinator.isOpen, isFalse);
+    expect(openedSids, isNot(contains('closed-sibling-sid')));
+    expect(openedSids, isNot(contains('closed-coord-sid')));
+  });
+
+  group('orchestrator mode persistence', () {
+    test('persists enabled mode for empty board and restores agent mode on restart', () async {
+      final boardStorage = MemoryOrchestratorBoardStorage();
+      final env = _createEnv(sid: 'empty-orch-1', boardStorage: boardStorage);
+      env.session.enterOrchestratorMode();
+      await env.session.orchestrator.flushPendingWrites();
+      expect(env.session.isOrchestratorMode, isTrue);
+      env.session.dispose();
+
+      // Simulate cold restart with kernel starting in `ask` mode.
+      final store = OrchestratorBoardStore(storage: boardStorage);
+      final host = _LiveProbeHost();
+      late _FakeModeKernel restoredKernel;
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (_) => restoredKernel = _FakeModeKernel(
+          descriptor,
+          sid: 'empty-orch-1',
+          initialMode: 'ask',
+        ),
+      );
+      final restored = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: KernelContext(
+          cwd: '/workspace/orch-v3',
+          resume: SessionRecord(
+            id: 'empty-orch-1',
+            title: '空看板',
+            updatedAt: DateTime(2026, 12, 29),
+            cwd: '/workspace/orch-v3',
+          ),
+        ),
+        historyCount: 0,
+        orchestratorBoardStore: store,
+        orchestratorHost: host,
+      );
+      addTearDown(restored.dispose);
+
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(restored.isOrchestratorMode, isTrue);
+      expect(restoredKernel.currentModeId, 'agent');
+    });
+
+    test('keeps orchestrator mode enabled after [done] closes board and across restarts', () async {
+      final boardStorage = MemoryOrchestratorBoardStorage();
+      final env = _createEnv(
+        sid: 'closed-but-enabled',
+        boardStorage: boardStorage,
+      );
+      env.session.enterOrchestratorMode();
+      await env.session.orchestrator.recordSpawn(
+        name: 'worker-a',
+        sessionId: 'w-a',
+        agent: 'codex',
+        model: 'gpt-5.4-codex',
+        brief: 'do work',
+      );
+      await env.session.orchestrator.postMessage(
+        from: orchestratorCoordinatorName,
+        text: '[done] round finished',
+      );
+      await env.session.orchestrator.flushPendingWrites();
+      expect(env.session.orchestrator.isClosed, isTrue);
+      expect(env.session.isOrchestratorMode, isTrue);
+      env.session.dispose();
+
+      final restored = _createEnv(
+        sid: 'closed-but-enabled',
+        boardStorage: boardStorage,
+        resume: SessionRecord(
+          id: 'closed-but-enabled',
+          title: '已完成一轮',
+          updatedAt: DateTime(2026, 12, 29),
+          cwd: '/workspace/orch-v3',
+        ),
+      );
+      addTearDown(restored.session.dispose);
+
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(restored.session.orchestrator.isClosed, isTrue);
+      expect(restored.session.isOrchestratorMode, isTrue);
+    });
+
+    test('explicit exit on active board persists false and does not resurrect on restart', () async {
+      final boardStorage = MemoryOrchestratorBoardStorage();
+      final env = _createEnv(sid: 'active-exited', boardStorage: boardStorage);
+      env.session.enterOrchestratorMode();
+      await env.session.orchestrator.recordSpawn(
+        name: 'worker-b',
+        sessionId: 'w-b',
+        agent: 'codex',
+        model: 'gpt-5.4-codex',
+        brief: 'in progress',
+      );
+      expect(env.session.orchestrator.isClosed, isFalse);
+
+      // User explicitly selects Plan mode -> exits Orchestrator mode.
+      final planOpt = env.session.modes!.options.firstWhere(
+        (o) => o.id == 'plan',
+      );
+      env.session.modes!.onSelected(planOpt);
+      await env.session.orchestrator.flushPendingWrites();
+      expect(env.session.isOrchestratorMode, isFalse);
+      env.session.dispose();
+
+      final restored = _createEnv(
+        sid: 'active-exited',
+        boardStorage: boardStorage,
+        resume: SessionRecord(
+          id: 'active-exited',
+          title: '主动退出',
+          updatedAt: DateTime(2026, 12, 29),
+          cwd: '/workspace/orch-v3',
+        ),
+      );
+      addTearDown(restored.session.dispose);
+
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(restored.session.orchestrator.isClosed, isFalse);
+      expect(restored.session.isOrchestratorMode, isFalse);
+    });
+
+    test('legacy boards without mode file keep closed=false and open=true compatibility', () async {
+      final boardStorage = MemoryOrchestratorBoardStorage();
+      final seedStore = OrchestratorBoardStore(storage: boardStorage);
+
+      // Legacy open board (no writeModeEnabled).
+      await seedStore.appendEvent(
+        'legacy-open',
+        (seq) => OrchestratorEvent(
+          seq: seq,
+          ts: DateTime(2026, 12, 20),
+          type: OrchestratorEventType.title,
+          title: 'Legacy Open',
+        ),
+      );
+      // Legacy closed board (no writeModeEnabled).
+      await seedStore.appendEvent(
+        'legacy-closed',
+        (seq) => OrchestratorEvent(
+          seq: seq,
+          ts: DateTime(2026, 12, 20),
+          type: OrchestratorEventType.close,
+          from: orchestratorCoordinatorName,
+          summary: '[done] finished',
+        ),
+      );
+
+      final openEnv = _createEnv(
+        sid: 'legacy-open',
+        boardStorage: boardStorage,
+        resume: SessionRecord(
+          id: 'legacy-open',
+          title: 'Legacy Open',
+          updatedAt: DateTime(2026, 12, 20),
+          cwd: '/workspace/orch-v3',
+        ),
+      );
+      final closedEnv = _createEnv(
+        sid: 'legacy-closed',
+        boardStorage: boardStorage,
+        resume: SessionRecord(
+          id: 'legacy-closed',
+          title: 'Legacy Closed',
+          updatedAt: DateTime(2026, 12, 20),
+          cwd: '/workspace/orch-v3',
+        ),
+      );
+      addTearDown(openEnv.session.dispose);
+      addTearDown(closedEnv.session.dispose);
+
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(openEnv.session.isOrchestratorMode, isTrue);
+      expect(closedEnv.session.isOrchestratorMode, isFalse);
+    });
+
+    test('keeps orchestrator mode across model switches and unlocked kernel switches', () async {
+      final boardStorage = MemoryOrchestratorBoardStorage();
+      final store = OrchestratorBoardStore(storage: boardStorage);
+      final host = _LiveProbeHost();
+      late _FakeModeKernel k1;
+      late _FakeModeKernel k2;
+      late final KernelDescriptor d1;
+      late final KernelDescriptor d2;
+      d1 = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (_) => k1 = _FakeModeKernel(d1, sid: 'switch-sid'),
+      );
+      d2 = KernelDescriptor(
+        id: 'codex',
+        label: 'Codex',
+        icon: Icons.code_rounded,
+        description: '',
+        create: (_) =>
+            k2 = _FakeModeKernel(d2, sid: 'switch-sid', initialMode: 'ask'),
+      );
+      final session = ChatSession(
+        kernel: d1,
+        kernels: [d1, d2],
+        kernelContext: const KernelContext(cwd: '/workspace/orch-v3'),
+        historyCount: 0,
+        orchestratorBoardStore: store,
+        orchestratorHost: host,
+      );
+      addTearDown(session.dispose);
+
+      session.enterOrchestratorMode();
+      expect(session.isOrchestratorMode, isTrue);
+      expect(k1.currentModeId, 'agent');
+
+      // Switch model (e.g. Neon High -> Neon XHigh).
+      final xhigh = session.models!.options.firstWhere(
+        (o) => o.id == 'neon-xhigh',
+      );
+      session.models!.onSelected(xhigh);
+      expect(k1.currentModelId, 'neon-xhigh');
+      expect(session.isOrchestratorMode, isTrue);
+
+      // Switch kernel while unlocked -> stays in Orchestrator mode & forces agent mode.
+      session.setKernel(d2);
+      expect(session.kernel.id, 'codex');
+      expect(session.isOrchestratorMode, isTrue);
+      expect(k2.currentModeId, 'agent');
+    });
+
+    test('persists mode once a brand-new session later receives its real sessionId', () async {
+      final boardStorage = MemoryOrchestratorBoardStorage();
+      final store = OrchestratorBoardStore(storage: boardStorage);
+      final host = _LiveProbeHost();
+      late _FakeModeKernel kernel;
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (_) => kernel = _FakeModeKernel(descriptor, sid: ''),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: const KernelContext(cwd: '/workspace/orch-v3'),
+        historyCount: 0,
+        orchestratorBoardStore: store,
+        orchestratorHost: host,
+      );
+
+      session.enterOrchestratorMode();
+      await session.orchestrator.flushPendingWrites();
+      kernel.assignSessionId('assigned-real-sid');
+      await session.orchestrator.flushPendingWrites();
+      expect(await store.readModeEnabled('assigned-real-sid'), isTrue);
+      session.dispose();
+
+      final restored = _createEnv(
+        sid: 'assigned-real-sid',
+        boardStorage: boardStorage,
+        resume: SessionRecord(
+          id: 'assigned-real-sid',
+          title: '延迟分配 ID',
+          updatedAt: DateTime(2026, 12, 29),
+          cwd: '/workspace/orch-v3',
+        ),
+      );
+      addTearDown(restored.session.dispose);
+
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(restored.session.isOrchestratorMode, isTrue);
+    });
+
+    test('Workspace persists orchestratorMode per-session only and never leaks to new, worker, bot, or fork sessions', () async {
       final tmpDir = Directory.systemTemp
-          .createTempSync('orch-back-lazy')
+          .createTempSync('orch-mode-ws')
           .resolveSymbolicLinksSync();
+      final botDir = '$tmpDir/bots/helper';
+      Directory(botDir).createSync(recursive: true);
       addTearDown(() {
         if (Directory(tmpDir).existsSync()) {
           Directory(tmpDir).deleteSync(recursive: true);
         }
       });
 
-      final openedSids = <String>[];
+      final prefs = MemoryPreferenceStore({
+        // Even a stale global flag must be stripped on restore.
+        'settings': {
+          orchestratorModeSettingKey: 'true',
+          'permission': 'bypassPermissions',
+        },
+        'agents': {
+          'worker-dirty-sid': {orchestratorModeSettingKey: 'true'},
+          'bot-dirty-sid': {orchestratorModeSettingKey: 'true'},
+        },
+      });
       final catalog = _FakeSessionCatalog([
         SessionRecord(
-          id: 'closed-sibling-sid',
-          title: '普通未打开会话',
-          updatedAt: DateTime(2026, 12, 25, 10, 0),
+          id: 'coord-ws-sid',
+          title: '主编排会话',
+          updatedAt: DateTime(2026, 12, 29, 10, 0),
           cwd: tmpDir,
         ),
         SessionRecord(
-          id: 'closed-coord-sid',
-          title: '冷启动指挥官',
-          updatedAt: DateTime(2026, 12, 25, 10, 5),
+          id: 'worker-dirty-sid',
+          title: '脏 Worker',
+          updatedAt: DateTime(2026, 12, 29, 10, 1),
           cwd: tmpDir,
         ),
+        SessionRecord(
+          id: 'bot-dirty-sid',
+          title: '脏 Bot',
+          updatedAt: DateTime(2026, 12, 29, 10, 2),
+          cwd: botDir,
+        ),
       ]);
-
-      late KernelDescriptor descriptor;
+      late final KernelDescriptor descriptor;
       descriptor = KernelDescriptor(
         id: 'claude-code',
         label: 'Claude Code',
         icon: Icons.auto_awesome_rounded,
         description: '',
         catalog: catalog,
-        create: (ctx) {
-          final sid = ctx.resume?.id ?? 'new-sid';
-          openedSids.add(sid);
-          return _FakeModeKernel(descriptor, sid: sid);
-        },
+        create: (ctx) =>
+            _FakeModeKernel(descriptor, sid: ctx.resume?.id ?? 'new-ws-sid'),
       );
-
       final project = Project('app', tmpDir);
-      final workspace = Workspace(kernels: [descriptor], projects: [project]);
-      addTearDown(workspace.dispose);
 
-      await workspace.refresh();
-      final closedSibling = workspace.threads.firstWhere(
-        (t) => t.id == 'closed-sibling-sid',
-      );
-      final closedCoordinator = workspace.threads.firstWhere(
-        (t) => t.id == 'closed-coord-sid',
-      );
-      expect(closedSibling.isOpen, isFalse);
-      expect(closedCoordinator.isOpen, isFalse);
+      final ws1 = Workspace(
+        kernels: [descriptor],
+        projects: [project],
+        preferences: prefs,
+      )..appFolderRoot = '$tmpDir/bots';
+      await ws1.load();
+      await ws1.refresh();
 
-      final worker = workspace.ensureOrchestratorWorkerThread(
+      // Stale global flag is never handed to newly created conversations.
+      final freshThread = ws1.create(project: project);
+      expect(freshThread.session.isOrchestratorMode, isFalse);
+      expect(
+        freshThread.session.kernelContext.settings,
+        isNot(contains(orchestratorModeSettingKey)),
+      );
+
+      // Turn on orchestrator mode in the coordinator session.
+      final coordThread = ws1.threads.firstWhere((t) => t.id == 'coord-ws-sid');
+      coordThread.session.enterOrchestratorMode();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(
+        (prefs.preferences['settings'] as Map?)?.containsKey(
+          orchestratorModeSettingKey,
+        ),
+        isFalse,
+      );
+      expect(
+        ((prefs.preferences['agents'] as Map)['coord-ws-sid']
+            as Map)[orchestratorModeSettingKey],
+        'true',
+      );
+
+      // A new chat, non-orchestrator child, worker, and bot stay out of orchestrator mode.
+      final secondChat = ws1.startAgent(project);
+      expect(secondChat.session.isOrchestratorMode, isFalse);
+
+      final worker = ws1.ensureOrchestratorWorkerThread(
         project,
-        sessionId: 'cold-worker-no-bridge',
-        title: '后端',
-        parentSessionId: 'closed-coord-sid',
+        sessionId: 'worker-dirty-sid',
+        title: 'w',
+        parentSessionId: 'coord-ws-sid',
       )!;
-      expect(workspace.parentOf(worker), isNull);
+      expect(worker.session.isOrchestratorMode, isFalse);
 
-      final prevBridge = SessionTools.orchestratorBridge;
-      SessionTools.orchestratorBridge = null;
-      addTearDown(() => SessionTools.orchestratorBridge = prevBridge);
+      final bot = ws1.startAgent(ws1.projectAt(botDir));
+      expect(bot.session.isOrchestratorMode, isFalse);
+      ws1.dispose();
 
-      final resolved = resolveOrchestratorParentThread(workspace, worker);
-      expect(identical(resolved, closedCoordinator), isTrue);
-      expect(closedSibling.isOpen, isFalse);
-      expect(closedCoordinator.isOpen, isFalse);
-      expect(openedSids, isNot(contains('closed-sibling-sid')));
-      expect(openedSids, isNot(contains('closed-coord-sid')));
-    },
-  );
+      // Restart Workspace and reopen the coordinator session -> restored synchronously!
+      final ws2 = Workspace(
+        kernels: [descriptor],
+        projects: [project],
+        preferences: prefs,
+      )..appFolderRoot = '$tmpDir/bots';
+      await ws2.load();
+      await ws2.refresh();
+
+      final restoredCoord = ws2.threads.firstWhere(
+        (t) => t.id == 'coord-ws-sid',
+      );
+      expect(restoredCoord.session.isOrchestratorMode, isTrue);
+
+      // Persisted worker stays excluded from sidebar threads; opening it explicitly stays out of orchestrator mode.
+      expect(ws2.threads.where((t) => t.id == 'worker-dirty-sid'), isEmpty);
+      final reopenedWorker = ws2.ensureOrchestratorWorkerThread(
+        project,
+        sessionId: 'worker-dirty-sid',
+        title: 'w',
+        parentSessionId: 'coord-ws-sid',
+      )!;
+      expect(reopenedWorker.session.isOrchestratorMode, isFalse);
+
+      // Dirty bot entry is stripped on reopen.
+      final reopenedBot = ws2.threads.firstWhere(
+        (t) => t.id == 'bot-dirty-sid',
+      );
+      expect(reopenedBot.session.isOrchestratorMode, isFalse);
+
+      // Exit coordinator -> persisted as 'false' and stays false across restart.
+      restoredCoord.session.exitOrchestratorMode();
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        ((prefs.preferences['agents'] as Map)['coord-ws-sid']
+            as Map)[orchestratorModeSettingKey],
+        'false',
+      );
+      ws2.dispose();
+
+      final ws3 = Workspace(
+        kernels: [descriptor],
+        projects: [project],
+        preferences: prefs,
+      )..appFolderRoot = '$tmpDir/bots';
+      addTearDown(ws3.dispose);
+      await ws3.load();
+      await ws3.refresh();
+      final afterExit = ws3.threads.firstWhere((t) => t.id == 'coord-ws-sid');
+      expect(afterExit.session.isOrchestratorMode, isFalse);
+    });
+
+    test('switching to Plan before async board restore completes prevents resurrection', () async {
+      final boardStorage = MemoryOrchestratorBoardStorage();
+      final seedStore = OrchestratorBoardStore(storage: boardStorage);
+      await seedStore.writeModeEnabled('race-restore-sid', true);
+      await seedStore.appendEvent(
+        'race-restore-sid',
+        (seq) => OrchestratorEvent(
+          seq: seq,
+          ts: DateTime(2026, 12, 29),
+          type: OrchestratorEventType.title,
+          title: 'Active Before Restart',
+        ),
+      );
+
+      final env = _createEnv(
+        sid: 'race-restore-sid',
+        boardStorage: boardStorage,
+        resume: SessionRecord(
+          id: 'race-restore-sid',
+          title: '竞态恢复',
+          updatedAt: DateTime(2026, 12, 29),
+          cwd: '/workspace/orch-v3',
+        ),
+      );
+      addTearDown(env.session.dispose);
+
+      // User immediately switches to Plan before async disk restore finishes.
+      final planOpt = env.session.modes!.options.firstWhere(
+        (o) => o.id == 'plan',
+      );
+      env.session.modes!.onSelected(planOpt);
+
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(env.session.isOrchestratorMode, isFalse);
+      expect(env.kernel.currentModeId, 'plan');
+    });
+  });
 }
 
 class _FakeSessionCatalog implements SessionCatalog {
