@@ -2,6 +2,7 @@ import {
   defineKernel,
   formatForeignBriefBody,
   formatForeignBriefReminder,
+  isAccountAvailable,
   splitPath,
   type McpActionParams,
   type CommandStatus,
@@ -55,7 +56,16 @@ import {
   readLastModels,
   saveLastModels,
 } from "./models.ts";
-import { codexAccountsHandler, resolveCodexHomeForAccount } from "./accounts.ts";
+import {
+  classifyCodexFailoverError,
+  codexAccountStoreFor,
+  formatCodexAccountDisplay,
+  resolveCodexHomeForAccount,
+  type CodexAccountChangeEvent,
+  type CodexAccountStore,
+  type CodexFailoverClassification,
+} from "./accounts.ts";
+import { codexAccountsHandler } from "./accounts.ts";
 import { codexStatusHooks, rateLimitWindows } from "./status.ts";
 import { CodexClient, CodexRpcError } from "./client.ts";
 import { prepareCodexMcpConfig, type CodexMcpConfig } from "./mcp.ts";
@@ -639,6 +649,19 @@ class CodexSession implements KernelSession {
   private readonly edits = new Map<string, Promise<void>>();
   private readonly editHooks = new Set<Promise<void>>();
   private disposed = false;
+  private currentAccountId: string | undefined;
+  private clientAccountId: string | undefined;
+  private pendingAccountSwitch: string | null = null;
+  private pendingSwitchHandoff = false;
+  private accountSwitchPromise: Promise<void> | null = null;
+  private unsubAccounts: (() => void) | null = null;
+  private turnHadText = false;
+  private turnHadToolExecution = false;
+  private turnCompletedSummaries: string[] = [];
+  private activeTurnFailure: {
+    message: string;
+    classification: CodexFailoverClassification;
+  } | null = null;
   private clientProxyKey: string | null = null;
   private pendingProxyRelease = false;
   private unsubConfig: (() => void) | null = null;
@@ -719,11 +742,12 @@ class CodexSession implements KernelSession {
   constructor(ctx: KernelSessionContext) {
     this.ctx = ctx;
     this.currentEmit = ctx.emit;
+    this.currentAccountId = ctx.accountId;
     this.disablesBuiltinTools =
       Array.isArray(ctx.workspace?.tools) && ctx.workspace.tools.length === 0;
-    const accountCodexHome = resolveCodexHomeForAccount(ctx.host, ctx.accountId);
+    const accountCodexHome = resolveCodexHomeForAccount(ctx.host, this.currentAccountId);
     const cachedCatalog = readLastModels(ctx.host, {
-      accountId: ctx.accountId,
+      accountId: this.currentAccountId,
       codexHome: accountCodexHome,
     });
     if (cachedCatalog) {
@@ -810,6 +834,11 @@ class CodexSession implements KernelSession {
             if (!this.disposed) this.currentEmit.health({ status: "idle" });
           })
           .catch(() => {});
+      });
+    }
+    if (ctx.host.pluginDataDir) {
+      this.unsubAccounts = codexAccountStoreFor(ctx.host).onAccountChanged((event) => {
+        this.handleAccountChanged(event);
       });
     }
     if (ctx.resume?.id || ctx.sessionId) {
@@ -940,12 +969,14 @@ class CodexSession implements KernelSession {
 
   async prepare(emit: SessionEmitter): Promise<void> {
     this.currentEmit = emit;
+    const generation = this.generation;
     try {
       await this.ensureConnected(emit);
-      if (this.resumeId && !this.threadId) {
+      if (this.resumeId && !this.threadId && !this.disposed && this.generation === generation) {
         await this.ensureThread(emit);
       }
     } catch (err) {
+      if (this.disposed || this.generation !== generation) return;
       const message = err instanceof Error ? err.message : String(err);
       emit.health({ status: "failed", message });
     }
@@ -1023,7 +1054,15 @@ class CodexSession implements KernelSession {
       }
     } finally {
       this.running = false;
-      if (this.pendingProxyRelease && !this.disposed && this.queue.length === 0) {
+      if (this.pendingAccountSwitch && !this.disposed && this.queue.length === 0) {
+        const targetId = this.pendingAccountSwitch;
+        this.pendingAccountSwitch = null;
+        this.pendingProxyRelease = false;
+        void this.switchAccount(targetId, {
+          emitSwitchEvent: this.hasConversationHistory(),
+          emitIdleHealth: true,
+        }).catch(() => {});
+      } else if (this.pendingProxyRelease && !this.disposed && this.queue.length === 0) {
         this.pendingProxyRelease = false;
         void this.release()
           .then(() => {
@@ -1159,6 +1198,22 @@ class CodexSession implements KernelSession {
     return promise;
   }
 
+  private isFullHandoffNote(note: string): boolean {
+    return (
+      note.includes("<system-reminder>") &&
+      note.includes("This conversation began with another model before you joined it.")
+    );
+  }
+
+  private isAnyHandoffNote(note: string): boolean {
+    return (
+      note.includes("<system-reminder>") &&
+      (note.includes("This conversation began with another model before you joined it.") ||
+        note.includes("This conversation went on with another model since you last took part in it.") ||
+        note.includes("The conversation so far (prior turns moved from another Codex account):"))
+    );
+  }
+
   private buildTurnInput(
     turn: KernelTurn,
     opts?: {
@@ -1166,6 +1221,7 @@ class CodexSession implements KernelSession {
       overrideText?: string;
       includeAttachments?: boolean;
       allowSkillResolve?: boolean;
+      replaceHandoffNotes?: boolean;
     },
   ): { input: Array<Record<string, unknown>>; fallbackInput?: Array<Record<string, unknown>> } {
     const rawText = opts?.overrideText ?? turn.text;
@@ -1176,7 +1232,10 @@ class CodexSession implements KernelSession {
       Boolean(this.ctx.mcpServers?.some((s) => s.name === "remote"));
     const includeAttachments = opts?.includeAttachments !== false;
     const allowSkillResolve = opts?.allowSkillResolve !== false;
-    const notes = includeAttachments ? (turn.notes ?? []) : [];
+    const rawNotes = includeAttachments ? (turn.notes ?? []) : [];
+    const notes = opts?.replaceHandoffNotes
+      ? rawNotes.filter((note) => !this.isAnyHandoffNote(note))
+      : rawNotes;
     const imageItems = includeAttachments
       ? (turn.images ?? []).map((image) => ({
           type: "image",
@@ -1350,6 +1409,321 @@ class CodexSession implements KernelSession {
     return {};
   }
 
+  private getAccountStore(): CodexAccountStore | null {
+    return this.ctx.host.pluginDataDir ? codexAccountStoreFor(this.ctx.host) : null;
+  }
+
+  private hasConversationHistory(): boolean {
+    return (
+      this.threadId !== null ||
+      this.resumeId !== undefined ||
+      this.turnIds.size > 0 ||
+      this.threadHasRollout ||
+      this.goalTranscript.length > 0
+    );
+  }
+
+  private handleAccountChanged(event: CodexAccountChangeEvent): void {
+    if (this.disposed) return;
+    const store = this.getAccountStore();
+    if (!store) return;
+
+    let targetId: string | null = null;
+    if (event.reason === "activate" || event.reason === "add") {
+      targetId = event.activeAccountId;
+    } else if (event.reason === "remove") {
+      if (this.currentAccountId && event.accountId === this.currentAccountId) {
+        targetId = event.activeAccountId;
+      }
+    } else if (event.reason === "setEnabled") {
+      if (this.currentAccountId && event.accountId === this.currentAccountId) {
+        const current = store.find(this.currentAccountId);
+        if (!current || !current.enabled) {
+          const active = event.activeAccountId ? store.find(event.activeAccountId) : undefined;
+          targetId =
+            active?.enabled
+              ? active.id
+              : (store.selectNextAvailable({ strategy: "fill-first" })?.id ?? null);
+        }
+      }
+    } else {
+      // Strategy changes apply to new sessions and subsequent failover selection.
+      return;
+    }
+
+    if (!targetId) return;
+    if (targetId === this.currentAccountId) {
+      this.pendingAccountSwitch = null;
+      return;
+    }
+
+    if (this.running || this.activeTurnId || this.queue.length > 0) {
+      this.pendingAccountSwitch = targetId;
+      return;
+    }
+
+    this.pendingAccountSwitch = null;
+    void this.switchAccount(targetId, {
+      emitSwitchEvent: this.hasConversationHistory(),
+      emitIdleHealth: true,
+    }).catch(() => {});
+  }
+
+  private switchAccount(
+    targetId: string,
+    opts: {
+      emitSwitchEvent: boolean;
+      emitIdleHealth?: boolean;
+      inTurnFailover?: boolean;
+      emit?: SessionEmitter;
+    },
+  ): Promise<void> {
+    const run = async () => {
+      const emit = opts.emit ?? this.currentEmit;
+      const prevId = this.currentAccountId;
+      if (prevId === targetId && !opts.inTurnFailover) return;
+      if (
+        !opts.inTurnFailover &&
+        (this.running || this.activeTurnId || this.queue.length > 0)
+      ) {
+        this.pendingAccountSwitch = targetId;
+        return;
+      }
+      const store = this.getAccountStore();
+      const prevSlot = prevId ? store?.find(prevId) : undefined;
+      const nextSlot = store?.find(targetId);
+      if (store && (!nextSlot || !nextSlot.enabled)) {
+        if (this.pendingAccountSwitch === targetId) {
+          this.pendingAccountSwitch = null;
+        }
+        return;
+      }
+
+      // Always recycle the client without ending an active turn or cancelling queued turns.
+      await this.recycleClientForFailover();
+
+      const hadHistory = opts.emitSwitchEvent;
+      this.threadId = null;
+      this.appliedContextWindow = null;
+      this.threadHasRollout = false;
+      this.resumeId = undefined;
+      this.threadPromise = null;
+      this.lastTotalUsage = null;
+      this.contextUsed = 0;
+      this.needsDefaultModeSync = false;
+      this.pendingPlan = undefined;
+      this.turnIds.clear();
+      this.extraTurnItems.clear();
+      this.historyMode = undefined;
+      this.historyCursor = undefined;
+      this.loadedHistory = false;
+      if (this.loadingHistory) {
+        this.loadingHistory = false;
+        emit.state({ loadingHistory: false, loadingEarlier: false });
+      }
+      this.briefInjectedThreads.clear();
+      this.pendingBriefFallbackThreads.clear();
+      this.hasServerModels = false;
+      this.serverSkills = null;
+      this.disabledSkillNames.clear();
+      this.disabledSkillPaths.clear();
+      this.appliedServiceTier = undefined;
+      this.serverRejectsServiceTier = false;
+      this.serverRejectsGranularApproval = false;
+      this.serverRejectsRemoteApprovalMode = false;
+
+      this.currentAccountId = targetId;
+      if (this.pendingAccountSwitch === targetId) {
+        this.pendingAccountSwitch = null;
+      }
+      if (hadHistory && !opts.inTurnFailover && !this.disposed) {
+        this.pendingSwitchHandoff = true;
+      }
+
+      const nextCodexHome = resolveCodexHomeForAccount(this.ctx.host, targetId);
+      this.localSkills = scanLocalCodexSkills({
+        cwd: this.ctx.cwd,
+        host: this.ctx.host,
+        accountCodexHome: nextCodexHome,
+      });
+      this.emitCommandsIfChanged(emit);
+
+      if (hadHistory && !this.disposed) {
+        emit.state({ sessionId: null, canFork: false, hasEarlierHistory: false });
+        emit.accountSwitched({
+          account: formatCodexAccountDisplay(nextSlot),
+          fromAccount: formatCodexAccountDisplay(prevSlot),
+          name: "Codex",
+          resetThread: true,
+        });
+      }
+      if (opts.emitIdleHealth && !this.disposed) {
+        emit.health({ status: "idle" });
+      }
+    };
+
+    const prev = this.accountSwitchPromise ?? Promise.resolve();
+    const promise = prev.catch(() => {}).then(run).finally(() => {
+      if (this.accountSwitchPromise === promise) {
+        this.accountSwitchPromise = null;
+      }
+    });
+    this.accountSwitchPromise = promise;
+    return promise;
+  }
+
+  private async syncAccountBeforeTurn(emit: SessionEmitter): Promise<boolean> {
+    if (this.accountSwitchPromise) {
+      await this.accountSwitchPromise;
+    }
+    if (this.disposed) return false;
+
+    const consumePendingHandoff = (switched: boolean): boolean => {
+      const pending = this.pendingSwitchHandoff;
+      this.pendingSwitchHandoff = false;
+      return switched || pending;
+    };
+
+    const store = this.getAccountStore();
+    if (this.pendingAccountSwitch) {
+      const targetId = this.pendingAccountSwitch;
+      this.pendingAccountSwitch = null;
+      const nextSlot = store?.find(targetId);
+      if (
+        (!store || (nextSlot && nextSlot.enabled)) &&
+        targetId !== this.currentAccountId
+      ) {
+        const hadHistory = this.hasConversationHistory();
+        await this.switchAccount(targetId, {
+          emitSwitchEvent: hadHistory,
+          inTurnFailover: true,
+          emit,
+        });
+        return consumePendingHandoff(hadHistory);
+      }
+    }
+
+    if (!store || store.accounts.length === 0) {
+      return consumePendingHandoff(false);
+    }
+    const activeId = store.activeAccountId;
+    const current = this.currentAccountId ? store.find(this.currentAccountId) : undefined;
+
+    if (!current || !current.enabled) {
+      const activeSlot = activeId ? store.find(activeId) : undefined;
+      const fallback =
+        activeSlot?.enabled
+          ? activeSlot
+          : store.selectNextAvailable({ strategy: "fill-first" });
+      if (fallback && fallback.id !== this.currentAccountId) {
+        const hadHistory = this.hasConversationHistory();
+        await this.switchAccount(fallback.id, {
+          emitSwitchEvent: hadHistory,
+          inTurnFailover: true,
+          emit,
+        });
+        return consumePendingHandoff(hadHistory);
+      }
+      return consumePendingHandoff(false);
+    }
+
+    if (store.balanceStrategy === "manual") {
+      return consumePendingHandoff(false);
+    }
+
+    const snap = store.toSnapshot();
+    const currentInfo = snap.accounts.find((a) => a.id === current.id);
+    if (currentInfo && !isAccountAvailable(currentInfo)) {
+      const next = store.selectNextAvailable({
+        strategy: store.balanceStrategy,
+        exclude: [current.id],
+      });
+      if (next && next.id !== this.currentAccountId) {
+        const hadHistory = this.hasConversationHistory();
+        await this.switchAccount(next.id, {
+          emitSwitchEvent: hadHistory,
+          inTurnFailover: true,
+          emit,
+        });
+        return consumePendingHandoff(hadHistory);
+      }
+    }
+    return consumePendingHandoff(false);
+  }
+
+  private classifyFailoverIfEligible(message: string): CodexFailoverClassification | null {
+    if (!this.getAccountStore() || !this.currentAccountId) return null;
+    return classifyCodexFailoverError(message);
+  }
+
+  private recordFailoverError(
+    accountId: string | undefined,
+    classification: CodexFailoverClassification,
+    message: string,
+  ): void {
+    const store = this.getAccountStore();
+    if (!store || !accountId) return;
+    if (classification.kind === "auth") {
+      store.markSlotSignedOut(accountId, message);
+    } else {
+      store.markSlotLimited(accountId, classification.resetUntilMs, message);
+    }
+    this.ctx.host.reportAccountsUpdated(store.toSnapshot());
+  }
+
+  private async buildFailoverHandoff(
+    midTurnProgress: boolean,
+    progressSummary: readonly string[],
+    currentUserText: string,
+  ): Promise<string | null> {
+    let entries: string[] = [];
+    const reader = this.ctx.host.readStoreChain;
+    if (typeof reader === "function") {
+      try {
+        const snapshot = await reader.call(this.ctx.host, this.ctx.instanceId);
+        const chain = Array.isArray(snapshot?.chain) ? snapshot.chain : [];
+        if (chain.length > 0) {
+          entries = extractTranscriptFromChain(chain);
+        }
+      } catch {
+        // Fall back to in-memory transcript.
+      }
+    }
+    if (entries.length === 0 && this.goalTranscript.length > 0) {
+      entries = [...this.goalTranscript];
+    }
+    const trimmedUser = currentUserText.trim().slice(0, 4000);
+    if (!midTurnProgress && trimmedUser && entries.length > 0) {
+      const last = entries[entries.length - 1]!;
+      if (last === `User:\n${trimmedUser}`) {
+        entries.pop();
+      }
+    }
+    const parts: string[] = [];
+    if (entries.length > 0) {
+      parts.push(
+        "The conversation so far (prior turns moved from another Codex account):\n\n" +
+          formatGoalTranscript(entries),
+      );
+    }
+    if (midTurnProgress) {
+      const summary =
+        progressSummary.length > 0
+          ? `\nActions recorded before the switch:\n${progressSummary
+              .slice(-20)
+              .map((s) => `- ${s}`)
+              .join("\n")}\n`
+          : "";
+      parts.push(
+        "The previous account hit its quota limit mid-turn after the progress recorded above." +
+          summary +
+          " Continue seamlessly from where it stopped to complete the user's request. Do not repeat completed actions; re-run any action marked as interrupted/failed (not completed) if it is still needed. Do not mention the account switch.",
+      );
+    }
+    if (parts.length === 0) return null;
+    return `<system-reminder>\n${parts.join("\n\n")}\n</system-reminder>`;
+  }
+
   private async runTurn(turn: KernelTurn, emit: SessionEmitter): Promise<void> {
     this.currentEmit = emit;
     this.activeTurnId = turn.id;
@@ -1360,6 +1734,10 @@ class CodexSession implements KernelSession {
     this.diffTurn = turn.text.trim() === "/diff";
     this.readOnlyTurn = this.diffTurn || this.policy(this.diffTurn).sandbox === "read-only";
     this.compactReported = false;
+    this.turnHadText = false;
+    this.turnHadToolExecution = false;
+    this.turnCompletedSummaries = [];
+    this.activeTurnFailure = null;
 
     emit.turnStarted(turn.id);
     emit.userMessage(turn.id, turn);
@@ -1433,6 +1811,9 @@ class CodexSession implements KernelSession {
         initialPromptOverride = buildGoalInitialPrompt(goalCmd.condition);
       }
 
+      const switchedBeforeTurn = await this.syncAccountBeforeTurn(emit);
+      if (this.activeTurnId !== turn.id) return;
+
       if (allowSkillResolve && /^\/(?:skills?)(?:\s|$)/i.test(command)) {
         if (this.skillsRefreshPromise) {
           await Promise.race([this.skillsRefreshPromise, Bun.sleep(2_500)]);
@@ -1480,104 +1861,181 @@ class CodexSession implements KernelSession {
         if (this.activeTurnId !== turn.id) return;
       }
 
-      const client = await this.ensureConnected(emit);
-      if (this.activeTurnId !== turn.id) return;
-      const threadId = await this.ensureThread(emit);
-      if (this.activeTurnId !== turn.id) return;
-      this.turnBaselineTotal = this.lastTotalUsage ? { ...this.lastTotalUsage } : null;
-      this.turnLatestTotal = null;
-      this.turnLastAccum = null;
-      this.turnPrevTotalKey = null;
-
-      const review =
-        !this.pendingBriefFallbackThreads.has(threadId) &&
-        /^\/review(?:\s+([\s\S]+))?$/.exec(command);
-      if (command === "/compact" || review) {
-        if (review && (this.policy().sandbox === "read-only" || this.selectedMode !== "agent")) {
-          throw new Error("Switch to Agent mode to run a native review.");
-        }
-        this.manualCompact = !review;
-        if (this.manualCompact) emit.activity("compacting");
-        const subTurnDone = new Promise<boolean>((resolve) => {
-          this.subTurnResolver = resolve;
-        });
-        const result = review
-          ? await client.request<{ turn?: { id?: string } }>("review/start", {
-              threadId,
-              delivery: "inline",
-              target: review[1]
-                ? { type: "custom", instructions: review[1] }
-                : { type: "uncommittedChanges" },
-            })
-          : await client.request<{ turn?: { id?: string } }>("thread/compact/start", { threadId });
-        this.acceptTurnId(turn.id, result.turn?.id);
-        const subInterrupted = await subTurnDone;
-        if (this.activeTurnId === turn.id) this.endTurn(turn.id, subInterrupted);
-        return;
-      }
-
-      // If this turn looks like a skill invocation and server skills are still
-      // loading, wait briefly so system/remote skills can resolve cleanly.
-      if (
-        allowSkillResolve &&
-        this.skillsRefreshPromise &&
-        (command.startsWith("/") || command.includes("$"))
-      ) {
-        await Promise.race([this.skillsRefreshPromise, Bun.sleep(2_500)]);
-        if (this.activeTurnId !== turn.id) return;
-      }
-
-      let fallbackReminder: string | null = null;
-      if (
-        this.pendingBriefFallbackThreads.has(threadId) &&
-        !this.briefInjectedThreads.has(threadId)
-      ) {
-        this.pendingBriefFallbackThreads.delete(threadId);
-        this.briefInjectedThreads.add(threadId);
-        const brief = this.resolveBrief();
-        fallbackReminder = brief ? formatForeignBriefReminder(brief) : null;
-      }
-
+      const triedAccounts = new Set<string>();
+      const storeForFailover = this.getAccountStore();
+      const maxFailovers = Math.max(0, (storeForFailover?.accounts.length ?? 1) - 1);
+      let failoverAttempts = 0;
+      let failoverReminder: string | null = null;
+      let replaceHandoffNotes = false;
+      let resumeMidTurn = false;
       let continuationReason: string | null = null;
       let iteration = 0;
+      let recordedIteration = -1;
       const skipGoalCheck = command === "/diff";
+
+      if (
+        switchedBeforeTurn &&
+        !(turn.notes ?? []).some((note) => this.isFullHandoffNote(note))
+      ) {
+        failoverReminder = await this.buildFailoverHandoff(
+          false,
+          [],
+          initialPromptOverride ?? turn.text,
+        );
+        if (this.activeTurnId !== turn.id) return;
+        if (failoverReminder) {
+          replaceHandoffNotes = true;
+        }
+      }
+
+      const tryFailover = async (
+        message: string,
+        classification: CodexFailoverClassification,
+      ): Promise<boolean> => {
+        if (this.activeTurnId !== turn.id || this.disposed) return false;
+        const failedId = this.currentAccountId;
+        this.recordFailoverError(failedId, classification, message);
+        const store = this.getAccountStore();
+        if (!store || !failedId || store.balanceStrategy === "manual") return false;
+        if (failoverAttempts >= maxFailovers) return false;
+        triedAccounts.add(failedId);
+        const next = store.selectNextAvailable({
+          strategy: store.balanceStrategy,
+          exclude: triedAccounts,
+        });
+        if (!next || next.id === failedId) return false;
+
+        const midTurn = this.turnHadText || this.turnHadToolExecution;
+        const progressSnapshot = [...this.turnCompletedSummaries];
+        store.activate(next.id);
+        this.ctx.host.reportAccountsUpdated(store.toSnapshot());
+        failoverReminder = await this.buildFailoverHandoff(
+          midTurn,
+          progressSnapshot,
+          initialPromptOverride ?? turn.text,
+        );
+        if (this.activeTurnId !== turn.id || this.disposed) return false;
+        if (failoverReminder) {
+          replaceHandoffNotes = true;
+        }
+        resumeMidTurn = midTurn;
+        await this.switchAccount(next.id, {
+          emitSwitchEvent: true,
+          inTurnFailover: true,
+          emit,
+        });
+        if (this.activeTurnId !== turn.id || this.disposed) return false;
+        // Keep turnHadText / turnHadToolExecution / turnCompletedSummaries across
+        // consecutive failovers within the same turn (A -> B -> C) so completed
+        // side effects are never re-executed from scratch.
+        this.activeTurnFailure = null;
+        failoverAttempts += 1;
+        return true;
+      };
 
       while (true) {
         if (this.activeTurnId !== turn.id) return;
+        const client = await this.ensureConnected(emit);
+        if (this.activeTurnId !== turn.id) return;
+        const threadId = await this.ensureThread(emit);
+        if (this.activeTurnId !== turn.id) return;
+        this.turnBaselineTotal = this.lastTotalUsage ? { ...this.lastTotalUsage } : null;
+        this.turnLatestTotal = null;
+        this.turnLastAccum = null;
+        this.turnPrevTotalKey = null;
+
+        const review =
+          !this.pendingBriefFallbackThreads.has(threadId) &&
+          /^\/review(?:\s+([\s\S]+))?$/.exec(command);
+        if (command === "/compact" || review) {
+          if (review && (this.policy().sandbox === "read-only" || this.selectedMode !== "agent")) {
+            throw new Error("Switch to Agent mode to run a native review.");
+          }
+          this.manualCompact = !review;
+          if (this.manualCompact) emit.activity("compacting");
+          const subTurnDone = new Promise<boolean>((resolve) => {
+            this.subTurnResolver = resolve;
+          });
+          const result = review
+            ? await client.request<{ turn?: { id?: string } }>("review/start", {
+                threadId,
+                delivery: "inline",
+                target: review[1]
+                  ? { type: "custom", instructions: review[1] }
+                  : { type: "uncommittedChanges" },
+              })
+            : await client.request<{ turn?: { id?: string } }>("thread/compact/start", { threadId });
+          this.acceptTurnId(turn.id, result.turn?.id);
+          const subInterrupted = await subTurnDone;
+          if (this.activeTurnId === turn.id) {
+            const failure = this.activeTurnFailure;
+            this.activeTurnFailure = null;
+            if (subInterrupted && failure) {
+              emit.notice(`${turn.id}:error`, "error", failure.message);
+            }
+            this.endTurn(turn.id, subInterrupted);
+          }
+          return;
+        }
+
+        // If this turn looks like a skill invocation and server skills are still
+        // loading, wait briefly so system/remote skills can resolve cleanly.
+        if (
+          allowSkillResolve &&
+          this.skillsRefreshPromise &&
+          (command.startsWith("/") || command.includes("$"))
+        ) {
+          await Promise.race([this.skillsRefreshPromise, Bun.sleep(2_500)]);
+          if (this.activeTurnId !== turn.id) return;
+        }
+
+        let fallbackReminder: string | null = null;
+        if (
+          this.pendingBriefFallbackThreads.has(threadId) &&
+          !this.briefInjectedThreads.has(threadId)
+        ) {
+          this.pendingBriefFallbackThreads.delete(threadId);
+          this.briefInjectedThreads.add(threadId);
+          const brief = this.resolveBrief();
+          fallbackReminder = brief ? formatForeignBriefReminder(brief) : null;
+        }
+
         const goal = this.activeGoal;
         const goalReminder = goal ? buildGoalInstruction(goal.condition) : null;
+        const hasFailoverReminder = failoverReminder !== null;
         const combinedReminder =
-          iteration === 0
-            ? [fallbackReminder, goalReminder].filter(Boolean).join("\n\n") || null
-            : goalReminder;
+          [fallbackReminder, failoverReminder, goalReminder].filter(Boolean).join("\n\n") || null;
+        failoverReminder = null;
+        const shouldReplaceHandoff = hasFailoverReminder && replaceHandoffNotes;
+        replaceHandoffNotes = false;
 
-        const built =
-          iteration === 0
-            ? this.buildTurnInput(turn, {
-                reminder: combinedReminder,
-                overrideText: initialPromptOverride,
-                includeAttachments: true,
-                allowSkillResolve,
-              })
-            : this.buildTurnInput(turn, {
-                reminder: combinedReminder,
-                overrideText: buildGoalContinuationPrompt(
-                  goal!.condition,
-                  continuationReason || "The goal is not met yet.",
-                ),
-                includeAttachments: false,
-                allowSkillResolve: false,
-              });
-
-        this.appendGoalTranscript(
-          "User",
-          iteration === 0
-            ? (initialPromptOverride ?? turn.text)
+        const effectiveOverride = resumeMidTurn
+          ? "Continue."
+          : iteration === 0
+            ? initialPromptOverride
             : buildGoalContinuationPrompt(
                 goal!.condition,
                 continuationReason || "The goal is not met yet.",
-              ),
-        );
+              );
+        const includeAttachments = !resumeMidTurn && iteration === 0;
+        const allowSkill = !resumeMidTurn && iteration === 0 && allowSkillResolve;
+        resumeMidTurn = false;
+
+        const built = this.buildTurnInput(turn, {
+          reminder: combinedReminder,
+          overrideText: effectiveOverride,
+          includeAttachments,
+          allowSkillResolve: allowSkill,
+          replaceHandoffNotes: shouldReplaceHandoff,
+        });
+
+        if (recordedIteration !== iteration) {
+          recordedIteration = iteration;
+          this.appendGoalTranscript(
+            "User",
+            effectiveOverride ?? turn.text,
+          );
+        }
 
         const { sandbox, approvalPolicy } = this.policy(this.diffTurn);
         const effort =
@@ -1591,6 +2049,12 @@ class CodexSession implements KernelSession {
           ...(this.ctx.workspace?.folders ?? []),
           ...(this.ctx.workspace?.reaches ?? []),
         ].filter((d, i, arr) => d.length > 0 && arr.indexOf(d) === i);
+        const clientUserMessageId =
+          failoverAttempts > 0
+            ? `${turn.id}:failover:${failoverAttempts}${iteration > 0 ? `:goal:${iteration}` : ""}`
+            : iteration === 0
+              ? turn.id
+              : `${turn.id}:goal:${iteration}`;
         const params: Record<string, unknown> = {
           threadId,
           input: built.input,
@@ -1600,7 +2064,7 @@ class CodexSession implements KernelSession {
             this.readOnlyTurn ? "read-only" : sandbox,
             writableRoots,
           ),
-          clientUserMessageId: iteration === 0 ? turn.id : `${turn.id}:goal:${iteration}`,
+          clientUserMessageId,
         };
         if (this.ctx.cwd) params.cwd = this.ctx.cwd;
         if (effort && (requestedModel || this.ctx.settings.effort || this.ctx.effort))
@@ -1621,10 +2085,22 @@ class CodexSession implements KernelSession {
           };
         }
 
+        this.activeTurnFailure = null;
         const subTurnDone = new Promise<boolean>((resolve) => {
           this.subTurnResolver = resolve;
         });
-        const started = await this.startCodexSubTurn(client, params, built.fallbackInput);
+        let started: { turn?: { id?: string } };
+        try {
+          started = await this.startCodexSubTurn(client, params, built.fallbackInput);
+        } catch (err) {
+          this.subTurnResolver = null;
+          const message = err instanceof Error ? err.message : String(err);
+          const classified = this.classifyFailoverIfEligible(message);
+          if (classified && (await tryFailover(message, classified))) {
+            continue;
+          }
+          throw err;
+        }
         if (params.serviceTier !== undefined) {
           this.appliedServiceTier =
             typeof params.serviceTier === "string" ? params.serviceTier : null;
@@ -1634,6 +2110,21 @@ class CodexSession implements KernelSession {
         this.acceptTurnId(turn.id, started.turn?.id);
         const subInterrupted = await subTurnDone;
         if (this.activeTurnId !== turn.id) return;
+
+        const failure = this.activeTurnFailure;
+        this.activeTurnFailure = null;
+        if (subInterrupted && failure) {
+          if (await tryFailover(failure.message, failure.classification)) {
+            continue;
+          }
+          if (this.activeTurnId !== turn.id) return;
+          emit.notice(`${turn.id}:error`, "error", failure.message);
+          this.endTurn(turn.id, true);
+          return;
+        }
+        if (failure) {
+          emit.notice(`${turn.id}:error`, "error", failure.message);
+        }
 
         if (
           subInterrupted ||
@@ -2190,6 +2681,7 @@ class CodexSession implements KernelSession {
 
   private resetThread(): void {
     this.threadId = null;
+    this.pendingSwitchHandoff = false;
     this.appliedContextWindow = null;
     this.threadHasRollout = false;
     void this.terminals?.refresh();
@@ -2237,6 +2729,8 @@ class CodexSession implements KernelSession {
     this.disposed = true;
     this.unsubConfig?.();
     this.unsubConfig = null;
+    this.unsubAccounts?.();
+    this.unsubAccounts = null;
     this.clearModelRetry();
     await this.stopClient();
   }
@@ -2475,7 +2969,7 @@ class CodexSession implements KernelSession {
     this.pendingCancelResolvers.clear();
   }
 
-  private async stopClient(): Promise<void> {
+  private async recycleClientForFailover(): Promise<void> {
     ++this.generation;
     this.clearModelRetry();
     this.clearPendingCancelResolvers();
@@ -2486,17 +2980,14 @@ class CodexSession implements KernelSession {
     this.serverRejectsSkillInput = false;
     this.goalCheckAbort?.abort(new DOMException("Codex session stopped", "AbortError"));
     this.abortAuxThreads(new Error("Codex session stopped"));
-    for (const { turn } of [...this.queue]) this.cancelQueued(turn.id);
     this.dropTerminals();
     this.mcpStatus?.dispose();
     this.mcpStatus = undefined;
     this.interactions?.clear();
     this.interactions = undefined;
-    if (this.activeTurnId) {
-      this.endTurn(this.activeTurnId, true);
-    }
     this.connectPromise = null;
     this.clientProxyKey = null;
+    this.clientAccountId = undefined;
     const client = this.client;
     const pending = this.pendingClient;
     this.client = null;
@@ -2513,12 +3004,33 @@ class CodexSession implements KernelSession {
     }
   }
 
+  private async stopClient(): Promise<void> {
+    for (const { turn } of [...this.queue]) this.cancelQueued(turn.id);
+    if (this.activeTurnId) {
+      this.endTurn(this.activeTurnId, true);
+    }
+    await this.recycleClientForFailover();
+  }
+
   private async ensureConnected(emit: SessionEmitter): Promise<CodexClient> {
     if (this.disposed) throw new Error("Codex session disposed");
+    if (this.accountSwitchPromise) {
+      await this.accountSwitchPromise;
+      if (this.disposed) throw new Error("Codex session disposed");
+    }
+    if (
+      this.client &&
+      !this.client.isClosed &&
+      this.clientAccountId !== this.currentAccountId
+    ) {
+      await this.recycleClientForFailover();
+      if (this.disposed) throw new Error("Codex session disposed");
+    }
     if (this.connectPromise) return this.connectPromise;
     if (this.client && !this.client.isClosed) return this.client;
 
     const generation = this.generation;
+    const targetAccountId = this.currentAccountId;
     const promise = (async () => {
       const executable = resolveCodexBinary(this.ctx.host);
       if (!executable) {
@@ -2534,9 +3046,9 @@ class CodexSession implements KernelSession {
       }
       const accountCodexHome = resolveCodexHomeForAccount(
         this.ctx.host,
-        this.ctx.accountId,
+        targetAccountId,
       );
-      if (this.ctx.accountId && !accountCodexHome) {
+      if (targetAccountId && !accountCodexHome) {
         const message = "The selected Codex account is unavailable. Select an account and retry.";
         emit.health({ status: "failed", message });
         throw new Error(message);
@@ -2601,13 +3113,13 @@ class CodexSession implements KernelSession {
           });
         } catch (err) {
           await attemptMcpConfig.close();
-          if (!this.disposed) {
+          if (!this.disposed && this.generation === generation) {
             const message = err instanceof Error ? err.message : String(err);
             emit.health({ status: "failed", message });
           }
           throw err;
         }
-        if (this.disposed) {
+        if (this.disposed || this.generation !== generation) {
           await attemptClient.close();
           await attemptMcpConfig.close();
           throw new Error("Codex session disposed");
@@ -2648,7 +3160,7 @@ class CodexSession implements KernelSession {
             );
             continue;
           }
-          if (!this.disposed) {
+          if (!this.disposed && this.generation === generation) {
             const message = err instanceof Error ? err.message : String(err);
             if (stderrTail) {
               this.ctx.host.log?.("warn", "Codex app-server failed to initialize", {
@@ -2666,6 +3178,7 @@ class CodexSession implements KernelSession {
       // reuse a turn ID from a previous process.
       this.finishedIds.clear();
       this.client = client;
+      this.clientAccountId = targetAccountId;
       this.terminals = new CodexTerminals(
         client,
         () => this.threadId,
@@ -2724,7 +3237,7 @@ class CodexSession implements KernelSession {
     accountCodexHome?: string,
   ): void {
     const resolvedHome =
-      accountCodexHome ?? resolveCodexHomeForAccount(this.ctx.host, this.ctx.accountId);
+      accountCodexHome ?? resolveCodexHomeForAccount(this.ctx.host, this.currentAccountId);
     const promise = this.refreshSkills(client, emit, forceReload, resolvedHome).finally(() => {
       if (this.skillsRefreshPromise === promise) this.skillsRefreshPromise = null;
     });
@@ -2794,8 +3307,8 @@ class CodexSession implements KernelSession {
       const { models, effortsByModel, fastByModel, fastWireTierByModel, defaults, defaultModel } =
         catalog;
       saveLastModels(this.ctx.host, catalog, {
-        accountId: this.ctx.accountId,
-        codexHome: resolveCodexHomeForAccount(this.ctx.host, this.ctx.accountId),
+        accountId: this.currentAccountId,
+        codexHome: resolveCodexHomeForAccount(this.ctx.host, this.currentAccountId),
       });
       // A thread opened before a retry succeeded already runs on its own model.
       const keepSelected = this.explicitModel || (attempt > 0 && this.hasServerModels);
@@ -3442,12 +3955,26 @@ class CodexSession implements KernelSession {
           | undefined;
         if (turn?.id && this.serverTurnId && turn.id !== this.serverTurnId) return;
         if (turn?.id && this.activeTurnId) this.acceptTurnId(this.activeTurnId, turn.id);
-        if (turn?.status === "failed" && turn.error?.message) {
-          this.currentEmit.notice(
-            `${this.activeTurnId ?? "turn"}:error`,
-            "error",
-            turn.error.message,
-          );
+        if (turn?.status === "completed") {
+          if (this.activeTurnFailure && !this.subTurnResolver) {
+            this.currentEmit.notice(
+              `${this.activeTurnId ?? "turn"}:error`,
+              "error",
+              this.activeTurnFailure.message,
+            );
+            this.activeTurnFailure = null;
+          }
+        } else if (turn?.status === "failed" && turn.error?.message) {
+          const classification = this.classifyFailoverIfEligible(turn.error.message);
+          if (classification && this.subTurnResolver) {
+            this.activeTurnFailure = { message: turn.error.message, classification };
+          } else {
+            this.currentEmit.notice(
+              `${this.activeTurnId ?? "turn"}:error`,
+              "error",
+              turn.error.message,
+            );
+          }
         }
         if (this.activeTurnId) {
           const interrupted = turn?.status === "interrupted" || turn?.status === "failed";
@@ -3529,6 +4056,7 @@ class CodexSession implements KernelSession {
         const id = typeof params.itemId === "string" ? params.itemId : undefined;
         const delta = typeof params.delta === "string" ? params.delta : undefined;
         if (!id || delta === undefined) return;
+        if (delta.length > 0) this.turnHadText = true;
         let offset = this.textLength.get(id);
         if (offset === undefined) {
           offset = 0;
@@ -3626,7 +4154,12 @@ class CodexSession implements KernelSession {
         }
         const errorObj = params.error as { message?: string } | undefined;
         if (errorObj?.message) {
-          this.currentEmit.notice(`error:${Date.now()}`, "error", errorObj.message);
+          const classification = this.classifyFailoverIfEligible(errorObj.message);
+          if (classification && this.subTurnResolver) {
+            this.activeTurnFailure = { message: errorObj.message, classification };
+          } else {
+            this.currentEmit.notice(`error:${Date.now()}`, "error", errorObj.message);
+          }
         }
       }
     }
@@ -3662,6 +4195,7 @@ class CodexSession implements KernelSession {
         this.currentEmit.activity("compacting");
         return;
       case "fileChange":
+        this.turnHadToolExecution = true;
         this.trackChanges(id, item.changes);
         return;
       case "reasoning":
@@ -3674,6 +4208,7 @@ class CodexSession implements KernelSession {
         this.currentEmit.assistantStart(id);
         return;
       case "commandExecution":
+        this.turnHadToolExecution = true;
         this.terminals?.observe(item);
         this.commandStartedAt.set(id, Date.now());
         this.commands.set(id, { ...item });
@@ -3684,6 +4219,7 @@ class CodexSession implements KernelSession {
         this.emitCommandItem(id, item);
         return;
       case "mcpToolCall": {
+        this.turnHadToolExecution = true;
         const merged = { ...(this.mcpToolCalls.get(id) ?? {}), ...item };
         this.mcpToolCalls.set(id, merged);
         this.emitMcpToolCallItem(id, merged, false);
@@ -3743,7 +4279,10 @@ class CodexSession implements KernelSession {
           return;
         }
         const text = typeof item.text === "string" ? item.text : undefined;
-        if (text) this.appendGoalTranscript("Assistant", text);
+        if (text) {
+          this.turnHadText = true;
+          this.appendGoalTranscript("Assistant", text);
+        }
         this.currentEmit.assistantDone(id, text, { at: Date.now() });
         return;
       }
@@ -3762,6 +4301,16 @@ class CodexSession implements KernelSession {
         if (cmdText) {
           const exitCode = typeof merged.exitCode === "number" ? ` (exit ${merged.exitCode})` : "";
           const snippet = cmdOut.trim().slice(-1500);
+          const cmdStatus = nonEmptyCodexString(merged.status);
+          const succeeded =
+            cmdStatus === "completed" ||
+            (cmdStatus === undefined && (merged.exitCode === undefined || merged.exitCode === 0));
+          this.turnHadToolExecution = true;
+          this.turnCompletedSummaries.push(
+            succeeded
+              ? `Ran command: ${cmdText.slice(0, 160)}${exitCode}`
+              : `Interrupted/failed command (not completed): ${cmdText.slice(0, 160)}${exitCode || (cmdStatus ? ` (${cmdStatus})` : "")}`,
+          );
           this.appendGoalTranscript(
             "Command",
             snippet ? `${cmdText}${exitCode}\n${snippet}` : `${cmdText}${exitCode}`,
@@ -3798,6 +4347,10 @@ class CodexSession implements KernelSession {
             typeof change.diff === "string" ? change.diff : "",
             change.kind?.type,
           );
+          this.turnHadToolExecution = true;
+          this.turnCompletedSummaries.push(
+            `File change (${change.kind?.type ?? "modify"}): ${change.path}`,
+          );
           this.appendGoalTranscript(
             "FileChange",
             `${change.kind?.type ?? "modify"} ${change.path}`,
@@ -3812,6 +4365,12 @@ class CodexSession implements KernelSession {
         const tool = nonEmptyCodexString(merged.tool) ?? "tool";
         const statusRaw = nonEmptyCodexString(merged.status) ?? "completed";
         const { output } = extractCodexMcpContent(merged.result);
+        this.turnHadToolExecution = true;
+        this.turnCompletedSummaries.push(
+          statusRaw === "completed"
+            ? `MCP tool: mcp__${server}__${tool} (completed)`
+            : `Interrupted/failed MCP tool (not completed): mcp__${server}__${tool} (${statusRaw})`,
+        );
         this.appendGoalTranscript(
           "Tool",
           output

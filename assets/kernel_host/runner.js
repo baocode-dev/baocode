@@ -939,6 +939,9 @@ async function main() {
             }
             const accountId = requireString(params, "accountId");
             result = await accounts.activate(hostCtx, accountId, signal);
+            if (result.ok !== false) {
+              accountBalancer?.reset();
+            }
             break;
           }
           case "setEnabled": {

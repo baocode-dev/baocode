@@ -18,6 +18,8 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import {
   buildBalanceOptions,
+  defaultAccountUsedFraction,
+  isAccountAvailable,
   type BuiltinAccountBalanceStrategy,
   type KernelAccountsHandler,
   type KernelHostContext,
@@ -66,8 +68,150 @@ function maskEmail(email: string): string {
 
 const ACCOUNT_READ_TIMEOUT_MS = 10_000;
 const RATE_LIMITS_TIMEOUT_MS = 10_000;
+export const MIN_CODEX_COOLDOWN_MS = 10_000;
+export const DEFAULT_CODEX_COOLDOWN_MS = 5 * 60_000;
 const SIGNED_OUT_ERROR =
   /your access token could not be refreshed|please log out and sign in again|not logged in|authentication required|sign in required/i;
+const CODEX_QUOTA_ERROR =
+  /usage_limit_reached|usageLimitExceeded|usage[\s_-]*limit|rate_limit_exceeded|rate[\s_-]*limit|too many requests|http\s*429|\b(?:status|code|error)\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests\b/i;
+
+export type CodexFailoverClassification =
+  | { kind: "quota"; resetUntilMs: number }
+  | { kind: "auth" };
+
+export type CodexAccountChangeReason =
+  | "activate"
+  | "add"
+  | "remove"
+  | "setEnabled"
+  | "setBalance";
+
+export interface CodexAccountChangeEvent {
+  reason: CodexAccountChangeReason;
+  accountId?: string | null;
+  activeAccountId: string | null;
+  balanceStrategy: string;
+}
+
+export interface SelectCodexAccountOptions {
+  strategy?: string;
+  exclude?: ReadonlySet<string> | readonly string[];
+  nowMs?: number;
+}
+
+function parseDurationMs(clause: string): number {
+  let totalMs = 0;
+  const re =
+    /(\d+(?:\.\d+)?)\s*(d|days?|h|hrs?|hours?|m|mins?|minutes?|s|secs?|seconds?)\b/gi;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(clause)) !== null) {
+    const value = Number(match[1]);
+    if (!Number.isFinite(value) || value <= 0) continue;
+    const unit = match[2]!.toLowerCase();
+    if (unit.startsWith("d")) totalMs += value * 86_400_000;
+    else if (unit.startsWith("h")) totalMs += value * 3_600_000;
+    else if (unit.startsWith("m")) totalMs += value * 60_000;
+    else if (unit.startsWith("s")) totalMs += value * 1_000;
+  }
+  return Math.round(totalMs);
+}
+
+/**
+ * Extracts a quota reset timestamp from common Codex CLI error messages such as
+ * `"Try again at 2:58 PM."`, `"Try again at Jan 1st, 2027 2:58 PM."`, or
+ * `"try again in 15m"`. Returns `null` when no reset hint is present.
+ */
+export function parseCodexResetUntilMs(
+  message: string,
+  nowMs: number = Date.now(),
+): number | null {
+  const inMatch = /\btry again in\s+([^,;\n]+?)(?=\.\s|\.$|[,;\n]|$)/i.exec(message);
+  if (inMatch?.[1]) {
+    const ms = parseDurationMs(inMatch[1]);
+    if (ms > 0) {
+      return nowMs + Math.max(MIN_CODEX_COOLDOWN_MS, ms);
+    }
+  }
+
+  const atMatch = /\btry again at\s+([^;\n]+?)(?=\.\s|\.$|,\s+(?!\d)|[;\n]|$)/i.exec(message);
+  if (atMatch?.[1]) {
+    const raw = atMatch[1].trim().replace(/[.,!]+$/, "").trim();
+    // 1. Time-only form: "2:58 PM" or "14:58" or "2:58:30 PM"
+    const timeOnly = /^(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?$/i.exec(raw);
+    if (timeOnly) {
+      let hours = Number(timeOnly[1]);
+      const minutes = Number(timeOnly[2]);
+      const seconds = timeOnly[3] ? Number(timeOnly[3]) : 0;
+      const meridiem = timeOnly[4]?.toLowerCase();
+      if (meridiem === "pm" && hours < 12) hours += 12;
+      if (meridiem === "am" && hours === 12) hours = 0;
+      if (hours >= 0 && hours < 24 && minutes >= 0 && minutes < 60 && seconds >= 0 && seconds < 60) {
+        const candidate = new Date(nowMs);
+        candidate.setHours(hours, minutes, seconds, 0);
+        if (candidate.getTime() <= nowMs) {
+          candidate.setDate(candidate.getDate() + 1);
+        }
+        return Math.max(nowMs + MIN_CODEX_COOLDOWN_MS, candidate.getTime());
+      }
+    }
+
+    // 2. Date + optional time form: strip ordinal suffixes ("1st", "2nd", "3rd", "4th")
+    const cleaned = raw.replace(/\b(\d{1,2})(?:st|nd|rd|th)\b/gi, "$1");
+    let parsed = Date.parse(cleaned);
+    if (!Number.isFinite(parsed) || parsed <= nowMs) {
+      const hasYear = /\b\d{4}\b/.test(cleaned);
+      if (!hasYear) {
+        const withYear = (y: number) =>
+          /\d{1,2}:\d{2}/.test(cleaned)
+            ? cleaned.replace(/,?\s+(\d{1,2}:\d{2})/, `, ${y} $1`)
+            : `${cleaned} ${y}`;
+        const year = new Date(nowMs).getFullYear();
+        const thisYear = Date.parse(withYear(year));
+        if (Number.isFinite(thisYear) && thisYear > nowMs) {
+          parsed = thisYear;
+        } else {
+          const nextYear = Date.parse(withYear(year + 1));
+          if (Number.isFinite(nextYear) && nextYear > nowMs) {
+            parsed = nextYear;
+          }
+        }
+      }
+    }
+    if (Number.isFinite(parsed) && parsed > nowMs) {
+      return Math.max(nowMs + MIN_CODEX_COOLDOWN_MS, parsed);
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Classifies a Codex turn or RPC error to determine whether automatic account
+ * failover should be attempted.
+ */
+export function classifyCodexFailoverError(
+  message: string,
+  nowMs: number = Date.now(),
+): CodexFailoverClassification | null {
+  const trimmed = message.trim();
+  if (!trimmed) return null;
+  if (SIGNED_OUT_ERROR.test(trimmed)) {
+    return { kind: "auth" };
+  }
+  if (!CODEX_QUOTA_ERROR.test(trimmed)) {
+    return null;
+  }
+  const resetUntilMs =
+    parseCodexResetUntilMs(trimmed, nowMs) ?? nowMs + DEFAULT_CODEX_COOLDOWN_MS;
+  return { kind: "quota", resetUntilMs };
+}
+
+export function formatCodexAccountDisplay(
+  slot: Pick<StoredCodexAccount, "email" | "label"> | null | undefined,
+): string | null {
+  if (!slot) return null;
+  return slot.email ? maskEmail(slot.email) : slot.label;
+}
 
 function writePrivateJson(targetPath: string, payload: unknown): void {
   const isWin = process.platform === "win32";
@@ -117,6 +261,24 @@ function computeLimitedUntil(
   return latest;
 }
 
+function mergeLimitedUntil(
+  existingLimitedUntil: number | null | undefined,
+  quotaGroups: readonly PluginQuotaGroup[],
+  nowMs: number,
+): number | null {
+  const quotaLimited = computeLimitedUntil(quotaGroups, nowMs);
+  const runtimeLimited =
+    typeof existingLimitedUntil === "number" &&
+    Number.isFinite(existingLimitedUntil) &&
+    existingLimitedUntil > nowMs
+      ? existingLimitedUntil
+      : null;
+  if (quotaLimited !== null && runtimeLimited !== null) {
+    return Math.max(quotaLimited, runtimeLimited);
+  }
+  return quotaLimited ?? runtimeLimited;
+}
+
 export interface StoredCodexAccount {
   id: string;
   label: string;
@@ -127,6 +289,7 @@ export interface StoredCodexAccount {
   quotaGroups: PluginQuotaGroup[];
   quotaUpdatedAt: number | null;
   limitedUntil: number | null;
+  limitedError?: boolean;
   error: string | null;
   status: PluginAccountStatus;
   createdAt: number;
@@ -149,6 +312,8 @@ export class CodexAccountStore {
   readonly root: string;
   readonly manifest: PluginAccountsManifest;
   private loaded = false;
+  private rrCursor = 0;
+  private readonly listeners = new Set<(event: CodexAccountChangeEvent) => void>();
   private state: StoredCodexAccountsFile = {
     version: 1,
     activeAccountId: null,
@@ -160,6 +325,31 @@ export class CodexAccountStore {
     this.root = root;
     this.manifest = manifest;
     this.state.balanceStrategy = manifest.defaultStrategy ?? "manual";
+  }
+
+  onAccountChanged(listener: (event: CodexAccountChangeEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  emitAccountChanged(
+    event: Omit<CodexAccountChangeEvent, "activeAccountId" | "balanceStrategy">,
+  ): void {
+    this.ensureLoaded();
+    const payload: CodexAccountChangeEvent = {
+      ...event,
+      activeAccountId: this.state.activeAccountId,
+      balanceStrategy: this.state.balanceStrategy,
+    };
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(payload);
+      } catch {
+        // Isolate listener failures so account updates never break.
+      }
+    }
   }
 
   get indexFile(): string {
@@ -226,6 +416,9 @@ export class CodexAccountStore {
               typeof rec.limitedUntil === "number" && Number.isFinite(rec.limitedUntil)
                 ? rec.limitedUntil
                 : null,
+            limitedError:
+              rec.limitedError === true ||
+              (status === "limited" && typeof rec.limitedUntil === "number"),
             error: typeof rec.error === "string" && rec.error.trim() ? rec.error.trim() : null,
             status,
             createdAt: typeof rec.createdAt === "number" ? rec.createdAt : Date.now(),
@@ -362,10 +555,19 @@ export class CodexAccountStore {
       if (opts?.quotaGroups) {
         existing.quotaGroups = opts.quotaGroups;
         existing.quotaUpdatedAt = opts.quotaUpdatedAt ?? nowMs;
-        existing.limitedUntil = computeLimitedUntil(opts.quotaGroups, nowMs);
+        existing.limitedUntil = mergeLimitedUntil(existing.limitedUntil, opts.quotaGroups, nowMs);
       }
-      existing.error = null;
-      existing.status = existing.limitedUntil && existing.limitedUntil > nowMs ? "limited" : "ready";
+      const stillLimited =
+        typeof existing.limitedUntil === "number" &&
+        Number.isFinite(existing.limitedUntil) &&
+        existing.limitedUntil > nowMs;
+      if (!stillLimited) {
+        existing.error = null;
+        existing.limitedError = false;
+      } else if (!existing.limitedError) {
+        existing.error = null;
+      }
+      existing.status = stillLimited ? "limited" : "ready";
       existing.updatedAt = nowMs;
       if (opts?.makeActive || !this.state.activeAccountId) {
         this.state.activeAccountId = existing.id;
@@ -511,12 +713,24 @@ export class CodexAccountStore {
     if (update.quotaGroups) {
       slot.quotaGroups = update.quotaGroups;
       slot.quotaUpdatedAt = nowMs;
-      slot.limitedUntil = computeLimitedUntil(update.quotaGroups, nowMs);
+      slot.limitedUntil = mergeLimitedUntil(slot.limitedUntil, update.quotaGroups, nowMs);
     }
-    slot.error = update.error ?? null;
+    const activeCooldown =
+      typeof slot.limitedUntil === "number" &&
+      Number.isFinite(slot.limitedUntil) &&
+      slot.limitedUntil > nowMs;
+    if (update.error) {
+      slot.error = update.error;
+      slot.limitedError = false;
+    } else if (activeCooldown && slot.limitedError) {
+      // Preserve the runtime limit message while its cooldown is still active.
+    } else {
+      slot.error = null;
+      slot.limitedError = false;
+    }
     slot.status = update.signedOut
       ? "signedOut"
-      : slot.limitedUntil && slot.limitedUntil > nowMs
+      : activeCooldown
         ? "limited"
         : slot.error
           ? "error"
@@ -525,18 +739,109 @@ export class CodexAccountStore {
     this.persist();
   }
 
-  toSnapshot(): PluginAccountsSnapshot {
+  markSlotLimited(
+    accountId: string,
+    resetUntilMs: number,
+    error?: string | null,
+  ): StoredCodexAccount | null {
     this.ensureLoaded();
+    const slot = this.find(accountId);
+    if (!slot) return null;
     const nowMs = Date.now();
+    const nextUntil =
+      Number.isFinite(resetUntilMs) && resetUntilMs > nowMs
+        ? resetUntilMs
+        : nowMs + DEFAULT_CODEX_COOLDOWN_MS;
+    const prevUntil =
+      typeof slot.limitedUntil === "number" &&
+      Number.isFinite(slot.limitedUntil) &&
+      slot.limitedUntil > nowMs
+        ? slot.limitedUntil
+        : null;
+    slot.limitedUntil = prevUntil !== null ? Math.max(prevUntil, nextUntil) : nextUntil;
+    if (error !== undefined) {
+      slot.error = error && error.trim() ? error.trim() : null;
+      slot.limitedError = Boolean(slot.error);
+    }
+    if (slot.status !== "signedOut") {
+      slot.status = "limited";
+    }
+    slot.updatedAt = nowMs;
+    this.persist();
+    return slot;
+  }
+
+  markSlotSignedOut(accountId: string, error: string): StoredCodexAccount | null {
+    this.ensureLoaded();
+    const slot = this.find(accountId);
+    if (!slot) return null;
+    const nowMs = Date.now();
+    slot.status = "signedOut";
+    slot.error = error.trim() || "Sign in required";
+    slot.limitedError = false;
+    slot.updatedAt = nowMs;
+    this.persist();
+    return slot;
+  }
+
+  selectNextAvailable(opts?: SelectCodexAccountOptions): StoredCodexAccount | null {
+    this.ensureLoaded();
+    const nowMs = opts?.nowMs ?? Date.now();
+    const strategy =
+      (opts?.strategy ?? this.state.balanceStrategy ?? "manual").trim() || "manual";
+    const excluded =
+      opts?.exclude instanceof Set
+        ? opts.exclude
+        : new Set(opts?.exclude ?? []);
+    const snapshot = this.toSnapshot(nowMs);
+    const available = snapshot.accounts.filter(
+      (account) => !excluded.has(account.id) && isAccountAvailable(account, nowMs),
+    );
+    if (available.length === 0) return null;
+
+    if (strategy === "manual") {
+      const activeId = snapshot.activeAccountId;
+      if (!activeId || excluded.has(activeId)) return null;
+      const hit = available.find((account) => account.id === activeId);
+      return hit ? (this.find(hit.id) ?? null) : null;
+    }
+
+    if (strategy === "fill-first") {
+      return this.find(available[0]!.id) ?? null;
+    }
+
+    if (strategy === "most-remaining") {
+      const picked = available.reduce((best, next) => {
+        const bestUsed = defaultAccountUsedFraction(best, nowMs) ?? 0;
+        const nextUsed = defaultAccountUsedFraction(next, nowMs) ?? 0;
+        return nextUsed < bestUsed ? next : best;
+      });
+      return this.find(picked.id) ?? null;
+    }
+
+    // `round-robin` (and fallback for unknown declarative strategy names).
+    const picked = available[this.rrCursor % available.length]!;
+    this.rrCursor = (this.rrCursor + 1) % available.length;
+    return this.find(picked.id) ?? null;
+  }
+
+  toSnapshot(nowMs: number = Date.now()): PluginAccountsSnapshot {
+    this.ensureLoaded();
     const activeId = this.state.activeAccountId;
     const accounts: PluginAccountInfo[] = this.state.accounts.map((slot) => {
-      const limited = computeLimitedUntil(slot.quotaGroups, nowMs);
+      const limited = mergeLimitedUntil(slot.limitedUntil, slot.quotaGroups, nowMs);
+      const effectiveError =
+        limited === null &&
+        (slot.limitedError === true ||
+          (slot.limitedError === undefined && slot.status === "limited"))
+          ? null
+          : slot.error;
       const status: PluginAccountStatus =
         slot.status === "signedOut"
           ? "signedOut"
           : limited !== null
             ? "limited"
-            : slot.error
+            : effectiveError
               ? "error"
               : "ready";
       return {
@@ -549,7 +854,7 @@ export class CodexAccountStore {
         ...(slot.quotaGroups.length > 0 ? { quotaGroups: slot.quotaGroups } : {}),
         quotaUpdatedAt: slot.quotaUpdatedAt,
         limitedUntil: limited,
-        error: slot.error,
+        error: effectiveError,
         status,
       };
     });
@@ -730,6 +1035,7 @@ export const codexAccountsHandler: KernelAccountsHandler = {
       const snapshot = store.toSnapshot();
       ctx.reportAccountsUpdated(snapshot);
       publishActiveQuota(ctx, store);
+      store.emitAccountChanged({ reason: "add", accountId: slot?.id ?? null });
       const display = slot?.label ?? null;
       return {
         ok: true,
@@ -771,6 +1077,7 @@ export const codexAccountsHandler: KernelAccountsHandler = {
     const snapshot = store.toSnapshot();
     ctx.reportAccountsUpdated(snapshot);
     publishActiveQuota(ctx, store);
+    store.emitAccountChanged({ reason: "activate", accountId: active.id });
     return {
       ok: true,
       message: t(
@@ -791,6 +1098,7 @@ export const codexAccountsHandler: KernelAccountsHandler = {
     const snapshot = store.toSnapshot();
     ctx.reportAccountsUpdated(snapshot);
     publishActiveQuota(ctx, store);
+    store.emitAccountChanged({ reason: "remove", accountId });
     return {
       ok: true,
       message: t(
@@ -810,6 +1118,7 @@ export const codexAccountsHandler: KernelAccountsHandler = {
     store.setEnabled(accountId, enabled);
     const snapshot = store.toSnapshot();
     ctx.reportAccountsUpdated(snapshot);
+    store.emitAccountChanged({ reason: "setEnabled", accountId });
     return { ok: true, accounts: snapshot };
   },
 
@@ -834,6 +1143,7 @@ export const codexAccountsHandler: KernelAccountsHandler = {
     store.setBalanceStrategy(strategy);
     const snapshot = store.toSnapshot();
     ctx.reportAccountsUpdated(snapshot);
+    store.emitAccountChanged({ reason: "setBalance" });
     return { ok: true, accounts: snapshot };
   },
 

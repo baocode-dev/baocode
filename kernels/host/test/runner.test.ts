@@ -1399,6 +1399,19 @@ describe("kernels/host runner", () => {
       harness.notifications.some((n) => n.method === "plugin/accountsUpdated"),
     ).toBe(true);
 
+    // Explicit activate clears stale sticky bindings so recreated sessions do
+    // not stick back to the previously bound account.
+    await harness.request("plugin/accountAction", {
+      action: "setBalance",
+      strategy: "most-remaining",
+    });
+    await harness.request("plugin/accountAction", {
+      action: "activate",
+      accountId: "acc-2",
+    });
+    await harness.request("session/create", { instanceId: "i4", sessionId: "s1" });
+    expect(sessionStates().find((s) => s.instanceId === "i4")?.state.sessionId).toBe("acct=acc-2");
+
     await harness.request("shutdown");
     expect(await harness.proc.exited).toBe(0);
   });
