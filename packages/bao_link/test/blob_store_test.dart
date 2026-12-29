@@ -1083,7 +1083,27 @@ void main() {
         await task;
       }
 
-      // Default peer requesting 0755 on chatMedia is forced to 0644.
+      // Default peer requesting any execute bit on chatMedia is rejected
+      // (fail-closed) without storing the blob.
+      for (final mode in [blobModeExecutable, 0x40, 0x08]) {
+        final (cExec, sExec) = _MemoryRawPipe.pair();
+        final tExec = server.serve(sExec, peerId: 'peer-user');
+        await expectLater(
+          client.put(
+            cExec,
+            sha256: hash,
+            totalSize: data.length,
+            pool: BlobPool.chatMedia,
+            posixMode: mode,
+            openFromOffset: (_) => Stream.value(data),
+          ),
+          throwsA(isA<BlobInvalidArgumentException>()),
+        );
+        await tExec;
+        expect(store.lookupMeta(hash), isNull);
+      }
+
+      // Non-executable mode (e.g. 0o666) is accepted and clamped to 0644.
       final (c1, s1) = _MemoryRawPipe.pair();
       final t1 = server.serve(s1, peerId: 'peer-user');
       final ack1 = await client.put(
@@ -1091,7 +1111,7 @@ void main() {
         sha256: hash,
         totalSize: data.length,
         pool: BlobPool.chatMedia,
-        posixMode: blobModeExecutable,
+        posixMode: 0x1B6,
         openFromOffset: (_) => Stream.value(data),
       );
       await t1;
