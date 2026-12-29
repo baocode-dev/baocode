@@ -15621,4 +15621,53 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get tagPickerColorNeutral => '中性灰';
+
+  @override
+  String get cmdShowTodoTree => '显示待办树';
+
+  @override
+  String get todoTreeTitle => '待办树';
+
+  @override
+  String get todoTreeGroupByFile => '按文件分组';
+
+  @override
+  String get todoTreeGroupByTag => '按标签分组';
+
+  @override
+  String get todoTreeConfigureTags => '配置标签';
+
+  @override
+  String get todoTreeTagsLabel => '标签（逗号分隔）';
+
+  @override
+  String get todoTreeApplyTags => '应用标签';
+
+  @override
+  String get todoTreeResetTags => '恢复默认标签';
+
+  @override
+  String get todoTreeFilterPlaceholder => '筛选待办...';
+
+  @override
+  String get todoTreeClearFilter => '清除筛选';
+
+  @override
+  String get todoTreeEmpty => '未找到 TODO 注释。';
+
+  @override
+  String get todoTreeNoMatches => '没有匹配的 TODO 注释。';
+
+  @override
+  String get todoTreeLimitHit => '已达到结果上限';
+
+  @override
+  String todoTreeSummaryFiles(int items, int files) {
+    return '$files 个文件中共 $items 项';
+  }
+
+  @override
+  String todoTreeSummaryTags(int items, int tags) {
+    return '$tags 个标签中共 $items 项';
+  }
 }
