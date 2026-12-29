@@ -120,5 +120,11 @@ void main() {
       }, 's1')['ANTHROPIC_CUSTOM_HEADERS'],
       'X-Team: a\nx-baocode-session: s1',
     );
+    expect(
+      withUsageSession({
+        'A': '1',
+      }, 's1\r\nX-Evil: 1')['ANTHROPIC_CUSTOM_HEADERS'],
+      'x-baocode-session: s1X-Evil: 1',
+    );
   });
 }

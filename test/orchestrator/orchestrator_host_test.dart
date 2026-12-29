@@ -225,6 +225,12 @@ class _FakeKernel
     );
   }
 
+  void emitRetry(String text) {
+    _events.add(
+      ItemUpserted(++_seq, 'retry-$_seq', NoticeItem(NoticeKind.retry, text)),
+    );
+  }
+
   void emitInteraction(InteractionRequest request) {
     _events.add(InteractionRequested(++_seq, request));
   }
@@ -518,6 +524,44 @@ void main() {
         runtime.snapshot.memberByNameOrSession('后端')!.status,
         OrchestratorLiveStatus.waiting,
       );
+    });
+
+    test('probeMember surfaces NoticeKind.retry first line while streaming '
+        'with empty tool activity', () async {
+      setupWorkspace();
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(
+        project,
+        hideFromSidebar: true,
+        parentSessionId: 'coord-retry',
+      );
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '重试员',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Retry probe',
+      );
+      host.attachWorkerThread('重试员', wThread);
+
+      wThread.session.send(const ComposerMessage(text: 'go'));
+      wKernel.emitRetry(
+        'Request failed (529): Overloaded; retrying in 2s (attempt 1 of 10)\n'
+        'detail line ignored',
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      final probe = host.probeMember('重试员', wKernel.sessionId);
+      expect(probe.isStreaming, isTrue);
+      expect(probe.stepsCount, 0);
+      expect(
+        probe.currentActivity,
+        'Request failed (529): Overloaded; retrying in 2s (attempt 1 of 10)',
+      );
+      expect(probe.failure, isNull);
     });
 
     test(

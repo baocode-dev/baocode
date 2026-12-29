@@ -1214,13 +1214,15 @@ bool isSettableHeader(String name, [ProviderProtocol? protocol]) {
 }
 
 /// [headers] with the names that may not be set (to an upstream of
-/// [protocol]) left out: how they go to an upstream ([upstreamHeaders]).
+/// [protocol]) left out and CR/LF stripped from values: how they go to an
+/// upstream ([upstreamHeaders]).
 Map<String, String> sanitizeHeaders(
   Map<String, String> headers, [
   ProviderProtocol? protocol,
 ]) => {
   for (final MapEntry(:key, :value) in headers.entries)
-    if (isSettableHeader(key, protocol)) key: value,
+    if (isSettableHeader(key, protocol))
+      key: value.replaceAll(RegExp(r'[\r\n]+'), ''),
 };
 
 /// What a `{{…}}` in a custom header's value may stand for: a whitelisted

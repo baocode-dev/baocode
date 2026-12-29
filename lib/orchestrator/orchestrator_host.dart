@@ -1032,6 +1032,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
 
     String? failure;
     var failureIsQuota = false;
+    var retryActivity = '';
     for (var i = session.itemCount - 1; i >= 0; i--) {
       final item = session.itemAt(i);
       if (item case NoticeItem(kind: NoticeKind.error, :final text)) {
@@ -1042,9 +1043,24 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         failureIsQuota = rateLimitPattern.hasMatch(text);
         break;
       }
+      if (retryActivity.isEmpty &&
+          session.isStreaming &&
+          currentActivity.isEmpty) {
+        if (item case NoticeItem(kind: NoticeKind.retry, :final text)) {
+          final firstLine = text.split('\n').first.trim();
+          retryActivity = firstLine.length > 240
+              ? '${firstLine.substring(0, 240)}…'
+              : firstLine;
+        }
+      }
       if (item is UserMessageItem || item is AssistantTextItem) {
         break;
       }
+    }
+    if (failure == null &&
+        currentActivity.isEmpty &&
+        retryActivity.isNotEmpty) {
+      currentActivity = retryActivity;
     }
 
     return OrchestratorLiveProbe(

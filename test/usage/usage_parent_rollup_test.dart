@@ -750,4 +750,79 @@ void main() {
     expect(await ledger.ofSession('coord-clr'), isEmpty);
     expect(await ledger.ofSession('worker-clr'), isEmpty);
   });
+
+  test('UsageScope.toHeaderValue emits printable ASCII safe for dart:io '
+      'HttpHeaders and round-trips losslessly with legacy raw JSON', () async {
+    final prevOverrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = prevOverrides);
+    final ascii = RegExp(r'^[\x20-\x7E]+$');
+    final samples = <UsageScope>[
+      const UsageScope(
+        parentSessionId: 'coord-1',
+        workerId: 'w-1',
+        workerName: '调研员-GPT-M2',
+      ),
+      const UsageScope(
+        parentSessionId: 'coord-2',
+        workerId: 'w-2',
+        workerName: '指挥官',
+      ),
+      const UsageScope(
+        parentSessionId: 'coord-3',
+        workerId: 'w-3',
+        workerName: '調査員-α🚀✨',
+      ),
+      const UsageScope(
+        parentSessionId: 'coord\r\n-4',
+        workerId: 'w\t-4\x00',
+        workerName: 'a"b:c\\d\r\nX-Injected: 1',
+      ),
+    ];
+
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final seen = <String?>[];
+    server.listen((request) async {
+      seen.add(request.headers.value(UsageHeaders.usageScope));
+      request.response.statusCode = 200;
+      await request.response.close();
+    });
+
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    for (final sample in samples) {
+      final headerValue = sample.toHeaderValue();
+      expect(ascii.hasMatch(headerValue), isTrue, reason: headerValue);
+      final parsed = UsageScope.parseHeaderValue(headerValue)!;
+      expect(parsed.parentSessionId, sample.parentSessionId);
+      expect(parsed.workerId, sample.workerId);
+      expect(parsed.workerName, sample.workerName);
+
+      // Must be accepted by dart:io HttpHeaders.set over real HTTP.
+      final req = await client.getUrl(
+        Uri.parse('http://127.0.0.1:${server.port}/'),
+      );
+      req.headers.set(UsageHeaders.usageScope, headerValue);
+      final resp = await req.close();
+      await resp.drain<void>();
+      expect(resp.statusCode, 200);
+    }
+
+    expect(seen, hasLength(samples.length));
+    for (var i = 0; i < samples.length; i++) {
+      final parsed = UsageScope.parseHeaderValue(seen[i])!;
+      expect(parsed.parentSessionId, samples[i].parentSessionId);
+      expect(parsed.workerId, samples[i].workerId);
+      expect(parsed.workerName, samples[i].workerName);
+    }
+
+    // Legacy unescaped UTF-8 JSON remains decodable.
+    final legacy = UsageScope.parseHeaderValue(
+      '{"psid":"coord-legacy","wk":"w-legacy","wn":"调研员-旧"}',
+    )!;
+    expect(legacy.parentSessionId, 'coord-legacy');
+    expect(legacy.workerId, 'w-legacy');
+    expect(legacy.workerName, '调研员-旧');
+  });
 }

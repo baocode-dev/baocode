@@ -325,9 +325,16 @@ class AnthropicClient implements ModelClient {
         );
       } on Object catch (error) {
         if (cancel.isCancelled) throw Cancelled(cancel.reason);
+        if (_isRetryableTransportError(error)) {
+          throw ApiError(
+            'Could not reach ${uri.host}: $error',
+            retryable: true,
+          );
+        }
         throw ApiError(
-          'Could not reach ${uri.host}: $error',
-          retryable: true,
+          'Invalid request for ${uri.host}: $error',
+          type: 'invalid_request_error',
+          retryable: false,
         );
       }
       final requestId = response.headers.value('request-id');
@@ -519,6 +526,13 @@ class AnthropicClient implements ModelClient {
     return out;
   }
 
+  static bool _isRetryableTransportError(Object error) =>
+      error is SocketException ||
+      error is HttpException ||
+      error is HandshakeException ||
+      error is TlsException ||
+      error is OSError;
+
   static bool _retryableType(String type) =>
       type == 'overloaded_error' ||
       type == 'api_error' ||
@@ -609,9 +623,10 @@ class AnthropicClient implements ModelClient {
           },
         );
         if (response.statusCode != 200) {
-          await response
-              .drain<void>()
-              .timeout(const Duration(seconds: 5), onTimeout: () {});
+          await response.drain<void>().timeout(
+            const Duration(seconds: 5),
+            onTimeout: () {},
+          );
           return models.isEmpty ? null : models;
         }
         final json = jsonDecode(await _readBody(response));
