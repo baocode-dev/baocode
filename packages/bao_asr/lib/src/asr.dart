@@ -312,6 +312,7 @@ class AsrModels {
     int beam = asrDefaultBeam,
   }) {
     _checkOpen();
+    if (pcm.isEmpty) return const [];
     const errCap = 512;
     final langPtr = language.toNativeUtf8();
     final errPtr = malloc<Uint8>(errCap).cast<Utf8>();

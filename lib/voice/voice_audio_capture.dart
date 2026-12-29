@@ -85,19 +85,23 @@ class MethodChannelVoiceAudioCapture implements VoiceAudioCapture {
   void Function(VoiceAudioChunk chunk)? _onChunk;
   void Function(VoiceCaptureException error)? _onError;
   bool _capturing = false;
+  bool _stopping = false;
   bool _handlerInstalled = false;
+  int _sessionGen = 0;
 
   @override
   Future<void> start({
     required void Function(VoiceAudioChunk chunk) onChunk,
     required void Function(VoiceCaptureException error) onError,
   }) async {
+    _sessionGen++;
     _onChunk = onChunk;
     _onError = onError;
     if (!_handlerInstalled) {
       _channel.setMethodCallHandler(_handleNativeCall);
       _handlerInstalled = true;
     }
+    _stopping = false;
     _capturing = true;
     try {
       await _channel.invokeMethod<void>('start');
@@ -136,6 +140,7 @@ class MethodChannelVoiceAudioCapture implements VoiceAudioCapture {
         final rms = (args['rms'] as num?)?.toDouble() ?? 0.0;
         _onChunk?.call(VoiceAudioChunk(pcm: pcm, rms: rms));
       case 'error':
+        if (_stopping) return;
         _capturing = false;
         _onError?.call(
           VoiceCaptureException(
@@ -148,15 +153,21 @@ class MethodChannelVoiceAudioCapture implements VoiceAudioCapture {
 
   @override
   Future<void> stop() async {
-    _capturing = false;
-    _onChunk = null;
-    _onError = null;
+    final gen = _sessionGen;
+    _stopping = true;
     try {
       await _channel.invokeMethod<void>('stop');
     } on PlatformException {
       // Best-effort shutdown.
     } on MissingPluginException {
       // Ignore in tests without platform runner.
+    } finally {
+      if (_sessionGen == gen) {
+        _capturing = false;
+        _stopping = false;
+        _onChunk = null;
+        _onError = null;
+      }
     }
   }
 

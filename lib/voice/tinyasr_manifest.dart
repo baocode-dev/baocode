@@ -1,5 +1,8 @@
 import 'tinyasr_catalog.dart';
 
+/// Hard ceiling (512 MiB) on any single compressed or unpacked model artifact.
+const int maxTinyAsrArtifactBytes = 512 * 1024 * 1024;
+
 /// Exception thrown when fetching, verifying, or unpacking `tinyasr` models fails.
 class VoiceModelException implements Exception {
   const VoiceModelException(this.message, {this.cancelled = false});
@@ -67,8 +70,8 @@ class TinyAsrLatest {
     required this.schemaVersion,
     required this.version,
     required this.manifestUrl,
+    required this.manifestSha256,
     required this.upstreamCommit,
-    this.manifestSha256,
     this.publishedAt,
   });
 
@@ -82,24 +85,28 @@ class TinyAsrLatest {
     final version = _requireNonEmptyString(json, 'version');
     final manifestUrl = _requireNonEmptyString(json, 'manifestUrl');
     final upstreamCommit = _requireNonEmptyString(json, 'upstreamCommit');
-    final manifestSha256 = json['manifestSha256'] as String?;
-    if (manifestSha256 != null && !isValidSha256Hex(manifestSha256)) {
+    final manifestSha256 = _requireNonEmptyString(
+      json,
+      'manifestSha256',
+    ).toLowerCase();
+    if (!isValidSha256Hex(manifestSha256)) {
       throw const VoiceModelException('Invalid manifestSha256 in latest.json');
     }
+    final rawPublishedAt = json['publishedAt'];
     return TinyAsrLatest(
       schemaVersion: schemaVersion,
       version: version,
       manifestUrl: manifestUrl,
+      manifestSha256: manifestSha256,
       upstreamCommit: upstreamCommit,
-      manifestSha256: manifestSha256?.toLowerCase(),
-      publishedAt: json['publishedAt'] as String?,
+      publishedAt: rawPublishedAt is String ? rawPublishedAt : null,
     );
   }
 
   final int schemaVersion;
   final String version;
   final String manifestUrl;
-  final String? manifestSha256;
+  final String manifestSha256;
   final String upstreamCommit;
   final String? publishedAt;
 }
@@ -118,13 +125,18 @@ class TinyAsrArtifact {
 
   factory TinyAsrArtifact.fromJson(Map<String, Object?> json) {
     final file = _requireSafeFilename(json, 'file');
-    final unpackedRaw = json['unpackedFile'] as String?;
+    final rawUnpacked = json['unpackedFile'];
+    final unpackedRaw = rawUnpacked is String ? rawUnpacked : null;
     final unpackedFile = unpackedRaw != null && unpackedRaw.isNotEmpty
         ? _assertSafeFilename(unpackedRaw, 'unpackedFile')
         : (file.endsWith('.gz') ? file.substring(0, file.length - 3) : file);
     _assertSafeFilename(unpackedFile, 'unpackedFile');
-    final size = (json['size'] as num?)?.toInt() ?? 0;
-    final unpackedSize = (json['unpackedSize'] as num?)?.toInt() ?? 0;
+    final size = _parseBoundedSize(json['size'], 'size', file);
+    final unpackedSize = _parseBoundedSize(
+      json['unpackedSize'],
+      'unpackedSize',
+      file,
+    );
     final sha = _requireNonEmptyString(json, 'sha256').toLowerCase();
     if (!isValidSha256Hex(sha)) {
       throw VoiceModelException('Invalid sha256 for $file');
@@ -136,13 +148,14 @@ class TinyAsrArtifact {
               if (item is String) item,
           ]
         : const <String>[];
+    final rawName = json['name'];
     return TinyAsrArtifact(
       file: file,
       unpackedFile: unpackedFile,
       size: size,
       unpackedSize: unpackedSize,
       sha256: sha,
-      name: json['name'] as String?,
+      name: rawName is String ? rawName : null,
       langs: langs,
     );
   }
@@ -374,19 +387,28 @@ String _assertSafeFilename(String name, String field) {
   return name;
 }
 
-/// Returns whether [name] is a safe bare filename with no directory separators,
-/// traversal segments, leading dot, or control characters.
-bool isSafeModelFilename(String name) {
-  if (name.isEmpty || name.startsWith('.')) return false;
-  if (name.contains('/') || name.contains('\\') || name.contains('..')) {
-    return false;
+int _parseBoundedSize(Object? raw, String field, String file) {
+  if (raw == null) return 0;
+  if (raw is! num || !raw.isFinite) {
+    throw VoiceModelException('Invalid $field for $file');
   }
-  for (var i = 0; i < name.length; i++) {
-    final unit = name.codeUnitAt(i);
-    if (unit < 0x20 || unit == 0x7f) return false;
+  final value = raw.toInt();
+  if (value != raw || value < 0 || value > maxTinyAsrArtifactBytes) {
+    throw VoiceModelException(
+      '$field out of bounds for $file: $raw (max $maxTinyAsrArtifactBytes)',
+    );
   }
-  return true;
+  return value;
 }
+
+final _safeFilenamePattern = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._-]*$');
+
+/// Returns whether [name] is a safe bare ASCII filename matching
+/// `^[A-Za-z0-9][A-Za-z0-9._-]*$` with no `..` traversal segments (blocks
+/// path separators, leading dots, Windows drive prefixes like `D:foo`,
+/// NTFS ADS `foo:bar`, and control characters).
+bool isSafeModelFilename(String name) =>
+    _safeFilenamePattern.hasMatch(name) && !name.contains('..');
 
 final _sha256Pattern = RegExp(r'^[0-9a-fA-F]{64}$');
 

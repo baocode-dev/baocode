@@ -1,13 +1,30 @@
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:bao_asr/bao_asr.dart' show AsrException;
 import 'package:baocode/voice/tinyasr_manifest.dart';
 import 'package:baocode/voice/voice_asr_backend.dart';
+import 'package:baocode/voice/voice_asr_backend_io.dart';
 import 'package:baocode/voice/voice_audio_capture.dart';
 import 'package:baocode/voice/voice_input_controller.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+void _crashingIsolateEntry(SendPort replyPort) {
+  final rx = ReceivePort();
+  replyPort.send(rx.sendPort);
+  rx.listen((_) {
+    // Exit abruptly without answering the pending request.
+    rx.close();
+    Isolate.exit();
+  });
+}
+
 class _FakeCapture implements VoiceAudioCapture {
+  _FakeCapture({this.onStopEmitSamples = const []});
+
+  final List<int> onStopEmitSamples;
   void Function(VoiceAudioChunk)? _onChunk;
   void Function(VoiceCaptureException)? _onError;
   bool started = false;
@@ -33,6 +50,9 @@ class _FakeCapture implements VoiceAudioCapture {
 
   @override
   Future<void> stop() async {
+    for (final count in onStopEmitSamples) {
+      _onChunk?.call(VoiceAudioChunk(pcm: Float32List(count), rms: 0.2));
+    }
     started = false;
     stopCount++;
     _onChunk = null;
@@ -44,9 +64,10 @@ class _FakeCapture implements VoiceAudioCapture {
 }
 
 class _FakeModelStore implements VoiceModelStore {
-  _FakeModelStore({this.switchDelay});
+  _FakeModelStore({this.switchDelay, this.failLanguageDownload = false});
 
   final Completer<void>? switchDelay;
+  final bool failLanguageDownload;
   final List<String> downloadedLanguages = [];
 
   static TinyAsrManifest _manifest() => TinyAsrManifest(
@@ -151,6 +172,9 @@ class _FakeModelStore implements VoiceModelStore {
         throw const VoiceModelException('Download cancelled', cancelled: true);
       }
     }
+    if (failLanguageDownload) {
+      throw const VoiceModelException('Offline');
+    }
     final art = _manifest().modelForLanguage(langCode);
     if (art == null) return null;
     return (path: '/fake/${art.unpackedFile}', artifact: art);
@@ -170,6 +194,7 @@ class _FakeAsrBackend implements VoiceAsrBackend {
 
   List<VoiceAsrEvent> Function(String lang, int chunkIndex)? onPush;
   List<VoiceAsrEvent> Function(String lang, bool finish)? onReplay;
+  Completer<void>? replayGate;
   List<VoiceAsrEvent> Function(String lang)? onFinish;
 
   @override
@@ -217,6 +242,9 @@ class _FakeAsrBackend implements VoiceAsrBackend {
     replayedLanguage = language;
     replayedFinish = finish;
     replayedChunkLengths = [for (final c in chunks) c.length];
+    if (replayGate != null) {
+      await replayGate!.future;
+    }
     return onReplay?.call(language, finish) ?? const [];
   }
 
@@ -508,5 +536,212 @@ void main() {
         expect(asr.discardCount, greaterThanOrEqualTo(1));
       },
     );
+
+    test('finish preserves trailing audio chunks flushed while capture.stop() completes', () async {
+      final capture = _FakeCapture(onStopEmitSamples: const [640, 320]);
+      final asr = _FakeAsrBackend()
+        ..onFinish = (_) => const [
+          VoiceCommitEvent([
+            VoiceWord(text: 'complete', start: 0, end: 0.4),
+            VoiceWord(text: 'tail.', start: 0.4, end: 0.8),
+          ]),
+        ];
+      final controller = VoiceInputController(
+        capture: capture,
+        models: _FakeModelStore(),
+        asr: asr,
+        lid: _FakeLidBackend(),
+        languagePreference: MemoryVoiceLanguagePreference('en'),
+      );
+      addTearDown(controller.dispose);
+
+      await controller.start(uiLocaleTag: 'en-US');
+      capture.emitSamples(640);
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+
+      final result = await controller.finish();
+      expect(result, 'complete tail.');
+      // Live chunk (640) + both trailing chunks delivered inside capture.stop() (640, 320).
+      expect(asr.pushedChunkLengths, [640, 640, 320]);
+    });
+
+    test('MethodChannelVoiceAudioCapture drains in-flight native audio chunks before stop completes', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('baocode/voice_audio_test_drain');
+      final received = <int>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'stop') {
+          // Simulate native stop flushing a tail audio packet back to Dart
+          // before returning the stop reply.
+          final bytes = const StandardMethodCodec().encodeMethodCall(
+            MethodCall('audio', {'pcm': Float32List(320), 'rms': 0.25}),
+          );
+          await messenger.handlePlatformMessage(channel.name, bytes, null);
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final capture = MethodChannelVoiceAudioCapture(channel: channel);
+      await capture.start(
+        onChunk: (chunk) => received.add(chunk.pcm.length),
+        onError: (_) {},
+      );
+      await capture.stop();
+      expect(received, [320]);
+    });
+
+    test('releasing Space while language-switch replay is in flight catches up post-snapshot chunks before finish', () async {
+      final capture = _FakeCapture();
+      final replayGate = Completer<void>();
+      final asr = _FakeAsrBackend()
+        ..replayGate = replayGate
+        ..onReplay = (lang, finish) {
+          return const [
+            VoiceCommitEvent([VoiceWord(text: 'First', start: 0, end: 0.5)]),
+          ];
+        }
+        ..onPush = (lang, idx) {
+          if (lang == 'en') {
+            return const [
+              VoicePartialEvent(
+                open: [VoiceWord(text: 'tail', start: 0.5, end: 0.9)],
+                tail: [],
+              ),
+            ];
+          }
+          return const [];
+        }
+        ..onFinish = (_) {
+          return const [
+            VoiceCommitEvent([VoiceWord(text: 'tail.', start: 0.5, end: 0.9)]),
+          ];
+        };
+      final lid = _FakeLidBackend()
+        ..onPredict = (_, _, _) => const VoiceLidVerdict(
+          enoughSpeech: true,
+          speechSeconds: 1.1,
+          top: [VoiceLidCandidate('en', 0.95)],
+        );
+      final controller = VoiceInputController(
+        capture: capture,
+        models: _FakeModelStore(),
+        asr: asr,
+        lid: lid,
+        languagePreference: MemoryVoiceLanguagePreference('zh'),
+      );
+      addTearDown(controller.dispose);
+
+      await controller.start(uiLocaleTag: 'zh-CN');
+      // Trigger 1.0s LID -> enters replay and blocks on replayGate.
+      capture.emitSamples(16000);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(asr.replayedChunkLengths, [16000]);
+
+      // More speech arrives AFTER snapshot was taken while replay is running.
+      capture.emitSamples(4800);
+      asr.pushedChunkLengths.clear();
+
+      // User releases Space mid-replay -> finish() moves phase to finalizing
+      // and awaits _pendingSwitch.
+      final finishFuture = controller.finish();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(controller.isFinalizing, isTrue);
+
+      replayGate.complete();
+      final finalText = await finishFuture;
+
+      // Post-snapshot chunk (4800) must have been pushed into the new 'en' session.
+      expect(asr.pushedChunkLengths, [4800]);
+      expect(finalText, 'First tail.');
+    });
+
+    test('LID backs off when enoughSpeech is false and does not save lastLang on failed model download', () async {
+      final capture = _FakeCapture();
+      var lidCalls = 0;
+      final lid = _FakeLidBackend()
+        ..onPredict = (samples, minSec, useAll) {
+          if (!useAll) lidCalls++;
+          return const VoiceLidVerdict(enoughSpeech: false, speechSeconds: 0.1);
+        };
+      final controller = VoiceInputController(
+        capture: capture,
+        models: _FakeModelStore(),
+        asr: _FakeAsrBackend(),
+        lid: lid,
+        languagePreference: MemoryVoiceLanguagePreference('en'),
+      );
+      addTearDown(controller.dispose);
+
+      await controller.start(uiLocaleTag: 'en-US');
+      // Emit 50 x 40ms chunks (2.0s total silence = 32,000 samples).
+      // Without backoff, LID would fire ~25 times after the 1.0s mark.
+      // With 0.75s (12,000-sample) backoff, it fires at 16,000 and 28,000 (2 times).
+      for (var i = 0; i < 50; i++) {
+        capture.emitSamples(640, rms: 0.001);
+        await Future<void>.delayed(Duration.zero);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(lidCalls, lessThanOrEqualTo(3));
+      await controller.cancel();
+
+      // Failed mid-stream language download must NOT dirty saved lastLang.
+      final pref = MemoryVoiceLanguagePreference('zh');
+      final failCapture = _FakeCapture();
+      final failAsr = _FakeAsrBackend();
+      final failLid = _FakeLidBackend()
+        ..onPredict = (_, _, useAll) => useAll
+            ? const VoiceLidVerdict(enoughSpeech: false, speechSeconds: 0)
+            : const VoiceLidVerdict(
+                enoughSpeech: true,
+                speechSeconds: 1.1,
+                top: [VoiceLidCandidate('en', 0.95)],
+              );
+      final failController = VoiceInputController(
+        capture: failCapture,
+        models: _FakeModelStore(failLanguageDownload: true),
+        asr: failAsr,
+        lid: failLid,
+        languagePreference: pref,
+      );
+      addTearDown(failController.dispose);
+
+      await failController.start(uiLocaleTag: 'zh-CN');
+      failCapture.emitSamples(16000);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(failController.activeLanguage, 'zh');
+      expect(failController.languageConfirmed, isFalse);
+      expect(pref.readLastLanguage(), 'zh');
+    });
+
+    test('IsolateAsrBackend and IsolateLidBackend fail pending futures if worker isolate exits unexpectedly', () async {
+      final asrBackend = IsolateAsrBackend(entryPoint: _crashingIsolateEntry);
+      addTearDown(asrBackend.dispose);
+      await expectLater(
+        asrBackend.push(Float32List(640)),
+        throwsA(
+          isA<AsrException>().having(
+            (e) => e.message,
+            'message',
+            contains('exited unexpectedly'),
+          ),
+        ),
+      );
+
+      final lidBackend = IsolateLidBackend(entryPoint: _crashingIsolateEntry);
+      addTearDown(lidBackend.dispose);
+      await expectLater(
+        lidBackend.predict(audio: Float32List(640), minSpeechSeconds: 1.0),
+        throwsA(
+          isA<AsrException>().having(
+            (e) => e.message,
+            'message',
+            contains('exited unexpectedly'),
+          ),
+        ),
+      );
+    });
   });
 }

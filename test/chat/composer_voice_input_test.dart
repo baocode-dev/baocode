@@ -47,9 +47,11 @@ class _TestCapture implements VoiceAudioCapture {
 }
 
 class _TestModels implements VoiceModelStore {
-  _TestModels({this.downloadGate});
+  _TestModels({this.downloadGate, this.failAfterGate = false});
 
   final Completer<void>? downloadGate;
+  final bool failAfterGate;
+  int ensureCoreCalls = 0;
 
   static TinyAsrManifest _manifest() => TinyAsrManifest(
     schemaVersion: 1,
@@ -113,6 +115,7 @@ class _TestModels implements VoiceModelStore {
     VoiceDownloadCancelToken? cancel,
     void Function(VoiceDownloadProgress progress)? onProgress,
   }) async {
+    ensureCoreCalls++;
     if (downloadGate != null) {
       onProgress?.call(
         const VoiceDownloadProgress(
@@ -125,6 +128,9 @@ class _TestModels implements VoiceModelStore {
       await downloadGate!.future;
       if (cancel?.isCancelled ?? false) {
         throw const VoiceModelException('Download cancelled', cancelled: true);
+      }
+      if (failAfterGate) {
+        throw const VoiceModelException('Network error');
       }
     }
     final m = _manifest();
@@ -603,6 +609,108 @@ void main() {
 
       expect(voice.isIdle, isTrue);
       expect(find.byKey(const Key('voice-status-strip')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'typing (including Space) during first-time download is preserved when download finishes or fails and does not restart download',
+    (tester) async {
+      final gate = Completer<void>();
+      final models = _TestModels(downloadGate: gate);
+      final voice = VoiceInputController(
+        capture: _TestCapture(),
+        models: models,
+        asr: _TestAsr(),
+        lid: _TestLid(),
+        languagePreference: MemoryVoiceLanguagePreference(),
+      );
+      addTearDown(voice.dispose);
+
+      final (:controller, otherFocus: _) = await pumpComposer(
+        tester,
+        voice: voice,
+        locale: const Locale('zh'),
+      );
+      final composerState = tester.state<ChatComposerState>(
+        find.byType(ChatComposer),
+      );
+
+      // Start initial model download via long-press Space.
+      await pressSpaceWithInsertion(tester, controller);
+      await tester.pump(const Duration(milliseconds: 420));
+      await tester.pump();
+      expect(voice.isDownloading, isTrue);
+      expect(models.ensureCoreCalls, 1);
+      // Downloading must not block chatComposing.
+      expect(composerState.chatComposing, isFalse);
+
+      // Release Space and type normally (including holding Space past 380ms).
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      controller.replace(
+        0,
+        0,
+        'hello',
+        selection: const TextSelection.collapsed(offset: 5),
+      );
+      await pressSpaceWithInsertion(tester, controller);
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+      controller.replace(
+        controller.length,
+        controller.length,
+        'world',
+        selection: TextSelection.collapsed(offset: controller.length + 5),
+      );
+      await tester.pump();
+
+      // Still the same single download (not cancelled & restarted).
+      expect(models.ensureCoreCalls, 1);
+      expect(controller.text, 'hello world');
+
+      // Download completes while Space is released -> typed text stays intact.
+      gate.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(voice.isIdle, isTrue);
+      expect(controller.text, 'hello world');
+
+      // Also verify typed text survives when download fails.
+      final failGate = Completer<void>();
+      final failModels = _TestModels(
+        downloadGate: failGate,
+        failAfterGate: true,
+      );
+      final failVoice = VoiceInputController(
+        capture: _TestCapture(),
+        models: failModels,
+        asr: _TestAsr(),
+        lid: _TestLid(),
+        languagePreference: MemoryVoiceLanguagePreference(),
+      );
+      addTearDown(failVoice.dispose);
+
+      final (controller: c2, otherFocus: _) = await pumpComposer(
+        tester,
+        voice: failVoice,
+      );
+      await pressSpaceWithInsertion(tester, c2);
+      await tester.pump(const Duration(milliseconds: 420));
+      await tester.pump();
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+      c2.replace(
+        0,
+        c2.length,
+        'typed during failure',
+        selection: const TextSelection.collapsed(offset: 20),
+      );
+      await tester.pump();
+
+      failGate.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(failVoice.isIdle, isTrue);
+      expect(c2.text, 'typed during failure');
     },
   );
 }

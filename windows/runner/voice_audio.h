@@ -61,17 +61,27 @@ class VoiceAudioChannel {
   // Starts the WASAPI capture thread; fills |error_code| and |error_message|
   // on immediate initialization failure.
   bool StartCapture(std::string* error_code, std::string* error_message);
-  void StopCapture();
+  void StopCapture(bool drain = false);
 
   struct InitState {
+    InitState() = default;
+    ~InitState() {
+      if (ready_event != nullptr) {
+        ::CloseHandle(ready_event);
+        ready_event = nullptr;
+      }
+    }
+    InitState(const InitState&) = delete;
+    InitState& operator=(const InitState&) = delete;
+
+    HANDLE ready_event = nullptr;
     std::mutex mutex;
     bool ok = false;
     std::string code;
     std::string message;
   };
 
-  void CaptureLoop(uint64_t generation, HANDLE ready_event,
-                   std::shared_ptr<InitState> init);
+  void CaptureLoop(uint64_t generation, std::shared_ptr<InitState> init);
 
   void EnqueueAudio(uint64_t generation, std::vector<float> pcm, double rms);
   void EnqueueError(uint64_t generation, std::string code, std::string message);

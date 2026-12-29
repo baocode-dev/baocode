@@ -1367,6 +1367,7 @@ class ChatComposerState extends State<ChatComposer>
   bool _voiceSessionOwned = false;
   bool _voiceFinishing = false;
   bool _voiceEditing = false;
+  bool _voiceMutatedText = false;
   String? _preVoiceText;
   TextSelection? _preVoiceSelection;
   int _voiceInsertStart = 0;
@@ -1444,6 +1445,7 @@ class ChatComposerState extends State<ChatComposer>
     final gen = ++_voiceGen;
     _voiceInsertStart = start;
     _voiceInsertEnd = end;
+    _voiceMutatedText = false;
     _voiceSessionOwned = true;
     if (!identical(_attachedVoice, voice)) {
       _attachedVoice?.removeListener(_handleVoiceChanged);
@@ -1481,7 +1483,7 @@ class ChatComposerState extends State<ChatComposer>
         voice.isIdle &&
         voice.downloadProgress == null) {
       final err = voice.lastError;
-      _releaseVoiceOwnership(restoreText: true);
+      _releaseVoiceOwnership(restoreText: _voiceMutatedText);
       if (err != null) _notifyVoiceError(err);
     }
   }
@@ -1495,6 +1497,10 @@ class ChatComposerState extends State<ChatComposer>
     final nextMuted = tailLen > 0
         ? TextRange(start: start + stableLen, end: start + stableLen + tailLen)
         : null;
+
+    if (fullText.isNotEmpty || nextMuted != null || end != start) {
+      _voiceMutatedText = true;
+    }
 
     _editVoice(() {
       if (_controller.substring(start, end) != fullText) {
@@ -1551,13 +1557,14 @@ class ChatComposerState extends State<ChatComposer>
     if (err != null) _notifyVoiceError(err);
   }
 
-  void _cancelVoiceInput({bool restoreText = true}) {
+  void _cancelVoiceInput({bool? restoreText}) {
     _cancelPendingSpaceHold();
     final voice = _attachedVoice;
     final owned = _voiceSessionOwned;
+    final shouldRestore = restoreText ?? _voiceMutatedText;
     _voiceGen++;
     if (owned) {
-      _releaseVoiceOwnership(restoreText: restoreText);
+      _releaseVoiceOwnership(restoreText: shouldRestore);
       if (voice != null) unawaited(voice.cancel());
     } else if (voice != null) {
       voice.removeListener(_handleVoiceChanged);
@@ -1570,6 +1577,7 @@ class ChatComposerState extends State<ChatComposer>
     final preSel = _preVoiceSelection;
     _voiceSessionOwned = false;
     _voiceFinishing = false;
+    _voiceMutatedText = false;
     _spaceHeld = false;
     _spaceHoldTimer?.cancel();
     _spaceHoldTimer = null;
@@ -1633,40 +1641,47 @@ class ChatComposerState extends State<ChatComposer>
   KeyEventResult _handleKey(KeyEvent event) {
     if (event is! KeyUpEvent) _lag.begin('key');
 
-    // Active voice input intercepts Esc (cancel + restore), Space release
-    // (finish + second-pass), and Space repeats.
+    // Active voice input intercepts Esc (cancel + restore if mutated), Space
+    // release (finish + second-pass), and Space repeats. While downloading with
+    // Space already released, let normal typing pass through without starting a
+    // second Space hold timer that would cancel and restart the download.
     if (_voiceSessionOwned) {
       final voice = _attachedVoice;
+      final dictating =
+          (voice?.isListening ?? false) || (voice?.isFinalizing ?? false);
       if (event is KeyDownEvent &&
           event.logicalKey == LogicalKeyboardKey.escape) {
-        _cancelVoiceInput(
-          restoreText:
-              (voice?.isListening ?? false) || (voice?.isFinalizing ?? false),
-        );
+        _cancelVoiceInput(restoreText: _voiceMutatedText);
         return KeyEventResult.handled;
       }
       if (event.logicalKey == LogicalKeyboardKey.space) {
         if (event is KeyUpEvent) {
+          final wasHeld = _spaceHeld;
           _spaceHeld = false;
           if (voice?.isListening ?? false) {
             unawaited(_finishVoiceInput());
+            return KeyEventResult.handled;
           }
+          if (wasHeld || dictating) {
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        }
+        if (_spaceHeld || dictating) {
           return KeyEventResult.handled;
         }
-        if (_spaceHeld ||
-            (voice?.isListening ?? false) ||
-            (voice?.isFinalizing ?? false)) {
-          return KeyEventResult.handled;
-        }
+        // Normal Space press while downloading in background: pass through
+        // directly without falling into the pending Space hold detector below.
+        return KeyEventResult.ignored;
       }
-      if ((voice?.isListening ?? false) || (voice?.isFinalizing ?? false)) {
+      if (dictating) {
         return KeyEventResult.handled;
       }
     }
 
     // Pending Space long-press (between KeyDown and threshold): short tap
     // keeps zero latency; repeats are suppressed so only 1 space is withdrawn.
-    if (event.logicalKey == LogicalKeyboardKey.space) {
+    if (!_voiceSessionOwned && event.logicalKey == LogicalKeyboardKey.space) {
       if (event is KeyUpEvent) {
         if (_spaceHeld) _cancelPendingSpaceHold();
         return KeyEventResult.ignored;
@@ -1682,7 +1697,7 @@ class ChatComposerState extends State<ChatComposer>
         // Zero latency: let the normal space character through immediately.
         return KeyEventResult.ignored;
       }
-    } else if (_spaceHeld && event is KeyDownEvent) {
+    } else if (!_voiceSessionOwned && _spaceHeld && event is KeyDownEvent) {
       _cancelPendingSpaceHold();
     }
 
@@ -1767,7 +1782,9 @@ class ChatComposerState extends State<ChatComposer>
   @override
   bool get chatComposing =>
       _isComposing ||
-      (_voiceSessionOwned && (_attachedVoice?.isActive ?? false));
+      (_voiceSessionOwned &&
+          ((_attachedVoice?.isListening ?? false) ||
+              (_attachedVoice?.isFinalizing ?? false)));
 
   /// Picks the mode after the one picked, cycling built-in modes plus
   /// Orchestrator in the main dock composer.

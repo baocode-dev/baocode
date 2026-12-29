@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data' show BytesBuilder;
 
 import 'package:crypto/crypto.dart';
@@ -52,10 +53,28 @@ class TinyAsrModelManager implements VoiceModelStore {
   String get modelsDir =>
       _modelsDirOverride ?? DataDirectory.current.tinyasrModelsDir;
 
-  File get _cachedManifestFile => File(p.join(modelsDir, 'manifest.json'));
+  File get _cachedManifestFile => _safeFileInModelsDir('manifest.json');
+
+  File _safeFileInModelsDir(String fileName, {bool allowLeadingDot = false}) {
+    final valid = allowLeadingDot
+        ? (fileName.startsWith('.') &&
+              isSafeModelFilename(fileName.substring(1)))
+        : isSafeModelFilename(fileName);
+    if (!valid) {
+      throw VoiceModelException('Unsafe model filename: $fileName');
+    }
+    final root = p.normalize(p.absolute(modelsDir));
+    final resolved = p.normalize(p.join(root, fileName));
+    if (!p.isWithin(root, resolved)) {
+      throw VoiceModelException(
+        'Model path escaped cache directory: $fileName',
+      );
+    }
+    return File(resolved);
+  }
 
   File _metaFileFor(String unpackedFile) =>
-      File(p.join(modelsDir, '.$unpackedFile.meta.json'));
+      _safeFileInModelsDir('.$unpackedFile.meta.json', allowLeadingDot: true);
 
   @override
   Future<TinyAsrReadyFiles> ensureCoreAndLanguage({
@@ -190,13 +209,11 @@ class TinyAsrModelManager implements VoiceModelStore {
       final manifestUri = _parseSafeUri(latest.manifestUrl);
       _validateResolvedUri(manifestUri, latestUri);
       final manifestBytes = await _fetchBytes(manifestUri, cancel: cancel);
-      if (latest.manifestSha256 != null) {
-        final actual = sha256.convert(manifestBytes).toString().toLowerCase();
-        if (actual != latest.manifestSha256) {
-          throw VoiceModelException(
-            'manifest.json checksum mismatch (expected ${latest.manifestSha256}, got $actual)',
-          );
-        }
+      final actual = sha256.convert(manifestBytes).toString().toLowerCase();
+      if (actual != latest.manifestSha256) {
+        throw VoiceModelException(
+          'manifest.json checksum mismatch (expected ${latest.manifestSha256}, got $actual)',
+        );
       }
       final manifestText = utf8.decode(manifestBytes);
       final manifestJson = jsonDecode(manifestText);
@@ -253,7 +270,7 @@ class TinyAsrModelManager implements VoiceModelStore {
   }) async {
     _throwIfCancelled(cancel);
     if (await _isArtifactValidOnDisk(artifact)) {
-      return File(p.join(modelsDir, artifact.unpackedFile));
+      return _safeFileInModelsDir(artifact.unpackedFile);
     }
 
     final existing = _artifactInFlight[artifact.unpackedFile];
@@ -307,7 +324,7 @@ class TinyAsrModelManager implements VoiceModelStore {
   }
 
   Future<bool> _isArtifactValidOnDisk(TinyAsrArtifact artifact) async {
-    final target = File(p.join(modelsDir, artifact.unpackedFile));
+    final target = _safeFileInModelsDir(artifact.unpackedFile);
     final metaFile = _metaFileFor(artifact.unpackedFile);
     try {
       if (!await target.exists() || !await metaFile.exists()) return false;
@@ -362,13 +379,15 @@ class TinyAsrModelManager implements VoiceModelStore {
     _validateResolvedUri(url, baseUri);
 
     final seq = _tmpSeq++;
-    final gzTmp = File(
-      p.join(modelsDir, '.${artifact.file}.$pid.$seq.download.tmp'),
+    final gzTmp = _safeFileInModelsDir(
+      '.${artifact.file}.$pid.$seq.download.tmp',
+      allowLeadingDot: true,
     );
-    final unpackTmp = File(
-      p.join(modelsDir, '.${artifact.unpackedFile}.$pid.$seq.unpack.tmp'),
+    final unpackTmp = _safeFileInModelsDir(
+      '.${artifact.unpackedFile}.$pid.$seq.unpack.tmp',
+      allowLeadingDot: true,
     );
-    final target = File(p.join(modelsDir, artifact.unpackedFile));
+    final target = _safeFileInModelsDir(artifact.unpackedFile);
     final metaFile = _metaFileFor(artifact.unpackedFile);
 
     await _resolveProxy();
@@ -380,9 +399,13 @@ class TinyAsrModelManager implements VoiceModelStore {
     cancel?.addListener(abortClient);
 
     try {
-      final request = await client.getUrl(url).timeout(timeout);
-      request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
-      final response = await request.close().timeout(timeout);
+      final response = await _openSafeGetResponse(
+        client,
+        url,
+        originUri: baseUri,
+        identityEncoding: true,
+        cancel: cancel,
+      );
       if (response.statusCode != HttpStatus.ok) {
         throw VoiceModelException(
           'HTTP ${response.statusCode} downloading ${artifact.file}',
@@ -403,8 +426,8 @@ class TinyAsrModelManager implements VoiceModelStore {
       );
 
       final maxCompressedBytes = artifact.size > 0
-          ? artifact.size
-          : _maxArtifactBytes;
+          ? math.min(artifact.size, maxTinyAsrArtifactBytes)
+          : maxTinyAsrArtifactBytes;
       final digestSink = _SingleDigestSink();
       final hashSink = sha256.startChunkedConversion(digestSink);
       final gzOut = gzTmp.openWrite();
@@ -461,12 +484,13 @@ class TinyAsrModelManager implements VoiceModelStore {
         ),
       );
 
+      final maxUnpackedBytes = artifact.unpackedSize > 0
+          ? math.min(artifact.unpackedSize, maxTinyAsrArtifactBytes)
+          : maxTinyAsrArtifactBytes;
       await _unpackArtifact(
         gzTmp,
         unpackTmp,
-        maxBytes: artifact.unpackedSize > 0
-            ? artifact.unpackedSize
-            : _maxArtifactBytes,
+        maxBytes: maxUnpackedBytes,
         cancel: cancel,
       );
       _throwIfCancelled(cancel);
@@ -523,7 +547,49 @@ class TinyAsrModelManager implements VoiceModelStore {
   }
 
   static const int _maxManifestBytes = 4 * 1024 * 1024;
-  static const int _maxArtifactBytes = 512 * 1024 * 1024;
+  static const int _maxRedirects = 3;
+
+  Future<HttpClientResponse> _openSafeGetResponse(
+    HttpClient client,
+    Uri initialUri, {
+    required Uri originUri,
+    bool identityEncoding = false,
+    VoiceDownloadCancelToken? cancel,
+  }) async {
+    var current = initialUri;
+    for (var hop = 0; hop <= _maxRedirects; hop++) {
+      _throwIfCancelled(cancel);
+      final request = await client.getUrl(current).timeout(timeout);
+      request.followRedirects = false;
+      if (identityEncoding) {
+        request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+      }
+      final response = await request.close().timeout(timeout);
+      final code = response.statusCode;
+      final isRedirect =
+          code == HttpStatus.movedPermanently ||
+          code == HttpStatus.found ||
+          code == HttpStatus.seeOther ||
+          code == HttpStatus.temporaryRedirect ||
+          code == HttpStatus.permanentRedirect;
+      if (!isRedirect) return response;
+
+      final location = response.headers.value(HttpHeaders.locationHeader);
+      await response.drain<void>();
+      if (location == null || location.trim().isEmpty) {
+        throw VoiceModelException(
+          'HTTP $code redirect missing Location header for $current',
+        );
+      }
+      if (hop >= _maxRedirects) {
+        throw VoiceModelException('Too many redirects fetching $initialUri');
+      }
+      final next = _parseSafeUri(current.resolve(location.trim()).toString());
+      _validateResolvedUri(next, originUri);
+      current = next;
+    }
+    throw VoiceModelException('Too many redirects fetching $initialUri');
+  }
 
   Future<void> _unpackArtifact(
     File source,
@@ -571,8 +637,12 @@ class TinyAsrModelManager implements VoiceModelStore {
     void abortClient() => client.close(force: true);
     cancel?.addListener(abortClient);
     try {
-      final request = await client.getUrl(uri).timeout(timeout);
-      final response = await request.close().timeout(timeout);
+      final response = await _openSafeGetResponse(
+        client,
+        uri,
+        originUri: uri,
+        cancel: cancel,
+      );
       if (response.statusCode != HttpStatus.ok) {
         throw VoiceModelException('HTTP ${response.statusCode} fetching $uri');
       }

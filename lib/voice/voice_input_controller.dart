@@ -154,10 +154,16 @@ class VoiceInputController extends ChangeNotifier {
   Future<void>? _pendingSwitch;
   Future<void> _pushChain = Future.value();
 
+  static const int _lidInsufficientSpeechBackoffSamples =
+      12000; // 0.75 s at 16 kHz
+
   final List<Float32List> _recordedChunks = [];
   int _recordedSamples = 0;
+  int _queuedChunkCount = 0;
   int _lidStep = 0;
+  int _nextLidMinSamples = 0;
   bool _lidBusy = false;
+  bool _acceptingAudio = false;
 
   final List<VoiceWord> _frozenWords = [];
   List<VoiceWord> _openWords = const [];
@@ -284,6 +290,7 @@ class VoiceInputController extends ChangeNotifier {
     _activeLanguage = initialLang;
     _languageConfirmed = false;
     _rmsLevel = 0.0;
+    _acceptingAudio = true;
 
     try {
       await capture.start(
@@ -292,6 +299,7 @@ class VoiceInputController extends ChangeNotifier {
       );
     } on VoiceCaptureException catch (e) {
       if (_generation != gen || _disposed) return false;
+      _acceptingAudio = false;
       await asr.discard();
       _phase = VoiceInputPhase.idle;
       _lastError = VoiceInputError(e.message, captureCode: e.code);
@@ -299,6 +307,7 @@ class VoiceInputController extends ChangeNotifier {
       return false;
     } on Object catch (e) {
       if (_generation != gen || _disposed) return false;
+      _acceptingAudio = false;
       await asr.discard();
       _phase = VoiceInputPhase.idle;
       _lastError = VoiceInputError('$e');
@@ -307,6 +316,7 @@ class VoiceInputController extends ChangeNotifier {
     }
 
     if (_generation != gen || _disposed) {
+      _acceptingAudio = false;
       await capture.stop();
       await asr.discard();
       return false;
@@ -314,6 +324,7 @@ class VoiceInputController extends ChangeNotifier {
 
     // If permission dialog caused Space release while opening mic, stop cleanly.
     if (shouldStartRecording != null && !shouldStartRecording()) {
+      _acceptingAudio = false;
       await capture.stop();
       await asr.discard();
       _phase = VoiceInputPhase.idle;
@@ -341,13 +352,17 @@ class VoiceInputController extends ChangeNotifier {
     _rmsLevel = 0.0;
     notifyListeners();
 
+    // Keep `_acceptingAudio = true` while `capture.stop()` drains any in-flight
+    // native audio chunks so trailing syllables are not truncated.
     await capture.stop();
     if (_generation != gen || _disposed) return '';
+    _acceptingAudio = false;
 
     // Drain any in-flight live push and mid-stream language switch first.
     await _pushChain;
     if (_pendingSwitch != null) {
       await _pendingSwitch;
+      await _pushChain;
     }
     if (_generation != gen || _disposed) return '';
 
@@ -380,6 +395,7 @@ class VoiceInputController extends ChangeNotifier {
   /// Cancels any active download, recording, or finalization and resets state.
   Future<void> cancel() async {
     _generation++;
+    _acceptingAudio = false;
     _downloadCancel?.cancel();
     _downloadCancel = null;
     _pendingSwitch = null;
@@ -400,7 +416,9 @@ class VoiceInputController extends ChangeNotifier {
   void _resetSessionBuffers() {
     _recordedChunks.clear();
     _recordedSamples = 0;
+    _queuedChunkCount = 0;
     _lidStep = 0;
+    _nextLidMinSamples = 0;
     _lidBusy = false;
     _frozenWords.clear();
     _openWords = const [];
@@ -415,15 +433,19 @@ class VoiceInputController extends ChangeNotifier {
   }
 
   void _onAudioChunk(int gen, VoiceAudioChunk chunk) {
-    if (_generation != gen ||
-        _disposed ||
-        _phase != VoiceInputPhase.listening) {
+    if (_generation != gen || _disposed || !_acceptingAudio) {
+      return;
+    }
+    if (_phase != VoiceInputPhase.listening &&
+        _phase != VoiceInputPhase.finalizing) {
       return;
     }
 
-    // Smooth loudness visually (scaled so normal speech sits around 0.2..0.9).
-    final scaled = (chunk.rms * 6.0).clamp(0.0, 1.0);
-    _rmsLevel = _rmsLevel * 0.45 + scaled * 0.55;
+    // Smooth loudness visually while actively listening.
+    if (_phase == VoiceInputPhase.listening) {
+      final scaled = (chunk.rms * 6.0).clamp(0.0, 1.0);
+      _rmsLevel = _rmsLevel * 0.45 + scaled * 0.55;
+    }
 
     final copy = Float32List.fromList(chunk.pcm);
     if (_recordedSamples + copy.length <= maxBufferedSamples) {
@@ -434,10 +456,12 @@ class VoiceInputController extends ChangeNotifier {
     // While switching languages (downloading/replaying), keep buffering audio
     // so replay catches everything up cleanly without feeding the old session.
     if (_pendingSwitch == null) {
+      _queuedChunkCount = _recordedChunks.length;
       _pushChain = _pushChain.then((_) async {
         if (_generation != gen ||
             _disposed ||
-            _phase != VoiceInputPhase.listening ||
+            (_phase != VoiceInputPhase.listening &&
+                _phase != VoiceInputPhase.finalizing) ||
             _pendingSwitch != null) {
           return;
         }
@@ -455,8 +479,10 @@ class VoiceInputController extends ChangeNotifier {
       });
     }
 
-    _maybeRunLidStep(gen);
-    notifyListeners();
+    if (_phase == VoiceInputPhase.listening) {
+      _maybeRunLidStep(gen);
+      notifyListeners();
+    }
   }
 
   void _maybeRunLidStep(int gen) {
@@ -465,7 +491,11 @@ class VoiceInputController extends ChangeNotifier {
         _manifest?.lidThresholds ?? TinyAsrCatalog.defaultLidThresholds;
     if (_lidStep >= thresholds.length) return;
     final (targetSec, minP) = thresholds[_lidStep];
-    if (_recordedSamples < (targetSec * 16000).round()) return;
+    final requiredSamples = math.max(
+      (targetSec * 16000).round(),
+      _nextLidMinSamples,
+    );
+    if (_recordedSamples < requiredSamples) return;
 
     _lidBusy = true;
     final audio = _concatRecordedAudio();
@@ -479,8 +509,17 @@ class VoiceInputController extends ChangeNotifier {
                 _phase != VoiceInputPhase.listening) {
               return;
             }
-            if (!verdict.enoughSpeech) return;
+            if (!verdict.enoughSpeech) {
+              // Back off until at least 0.75 s of additional audio arrives
+              // so silence never triggers 25 Hz full-buffer copies.
+              _nextLidMinSamples = math.max(
+                _nextLidMinSamples,
+                audio.length + _lidInsufficientSpeechBackoffSamples,
+              );
+              return;
+            }
             _lidStep++;
+            _nextLidMinSamples = 0;
             final best = verdict.best;
             if (best == null) return;
             final sure = best.probability >= minP && best.language != 'other';
@@ -499,13 +538,12 @@ class VoiceInputController extends ChangeNotifier {
                 best.probability < TinyAsrCatalog.confirmedSwitchThreshold) {
               return;
             }
-            _languageConfirmed = true;
-            unawaited(_langPref.saveLastLanguage(detected));
             _pendingSwitch =
                 _switchLanguage(
                   gen,
                   detected,
                   finishImmediately: false,
+                  savePreference: true,
                 ).whenComplete(() {
                   if (_generation == gen) _pendingSwitch = null;
                 });
@@ -539,12 +577,16 @@ class VoiceInputController extends ChangeNotifier {
     if (sure) {
       if (!_isSupportedLanguage(best.language)) return false;
       final detected = TinyAsrCatalog.baseLanguage(best.language);
-      await _langPref.saveLastLanguage(detected);
-      if (detected != _activeLanguage) {
-        await _switchLanguage(gen, detected, finishImmediately: true);
-        return true;
+      if (detected == _activeLanguage) {
+        await _langPref.saveLastLanguage(detected);
+        return false;
       }
-      return false;
+      return _switchLanguage(
+        gen,
+        detected,
+        finishImmediately: true,
+        savePreference: true,
+      );
     }
 
     // Unsure verdict (short phrase): move only if top supported candidate meets
@@ -557,8 +599,12 @@ class VoiceInputController extends ChangeNotifier {
         final detected = TinyAsrCatalog.baseLanguage(candidate.language);
         if (candidate.probability >= moveThreshold &&
             detected != _activeLanguage) {
-          await _switchLanguage(gen, detected, finishImmediately: true);
-          return true;
+          return _switchLanguage(
+            gen,
+            detected,
+            finishImmediately: true,
+            savePreference: false,
+          );
         }
         break;
       }
@@ -566,10 +612,31 @@ class VoiceInputController extends ChangeNotifier {
     return false;
   }
 
-  Future<void> _switchLanguage(
+  Future<void> _catchUpExistingSession(int gen) async {
+    if (_generation != gen || _disposed) return;
+    if (_phase != VoiceInputPhase.listening &&
+        _phase != VoiceInputPhase.finalizing) {
+      return;
+    }
+    while (_queuedChunkCount < _recordedChunks.length) {
+      if (_generation != gen || _disposed) return;
+      final chunk = Float32List.fromList(_recordedChunks[_queuedChunkCount]);
+      _queuedChunkCount++;
+      try {
+        final ev = await asr.push(chunk);
+        if (_generation != gen || _disposed) return;
+        if (ev.isNotEmpty) _applyEvents(ev);
+      } on Object {
+        return;
+      }
+    }
+  }
+
+  Future<bool> _switchLanguage(
     int gen,
     String targetLang, {
     required bool finishImmediately,
+    required bool savePreference,
   }) async {
     final cancelToken = _downloadCancel;
     ({String path, TinyAsrArtifact artifact})? model;
@@ -587,23 +654,25 @@ class VoiceInputController extends ChangeNotifier {
       if (_generation == gen && !_disposed) {
         _downloadProgress = null;
         notifyListeners();
+        if (!finishImmediately) await _catchUpExistingSession(gen);
       }
-      return;
+      return false;
     } on Object {
       if (_generation == gen && !_disposed) {
         _downloadProgress = null;
         notifyListeners();
+        if (!finishImmediately) await _catchUpExistingSession(gen);
       }
-      return;
+      return false;
     }
 
-    if (_generation != gen || _disposed || model == null) return;
+    if (_generation != gen || _disposed || model == null) return false;
     _downloadProgress = null;
     notifyListeners();
 
     final modelKey = model.artifact.unpackedFile;
     final vadPath = _vadPath;
-    if (vadPath == null) return;
+    if (vadPath == null) return false;
 
     try {
       final modelLangs = await asr.loadModel(
@@ -612,7 +681,7 @@ class VoiceInputController extends ChangeNotifier {
         vadPath: vadPath,
         paraPath: _paraPath,
       );
-      if (_generation != gen || _disposed) return;
+      if (_generation != gen || _disposed) return false;
       _loadedModelLangs[modelKey] = modelLangs;
 
       final sessionLang = TinyAsrCatalog.resolveSessionLanguage(
@@ -625,7 +694,7 @@ class VoiceInputController extends ChangeNotifier {
 
       // Drain any prior push before replacing the active session.
       await _pushChain;
-      if (_generation != gen || _disposed) return;
+      if (_generation != gen || _disposed) return false;
 
       // Snapshot all audio recorded from sample 0 (including chunks buffered
       // while the new model was downloading).
@@ -639,28 +708,44 @@ class VoiceInputController extends ChangeNotifier {
         beam: beam,
         finish: finishImmediately,
       );
-      if (_generation != gen || _disposed) return;
+      if (_generation != gen || _disposed) return false;
 
       _activeLanguage = targetLang;
+      _languageConfirmed = true;
+      _queuedChunkCount = snapshot.length;
+      if (savePreference) {
+        unawaited(_langPref.saveLastLanguage(targetLang));
+      }
       _frozenWords.clear();
       _openWords = const [];
       _tailWords = const [];
       _applyEvents(replayEvents);
 
-      // Catch up any new chunks captured during replay while still listening.
-      if (!finishImmediately && _phase == VoiceInputPhase.listening) {
-        for (var i = snapshot.length; i < _recordedChunks.length; i++) {
-          if (_generation != gen || _disposed) return;
-          final ev = await asr.push(Float32List.fromList(_recordedChunks[i]));
-          if (_generation != gen || _disposed) return;
+      // Catch up any new chunks captured during replay while still listening or
+      // finalizing (so releasing Space mid-replay never drops trailing speech).
+      if (!finishImmediately &&
+          (_phase == VoiceInputPhase.listening ||
+              _phase == VoiceInputPhase.finalizing)) {
+        var cursor = snapshot.length;
+        while (cursor < _recordedChunks.length) {
+          if (_generation != gen || _disposed) return true;
+          final ev = await asr.push(
+            Float32List.fromList(_recordedChunks[cursor]),
+          );
+          cursor++;
+          _queuedChunkCount = cursor;
+          if (_generation != gen || _disposed) return true;
           if (ev.isNotEmpty) _applyEvents(ev);
         }
       }
+      return true;
     } on Object catch (e) {
       if (_generation == gen && !_disposed) {
         _lastError = VoiceInputError('$e');
         notifyListeners();
+        if (!finishImmediately) await _catchUpExistingSession(gen);
       }
+      return false;
     }
   }
 

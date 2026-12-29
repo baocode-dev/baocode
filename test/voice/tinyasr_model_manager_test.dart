@@ -17,7 +17,12 @@ class _FakeCdnServer {
   final Map<String, List<int>> unpackedBytes;
   final List<String> requestedPaths = [];
   bool corruptManifestSha = false;
+  bool omitManifestSha = false;
+  bool nonStringPublishedAt = false;
   bool corruptArtifactBytes = false;
+  String? redirectLatestTo;
+  String? redirectArtifactTo;
+  int sameOriginRedirectHops = 0;
   Completer<void>? slowArtifactGate;
   String? slowArtifactName;
 
@@ -69,7 +74,6 @@ class _FakeCdnServer {
       'version': '8bdecc4d2bdd',
       'upstreamRepo': 'https://github.com/dkaraush/tinyasr',
       'upstreamCommit': '8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0',
-      'publishedAt': '2026-12-29T12:00:00.000Z',
       'baseUrl': '${baseUrl}8bdecc4d2bdd/',
       'core': {
         'tinylid': _artifactJson('tinylid.bin.gz'),
@@ -118,15 +122,64 @@ class _FakeCdnServer {
     requestedPaths.add(path);
 
     if (path == '/models/tinyasr/latest.json') {
+      if (redirectLatestTo != null) {
+        req.response
+          ..statusCode = HttpStatus.found
+          ..headers.set(HttpHeaders.locationHeader, redirectLatestTo!);
+        await req.response.close();
+        return;
+      }
+      if (sameOriginRedirectHops > 0) {
+        req.response
+          ..statusCode = HttpStatus.movedPermanently
+          ..headers.set(
+            HttpHeaders.locationHeader,
+            '/models/tinyasr/hop/${sameOriginRedirectHops - 1}',
+          );
+        await req.response.close();
+        return;
+      }
       final manifestBytes = _manifestBytes();
       final latestSha = corruptManifestSha
           ? '0' * 64
           : sha256.convert(manifestBytes).toString();
+      final payload = <String, Object?>{
+        'schemaVersion': 1,
+        'version': '8bdecc4d2bdd',
+        'manifestUrl': '${baseUrl}8bdecc4d2bdd/manifest.json',
+        if (!omitManifestSha) 'manifestSha256': latestSha,
+        'upstreamRepo': 'https://github.com/dkaraush/tinyasr',
+        'upstreamCommit': '8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0',
+        'publishedAt': nonStringPublishedAt
+            ? 1234567890
+            : '2026-12-29T12:00:00.000Z',
+      };
+      req.response
+        ..statusCode = HttpStatus.ok
+        ..headers.contentType = ContentType.json
+        ..write(jsonEncode(payload));
+      await req.response.close();
+      return;
+    }
+
+    if (path.startsWith('/models/tinyasr/hop/')) {
+      final remaining = int.tryParse(path.split('/').last) ?? 0;
+      if (remaining > 0) {
+        req.response
+          ..statusCode = HttpStatus.found
+          ..headers.set(
+            HttpHeaders.locationHeader,
+            '/models/tinyasr/hop/${remaining - 1}',
+          );
+        await req.response.close();
+        return;
+      }
+      final manifestBytes = _manifestBytes();
       final body = jsonEncode({
         'schemaVersion': 1,
         'version': '8bdecc4d2bdd',
         'manifestUrl': '${baseUrl}8bdecc4d2bdd/manifest.json',
-        'manifestSha256': latestSha,
+        'manifestSha256': sha256.convert(manifestBytes).toString(),
         'upstreamRepo': 'https://github.com/dkaraush/tinyasr',
         'upstreamCommit': '8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0',
         'publishedAt': '2026-12-29T12:00:00.000Z',
@@ -151,6 +204,13 @@ class _FakeCdnServer {
 
     const prefix = '/models/tinyasr/8bdecc4d2bdd/';
     if (path.startsWith(prefix)) {
+      if (redirectArtifactTo != null) {
+        req.response
+          ..statusCode = HttpStatus.temporaryRedirect
+          ..headers.set(HttpHeaders.locationHeader, redirectArtifactTo!);
+        await req.response.close();
+        return;
+      }
       final file = path.substring(prefix.length);
       final bytes = artifacts[file];
       if (bytes != null) {
@@ -480,11 +540,49 @@ void main() {
     },
   );
 
-  test('rejects path traversal filenames and non-HTTPS URLs', () {
+  test('rejects path traversal, Windows drive/ADS filenames, oversize/negative sizes, and non-HTTPS URLs', () {
     expect(isSafeModelFilename('../secret.tzf.gz'), isFalse);
     expect(isSafeModelFilename('sub/zh.tzf.gz'), isFalse);
+    expect(isSafeModelFilename(r'sub\zh.tzf.gz'), isFalse);
     expect(isSafeModelFilename('.hidden.gz'), isFalse);
+    expect(isSafeModelFilename('D:evil.tzf'), isFalse);
+    expect(isSafeModelFilename('zh.tzf:ads'), isFalse);
+    expect(isSafeModelFilename('a..b.tzf'), isFalse);
     expect(isSafeModelFilename('zh.tzf.gz'), isTrue);
+    expect(isSafeModelFilename('en-ru-uk.tzf.gz'), isTrue);
+    expect(isSafeModelFilename('silero_vad.onnx.gz'), isTrue);
+
+    final validSha = 'a' * 64;
+    expect(
+      () => TinyAsrArtifact.fromJson({
+        'file': 'D:evil.tzf.gz',
+        'unpackedFile': 'D:evil.tzf',
+        'size': 10,
+        'unpackedSize': 20,
+        'sha256': validSha,
+      }),
+      throwsA(isA<VoiceModelException>()),
+    );
+    expect(
+      () => TinyAsrArtifact.fromJson({
+        'file': 'zh.tzf.gz',
+        'unpackedFile': 'zh.tzf',
+        'size': -1,
+        'unpackedSize': 20,
+        'sha256': validSha,
+      }),
+      throwsA(isA<VoiceModelException>()),
+    );
+    expect(
+      () => TinyAsrArtifact.fromJson({
+        'file': 'zh.tzf.gz',
+        'unpackedFile': 'zh.tzf',
+        'size': 10,
+        'unpackedSize': maxTinyAsrArtifactBytes + 1,
+        'sha256': validSha,
+      }),
+      throwsA(isA<VoiceModelException>()),
+    );
 
     final insecureManager = TinyAsrModelManager(
       modelsDir: tempDir.path,
@@ -502,5 +600,110 @@ void main() {
         ),
       ),
     );
+  });
+
+  test('rejects cross-origin 3xx redirects, enforces hop limit, and requires manifestSha256', () async {
+    // Spin up a second loopback origin (different port) as an attacker host.
+    final evilServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    var evilHits = 0;
+    evilServer.listen((req) async {
+      evilHits++;
+      req.response
+        ..statusCode = HttpStatus.ok
+        ..write('evil');
+      await req.response.close();
+    });
+    addTearDown(() => evilServer.close(force: true));
+
+    final manager = TinyAsrModelManager(
+      modelsDir: tempDir.path,
+      latestUrl: cdn.latestUrl,
+      allowInsecureLoopback: true,
+      resolveProxy: () async {},
+    );
+
+    // 1. Cross-origin 302 on latest.json must be blocked before contacting target.
+    cdn.redirectLatestTo = 'http://127.0.0.1:${evilServer.port}/hijacked.json';
+    await expectLater(
+      manager.getManifest(),
+      throwsA(
+        isA<VoiceModelException>().having(
+          (e) => e.message,
+          'message',
+          contains('escaped CDN origin'),
+        ),
+      ),
+    );
+    expect(evilHits, 0);
+    cdn.redirectLatestTo = null;
+
+    // 2. Missing manifestSha256 in latest.json is rejected.
+    cdn.omitManifestSha = true;
+    await expectLater(
+      manager.getManifest(),
+      throwsA(
+        isA<VoiceModelException>().having(
+          (e) => e.message,
+          'message',
+          contains('manifestSha256'),
+        ),
+      ),
+    );
+    cdn.omitManifestSha = false;
+
+    // 3. Non-String publishedAt in latest.json is safely ignored (no cast throw).
+    cdn.nonStringPublishedAt = true;
+    final manifest = await manager.getManifest();
+    expect(manifest.version, '8bdecc4d2bdd');
+    cdn.nonStringPublishedAt = false;
+
+    // 4. Cross-origin 307 on artifact download is blocked.
+    cdn.redirectArtifactTo = 'http://127.0.0.1:${evilServer.port}/evil.tzf.gz';
+    await expectLater(
+      manager.ensureArtifact(manifest, manifest.vad, displayName: 'VAD'),
+      throwsA(
+        isA<VoiceModelException>().having(
+          (e) => e.message,
+          'message',
+          contains('escaped CDN origin'),
+        ),
+      ),
+    );
+    expect(evilHits, 0);
+    cdn.redirectArtifactTo = null;
+
+    // 5. Same-origin redirect within hop limit succeeds; exceeding limit fails.
+    final hopManager = TinyAsrModelManager(
+      modelsDir: tempDir.path,
+      latestUrl: cdn.latestUrl,
+      allowInsecureLoopback: true,
+      resolveProxy: () async {},
+    );
+    cdn.sameOriginRedirectHops = 2;
+    final redirectedManifest = await hopManager.getManifest(forceRefresh: true);
+    expect(redirectedManifest.version, '8bdecc4d2bdd');
+
+    cdn.sameOriginRedirectHops = 5;
+    final freshDir = await Directory.systemTemp.createTemp(
+      'baocode-tinyasr-hops-',
+    );
+    addTearDown(() => freshDir.delete(recursive: true));
+    final tooManyHopsManager = TinyAsrModelManager(
+      modelsDir: freshDir.path,
+      latestUrl: cdn.latestUrl,
+      allowInsecureLoopback: true,
+      resolveProxy: () async {},
+    );
+    await expectLater(
+      tooManyHopsManager.getManifest(),
+      throwsA(
+        isA<VoiceModelException>().having(
+          (e) => e.message,
+          'message',
+          contains('Too many redirects'),
+        ),
+      ),
+    );
+    cdn.sameOriginRedirectHops = 0;
   });
 }

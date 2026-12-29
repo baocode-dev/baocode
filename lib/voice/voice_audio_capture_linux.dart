@@ -110,6 +110,7 @@ class LinuxVoiceAudioCapture implements VoiceAudioCapture {
   StreamSubscription<List<int>>? _stderrSub;
   int _generation = 0;
   bool _capturing = false;
+  bool _stopping = false;
 
   static Future<String?> _defaultFindBinary(String name) async {
     final pathEnv = Platform.environment['PATH'] ?? '';
@@ -190,6 +191,7 @@ class LinuxVoiceAudioCapture implements VoiceAudioCapture {
 
         _process = process;
         _stderrSub = stderrSub;
+        _stopping = false;
         _capturing = true;
 
         final bytesPerSample = spec.isInt16 ? 2 : 4;
@@ -220,7 +222,7 @@ class LinuxVoiceAudioCapture implements VoiceAudioCapture {
             }
           },
           onError: (Object err) {
-            if (!_capturing || _generation != gen) return;
+            if (!_capturing || _stopping || _generation != gen) return;
             _capturing = false;
             onError(
               VoiceCaptureException(
@@ -233,7 +235,7 @@ class LinuxVoiceAudioCapture implements VoiceAudioCapture {
 
         unawaited(
           process.exitCode.then((code) {
-            if (!_capturing || _generation != gen) return;
+            if (!_capturing || _stopping || _generation != gen) return;
             _capturing = false;
             final detail = stderrBuf.toString().trim();
             onError(
@@ -291,19 +293,26 @@ class LinuxVoiceAudioCapture implements VoiceAudioCapture {
 
   @override
   Future<void> stop() async {
-    _generation++;
-    _capturing = false;
+    final gen = _generation;
+    _stopping = true;
     final stdoutSub = _stdoutSub;
     final stderrSub = _stderrSub;
     final process = _process;
     _stdoutSub = null;
     _stderrSub = null;
     _process = null;
-    await stdoutSub?.cancel();
-    await stderrSub?.cancel();
     if (process != null) {
       await _killTree(process);
+      // Let any already-buffered stdout chunks flush before tearing down.
+      await Future<void>.delayed(Duration.zero);
     }
+    if (_generation == gen) {
+      _generation++;
+      _capturing = false;
+      _stopping = false;
+    }
+    await stdoutSub?.cancel();
+    await stderrSub?.cancel();
   }
 
   @override

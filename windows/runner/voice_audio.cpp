@@ -82,6 +82,21 @@ SampleFormat DetectSampleFormat(const WAVEFORMATEX* fmt) {
   return SampleFormat::kUnknown;
 }
 
+size_t BytesPerSample(SampleFormat format) {
+  switch (format) {
+    case SampleFormat::kFloat32:
+    case SampleFormat::kInt32:
+      return 4;
+    case SampleFormat::kInt24:
+      return 3;
+    case SampleFormat::kInt16:
+      return 2;
+    case SampleFormat::kUnknown:
+      return 0;
+  }
+  return 0;
+}
+
 // Reads one mono sample (averaged across channels) from frame |frame_index|.
 float ReadMonoSample(const BYTE* data, size_t frame_index, WORD channels,
                      WORD block_align, SampleFormat format) {
@@ -93,7 +108,9 @@ float ReadMonoSample(const BYTE* data, size_t frame_index, WORD channels,
       case SampleFormat::kFloat32: {
         float v = 0.0f;
         std::memcpy(&v, frame + ch * 4, sizeof(float));
-        sum += v;
+        if (std::isfinite(v)) {
+          sum += v;
+        }
         break;
       }
       case SampleFormat::kInt16: {
@@ -209,7 +226,7 @@ void VoiceAudioChannel::HandleMethodCall(
     return;
   }
   if (method == "stop") {
-    StopCapture();
+    StopCapture(/*drain=*/true);
     result->Success();
     return;
   }
@@ -227,8 +244,9 @@ bool VoiceAudioChannel::StartCapture(std::string* error_code,
     return false;
   }
 
-  HANDLE ready_event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  if (ready_event == nullptr) {
+  auto init = std::make_shared<InitState>();
+  init->ready_event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  if (init->ready_event == nullptr) {
     ::CloseHandle(stop_event_);
     stop_event_ = nullptr;
     *error_code = "capture_failed";
@@ -237,17 +255,16 @@ bool VoiceAudioChannel::StartCapture(std::string* error_code,
   }
 
   const uint64_t gen = generation_.fetch_add(1) + 1;
-  auto init = std::make_shared<InitState>();
 
   capture_thread_ = std::thread(
-      [this, gen, ready_event, init]() { CaptureLoop(gen, ready_event, init); });
+      [this, gen, init]() { CaptureLoop(gen, init); });
 
-  ::WaitForSingleObject(ready_event, 5000);
+  const DWORD wait_result = ::WaitForSingleObject(init->ready_event, 5000);
 
   bool init_ok = false;
   std::string init_code;
   std::string init_msg;
-  {
+  if (wait_result == WAIT_OBJECT_0) {
     std::lock_guard<std::mutex> lock(init->mutex);
     init_ok = init->ok;
     init_code = init->code;
@@ -256,7 +273,6 @@ bool VoiceAudioChannel::StartCapture(std::string* error_code,
 
   if (!init_ok) {
     StopCapture();
-    ::CloseHandle(ready_event);
     {
       std::lock_guard<std::mutex> lock(init->mutex);
       if (init_code.empty()) init_code = init->code;
@@ -264,15 +280,17 @@ bool VoiceAudioChannel::StartCapture(std::string* error_code,
     }
     *error_code = init_code.empty() ? "capture_failed" : init_code;
     *error_message =
-        init_msg.empty() ? "Could not start Windows microphone capture."
-                         : init_msg;
+        init_msg.empty()
+            ? (wait_result == WAIT_TIMEOUT
+                   ? "Timed out starting Windows microphone capture."
+                   : "Could not start Windows microphone capture.")
+            : init_msg;
     return false;
   }
-  ::CloseHandle(ready_event);
   return true;
 }
 
-void VoiceAudioChannel::StopCapture() {
+void VoiceAudioChannel::StopCapture(bool drain) {
   generation_.fetch_add(1);
   if (stop_event_ != nullptr) {
     ::SetEvent(stop_event_);
@@ -284,13 +302,16 @@ void VoiceAudioChannel::StopCapture() {
     ::CloseHandle(stop_event_);
     stop_event_ = nullptr;
   }
+  if (drain) {
+    Drain();
+  }
   std::lock_guard<std::mutex> lock(queue_mutex_);
   audio_queue_.clear();
   error_queue_.clear();
   drain_posted_ = false;
 }
 
-void VoiceAudioChannel::CaptureLoop(uint64_t generation, HANDLE ready_event,
+void VoiceAudioChannel::CaptureLoop(uint64_t generation,
                                     std::shared_ptr<InitState> init) {
   // RAII COM guard declared BEFORE all ComPtr locals so every COM interface
   // releases in reverse stack order prior to ::CoUninitialize().
@@ -311,7 +332,7 @@ void VoiceAudioChannel::CaptureLoop(uint64_t generation, HANDLE ready_event,
       init->message = std::move(msg);
       init->ok = false;
     }
-    ::SetEvent(ready_event);
+    ::SetEvent(init->ready_event);
   };
 
   ComPtr<IMMDeviceEnumerator> enumerator;
@@ -356,8 +377,11 @@ void VoiceAudioChannel::CaptureLoop(uint64_t generation, HANDLE ready_event,
   }
 
   const SampleFormat sample_format = DetectSampleFormat(mix_format.get());
+  const size_t min_block_align =
+      static_cast<size_t>(mix_format->nChannels) * BytesPerSample(sample_format);
   if (sample_format == SampleFormat::kUnknown ||
-      mix_format->nSamplesPerSec == 0 || mix_format->nChannels == 0) {
+      mix_format->nSamplesPerSec == 0 || mix_format->nChannels == 0 ||
+      mix_format->nBlockAlign < min_block_align) {
     fail_init("capture_failed", "Unsupported Windows microphone audio format.");
     return;
   }
@@ -414,7 +438,7 @@ void VoiceAudioChannel::CaptureLoop(uint64_t generation, HANDLE ready_event,
     std::lock_guard<std::mutex> lock(init->mutex);
     init->ok = true;
   }
-  ::SetEvent(ready_event);
+  ::SetEvent(init->ready_event);
 
   Resampler resampler(static_cast<double>(mix_format->nSamplesPerSec));
   std::vector<float> mono_buf;

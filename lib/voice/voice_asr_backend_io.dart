@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:bao_asr/bao_asr.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'tinyasr_catalog.dart';
 import 'voice_asr_backend.dart';
@@ -14,9 +15,14 @@ VoiceLidBackend createPlatformLidBackend() => IsolateLidBackend();
 /// Runs `bao_asr` model loading, live streaming, replay, and second-pass
 /// `beam=4` decoding on a dedicated background worker [Isolate].
 class IsolateAsrBackend implements VoiceAsrBackend {
+  IsolateAsrBackend({@visibleForTesting void Function(SendPort)? entryPoint})
+    : _entryPoint = entryPoint ?? _asrIsolateEntry;
+
+  final void Function(SendPort) _entryPoint;
   Isolate? _isolate;
   SendPort? _sendPort;
   ReceivePort? _receivePort;
+  ReceivePort? _exitPort;
   Future<void>? _starting;
   int _nextId = 1;
   final Map<int, Completer<Object?>> _pending = {};
@@ -28,10 +34,31 @@ class IsolateAsrBackend implements VoiceAsrBackend {
     return _starting ??= _spawn().whenComplete(() => _starting = null);
   }
 
+  void _failAllPending(String reason) {
+    final pending = List<Completer<Object?>>.of(_pending.values);
+    _pending.clear();
+    for (final c in pending) {
+      if (!c.isCompleted) {
+        c.completeError(AsrException(reason));
+      }
+    }
+  }
+
+  void _resetWorkerPorts() {
+    _sendPort = null;
+    _receivePort?.close();
+    _receivePort = null;
+    _exitPort?.close();
+    _exitPort = null;
+    _isolate = null;
+  }
+
   Future<void> _spawn() async {
     final ready = Completer<SendPort>();
     final rx = ReceivePort();
+    final exitPort = ReceivePort();
     _receivePort = rx;
+    _exitPort = exitPort;
     rx.listen((message) {
       if (message is SendPort) {
         if (!ready.isCompleted) ready.complete(message);
@@ -50,16 +77,58 @@ class IsolateAsrBackend implements VoiceAsrBackend {
         }
       }
     });
-    _isolate = await Isolate.spawn(_asrIsolateEntry, rx.sendPort);
-    _sendPort = await ready.future;
+    exitPort.listen((_) {
+      if (!ready.isCompleted) {
+        ready.completeError(
+          const AsrException('ASR worker isolate exited before startup'),
+        );
+      }
+      if (identical(_exitPort, exitPort)) {
+        _resetWorkerPorts();
+      } else {
+        rx.close();
+        exitPort.close();
+      }
+      _failAllPending('ASR worker isolate exited unexpectedly');
+    });
+
+    final isolate = await Isolate.spawn(
+      _entryPoint,
+      rx.sendPort,
+      onExit: exitPort.sendPort,
+      errorsAreFatal: true,
+    );
+    if (_disposed) {
+      isolate.kill(priority: Isolate.immediate);
+      rx.close();
+      exitPort.close();
+      if (identical(_receivePort, rx)) _receivePort = null;
+      if (identical(_exitPort, exitPort)) _exitPort = null;
+      throw const AsrException('ASR worker disposed');
+    }
+    _isolate = isolate;
+
+    final port = await ready.future;
+    if (_disposed) {
+      isolate.kill(priority: Isolate.immediate);
+      rx.close();
+      exitPort.close();
+      if (identical(_isolate, isolate)) _resetWorkerPorts();
+      throw const AsrException('ASR worker disposed');
+    }
+    _sendPort = port;
   }
 
   Future<T> _request<T>(String cmd, Map<String, Object?> args) async {
     await _ensureStarted();
+    final port = _sendPort;
+    if (port == null || _disposed) {
+      throw const AsrException('ASR worker unavailable');
+    }
     final id = _nextId++;
     final completer = Completer<Object?>();
     _pending[id] = completer;
-    _sendPort!.send([id, cmd, args]);
+    port.send([id, cmd, args]);
     return (await completer.future) as T;
   }
 
@@ -153,25 +222,24 @@ class IsolateAsrBackend implements VoiceAsrBackend {
         // Fall through to isolate kill.
       }
     }
-    for (final c in _pending.values) {
-      if (!c.isCompleted) {
-        c.completeError(const AsrException('ASR worker disposed'));
-      }
-    }
-    _pending.clear();
-    _receivePort?.close();
-    _receivePort = null;
-    _isolate?.kill(priority: Isolate.immediate);
-    _isolate = null;
+    _failAllPending('ASR worker disposed');
+    final iso = _isolate;
+    _resetWorkerPorts();
+    iso?.kill(priority: Isolate.immediate);
   }
 }
 
 /// Runs `tinylid` + Silero VAD on a dedicated background worker [Isolate]
 /// concurrently with live ASR streaming.
 class IsolateLidBackend implements VoiceLidBackend {
+  IsolateLidBackend({@visibleForTesting void Function(SendPort)? entryPoint})
+    : _entryPoint = entryPoint ?? _lidIsolateEntry;
+
+  final void Function(SendPort) _entryPoint;
   Isolate? _isolate;
   SendPort? _sendPort;
   ReceivePort? _receivePort;
+  ReceivePort? _exitPort;
   Future<void>? _starting;
   int _nextId = 1;
   final Map<int, Completer<Object?>> _pending = {};
@@ -183,10 +251,31 @@ class IsolateLidBackend implements VoiceLidBackend {
     return _starting ??= _spawn().whenComplete(() => _starting = null);
   }
 
+  void _failAllPending(String reason) {
+    final pending = List<Completer<Object?>>.of(_pending.values);
+    _pending.clear();
+    for (final c in pending) {
+      if (!c.isCompleted) {
+        c.completeError(AsrException(reason));
+      }
+    }
+  }
+
+  void _resetWorkerPorts() {
+    _sendPort = null;
+    _receivePort?.close();
+    _receivePort = null;
+    _exitPort?.close();
+    _exitPort = null;
+    _isolate = null;
+  }
+
   Future<void> _spawn() async {
     final ready = Completer<SendPort>();
     final rx = ReceivePort();
+    final exitPort = ReceivePort();
     _receivePort = rx;
+    _exitPort = exitPort;
     rx.listen((message) {
       if (message is SendPort) {
         if (!ready.isCompleted) ready.complete(message);
@@ -205,16 +294,58 @@ class IsolateLidBackend implements VoiceLidBackend {
         }
       }
     });
-    _isolate = await Isolate.spawn(_lidIsolateEntry, rx.sendPort);
-    _sendPort = await ready.future;
+    exitPort.listen((_) {
+      if (!ready.isCompleted) {
+        ready.completeError(
+          const AsrException('LID worker isolate exited before startup'),
+        );
+      }
+      if (identical(_exitPort, exitPort)) {
+        _resetWorkerPorts();
+      } else {
+        rx.close();
+        exitPort.close();
+      }
+      _failAllPending('LID worker isolate exited unexpectedly');
+    });
+
+    final isolate = await Isolate.spawn(
+      _entryPoint,
+      rx.sendPort,
+      onExit: exitPort.sendPort,
+      errorsAreFatal: true,
+    );
+    if (_disposed) {
+      isolate.kill(priority: Isolate.immediate);
+      rx.close();
+      exitPort.close();
+      if (identical(_receivePort, rx)) _receivePort = null;
+      if (identical(_exitPort, exitPort)) _exitPort = null;
+      throw const AsrException('LID worker disposed');
+    }
+    _isolate = isolate;
+
+    final port = await ready.future;
+    if (_disposed) {
+      isolate.kill(priority: Isolate.immediate);
+      rx.close();
+      exitPort.close();
+      if (identical(_isolate, isolate)) _resetWorkerPorts();
+      throw const AsrException('LID worker disposed');
+    }
+    _sendPort = port;
   }
 
   Future<T> _request<T>(String cmd, Map<String, Object?> args) async {
     await _ensureStarted();
+    final port = _sendPort;
+    if (port == null || _disposed) {
+      throw const AsrException('LID worker unavailable');
+    }
     final id = _nextId++;
     final completer = Completer<Object?>();
     _pending[id] = completer;
-    _sendPort!.send([id, cmd, args]);
+    port.send([id, cmd, args]);
     return (await completer.future) as T;
   }
 
@@ -230,6 +361,9 @@ class IsolateLidBackend implements VoiceLidBackend {
     double maxSpeechSeconds = 30.0,
     bool useAllSpeech = false,
   }) async {
+    if (audio.isEmpty) {
+      return const VoiceLidVerdict(enoughSpeech: false, speechSeconds: 0.0);
+    }
     final raw = await _request<Map<Object?, Object?>>('predict', {
       'pcm': TransferableTypedData.fromList([audio]),
       'len': audio.length,
@@ -269,16 +403,10 @@ class IsolateLidBackend implements VoiceLidBackend {
         // Fall through to isolate kill.
       }
     }
-    for (final c in _pending.values) {
-      if (!c.isCompleted) {
-        c.completeError(const AsrException('LID worker disposed'));
-      }
-    }
-    _pending.clear();
-    _receivePort?.close();
-    _receivePort = null;
-    _isolate?.kill(priority: Isolate.immediate);
-    _isolate = null;
+    _failAllPending('LID worker disposed');
+    final iso = _isolate;
+    _resetWorkerPorts();
+    iso?.kill(priority: Isolate.immediate);
   }
 }
 

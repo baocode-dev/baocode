@@ -24,6 +24,7 @@ final class VoiceAudioChannel: NSObject {
   private var pendingSamples: [Float] = []
   private var capturing = false
   private var generation: UInt64 = 0
+  private var startToken: UInt64 = 0
 
   init(messenger: FlutterBinaryMessenger) {
     channel = FlutterMethodChannel(name: "baocode/voice_audio", binaryMessenger: messenger)
@@ -44,9 +45,19 @@ final class VoiceAudioChannel: NSObject {
         result(granted ? "granted" : "denied")
       }
     case "start":
+      let token: UInt64 = lock.withLock {
+        startToken &+= 1
+        return startToken
+      }
       requestMicrophonePermission { [weak self] granted in
         guard let self else {
           result(FlutterError(code: "disposed", message: "Audio channel closed", details: nil))
+          return
+        }
+        let stillCurrent: Bool = self.lock.withLock { self.startToken == token }
+        guard stillCurrent else {
+          // A stop or newer start arrived while the macOS permission prompt was open.
+          result(nil)
           return
         }
         if !granted {
@@ -75,7 +86,7 @@ final class VoiceAudioChannel: NSObject {
         }
       }
     case "stop":
-      stopCapture()
+      stopCapture(flushTail: true)
       result(nil)
     default:
       result(FlutterMethodNotImplemented)
@@ -225,13 +236,33 @@ final class VoiceAudioChannel: NSObject {
     }
   }
 
-  private func stopCapture() {
-    lock.withLock {
-      generation &+= 1
-      capturing = false
-      pendingSamples.removeAll(keepingCapacity: false)
-    }
+  private func stopCapture(flushTail: Bool = false) {
     tearDownEngine()
+    let tail: [Float] = lock.withLock {
+      startToken &+= 1
+      generation &+= 1
+      let wasCapturing = capturing
+      capturing = false
+      let leftover = (flushTail && wasCapturing) ? pendingSamples : []
+      pendingSamples.removeAll(keepingCapacity: false)
+      return leftover
+    }
+    if !tail.isEmpty {
+      var sumSq: Double = 0
+      for sample in tail {
+        let v = Double(sample)
+        sumSq += v * v
+      }
+      let rms = sqrt(sumSq / Double(tail.count))
+      let data = tail.withUnsafeBytes { Data($0) }
+      channel.invokeMethod(
+        "audio",
+        arguments: [
+          "pcm": FlutterStandardTypedData(float32: data),
+          "rms": rms,
+        ]
+      )
+    }
   }
 
   private func processBuffer(
