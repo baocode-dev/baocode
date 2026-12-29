@@ -7,7 +7,12 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path/path.dart' as p;
 
 import '../../platform/data_dir.dart'
-    show DataDirectory, expandDataDirectory, writeFileAtomically;
+    show
+        DataDirectory,
+        expandDataDirectory,
+        removeLegacyManagedSkill,
+        writeFileAtomically;
+import '../claude_code/claude_environment.dart';
 import 'plugin_icon.dart' show maxPluginIconBytes;
 import 'plugin_locales.dart';
 import 'plugin_manifest.dart';
@@ -54,9 +59,17 @@ Future<void> installPluginSkill({String? configDir}) async {
     );
     final existing = await file.exists() ? await file.readAsString() : null;
     final text = PluginSkill.text();
-    if (!PluginSkill.stale(existing, text)) return;
-    await file.parent.create(recursive: true);
-    await writeFileAtomically(file, text);
+    if (PluginSkill.stale(existing, text)) {
+      await file.parent.create(recursive: true);
+      await writeFileAtomically(file, text);
+    }
+    if (configDir == null) {
+      await removeLegacyManagedSkill(
+        legacyConfigDir: await ClaudeEnvironment.configDir(),
+        name: PluginSkill.name,
+        marker: PluginSkill.marker,
+      );
+    }
   } on Object catch (error) {
     debugPrint('The plugin skill was not written: $error');
   }

@@ -44,6 +44,8 @@ void main() {
       // Installed kernel plugins and the managed Bun runtime (see data_dir.dart).
       ('kernels/installed.json', '[]'),
       ('tools/bun/installed.json', '{}'),
+      // BaoCode-managed skills injected per session via --add-dir.
+      ('bundled-skills/.claude/skills/baocode-usage/SKILL.md', '# Usage'),
       // The browser plugin's profile (see lib/browser/).
       ('browser/profile/Default/Cookies', 'chromium'),
       // The pictures agents made (see lib/images/).
@@ -178,6 +180,11 @@ void main() {
       'browser/profile',
       'browser/profile/Default',
       'browser/profile/Default/Cookies',
+      'bundled-skills',
+      'bundled-skills/.claude',
+      'bundled-skills/.claude/skills',
+      'bundled-skills/.claude/skills/baocode-usage',
+      'bundled-skills/.claude/skills/baocode-usage/SKILL.md',
       'cache',
       'cache/claude-sessions.json',
       'checkpoints',
@@ -228,8 +235,8 @@ void main() {
       Link(p.join(target, 'servers', 'tool-link')).targetSync(),
       p.join(target, 'servers', 'tool', 'bin', 'tool'),
     );
-    expect(progress.first, (0, 20));
-    expect(progress.last, (20, 20));
+    expect(progress.first, (0, 21));
+    expect(progress.last, (21, 21));
     // The old folder is as it was: the web view's files included.
     expect(File(p.join(current, 'Cookies')).existsSync(), isTrue);
     expect(File(p.join(current, 'state', 'state.json')).existsSync(), isTrue);
@@ -291,7 +298,7 @@ void main() {
       File(p.join(target, 'icons', 'index.json')).readAsStringSync(),
       '[{"id": "a"}]',
     );
-    expect(progress.last, (20, 20));
+    expect(progress.last, (21, 21));
     expect(jsonDecode(pointer().readAsStringSync())['dataDir'], target);
   });
 

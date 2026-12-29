@@ -6,7 +6,8 @@ import 'dart:typed_data';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 
-import '../platform/data_dir.dart' show DataDirectory;
+import '../kernel/claude_code/claude_environment.dart';
+import '../platform/data_dir.dart' show DataDirectory, removeLegacyManagedSkill;
 import 'stash_skill.dart';
 
 /// The picture at [path] (absolute), from its file.
@@ -153,10 +154,18 @@ Future<void> installStashSkill(String root, {String? configDir}) async {
             'SKILL.md',
           );
     final text = StashSkill.text(root);
-    if (!StashSkill.stale(await readTextFile(path), text)) return;
-    final file = File(path);
-    await file.parent.create(recursive: true);
-    await file.writeAsString(text);
+    if (StashSkill.stale(await readTextFile(path), text)) {
+      final file = File(path);
+      await file.parent.create(recursive: true);
+      await file.writeAsString(text);
+    }
+    if (configDir == null) {
+      await removeLegacyManagedSkill(
+        legacyConfigDir: await ClaudeEnvironment.configDir(),
+        name: StashSkill.name,
+        marker: StashSkill.marker,
+      );
+    }
   } on Object catch (error) {
     debugPrint('The Stash skill was not written: $error');
   }

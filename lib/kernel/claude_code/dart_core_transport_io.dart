@@ -86,12 +86,24 @@ class DartCoreTransport implements ClaudeCodeTransport {
       autocompact: launch.autocompact,
       persist: launch.persist,
       directories: launch.directories,
-      extraSkillDirs: [
-        if (launch.skillsDirectory case final dir?)
-          p.join(dir, '.claude', 'skills')
-        else
-          ?DataDirectory.current.existingBundledSkillsPath,
-      ],
+      extraSkillDirs: () {
+        final seen = <String>{};
+        final out = <String>[];
+        void add(String path) {
+          if (seen.add(p.normalize(path))) out.add(path);
+        }
+
+        if (launch.skillsDirectory case final dir?) {
+          add(p.join(dir, '.claude', 'skills'));
+        }
+        for (final dir in launch.extraSkillsDirectories) {
+          add(p.join(dir, '.claude', 'skills'));
+        }
+        if (DataDirectory.current.existingBundledSkillsPath case final dir?) {
+          add(dir);
+        }
+        return out;
+      }(),
       flagSettings: launch.settings,
       sdkServers: launch.sdkServers,
       // The app's servers' tools offered as well; user servers are discovered

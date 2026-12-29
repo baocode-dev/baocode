@@ -455,3 +455,26 @@ bool canWriteIn(String path) {
     return false;
   }
 }
+
+/// Removes a legacy BaoCode-managed skill directory under
+/// `<legacyConfigDir>/skills/<name>` if and only if its `SKILL.md` already
+/// exists and still contains [marker]. Never creates any directory under
+/// [legacyConfigDir], and leaves customized copies (without [marker]) intact.
+Future<void> removeLegacyManagedSkill({
+  required String legacyConfigDir,
+  required String name,
+  required String marker,
+}) async {
+  if (legacyConfigDir.isEmpty) return;
+  final dir = Directory(p.join(legacyConfigDir, 'skills', name));
+  final file = File(p.join(dir.path, 'SKILL.md'));
+  try {
+    if (FileSystemEntity.isLinkSync(dir.path)) return;
+    if (!await file.exists()) return;
+    final text = await file.readAsString();
+    if (!text.contains(marker)) return;
+    await dir.delete(recursive: true);
+  } on FileSystemException {
+    // Best-effort migration cleanup; do not block skill installation.
+  }
+}

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:path/path.dart' as p;
 
+import '../kernel/claude_code/claude_environment.dart';
 import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../models/model_providers.dart';
 import '../platform/data_dir.dart';
@@ -86,9 +87,17 @@ abstract final class UsageTools {
       final file = File(path);
       final existing = await file.exists() ? await file.readAsString() : null;
       final text = UsageSkill.text();
-      if (!UsageSkill.stale(existing, text)) return;
-      await file.parent.create(recursive: true);
-      await file.writeAsString(text);
+      if (UsageSkill.stale(existing, text)) {
+        await file.parent.create(recursive: true);
+        await file.writeAsString(text);
+      }
+      if (configDir == null) {
+        await removeLegacyManagedSkill(
+          legacyConfigDir: await ClaudeEnvironment.configDir(),
+          name: UsageSkill.name,
+          marker: UsageSkill.marker,
+        );
+      }
     } on Object catch (error) {
       debugPrint('The usage skill was not written: $error');
     }

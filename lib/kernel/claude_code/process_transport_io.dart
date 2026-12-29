@@ -109,10 +109,12 @@ class ProcessTransport implements ClaudeCodeTransport {
 
   /// Prepares Claude Code's onboarding flag once per resolved config location
   /// before starting the local CLI.
-  @visibleForTesting
   static Future<void> ensureOnboarding(
     Map<String, String> environment, {
-    Future<bool> Function({Map<String, String>? environment})? prepare,
+    Future<ClaudeOnboardingOutcome> Function({
+      Map<String, String>? environment,
+    })?
+    prepare,
   }) {
     final key =
         '${AppPaths.home(environment)}\u0000'
@@ -121,8 +123,12 @@ class ProcessTransport implements ClaudeCodeTransport {
     if (_onboarded.contains(key)) return Future.value();
     return _onboarding.putIfAbsent(key, () async {
       try {
-        await (prepare ?? prepareClaudeOnboarding)(environment: environment);
-        _onboarded.add(key);
+        final outcome = await (prepare ?? ensureClaudeOnboarding)(
+          environment: environment,
+        );
+        if (outcome != ClaudeOnboardingOutcome.failed) {
+          _onboarded.add(key);
+        }
       } finally {
         _onboarding.remove(key);
       }
@@ -161,12 +167,11 @@ class ProcessTransport implements ClaudeCodeTransport {
     final promptFile = told.systemPrompt.isEmpty
         ? null
         : await ClaudeSettingsFile.writePrompt(told.systemPrompt);
+    final bundledDir = DataDirectory.current.existingBundledSkillsDir;
     final started = told.copyWith(
       settingsPath: settingsFile,
       promptPath: promptFile,
-      skillsDirectory:
-          told.skillsDirectory ??
-          DataDirectory.current.existingBundledSkillsDir,
+      extraSkillsDirectories: [...told.extraSkillsDirectories, ?bundledDir],
     );
     Future<void> deleteFiles() async {
       if (settingsFile != null) await ClaudeSettingsFile.delete(settingsFile);

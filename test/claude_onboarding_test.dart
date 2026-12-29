@@ -72,6 +72,10 @@ void main() {
       config.setLastModifiedSync(modified);
       for (var i = 0; i < 3; i++) {
         expect(await prepare(), isFalse);
+        expect(
+          await ensureClaudeOnboarding(environment: environment),
+          ClaudeOnboardingOutcome.alreadyDone,
+        );
       }
       expect(config.readAsStringSync(), text);
       expect(config.lastModifiedSync(), modified);
@@ -89,6 +93,10 @@ void main() {
     test('invalid config is not overwritten: $text', () async {
       config.writeAsStringSync(text);
       expect(await prepare(), isFalse);
+      expect(
+        await ensureClaudeOnboarding(environment: environment),
+        ClaudeOnboardingOutcome.failed,
+      );
       expect(config.readAsStringSync(), text);
       expect(home.listSync(), hasLength(1));
     });

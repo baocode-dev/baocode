@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path/path.dart' as p;
 
-import '../platform/data_dir.dart' show DataDirectory, writeFileAtomically;
+import '../kernel/claude_code/claude_environment.dart';
+import '../platform/data_dir.dart'
+    show DataDirectory, removeLegacyManagedSkill, writeFileAtomically;
 import 'orchestrator_skill.dart';
 
 bool _started = false;
@@ -37,9 +39,17 @@ Future<void> installOrchestratorSkill({String? configDir}) async {
     );
     final existing = await file.exists() ? await file.readAsString() : null;
     final text = OrchestratorSkill.text();
-    if (!OrchestratorSkill.stale(existing, text)) return;
-    await file.parent.create(recursive: true);
-    await writeFileAtomically(file, text);
+    if (OrchestratorSkill.stale(existing, text)) {
+      await file.parent.create(recursive: true);
+      await writeFileAtomically(file, text);
+    }
+    if (configDir == null) {
+      await removeLegacyManagedSkill(
+        legacyConfigDir: await ClaudeEnvironment.configDir(),
+        name: OrchestratorSkill.name,
+        marker: OrchestratorSkill.marker,
+      );
+    }
   } on Object catch (error) {
     debugPrint('The orchestrator skill was not written: $error');
   }

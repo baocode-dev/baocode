@@ -3710,16 +3710,26 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         final additional = List<String>.of(launch.directories);
         final readAdditional = launch.folderInstructions;
         final flagSettings = Map<String, Object?>.of(_flagSettings);
-        final extraSkillDirs = <String>[
-          for (final entry
-              in KernelPluginManager.current?.enabledPluginSkillDirs ??
-                  const [])
-            entry.skillsDir,
-          if (launch.skillsDirectory case final dir?)
-            p.join(dir, '.claude', 'skills')
-          else
-            ?DataDirectory.current.existingBundledSkillsPath,
-        ];
+        final seenSkillDirs = <String>{};
+        final extraSkillDirs = <String>[];
+        void addSkillDir(String path) {
+          if (seenSkillDirs.add(p.normalize(path))) extraSkillDirs.add(path);
+        }
+
+        for (final entry
+            in KernelPluginManager.current?.enabledPluginSkillDirs ??
+                const []) {
+          addSkillDir(entry.skillsDir);
+        }
+        if (launch.skillsDirectory case final dir?) {
+          addSkillDir(p.join(dir, '.claude', 'skills'));
+        }
+        for (final dir in launch.extraSkillsDirectories) {
+          addSkillDir(p.join(dir, '.claude', 'skills'));
+        }
+        if (DataDirectory.current.existingBundledSkillsPath case final dir?) {
+          addSkillDir(dir);
+        }
         brief = await Isolate.run(() {
           try {
             return ForeignBrief.of(
