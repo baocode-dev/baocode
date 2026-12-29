@@ -14,6 +14,7 @@ import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/theme/workbench_theme.dart' show themeColors;
 import 'package:baocode/workspace/chat_quota_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -241,8 +242,9 @@ void main() {
     expect(find.text('bob@example.com'), findsOneWidget);
     expect(find.text('This chat'), findsOneWidget);
     expect(find.text('team'), findsOneWidget);
-    // In the pill too: Alice's is the conversation's.
-    expect(find.textContaining('90% left'), findsNWidgets(2));
+    // In the pill: remaining; in the popover bar: used (matching Plugins/Models).
+    expect(find.textContaining('90% left'), findsOneWidget);
+    expect(find.textContaining('10% used'), findsOneWidget);
     expect(find.textContaining('Disabled · Out of quota'), findsOneWidget);
     expect(find.text('upstream unavailable'), findsOneWidget);
 
@@ -251,7 +253,8 @@ void main() {
       ..usages['a'] = _usage(50, 20)
       ..changed();
     await tester.pump();
-    expect(find.textContaining('50% left'), findsWidgets);
+    expect(find.textContaining('50% left'), findsOneWidget);
+    expect(find.textContaining('50% used'), findsOneWidget);
 
     await tester.tapAt(Offset.zero);
     await tester.pumpAndSettle();
@@ -525,7 +528,7 @@ void main() {
     await tester.pumpAndSettle();
     final unnamedLabel = tester.getRect(find.text('5 小时').first);
     final unnamedBar = tester.getRect(find.byType(FractionallySizedBox).first);
-    final unnamedDetail = tester.getRect(find.textContaining('剩余 90%').first);
+    final unnamedDetail = tester.getRect(find.textContaining('已用 10%').first);
     expect(unnamedLabel.width, 56);
     expect(unnamedBar.left - unnamedLabel.right, 8);
     expect(unnamedDetail.left - unnamedBar.left, greaterThanOrEqualTo(72));
@@ -613,6 +616,86 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<IdeActionButton>(refreshFinder).spinning, isFalse);
     expect(spinner().turns.value, 0);
+    await _unmount(tester);
+  });
+
+  testWidgets('popover window bar uses used-percent width, label, and color '
+      'thresholds matching plugins and models pages', (tester) async {
+    const ag = ModelProvider(
+      id: 'ag',
+      name: 'Antigravity',
+      protocol: ProviderProtocol.antigravity,
+      accounts: [_alice],
+    );
+    await providers.save(ag);
+    final models = parseAntigravityModels({
+      'models': {
+        'gemini-4-neon-high': {'displayName': 'Gemini 4 Neon (High)'},
+      },
+    });
+    CodexUsage agUsage(double remaining) => antigravityUsage(
+      models: models,
+      now: DateTime.now(),
+      summary: {
+        'groups': [
+          {
+            'displayName': 'Gemini Models',
+            'buckets': [
+              {'window': '5h', 'remainingFraction': remaining},
+            ],
+          },
+        ],
+      },
+    );
+    Color? barColor() {
+      final box = tester.widget<FractionallySizedBox>(
+        find.byType(FractionallySizedBox),
+      );
+      final container = box.child! as Container;
+      return (container.decoration! as BoxDecoration).color;
+    }
+
+    session.select(modelRef('ag', 'gemini-4-neon'));
+    codex
+      ..current = _alice
+      ..usages['a'] = agUsage(0.82);
+    await _pump(tester, session: session, providers: providers, codex: codex);
+    await tester.tap(find.byIcon(Codicons.dashboard));
+    await tester.pumpAndSettle();
+
+    final bar = tester.widget<FractionallySizedBox>(
+      find.byType(FractionallySizedBox),
+    );
+    expect(bar.widthFactor, closeTo(0.18, 1e-9));
+    expect(find.textContaining('18% used'), findsOneWidget);
+    expect(barColor(), AppColors.added);
+
+    codex
+      ..usages['a'] = agUsage(0.30)
+      ..changed();
+    await tester.pump();
+    expect(
+      tester
+          .widget<FractionallySizedBox>(find.byType(FractionallySizedBox))
+          .widthFactor,
+      closeTo(0.70, 1e-9),
+    );
+    expect(find.textContaining('70% used'), findsOneWidget);
+    expect(barColor(), AppColors.caution);
+
+    codex
+      ..usages['a'] = agUsage(0.10)
+      ..changed();
+    await tester.pump();
+    expect(
+      tester
+          .widget<FractionallySizedBox>(find.byType(FractionallySizedBox))
+          .widthFactor,
+      closeTo(0.90, 1e-9),
+    );
+    expect(find.textContaining('90% used'), findsOneWidget);
+    expect(barColor(), themeColors['errorForeground']);
+
     await _unmount(tester);
   });
 }
