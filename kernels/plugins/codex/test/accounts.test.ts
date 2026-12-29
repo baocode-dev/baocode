@@ -421,6 +421,34 @@ for await (const line of createInterface({ input: process.stdin })) {
       resetUntilMs: now + MIN_CODEX_COOLDOWN_MS,
     });
 
+    // Comma-terminated hints ("Try again in 15m, or upgrade" / "Try again at 2:58 PM, or upgrade").
+    expect(
+      classifyCodexFailoverError("Usage limit reached. Try again in 15m, or upgrade.", now),
+    ).toEqual({ kind: "quota", resetUntilMs: now + 15 * 60_000 });
+    const atComma = classifyCodexFailoverError(
+      "Usage limit reached. Try again at 2:58 PM, or upgrade.",
+      now,
+    );
+    expect(atComma?.kind).toBe("quota");
+    if (atComma?.kind === "quota") {
+      const dt = new Date(atComma.resetUntilMs);
+      expect(dt.getDate()).toBe(29);
+      expect(dt.getHours()).toBe(14);
+      expect(dt.getMinutes()).toBe(58);
+    }
+    const dateTimeComma = classifyCodexFailoverError(
+      "Usage limit reached. Try again at Dec 30, 2:58 PM, or upgrade.",
+      now,
+    );
+    expect(dateTimeComma?.kind).toBe("quota");
+    if (dateTimeComma?.kind === "quota") {
+      const dt = new Date(dateTimeComma.resetUntilMs);
+      expect(dt.getMonth()).toBe(11);
+      expect(dt.getDate()).toBe(30);
+      expect(dt.getHours()).toBe(14);
+      expect(dt.getMinutes()).toBe(58);
+    }
+
     // Bare business number 429 must not be misclassified as quota exhaustion.
     expect(classifyCodexFailoverError("Order 429 could not be saved", now)).toBeNull();
 

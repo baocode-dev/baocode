@@ -1157,4 +1157,41 @@ for await (const line of createInterface({ input: process.stdin })) {
       ),
     ).toBe(true);
   });
+
+  test("immediate send after manual activate without waiting injects full handoff on B", async () => {
+    const f = makeAccountFixture();
+    await f.send("hello on A", "t1");
+
+    // Fire activate(B) and immediately send without sleeping (covers both
+    // in-flight accountSwitchPromise and stdio IPC handoff race windows).
+    void codexAccountsHandler.activate!(f.host, f.slotB.id, new AbortController().signal);
+    await f.send("immediate follow up", "t2");
+
+    const turnStarts = f.readLogs().filter((l) => l.method === "turn/start");
+    expect(turnStarts).toHaveLength(2);
+    expect(turnStarts[1]?.codexHome).toBe(f.store.slotCodexHome(f.slotB.id));
+    const texts = ((turnStarts[1]?.params?.input as Array<{ text?: string }> | undefined) ?? []).map(
+      (i) => i.text ?? "",
+    );
+    const joined = texts.join("\n");
+    expect(joined).toContain("earlier question");
+    expect(joined).toContain("earlier answer");
+  });
+
+  test("drops invalidated pendingAccountSwitch when target is removed or disabled mid-turn", async () => {
+    const f = makeAccountFixture();
+    const turnPromise = f.send("HOLD_STREAM", "t1");
+    await Bun.sleep(20);
+    await codexAccountsHandler.activate!(f.host, f.slotB.id, new AbortController().signal);
+    // Disable B before turn 1 finishes.
+    await codexAccountsHandler.setEnabled!(f.host, f.slotB.id, false, new AbortController().signal);
+    await turnPromise;
+    await Bun.sleep(40);
+
+    await f.send("next turn", "t2");
+    const turnStarts = f.readLogs().filter((l) => l.method === "turn/start");
+    expect(turnStarts).toHaveLength(2);
+    expect(turnStarts[0]?.codexHome).toBe(f.store.slotCodexHome(f.slotA.id));
+    expect(turnStarts[1]?.codexHome).toBe(f.store.slotCodexHome(f.slotA.id));
+  });
 });

@@ -125,7 +125,7 @@ export function parseCodexResetUntilMs(
   message: string,
   nowMs: number = Date.now(),
 ): number | null {
-  const inMatch = /\btry again in\s+([^,;\n]+?)(?=\.\s|\.$|[;\n]|$)/i.exec(message);
+  const inMatch = /\btry again in\s+([^,;\n]+?)(?=\.\s|\.$|[,;\n]|$)/i.exec(message);
   if (inMatch?.[1]) {
     const ms = parseDurationMs(inMatch[1]);
     if (ms > 0) {
@@ -133,7 +133,7 @@ export function parseCodexResetUntilMs(
     }
   }
 
-  const atMatch = /\btry again at\s+([^;\n]+?)(?=\.\s|\.$|[;\n]|$)/i.exec(message);
+  const atMatch = /\btry again at\s+([^;\n]+?)(?=\.\s|\.$|,\s+(?!\d)|[;\n]|$)/i.exec(message);
   if (atMatch?.[1]) {
     const raw = atMatch[1].trim().replace(/[.,!]+$/, "").trim();
     // 1. Time-only form: "2:58 PM" or "14:58" or "2:58:30 PM"

@@ -652,6 +652,7 @@ class CodexSession implements KernelSession {
   private currentAccountId: string | undefined;
   private clientAccountId: string | undefined;
   private pendingAccountSwitch: string | null = null;
+  private pendingSwitchHandoff = false;
   private accountSwitchPromise: Promise<void> | null = null;
   private unsubAccounts: (() => void) | null = null;
   private turnHadText = false;
@@ -1491,6 +1492,12 @@ class CodexSession implements KernelSession {
       const store = this.getAccountStore();
       const prevSlot = prevId ? store?.find(prevId) : undefined;
       const nextSlot = store?.find(targetId);
+      if (store && (!nextSlot || !nextSlot.enabled)) {
+        if (this.pendingAccountSwitch === targetId) {
+          this.pendingAccountSwitch = null;
+        }
+        return;
+      }
 
       // Always recycle the client without ending an active turn or cancelling queued turns.
       await this.recycleClientForFailover();
@@ -1526,7 +1533,12 @@ class CodexSession implements KernelSession {
       this.serverRejectsRemoteApprovalMode = false;
 
       this.currentAccountId = targetId;
-      this.pendingAccountSwitch = null;
+      if (this.pendingAccountSwitch === targetId) {
+        this.pendingAccountSwitch = null;
+      }
+      if (hadHistory && !opts.inTurnFailover && !this.disposed) {
+        this.pendingSwitchHandoff = true;
+      }
 
       const nextCodexHome = resolveCodexHomeForAccount(this.ctx.host, targetId);
       this.localSkills = scanLocalCodexSkills({
@@ -1566,23 +1578,34 @@ class CodexSession implements KernelSession {
     }
     if (this.disposed) return false;
 
+    const consumePendingHandoff = (switched: boolean): boolean => {
+      const pending = this.pendingSwitchHandoff;
+      this.pendingSwitchHandoff = false;
+      return switched || pending;
+    };
+
+    const store = this.getAccountStore();
     if (this.pendingAccountSwitch) {
       const targetId = this.pendingAccountSwitch;
       this.pendingAccountSwitch = null;
-      const hadHistory = this.hasConversationHistory();
-      if (targetId !== this.currentAccountId) {
+      const nextSlot = store?.find(targetId);
+      if (
+        (!store || (nextSlot && nextSlot.enabled)) &&
+        targetId !== this.currentAccountId
+      ) {
+        const hadHistory = this.hasConversationHistory();
         await this.switchAccount(targetId, {
           emitSwitchEvent: hadHistory,
           inTurnFailover: true,
           emit,
         });
-        return hadHistory;
+        return consumePendingHandoff(hadHistory);
       }
-      return false;
     }
 
-    const store = this.getAccountStore();
-    if (!store || store.accounts.length === 0) return false;
+    if (!store || store.accounts.length === 0) {
+      return consumePendingHandoff(false);
+    }
     const activeId = store.activeAccountId;
     const current = this.currentAccountId ? store.find(this.currentAccountId) : undefined;
 
@@ -1599,13 +1622,13 @@ class CodexSession implements KernelSession {
           inTurnFailover: true,
           emit,
         });
-        return hadHistory;
+        return consumePendingHandoff(hadHistory);
       }
-      return false;
+      return consumePendingHandoff(false);
     }
 
     if (store.balanceStrategy === "manual") {
-      return false;
+      return consumePendingHandoff(false);
     }
 
     const snap = store.toSnapshot();
@@ -1622,10 +1645,10 @@ class CodexSession implements KernelSession {
           inTurnFailover: true,
           emit,
         });
-        return hadHistory;
+        return consumePendingHandoff(hadHistory);
       }
     }
-    return false;
+    return consumePendingHandoff(false);
   }
 
   private classifyFailoverIfEligible(message: string): CodexFailoverClassification | null {
@@ -2658,6 +2681,7 @@ class CodexSession implements KernelSession {
 
   private resetThread(): void {
     this.threadId = null;
+    this.pendingSwitchHandoff = false;
     this.appliedContextWindow = null;
     this.threadHasRollout = false;
     void this.terminals?.refresh();
