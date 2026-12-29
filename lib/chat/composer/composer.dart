@@ -49,6 +49,7 @@ import 'plugin_account_picker.dart';
 import 'session_model_picker.dart';
 import 'kernel_option_text.dart';
 import 'file_drop.dart';
+import 'session_drop.dart';
 import 'suggestion_menu.dart';
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_spinning.dart';
@@ -148,7 +149,7 @@ class ChatComposer extends StatefulWidget {
 
 class ChatComposerState extends State<ChatComposer>
     with ChatKeyTarget
-    implements FileDropDelegate {
+    implements FileDropDelegate, SessionDropDelegate {
   static const _fontSize = 13.5;
   static TextStyle get _textStyle => TextStyle(
     color: AppColors.textPrimary,
@@ -464,6 +465,7 @@ class ChatComposerState extends State<ChatComposer>
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.session, widget.session)) {
       _stopPolish();
+      if (_ghostAt != null) _editGhost(_removeGhost);
       _closeMenu();
       _dismissedTrigger = null;
     }
@@ -1463,8 +1465,8 @@ class ChatComposerState extends State<ChatComposer>
   /// The placeholder and the space after it, as they are in the text.
   String _ghost = '';
 
-  /// What the placeholder shows.
-  List<ComposerFile> _ghostFiles = const [];
+  /// What the placeholder shows (files or conversations).
+  ComposerEmbed? _ghostEmbed;
 
   /// The placeholder is being put in or taken out: no edit of the user's
   /// (see [_handleEditorChanged]), and nothing to undo.
@@ -1507,18 +1509,21 @@ class ChatComposerState extends State<ChatComposer>
     _focusNode.requestFocus();
   }
 
-  void _showGhost(Offset position, List<ComposerFile> files) {
+  void _showGhost(Offset position, List<ComposerFile> files) =>
+      _showGhostEmbed(position, ComposerGhostEmbed.of(files));
+
+  void _showGhostEmbed(Offset position, ComposerEmbed embed) {
     if (!mounted) return;
     final at = _dropOffset(position);
-    if (at == _ghostAt && listEquals(files, _ghostFiles)) return;
+    if (at == _ghostAt && embed == _ghostEmbed) return;
     final shown = _ghostAt != null;
     _editGhost(() {
       _removeGhost();
-      final ghost = '${ComposerGhostEmbed.of(files).atom} ';
+      final ghost = '${embed.atom} ';
       _controller.replaceUnrecorded(at, at, ghost);
       _ghostAt = at;
       _ghost = ghost;
-      _ghostFiles = files;
+      _ghostEmbed = embed;
     });
     // The border shows it.
     if (!shown) setState(() {});
@@ -1536,7 +1541,7 @@ class ChatComposerState extends State<ChatComposer>
     final length = _ghost.length;
     _ghostAt = null;
     _ghost = '';
-    _ghostFiles = const [];
+    _ghostEmbed = null;
     _controller.replaceUnrecorded(at, at + length, '');
   }
 
@@ -1547,6 +1552,37 @@ class ChatComposerState extends State<ChatComposer>
     } finally {
       _ghosting = false;
     }
+  }
+
+  @override
+  ChatSession get dropTargetSession => widget.session;
+
+  @override
+  bool sessionDragOver(Offset position, List<ComposerSession> sessions) {
+    if (!mounted || sessions.isEmpty) return false;
+    _showGhostEmbed(position, ComposerGhostEmbed.sessions(sessions));
+    return true;
+  }
+
+  @override
+  void sessionDragLeave() => _hideGhost();
+
+  @override
+  void sessionDrop(Offset position, List<ComposerSession> sessions) {
+    if (!mounted || sessions.isEmpty) return;
+    final at = _ghostAt ?? _dropOffset(position);
+    _hideGhost();
+    insertSessions(sessions, at: at);
+  }
+
+  /// Puts [sessions] in at [at] (in place of the selection when null), each
+  /// as an inline conversation token (`[Session <id>: <title>]`).
+  void insertSessions(List<ComposerSession> sessions, {int? at}) {
+    if (sessions.isEmpty) return;
+    _insertTags([
+      for (final session in sessions)
+        ComposerTokenEmbed.session(session.id, session.title),
+    ], at: at);
   }
 
   @override
@@ -1907,19 +1943,24 @@ class ChatComposerState extends State<ChatComposer>
       builder: _buildMenu,
       child: FileDropRegion(
         delegate: this,
-        child: DragTarget<StashDragData>(
-          onWillAcceptWithDetails: (details) =>
-              details.data.references.isNotEmpty,
-          onAcceptWithDetails: (details) =>
-              _dropStashes(details.offset, details.data.references),
-          builder: (context, stashes, _) => DragTarget<FileDragData>(
-            onWillAcceptWithDetails: (details) => details.data.files.isNotEmpty,
-            onMove: (details) => _showGhost(details.offset, details.data.files),
-            onLeave: (_) => _hideGhost(),
+        child: SessionDropRegion(
+          delegate: this,
+          child: DragTarget<StashDragData>(
+            onWillAcceptWithDetails: (details) =>
+                details.data.references.isNotEmpty,
             onAcceptWithDetails: (details) =>
-                _dropFiles(details.offset, details.data.files, here: false),
-            builder: (context, candidates, rejected) => _buildBox(
-              focused: focused || _ghostAt != null || stashes.isNotEmpty,
+                _dropStashes(details.offset, details.data.references),
+            builder: (context, stashes, _) => DragTarget<FileDragData>(
+              onWillAcceptWithDetails: (details) =>
+                  details.data.files.isNotEmpty,
+              onMove: (details) =>
+                  _showGhost(details.offset, details.data.files),
+              onLeave: (_) => _hideGhost(),
+              onAcceptWithDetails: (details) =>
+                  _dropFiles(details.offset, details.data.files, here: false),
+              builder: (context, candidates, rejected) => _buildBox(
+                focused: focused || _ghostAt != null || stashes.isNotEmpty,
+              ),
             ),
           ),
         ),

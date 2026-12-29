@@ -32,6 +32,7 @@ import 'chat/composer/composer_files.dart' show CodeReference, ComposerFile;
 import 'chat/composer/composer_mock_data.dart' show Suggestion;
 import 'chat/composer/file_drop.dart';
 import 'chat/composer/file_mentions.dart';
+import 'chat/composer/session_drop.dart';
 import 'chat/open_editor.dart';
 import 'chat/panels/interaction_panel.dart';
 import 'chat/side_panel/file_link.dart' show FileLineRange;
@@ -696,8 +697,26 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _sidePanelShownFor(thread) ? _sidePanel.hide() : _sidePanel.show();
   }
 
-  /// An agent dragged from the sidebar onto the conversations.
-  late final ChatDrag _drag = ChatDrag(onDrop: _drop, onStart: _closeDrawer);
+  /// Content layer beneath [ChatDragLayer], hit-tested for composer drops.
+  final GlobalKey _dragContentKey = GlobalKey();
+
+  /// An agent dragged from the sidebar onto the conversations or a composer.
+  late final ChatDrag _drag = ChatDrag(onDrop: _drop, onStart: _closeDrawer)
+    ..composer = _WorkbenchComposerDrop(
+      contentKey: _dragContentKey,
+      workspace: _workspace,
+      l10n: () => mounted ? context.l10n : null,
+      onDropTarget: _focusComposerPane,
+    );
+
+  void _focusComposerPane(ChatSession session) {
+    for (final pane in _workspace.grid.panes) {
+      if (pane.isOpen && identical(pane.session, session)) {
+        if (!identical(pane, _workspace.current)) _workspace.select(pane);
+        return;
+      }
+    }
+  }
 
   void _setPinned(bool pinned) {
     setState(() => _pinned = pinned);
@@ -1308,7 +1327,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     for (final git in _sidePanelGits.values) {
       git.dispose();
     }
-    _drag.dispose();
+    _drag
+      ..dispose()
+      ..composer = null;
     _width.dispose();
     _looseChatFolder.dispose();
     _ideHistory.dispose();
@@ -3382,29 +3403,32 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             fit: StackFit.expand,
             children: [
               // The header too: it opens the current session's project.
-              ListenableBuilder(
-                listenable: _workspace,
-                builder: (context, _) {
-                  final column = Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // Windows draws its own header over both columns (see
-                      // window_header/); elsewhere the system's is above them.
-                      if (WindowControls.drawsHeader) _buildHeader(),
-                      Expanded(child: _buildContent(narrow)),
-                    ],
-                  );
-                  if (!WindowControls.drawsHeader) return column;
-                  return ColoredBox(
-                    color: _showsIde
-                        ? IdeModernUI.shell
-                        : AppColors.sidebarSurface,
-                    child: OpticalAmbientBackdrop(
-                      arrangement: _backdropArrangement,
-                      child: column,
-                    ),
-                  );
-                },
+              KeyedSubtree(
+                key: _dragContentKey,
+                child: ListenableBuilder(
+                  listenable: _workspace,
+                  builder: (context, _) {
+                    final column = Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // Windows draws its own header over both columns (see
+                        // window_header/); elsewhere the system's is above them.
+                        if (WindowControls.drawsHeader) _buildHeader(),
+                        Expanded(child: _buildContent(narrow)),
+                      ],
+                    );
+                    if (!WindowControls.drawsHeader) return column;
+                    return ColoredBox(
+                      color: _showsIde
+                          ? IdeModernUI.shell
+                          : AppColors.sidebarSurface,
+                      child: OpticalAmbientBackdrop(
+                        arrangement: _backdropArrangement,
+                        child: column,
+                      ),
+                    );
+                  },
+                ),
               ),
               ChatDragLayer(drag: _drag),
               if (widget.settings?.link?.screenHost case final screenHost?)
@@ -6792,4 +6816,105 @@ AgentThread? resolveOrchestratorParentThread(
     }
   }
   return null;
+}
+
+/// Routes sidebar conversation drags onto whichever [SessionDropRegion]
+/// (visible composer) sits under the pointer in [Workbench], rejecting
+/// untouched/unpersisted threads and self-drops into the same conversation.
+class _WorkbenchComposerDrop implements ChatDragComposer {
+  _WorkbenchComposerDrop({
+    required this.contentKey,
+    required this.workspace,
+    required this.l10n,
+    required this.onDropTarget,
+  });
+
+  final GlobalKey contentKey;
+  final Workspace workspace;
+  final AppLocalizations? Function() l10n;
+  final void Function(ChatSession session) onDropTarget;
+
+  RenderSessionDropRegion? _over;
+
+  List<ComposerSession> _sessionsFor(
+    List<AgentThread> threads,
+    ChatSession targetSession,
+  ) {
+    final strings = l10n();
+    if (strings == null) return const [];
+    final targetId =
+        targetSession.sessionId ?? targetSession.kernelContext.resume?.id;
+    final seen = <String>{};
+    final result = <ComposerSession>[];
+    for (final thread in threads) {
+      if (thread.untouched) continue;
+      if (workspace.isAppFolder(thread.project.path)) continue;
+      final id = thread.id?.trim();
+      if (id == null || id.isEmpty) continue;
+      if (thread.record == null &&
+          (!thread.isOpen || thread.session.itemCount == 0)) {
+        continue;
+      }
+      if (thread.isOpen && identical(thread.session, targetSession)) continue;
+      if (targetId != null && targetId == id) continue;
+      if (!seen.add(id)) continue;
+      result.add(
+        ComposerSession(id: id, title: thread.localizedTitle(strings)),
+      );
+    }
+    return result;
+  }
+
+  RenderSessionDropRegion? _regionAt(Offset position) {
+    final box = contentKey.currentContext?.findRenderObject();
+    if (box is! RenderBox) return null;
+    return SessionDropRegion.at(box, position);
+  }
+
+  void _moveTo(RenderSessionDropRegion? next) {
+    final prev = _over;
+    if (identical(prev, next)) return;
+    _over = next;
+    if (prev != null && prev.attached) prev.delegate.sessionDragLeave();
+  }
+
+  @override
+  bool hover(List<AgentThread> threads, Offset position) {
+    final region = _regionAt(position);
+    if (region == null) {
+      _moveTo(null);
+      return false;
+    }
+    final sessions = _sessionsFor(threads, region.delegate.dropTargetSession);
+    if (sessions.isEmpty) {
+      _moveTo(null);
+      return false;
+    }
+    _moveTo(region);
+    final accepted = region.delegate.sessionDragOver(position, sessions);
+    if (!accepted) {
+      _moveTo(null);
+      return false;
+    }
+    return true;
+  }
+
+  @override
+  void leave() => _moveTo(null);
+
+  @override
+  void drop(List<AgentThread> threads, Offset position) {
+    final region = _regionAt(position) ?? _over;
+    _moveTo(region);
+    _over = null;
+    if (region == null || !region.attached) return;
+    final targetSession = region.delegate.dropTargetSession;
+    final sessions = _sessionsFor(threads, targetSession);
+    if (sessions.isEmpty) {
+      region.delegate.sessionDragLeave();
+      return;
+    }
+    region.delegate.sessionDrop(position, sessions);
+    onDropTarget(targetSession);
+  }
 }

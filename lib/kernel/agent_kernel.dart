@@ -489,6 +489,11 @@ abstract interface class ManagesMcpServers {
   Future<Uri?> authenticateMcpServer(String name);
 }
 
+/// Exposes BaoCode's in-process SDK MCP tools (such as `session_read`).
+abstract interface class ExposesSdkTools {
+  bool get exposesSdkTools;
+}
+
 // --- Sessions ------------------------------------------------------------------
 
 /// A conversation a kernel kept, to list and continue.
