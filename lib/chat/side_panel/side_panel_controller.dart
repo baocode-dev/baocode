@@ -699,7 +699,13 @@ class AgentSidePanel extends ChangeNotifier {
   }) {
     final tabs = tabsOf(conversation);
     if (request.plan) return _openPlan(conversation, tabs, request);
-    if (listAway && !request.diff) _listAway = true;
+    if (!request.diff) {
+      if (listAway) {
+        _listAway = true;
+      } else if (!(_pane != null ? shownIn(conversation) : _shown)) {
+        _listAway = false;
+      }
+    }
     final list = request.diff ? tabs.diffs : tabs.files;
     if (request.diff) {
       // One change at a time, as the log shows them: the one before goes,

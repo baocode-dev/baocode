@@ -1563,7 +1563,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (link.type == TerminalLinkType.localFile) {
       final line = link.line;
       final range = line == null ? null : FileLineRange(line, line);
-      if (_openInSidePanel(FileOpenRequest(link.path!, range: range))) return;
+      if (_openInSidePanel(
+        FileOpenRequest(link.path!, range: range),
+        listAway: true,
+      )) {
+        return;
+      }
     }
     switch (link.type) {
       case TerminalLinkType.url:
@@ -5180,11 +5185,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// Opens [request] in the side panel of the agent shown, as a file its
   /// conversation names does (Customize or the stashes give way to it);
   /// false where the IDE shows or no agent does.
-  bool _openInSidePanel(FileOpenRequest request) {
+  bool _openInSidePanel(FileOpenRequest request, {bool listAway = false}) {
     final thread = _agentThread ?? _workspace.current;
     if (_showsIde || thread == null) return false;
     _closeCustomize();
-    _sidePanel.open(thread.session, request, listAway: true);
+    _sidePanel.open(thread.session, request, listAway: listAway);
     return true;
   }
 
