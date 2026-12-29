@@ -8046,7 +8046,7 @@
   "remoteAddServer": "Add SSH Server...",
   "remoteEditServer": "Edit",
   "settingsSectionSsh": "SSH Servers",
-  "settingsSshKeywords": "ssh remote server host jump bastion key password core skills",
+  "settingsSshKeywords": "ssh remote server host jump bastion key password core skills model models claude",
   "sshSettingsDescription": "The servers remote projects connect to: their address, how they sign in, a jump host, and the core each runs.",
   "sshSettingsServers": "Servers",
   "sshSettingsServersDescription": "Those added in the app, and the hosts the sidebar has.",
@@ -9391,6 +9391,9 @@
   "remoteShareUserSkillsGroup": "Skills",
   "remoteShareUserSkills": "Share Local User Skills",
   "remoteShareUserSkillsDetail": "Project this computer’s user skills (~/.claude/skills) into a temporary directory for remote agents without changing files on the remote host. Remote skills with the same name take precedence.",
+  "remoteBuiltinModelsGroup": "Models",
+  "remoteBuiltinModels": "Show Remote Claude Code Models",
+  "remoteBuiltinModelsDetail": "Offer the server’s own Claude Code models in the model picker when its core uses Claude Code CLI. Turn off to hide them and show only upstreams and plugins from Settings → Models while continuing to run on the server’s Claude Code CLI.",
   "sidePanelPorts": "Ports",
   "portsEmpty": "No ports are forwarded. A server on {host} that prints its http://localhost address is forwarded here on its own.",
   "@portsEmpty": {

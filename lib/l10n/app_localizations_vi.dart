@@ -11565,7 +11565,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get settingsSshKeywords =>
-      'ssh từ xa máy chủ host jump bastion khóa mật khẩu lõi kỹ năng';
+      'ssh từ xa máy chủ host jump bastion khóa mật khẩu lõi kỹ năng mô hình claude model models';
 
   @override
   String get sshSettingsDescription =>
@@ -14925,6 +14925,16 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String get remoteShareUserSkillsDetail =>
       'Đưa các kỹ năng người dùng trên máy này (~/.claude/skills) vào thư mục tạm cho agent từ xa mà không thay đổi tệp trên máy chủ. Kỹ năng từ xa trùng tên được ưu tiên.';
+
+  @override
+  String get remoteBuiltinModelsGroup => 'Mô hình';
+
+  @override
+  String get remoteBuiltinModels => 'Hiển thị mô hình Claude Code từ xa';
+
+  @override
+  String get remoteBuiltinModelsDetail =>
+      'Hiển thị nhóm mô hình Claude Code sẵn có của máy chủ trong bộ chọn mô hình khi dùng lõi Claude Code CLI. Tắt đi để ẩn nhóm này và chỉ giữ lại các thượng nguồn cùng tiện ích bổ sung trong Cài đặt → Mô hình, trong khi vẫn tiếp tục chạy bằng Claude Code CLI trên máy chủ.';
 
   @override
   String get sidePanelPorts => 'Cổng';

@@ -731,7 +731,7 @@ class ClaudeCodeKernel
 
   /// The model asked for, as the CLI names it (e.g. `opus[1m]`), or a
   /// provider's ([modelRef]). When Claude Code as set up here is not offered
-  /// (BaoCode's own core, or hidden in Settings → Models on this machine),
+  /// (BaoCode's own core, or hidden in Settings → Models / Settings → SSH),
   /// anything not resolving to an offered upstream falls back as the picker
   /// shows it: to the first offered upstream's model.
   String? get _model {
@@ -987,7 +987,9 @@ class ClaudeCodeKernel
         final picked = _providers.remapLegacyModelRef(_pickedModel);
         final wantsPlugin =
             parsePluginModelRef(picked) != null ||
-            (!_builtinOffered && _firstModel == null && _pickedModel == null);
+            (!_builtinOffered &&
+                _firstModel == null &&
+                _resolveCustom(picked) == null);
         if (wantsPlugin) {
           await pluginManager.ready;
           if (_disposed) return;
@@ -5047,11 +5049,14 @@ class ClaudeCodeKernel
   }
 
   /// Whether Claude Code as set up where this session runs is in the picker:
-  /// Settings → Models' built-in toggle hides this machine's setup alone; an
-  /// SSH host is governed by its own [SshCore] setting.
+  /// Settings → Models' built-in toggle hides this machine's setup; Settings →
+  /// SSH's toggle hides remote hosts' Claude Code models while still allowing
+  /// their Claude Code CLI core to run upstream models.
   bool get _builtinOffered =>
       _builtinAvailable &&
-      (RemoteLocation.isRemote(_cwd) || !_providers.builtinHidden);
+      (RemoteLocation.isRemote(_cwd)
+          ? !_providers.remoteBuiltinHidden
+          : !_providers.builtinHidden);
 
   /// The provider and model [ref] picks if offered in this session.
   (ModelProvider, ProviderModel)? _resolveCustom(String? ref) =>
@@ -5279,6 +5284,14 @@ class ClaudeCodeKernel
         _launchedModel != null &&
         _resolveCustom(_launchedModel) == null) {
       _launchedModel = null;
+      release();
+    } else if (_transport != null &&
+        _launchedProvider.isEmpty &&
+        !_builtinOffered &&
+        _providerKey != _launchedProvider) {
+      // Started on Claude Code's own setup, now hidden while an upstream or
+      // plugin takes over: let go (once idle) so the next message launches on
+      // the fallback model without interrupting an active turn.
       release();
     }
   }

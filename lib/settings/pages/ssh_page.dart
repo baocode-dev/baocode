@@ -5,10 +5,12 @@ import 'package:bao_remote/client.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 
+import '../../channel/channel_setup.dart' show ChannelSetup;
 import '../../ide/ide_button.dart';
 import '../../ide/ide_dialog.dart';
 import '../../ide/ide_menu.dart';
 import '../../l10n/l10n.dart';
+import '../../models/model_providers.dart' show ModelProviders;
 import '../../remote/remote_files.dart' show defaultRemoteConfigHosts;
 import '../../remote/remote_host_settings.dart';
 import '../../remote/remote_location.dart';
@@ -34,18 +36,24 @@ class SshSettingsPage extends StatefulWidget {
     this.workspace,
     this.settings,
     this.configHosts,
+    this.channelBuild = ChannelSetup.channelBuild,
   });
 
   /// The window's; none under test.
   final Workspace? workspace;
 
-  /// `settings.json`, for remote-wide options (sharing local user skills);
-  /// none under test where not given.
+  /// `settings.json`, for remote-wide options (sharing local user skills,
+  /// offering remote hosts' built-in Claude Code models); none under test
+  /// where not given.
   final UserSettings? settings;
 
   /// The hosts of `~/.ssh/config`; [defaultRemoteConfigHosts] when not
   /// given.
   final Future<List<String>> Function()? configHosts;
+
+  /// Whether this is the channel build ([ChannelSetup.channelBuild]);
+  /// overridable under test.
+  final bool channelBuild;
 
   @override
   State<SshSettingsPage> createState() => _SshSettingsPageState();
@@ -240,6 +248,31 @@ class _SshSettingsPageState extends State<SshSettingsPage> {
                           .catchError((Object error) {
                             debugPrint(
                               '${RemoteSkillsSetting.settingKey} not kept: '
+                              '$error',
+                            );
+                          }),
+                    ),
+                  ),
+                ],
+              ),
+            if (widget.settings case final settings? when !widget.channelBuild)
+              SettingsGroup(
+                title: l10n.remoteBuiltinModelsGroup,
+                children: [
+                  SettingsSwitchRow(
+                    label: l10n.remoteBuiltinModels,
+                    description: l10n.remoteBuiltinModelsDetail,
+                    value:
+                        settings[ModelProviders.remoteBuiltinHiddenKey] != true,
+                    onChanged: (on) => unawaited(
+                      settings
+                          .update(
+                            ModelProviders.remoteBuiltinHiddenKey,
+                            on ? null : true,
+                          )
+                          .catchError((Object error) {
+                            debugPrint(
+                              '${ModelProviders.remoteBuiltinHiddenKey} not kept: '
                               '$error',
                             );
                           }),

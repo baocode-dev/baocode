@@ -1,20 +1,32 @@
-import 'package:bao_remote/client.dart' show SshCore, SshServer;
+import 'package:bao_remote/client.dart' show RemoteProcess, SshCore, SshServer;
+import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/icons/brand_logos.dart' show BrandLogo;
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_core_setting.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
+import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
+import 'package:baocode/remote/remote_claude.dart'
+    show remoteCoreOf, startRemoteCore;
 import 'package:baocode/remote/remote_location.dart';
 import 'package:baocode/remote/ssh_host.dart';
 import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart' show Color, Icons;
 import 'package:flutter_test/flutter_test.dart';
+
+import '../kernel_test.dart' show FakeCli;
+
+class _FakeRemoteProcess implements RemoteProcess {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 class _FakePluginManager extends KernelPluginManager {
   _FakePluginManager(this.installed, this._models);
@@ -38,6 +50,7 @@ class _FakePluginManager extends KernelPluginManager {
     modelLookups.add((pluginId: pluginId, host: host));
     return host == null ? (_models[pluginId] ?? const []) : const [];
   }
+
   @override
   Future<void> initialize() async {}
   @override
@@ -423,4 +436,307 @@ void main() {
       );
     },
   );
+
+  test('hiding remote Claude Code hides it on SSH Automatic/CLI hosts only, '
+      'keeping local Claude Code offered and selected', () async {
+    ClaudeCore.current = () => ClaudeCore.cli;
+    final providers = ModelProviders.memory(providers: [customApiProvider]);
+    expect(providers.remoteBuiltinHidden, isFalse);
+
+    await providers.setRemoteBuiltinHidden(true);
+    expect(providers.remoteBuiltinHidden, isTrue);
+    expect(providers.builtinHidden, isFalse);
+
+    final local = makeKernel(cwd: '/Users/me/app', providers: providers);
+    addTearDown(local.dispose);
+    expect(
+      local.model.options.any((o) => o.group?.id == builtinProviderId),
+      isTrue,
+    );
+    expect(local.model.selected, 'default');
+
+    for (final host in const ['dev', 'cli-host']) {
+      final remote = makeKernel(
+        cwd: RemoteLocation.of(host, '/home/me/app'),
+        providers: providers,
+      );
+      addTearDown(remote.dispose);
+      expect(
+        remote.model.options.any((o) => o.group?.id == builtinProviderId),
+        isFalse,
+      );
+      expect(
+        remote.model.options.any((o) => o.group?.id == customApiProvider.id),
+        isTrue,
+      );
+      expect(remote.model.options.any((o) => o.group?.id == agyGroup), isTrue);
+      expect(
+        remote.model.selected,
+        modelRef(customApiProvider.id, 'deepseek-chat'),
+      );
+      expect(
+        remote.permission.options.map((o) => o.id),
+        isNot(contains('auto')),
+      );
+    }
+
+    // Flipping both independently keeps local and remote completely isolated.
+    await providers.setRemoteBuiltinHidden(false);
+    await providers.setBuiltinHidden(true);
+    expect(providers.remoteBuiltinHidden, isFalse);
+    expect(providers.builtinHidden, isTrue);
+    expect(
+      local.model.options.any((o) => o.group?.id == builtinProviderId),
+      isFalse,
+    );
+    final remote = makeKernel(
+      cwd: RemoteLocation.of('cli-host', '/home/me/app'),
+      providers: providers,
+    );
+    addTearDown(remote.dispose);
+    expect(
+      remote.model.options.any((o) => o.group?.id == builtinProviderId),
+      isTrue,
+    );
+    expect(remote.model.selected, 'default');
+  });
+
+  test(
+    'hiding remote Claude Code falls back to plugin model when no API upstream '
+    'is configured',
+    () async {
+      final providers = ModelProviders.memory();
+      await providers.setRemoteBuiltinHidden(true);
+
+      for (final host in const ['dev', 'cli-host']) {
+        final remote = makeKernel(
+          cwd: RemoteLocation.of(host, '/home/me/app'),
+          providers: providers,
+        );
+        addTearDown(remote.dispose);
+        expect(
+          remote.model.options.any((o) => o.group?.id == builtinProviderId),
+          isFalse,
+        );
+        expect(remote.model.selected, agyPluginModel);
+        expect(remote.model.options, isNotEmpty);
+      }
+    },
+  );
+
+  test('hiding remote Claude Code with no upstreams or plugins matches local '
+      'builtinHidden behavior safely', () async {
+    ClaudeCore.current = () => ClaudeCore.cli;
+    KernelPluginManager.current = null;
+    final localProviders = ModelProviders.memory();
+    await localProviders.setBuiltinHidden(true);
+    final remoteProviders = ModelProviders.memory();
+    await remoteProviders.setRemoteBuiltinHidden(true);
+
+    final localKernel = makeKernel(
+      cwd: '/Users/me/app',
+      providers: localProviders,
+    );
+    final localSession = ChatSession(
+      kernel: KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        description: '',
+        icon: MockKernels.claudeCode.icon,
+        create: (_) => localKernel,
+      ),
+      kernelContext: const KernelContext(cwd: '/Users/me/app'),
+    );
+    addTearDown(localSession.dispose);
+
+    for (final host in const ['dev', 'cli-host']) {
+      final cwd = RemoteLocation.of(host, '/home/me/app');
+      final remoteKernel = makeKernel(cwd: cwd, providers: remoteProviders);
+      final remoteSession = ChatSession(
+        kernel: KernelDescriptor(
+          id: 'claude-code',
+          label: 'Claude Code',
+          description: '',
+          icon: MockKernels.claudeCode.icon,
+          create: (_) => remoteKernel,
+        ),
+        kernelContext: KernelContext(cwd: cwd),
+      );
+      addTearDown(remoteSession.dispose);
+
+      expect(remoteKernel.model.options, isEmpty);
+      expect(localKernel.model.options, isEmpty);
+      expect(remoteKernel.model.selected, localKernel.model.selected);
+      expect(remoteSession.models, isNull);
+      expect(localSession.models, isNull);
+    }
+  });
+
+  test('toggling remoteBuiltinHidden dynamically refreshes open SSH sessions, '
+      'releases idle builtin process, spares active turns, and restores builtin '
+      'when re-enabled', () async {
+    final providers = ModelProviders.memory(providers: [customApiProvider]);
+    final launches = <ClaudeLaunch>[];
+    final clis = <FakeCli>[];
+    final kernel = ClaudeCodeKernel(
+      MockKernels.claudeCode,
+      KernelContext(cwd: RemoteLocation.of('dev', '/home/me/app')),
+      start: (launch) async {
+        launches.add(launch);
+        final cli = FakeCli();
+        clis.add(cli);
+        return cli;
+      },
+      providers: providers,
+      providerEnvironment: (provider, model) async => {
+        'ANTHROPIC_BASE_URL': 'http://127.0.0.1:12345/p/${provider.id}',
+        'ANTHROPIC_MODEL': model,
+      },
+    );
+    addTearDown(kernel.dispose);
+
+    var infoChanges = 0;
+    final sub = kernel.events.listen((event) {
+      if (event is KernelInfoChanged) infoChanges++;
+    });
+    addTearDown(sub.cancel);
+
+    expect(
+      kernel.model.options.any((o) => o.group?.id == builtinProviderId),
+      isTrue,
+    );
+    expect(kernel.model.selected, 'default');
+
+    // Start an idle remote process on the server's built-in Claude Code.
+    kernel.prepare();
+    await pumpEventQueue();
+    expect(launches, hasLength(1));
+    expect(launches.single.env, isNull);
+    expect(clis.single.closed, isFalse);
+
+    // Hide remote built-in models: picker updates immediately and the idle
+    // built-in process is released.
+    infoChanges = 0;
+    await providers.setRemoteBuiltinHidden(true);
+    await pumpEventQueue();
+    expect(infoChanges, greaterThan(0));
+    expect(
+      kernel.model.options.any((o) => o.group?.id == builtinProviderId),
+      isFalse,
+    );
+    expect(
+      kernel.model.selected,
+      modelRef(customApiProvider.id, 'deepseek-chat'),
+    );
+    expect(clis.single.closed, isTrue);
+
+    // Show remote built-in models again: picker immediately restores it.
+    infoChanges = 0;
+    await providers.setRemoteBuiltinHidden(false);
+    await pumpEventQueue();
+    expect(infoChanges, greaterThan(0));
+    expect(
+      kernel.model.options.any((o) => o.group?.id == builtinProviderId),
+      isTrue,
+    );
+    expect(kernel.model.selected, 'default');
+
+    // Start an active turn on the remote built-in model, then hide it
+    // mid-turn: the active turn must NOT be interrupted.
+    kernel.send(const KernelTurn(id: 'u1', text: 'hello'));
+    await pumpEventQueue();
+    expect(launches, hasLength(2));
+    expect(launches.last.env, isNull);
+    final activeCli = clis.last;
+    activeCli.push({
+      'type': 'system',
+      'subtype': 'init',
+      'session_id': 'remote-s1',
+    });
+    await pumpEventQueue();
+
+    await providers.setRemoteBuiltinHidden(true);
+    await pumpEventQueue();
+    expect(
+      kernel.model.options.any((o) => o.group?.id == builtinProviderId),
+      isFalse,
+    );
+    expect(
+      kernel.model.selected,
+      modelRef(customApiProvider.id, 'deepseek-chat'),
+    );
+    expect(activeCli.closed, isFalse);
+
+    // Once the turn finishes and the CLI reports idle, it is released and the
+    // next message resumes on the fallback upstream over the remote CLI core.
+    activeCli
+      ..push({'type': 'result', 'subtype': 'success', 'is_error': false})
+      ..push({
+        'type': 'system',
+        'subtype': 'session_state_changed',
+        'state': 'idle',
+      });
+    await pumpEventQueue();
+    expect(activeCli.closed, isTrue);
+
+    kernel.send(const KernelTurn(id: 'u2', text: 'follow up'));
+    await pumpEventQueue();
+    expect(launches, hasLength(3));
+    expect(launches.last.resume, 'remote-s1');
+    expect(launches.last.env, isNotNull);
+    expect(launches.last.builtinCore, isFalse);
+    expect(launches.last.pluginId, isNull);
+    expect(launches.last.model, 'deepseek-chat');
+  });
+
+  test('SSH Automatic and CLI hosts with remoteBuiltinHidden still launch on '
+      'remote Claude Code CLI core instead of built-in core', () async {
+    final providers = ModelProviders.memory(providers: [customApiProvider]);
+    await providers.setRemoteBuiltinHidden(true);
+
+    for (final (host, expectedCore) in const [
+      ('dev', SshCore.auto),
+      ('cli-host', SshCore.cli),
+    ]) {
+      expect(remoteCoreOf(host), expectedCore);
+      final launches = <ClaudeLaunch>[];
+      final kernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        KernelContext(cwd: RemoteLocation.of(host, '/home/me/app')),
+        start: (launch) async {
+          launches.add(launch);
+          return FakeCli();
+        },
+        providers: providers,
+        providerEnvironment: (provider, model) async => {
+          'ANTHROPIC_BASE_URL': 'http://127.0.0.1:12345/p/${provider.id}',
+          'ANTHROPIC_MODEL': model,
+        },
+      );
+      addTearDown(kernel.dispose);
+
+      kernel.prepare();
+      await pumpEventQueue();
+      expect(launches, hasLength(1));
+      final launch = launches.single;
+      expect(launch.builtinCore, isFalse);
+      expect(launch.pluginId, isNull);
+      expect(launch.env, isNotNull);
+      expect(launch.model, 'deepseek-chat');
+
+      final triedCores = <String?>[];
+      await startRemoteCore(
+        SshHosts.instance[host],
+        model: launch.env != null,
+        builtin: launch.builtinCore,
+        install: false,
+        start: (core) async {
+          triedCores.add(core);
+          return _FakeRemoteProcess();
+        },
+      );
+      // `null` requests the server's Claude Code CLI rather than `'builtin'`.
+      expect(triedCores, [null]);
+    }
+  });
 }
