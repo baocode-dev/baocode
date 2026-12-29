@@ -67,6 +67,7 @@ class ModelProviders extends ChangeNotifier {
   static const providersOrderedKey = 'models.providers.ordered';
   static const legacyAgyProviderIdsKey = 'models.legacyAgyProviderIds';
   static const builtinHiddenKey = 'models.builtin.hidden';
+  static const remoteBuiltinHiddenKey = 'models.remoteBuiltin.hidden';
   static const defaultKey = 'models.default';
   static const auxiliaryKey = 'models.auxiliary';
   static const actionsKey = 'models.actions';
@@ -314,6 +315,10 @@ class ModelProviders extends ChangeNotifier {
   /// picker.
   bool get builtinHidden => _read(builtinHiddenKey) == true;
 
+  /// Whether Claude Code as set up on remote SSH hosts is left out of the
+  /// picker.
+  bool get remoteBuiltinHidden => _read(remoteBuiltinHiddenKey) == true;
+
   /// Whether there is Claude Code as set up on this machine (its login,
   /// its models, its settings') to run on: only for the CLI. BaoCode's own
   /// core runs on the upstreams here alone, and the channel build on its
@@ -540,6 +545,9 @@ class ModelProviders extends ChangeNotifier {
 
   Future<void> setBuiltinHidden(bool hidden) =>
       _write(builtinHiddenKey, hidden ? true : null);
+
+  Future<void> setRemoteBuiltinHidden(bool hidden) =>
+      _write(remoteBuiltinHiddenKey, hidden ? true : null);
 
   Future<void> setDefaultModel(String? model) => _write(defaultKey, model);
 

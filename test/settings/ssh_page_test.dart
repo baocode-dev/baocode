@@ -5,6 +5,7 @@ import 'package:bao_remote/claude.dart' show ClaudeUnavailable;
 import 'package:bao_remote/client.dart';
 import 'package:baocode/ide/ide_input.dart';
 import 'package:baocode/l10n/l10n.dart';
+import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/models/secret_store.dart';
 import 'package:baocode/remote/remote_host_settings.dart';
 import 'package:baocode/remote/remote_skills.dart';
@@ -412,5 +413,99 @@ void main() {
       RemoteSkillsSetting.enabled(userSettings[RemoteSkillsSetting.settingKey]),
       isTrue,
     );
+  });
+
+  testWidgets(
+    'remote Claude Code models toggle is on by default and persists in '
+    'settings.json',
+    (tester) async {
+      final userSettings = UserSettings(p.join(dir.path, 'settings.json'));
+      addTearDown(userSettings.dispose);
+      await tester.runAsync(() => userSettings.load());
+      final providers = ModelProviders.settings(userSettings);
+      addTearDown(providers.dispose);
+
+      Future<void> settle(bool Function() done) async {
+        for (var i = 0; i < 100; i++) {
+          if (done()) {
+            await tester.pump();
+            return;
+          }
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          );
+          await tester.pump();
+        }
+        fail('timed out');
+      }
+
+      tester.view.physicalSize = const Size(1000, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppLocalizations.delegate],
+          home: Scaffold(
+            body: SshSettingsPage(
+              workspace: workspace,
+              settings: userSettings,
+              configHosts: () async => ['bastion'],
+              channelBuild: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Models'), findsOneWidget);
+      expect(find.text('Show Remote Claude Code Models'), findsOneWidget);
+      expect(userSettings[ModelProviders.remoteBuiltinHiddenKey], isNull);
+      expect(providers.remoteBuiltinHidden, isFalse);
+
+      await tester.tap(find.text('Show Remote Claude Code Models'));
+      await settle(
+        () => userSettings[ModelProviders.remoteBuiltinHiddenKey] == true,
+      );
+      expect(providers.remoteBuiltinHidden, isTrue);
+
+      await tester.tap(find.text('Show Remote Claude Code Models'));
+      await settle(
+        () => !userSettings.values.containsKey(
+          ModelProviders.remoteBuiltinHiddenKey,
+        ),
+      );
+      expect(userSettings[ModelProviders.remoteBuiltinHiddenKey], isNull);
+      expect(providers.remoteBuiltinHidden, isFalse);
+    },
+  );
+
+  testWidgets('remote Claude Code models toggle is hidden in channel builds', (
+    tester,
+  ) async {
+    final userSettings = UserSettings(p.join(dir.path, 'settings.json'));
+    addTearDown(userSettings.dispose);
+    await tester.runAsync(() => userSettings.load());
+
+    tester.view.physicalSize = const Size(1000, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: const [AppLocalizations.delegate],
+        home: Scaffold(
+          body: SshSettingsPage(
+            workspace: workspace,
+            settings: userSettings,
+            configHosts: () async => ['bastion'],
+            channelBuild: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Share Local User Skills'), findsOneWidget);
+    expect(find.text('Show Remote Claude Code Models'), findsNothing);
+    expect(find.text('Models'), findsNothing);
   });
 }

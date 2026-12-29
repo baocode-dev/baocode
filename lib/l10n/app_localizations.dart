@@ -18741,7 +18741,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsSshKeywords.
   ///
   /// In en, this message translates to:
-  /// **'ssh remote server host jump bastion key password core skills'**
+  /// **'ssh remote server host jump bastion key password core skills model models claude'**
   String get settingsSshKeywords;
 
   /// No description provided for @sshSettingsDescription.
@@ -24119,6 +24119,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Project this computer’s user skills (~/.claude/skills) into a temporary directory for remote agents without changing files on the remote host. Remote skills with the same name take precedence.'**
   String get remoteShareUserSkillsDetail;
+
+  /// No description provided for @remoteBuiltinModelsGroup.
+  ///
+  /// In en, this message translates to:
+  /// **'Models'**
+  String get remoteBuiltinModelsGroup;
+
+  /// No description provided for @remoteBuiltinModels.
+  ///
+  /// In en, this message translates to:
+  /// **'Show Remote Claude Code Models'**
+  String get remoteBuiltinModels;
+
+  /// No description provided for @remoteBuiltinModelsDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Offer the server’s own Claude Code models in the model picker when its core uses Claude Code CLI. Turn off to hide them and show only upstreams and plugins from Settings → Models while continuing to run on the server’s Claude Code CLI.'**
+  String get remoteBuiltinModelsDetail;
 
   /// No description provided for @sidePanelPorts.
   ///

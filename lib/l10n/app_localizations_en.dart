@@ -11524,7 +11524,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsSshKeywords =>
-      'ssh remote server host jump bastion key password core skills';
+      'ssh remote server host jump bastion key password core skills model models claude';
 
   @override
   String get sshSettingsDescription =>
@@ -14873,6 +14873,16 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get remoteShareUserSkillsDetail =>
       'Project this computer’s user skills (~/.claude/skills) into a temporary directory for remote agents without changing files on the remote host. Remote skills with the same name take precedence.';
+
+  @override
+  String get remoteBuiltinModelsGroup => 'Models';
+
+  @override
+  String get remoteBuiltinModels => 'Show Remote Claude Code Models';
+
+  @override
+  String get remoteBuiltinModelsDetail =>
+      'Offer the server’s own Claude Code models in the model picker when its core uses Claude Code CLI. Turn off to hide them and show only upstreams and plugins from Settings → Models while continuing to run on the server’s Claude Code CLI.';
 
   @override
   String get sidePanelPorts => 'Ports';
