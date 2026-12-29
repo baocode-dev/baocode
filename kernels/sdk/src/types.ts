@@ -1134,6 +1134,38 @@ export interface ConfigUpdateEvent {
   proxyEnv: Record<string, string>;
 }
 
+export interface ModelProxyModelDetail {
+  id: string;
+  label?: string;
+  contextWindow?: number;
+  efforts?: string[];
+  images?: boolean;
+}
+
+export interface ModelProxyProvider {
+  id: string;
+  name: string;
+  protocol: string;
+  baseUrl: string;
+  models: string[];
+  modelDetails?: ModelProxyModelDetail[];
+  mainModel?: string | null;
+  connected?: boolean;
+}
+
+export interface ModelProxyDefault {
+  providerId: string;
+  model: string;
+  baseUrl: string;
+}
+
+export interface ModelProxyInfo {
+  baseUrl: string;
+  token: string;
+  default?: ModelProxyDefault;
+  providers: ModelProxyProvider[];
+}
+
 export interface KernelHostContext {
   protocolVersion: number;
   appVersion: string;
@@ -1170,6 +1202,7 @@ export interface KernelHostContext {
     remotePort: number,
   ): Promise<{ localPort: number; id: string }>;
   closeLoopback(id: string): Promise<void>;
+  modelProxy?(options?: { prompt?: boolean }): Promise<ModelProxyInfo | null>;
   readLocalCredentials(): Promise<Record<string, unknown> | null>;
   mcpCall(
     server: string,

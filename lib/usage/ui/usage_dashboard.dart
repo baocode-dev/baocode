@@ -6,6 +6,7 @@ import '../../ide/ide_button.dart';
 import '../../ide/ide_dialog.dart';
 import '../../ide/ide_menu.dart';
 import '../../ide/ide_spinning.dart';
+import '../../kernel/plugins/kernel_plugin_manager.dart';
 import '../../l10n/l10n.dart';
 import '../../models/model_icons.dart';
 import '../../settings/pages/settings_dropdown.dart';
@@ -85,6 +86,16 @@ String usageSessionLabel(
   if (thread != null) return thread.localizedTitle(context.l10n);
   if (kept == 'New Chat') return context.l10n.agentUntitled;
   if (kept != null && kept.isNotEmpty) return kept;
+  if (session.startsWith('plugin:')) {
+    final pluginId = session.substring('plugin:'.length);
+    final plugin = KernelPluginManager.current?.installed
+        .where((p) => p.id == pluginId)
+        .firstOrNull;
+    if (plugin != null && plugin.manifest.label.isNotEmpty) {
+      return plugin.manifest.label;
+    }
+    return session;
+  }
   return session.length > 8 ? session.substring(0, 8) : session;
 }
 

@@ -34,6 +34,46 @@ import 'translate/responses_response.dart';
 import 'translate/thinking.dart';
 import 'watched_socket.dart';
 
+/// In-memory scoped access grant allowing one kernel plugin to reach an
+/// explicit allowlist of configured providers through [ModelProxy].
+class PluginProxyGrant {
+  PluginProxyGrant({
+    required this.pluginId,
+    required this.pluginLabel,
+    required this.token,
+    required Set<String> allowedProviders,
+  }) : allowedProviders = Set.unmodifiable(allowedProviders);
+
+  final String pluginId;
+  final String pluginLabel;
+  final String token;
+  final Set<String> allowedProviders;
+
+  PluginProxyGrant copyWith({
+    String? pluginLabel,
+    Set<String>? allowedProviders,
+  }) => PluginProxyGrant(
+    pluginId: pluginId,
+    pluginLabel: pluginLabel ?? this.pluginLabel,
+    token: token,
+    allowedProviders: allowedProviders ?? this.allowedProviders,
+  );
+}
+
+sealed class _ProxyCaller {
+  const _ProxyCaller();
+}
+
+final class _AppCaller extends _ProxyCaller {
+  const _AppCaller();
+}
+
+final class _PluginCaller extends _ProxyCaller {
+  const _PluginCaller(this.grant);
+
+  final PluginProxyGrant grant;
+}
+
 /// Anthropic's Messages API on this machine, in front of the upstreams
 /// that speak OpenAI's: Claude Code is pointed at it
 /// (`ANTHROPIC_BASE_URL`), and each request is translated for the
@@ -158,6 +198,86 @@ class ModelProxy {
   WatchedServerSocket? _sockets;
   HttpClient? _client;
 
+  /// Active scoped grants keyed by plugin id (memory only; never persisted).
+  final Map<String, PluginProxyGrant> _pluginGrants = {};
+
+  /// In-flight request slots grouped by plugin id so revoking a token aborts
+  /// active upstream requests immediately.
+  final Map<String, Set<_Slot>> _pluginSlots = {};
+
+  /// Ensures the loopback server is bound and returns its port.
+  Future<int> ensureServer() async {
+    final server = await (_server ??= _bind());
+    return server.port;
+  }
+
+  /// Issues (or updates) an in-memory scoped token for [pluginId]. Passing an
+  /// empty [allowedProviders] revokes any existing grant and returns `null`.
+  Future<({String baseUrl, String token})?> issuePluginToken(
+    String pluginId, {
+    required String pluginLabel,
+    required Set<String> allowedProviders,
+  }) async {
+    if (allowedProviders.isEmpty) {
+      revokePluginToken(pluginId);
+      return null;
+    }
+    final port = await ensureServer();
+    final existing = _pluginGrants[pluginId];
+    final grant = existing != null
+        ? existing.copyWith(
+            pluginLabel: pluginLabel,
+            allowedProviders: allowedProviders,
+          )
+        : PluginProxyGrant(
+            pluginId: pluginId,
+            pluginLabel: pluginLabel,
+            token: 'bcplg_${_newToken()}',
+            allowedProviders: allowedProviders,
+          );
+    _pluginGrants[pluginId] = grant;
+    return (baseUrl: 'http://127.0.0.1:$port', token: grant.token);
+  }
+
+  /// Replaces [pluginId]'s allowlist in place; an empty set revokes the token.
+  /// Any in-flight plugin request targeting a provider removed from
+  /// [allowedProviders] is aborted immediately.
+  void updatePluginProviders(String pluginId, Set<String> allowedProviders) {
+    if (allowedProviders.isEmpty) {
+      revokePluginToken(pluginId);
+      return;
+    }
+    final existing = _pluginGrants[pluginId];
+    if (existing == null) return;
+    _pluginGrants[pluginId] = existing.copyWith(
+      allowedProviders: allowedProviders,
+    );
+    final active = _pluginSlots[pluginId];
+    if (active == null) return;
+    for (final slot in active.toList()) {
+      if (slot.usesDisallowedProvider(allowedProviders)) {
+        active.remove(slot);
+        slot.revoke();
+      }
+    }
+    if (active.isEmpty) _pluginSlots.remove(pluginId);
+  }
+
+  /// Immediately revokes [pluginId]'s scoped token and aborts all in-flight
+  /// upstream requests made with that token.
+  void revokePluginToken(String pluginId) {
+    _pluginGrants.remove(pluginId);
+    final active = _pluginSlots.remove(pluginId);
+    if (active == null) return;
+    for (final slot in active) {
+      slot.revoke();
+    }
+  }
+
+  /// Active scoped grant for [pluginId], if any (for tests).
+  @visibleForTesting
+  PluginProxyGrant? pluginGrantOf(String pluginId) => _pluginGrants[pluginId];
+
   /// Where [providerId]'s requests go, the proxy started if not yet.
   Future<ProxyEndpoint> endpoint(String providerId) async {
     final server = await (_server ??= _bind());
@@ -197,6 +317,9 @@ class ModelProxy {
   Future<void> close() async {
     final server = await _server;
     _server = null;
+    for (final pluginId in _pluginGrants.keys.toList()) {
+      revokePluginToken(pluginId);
+    }
     await server?.close(force: true);
     await _sockets?.close();
     _sockets = null;
@@ -206,13 +329,22 @@ class ModelProxy {
 
   // --- A request -----------------------------------------------------------
 
-  bool _authorized(HttpRequest request) {
+  _ProxyCaller? _authenticate(HttpRequest request) {
     final bearer = request.headers.value(HttpHeaders.authorizationHeader);
     final given = switch (bearer) {
       final value? when value.startsWith('Bearer ') => value.substring(7),
       _ => request.headers.value('x-api-key'),
     };
-    return given != null && _same(given.trim(), token);
+    if (given == null) return null;
+    final trimmed = given.trim();
+    if (_same(trimmed, token)) return const _AppCaller();
+    _PluginCaller? matched;
+    for (final grant in _pluginGrants.values) {
+      if (_same(trimmed, grant.token)) {
+        matched = _PluginCaller(grant);
+      }
+    }
+    return matched;
   }
 
   /// In time that does not say how much of it matched.
@@ -458,9 +590,17 @@ class ModelProxy {
     final response = request.response;
     UsageMeter? meter;
     UsageLedger? ledger;
+    String? trackedPluginId;
     try {
-      if (!_authorized(request)) {
+      final caller = _authenticate(request);
+      if (caller == null) {
         return await _fail(response, 401, 'Not this proxy\'s token');
+      }
+      final pluginGrant = caller is _PluginCaller ? caller.grant : null;
+      if (pluginGrant != null) {
+        slot.enableRevocation();
+        trackedPluginId = pluginGrant.pluginId;
+        (_pluginSlots[trackedPluginId] ??= {}).add(slot);
       }
       final segments = request.uri.pathSegments;
       if (request.method != 'POST' ||
@@ -475,10 +615,7 @@ class ModelProxy {
         );
       }
       final providerId = segments[1];
-      final (text, body) = await _readJson(request, timeout: errorBodyTimeout);
-      if (body is! Map<String, Object?>) {
-        return await _fail(response, 400, 'The request is not a JSON object');
-      }
+      if (pluginGrant != null) slot.pathProviderId = providerId;
       final countTokens = segments.length == 5 && segments[4] == 'count_tokens';
       if (segments.length != 4 && !countTokens) {
         return await _fail(
@@ -487,20 +624,55 @@ class ModelProxy {
           'No such endpoint: ${request.uri.path}',
         );
       }
+      final (text, body) = await _readJson(request, timeout: errorBodyTimeout);
+      if (body is! Map<String, Object?>) {
+        return await _fail(response, 400, 'The request is not a JSON object');
+      }
       // A model of another upstream (a subagent's, `@<id>/<model>`): to
       // that one, by its own name.
       final ref = parseModelRef('${body['model'] ?? ''}');
       final wanted = ref?.provider ?? providerId;
+      if (pluginGrant != null) {
+        slot.targetProviderId = wanted;
+        final activeGrant = _pluginGrants[pluginGrant.pluginId];
+        if (activeGrant == null) {
+          return await _fail(response, 401, 'Not this proxy\'s token');
+        }
+        // Uniform 403 before _provider() lookup prevents enumerating providers.
+        final pathAllowed = activeGrant.allowedProviders.contains(providerId);
+        final targetAllowed = activeGrant.allowedProviders.contains(wanted);
+        if (!pathAllowed || !targetAllowed || wanted == builtinProviderId) {
+          return await _fail(
+            response,
+            403,
+            'Provider is not allowed for this plugin',
+          );
+        }
+      }
       final found = wanted == builtinProviderId ? null : _provider(wanted);
       if (found == null) {
+        if (pluginGrant != null) {
+          return await _fail(
+            response,
+            403,
+            'Provider is not allowed for this plugin',
+          );
+        }
         return await _fail(response, 404, 'No such provider: $wanted');
+      }
+      if (pluginGrant != null && !found.enabled) {
+        return await _fail(
+          response,
+          403,
+          'Provider is not allowed for this plugin',
+        );
       }
       // A model of an endpoint of its own (a relay's Claude at its Messages
       // API): spoken to there, its effort after its name as ever.
       final requested = parseSuffix(ref?.model ?? '${body['model'] ?? ''}');
       final provider = found.speakingFor(requested.modelName.trim());
       final modelName = requested.modelName.trim();
-      const allowBodyThinking = false;
+      final allowBodyThinking = pluginGrant != null;
       if (provider.protocol.proxied && !requested.hasSuffix) {
         final efforts =
             found.model(modelName)?.effortLevels ??
@@ -515,9 +687,15 @@ class ModelProxy {
       } else if (ref != null) {
         body['model'] = ref.model;
       }
-      // A web search tool's own request: answered here when the model
-      // does not run the tool itself, not as a call to it.
+      // A web search tool's own request: plugins are denied before probing.
       final search = countTokens ? null : onlyWebSearchTool(body);
+      if (pluginGrant != null && search != null) {
+        return await _fail(
+          response,
+          403,
+          'Web search proxy is not allowed for plugins',
+        );
+      }
       final native = search == null
           ? null
           : _runsWebSearch(provider, modelName);
@@ -537,6 +715,7 @@ class ModelProxy {
             request,
             text.length,
             ledger.detailed,
+            pluginGrant: pluginGrant,
           );
           ledger.begin(followed, () => followed.progress);
           if (ledger.trace) {
@@ -562,6 +741,7 @@ class ModelProxy {
           meter: meter,
           search: search,
           probe: probe,
+          pluginGrant: pluginGrant,
         );
       }
       if (countTokens) {
@@ -573,7 +753,12 @@ class ModelProxy {
         provider,
         body,
         response,
-        sessionHeader: request.headers.value(sessionHeaderName),
+        sessionHeader: pluginGrant == null
+            ? request.headers.value(sessionHeaderName)
+            : null,
+        sessionOverride: pluginGrant == null
+            ? null
+            : 'plugin:${pluginGrant.pluginId}',
         meter: meter,
         search: search,
         probe: probe,
@@ -601,6 +786,11 @@ class ModelProxy {
         }
       }
     } finally {
+      if (trackedPluginId != null) {
+        final set = _pluginSlots[trackedPluginId];
+        set?.remove(slot);
+        if (set != null && set.isEmpty) _pluginSlots.remove(trackedPluginId);
+      }
       final trace = meter?.trace;
       trace?.finish(
         response.statusCode,
@@ -619,8 +809,9 @@ class ModelProxy {
     Map<String, Object?> body,
     HttpRequest request,
     int length,
-    bool detailed,
-  ) {
+    bool detailed, {
+    PluginProxyGrant? pluginGrant,
+  }) {
     final requested = parseSuffix('${body['model'] ?? ''}');
     final suffix = requested.hasSuffix ? requested.rawSuffix.trim() : '';
     final fast = suffix.endsWith(fastModelSuffix);
@@ -629,6 +820,24 @@ class ModelProxy {
                 ? suffix.substring(0, suffix.length - fastModelSuffix.length)
                 : suffix)
             .trim();
+    if (pluginGrant != null) {
+      return UsageMeter(
+        provider: provider.id,
+        providerName: provider.name,
+        protocol: provider.protocol.name,
+        model: requested.modelName.trim(),
+        effort: effort.isEmpty ? null : effort,
+        fast: fast,
+        stream: body['stream'] == true,
+        session: 'plugin:${pluginGrant.pluginId}',
+        sessionTitle: pluginGrant.pluginLabel,
+        parentSessionId: null,
+        workerId: null,
+        workerName: null,
+        requestBytes: length,
+        info: analyzeRequest(body, (_) => null, detailed: detailed),
+      );
+    }
     final session =
         request.headers.value(UsageHeaders.session) ??
         sessionId(body, header: request.headers.value(sessionHeaderName));
@@ -734,14 +943,15 @@ class ModelProxy {
     Map<String, Object?> body,
     HttpResponse response, {
     String? sessionHeader,
+    String? sessionOverride,
     UsageMeter? meter,
     Map<String, Object?>? search,
     _Probe? probe,
     bool allowBodyThinking = false,
   }) async {
     // Claude Code's session id, for the custom headers' variables
-    // ({{CLAUDE_SESSION_ID}}): the same its `metadata.user_id` carries.
-    final session = sessionId(body, header: sessionHeader);
+    // ({{CLAUDE_SESSION_ID}}): fixed to `plugin:<id>` for plugin callers.
+    final session = sessionOverride ?? sessionId(body, header: sessionHeader);
     final requested = parseSuffix('${body['model'] ?? ''}');
     final modelId = requested.modelName.trim();
     final suffix = requested.hasSuffix ? requested.rawSuffix.trim() : '';
@@ -772,6 +982,7 @@ class ModelProxy {
         effort: effort,
         stream: stream,
         sessionHeader: sessionHeader,
+        sessionOverride: sessionOverride,
         meter: meter,
       );
     }
@@ -821,8 +1032,11 @@ class ModelProxy {
       }
     }
     if (provider.promptCacheKey) {
-      if (promptCacheKey(body, header: sessionHeader) case final key?) {
-        outgoing['prompt_cache_key'] = key;
+      final cacheKey = sessionOverride != null
+          ? promptCacheKeyOf(sessionOverride)
+          : promptCacheKey(body, header: sessionHeader);
+      if (cacheKey != null) {
+        outgoing['prompt_cache_key'] = cacheKey;
       }
     }
 
@@ -839,6 +1053,7 @@ class ModelProxy {
         session,
         sessionHeader,
         meter,
+        sessionOverride: sessionOverride,
       );
       if (opened == null) return;
       lines = opened;
@@ -1137,6 +1352,15 @@ class ModelProxy {
     'content-encoding',
   };
 
+  /// Allowlist of client headers forwarded to Anthropic upstreams for plugin
+  /// callers.
+  static const _pluginAllowedHeaders = {
+    'content-type',
+    'accept',
+    'anthropic-version',
+    'anthropic-beta',
+  };
+
   /// [body] to [provider], one of Anthropic's API, as Claude Code asked it
   /// (its headers too: its version, its betas), with the key and the
   /// provider's own headers set here; its answer back as it comes.
@@ -1151,6 +1375,7 @@ class ModelProxy {
     UsageMeter? meter,
     Map<String, Object?>? search,
     _Probe? probe,
+    PluginProxyGrant? pluginGrant,
   }) async {
     final messages = UpstreamUrls.messages(provider);
     if (messages == null) {
@@ -1159,10 +1384,15 @@ class ModelProxy {
     final path = countTokens
         ? messages.replace(path: '${messages.path}/count_tokens')
         : messages;
+    // Plugin callers may only forward the `beta` query parameter.
+    final clientQuery = pluginGrant == null
+        ? request.uri.query
+        : Uri(queryParameters: {'beta': ?request.uri.queryParameters['beta']})
+              .query;
     // Claude Code's query (`beta=true`) after the endpoint's own.
     final query = [
       path.query,
-      request.uri.query,
+      clientQuery,
     ].where((query) => query.isNotEmpty).join('&');
     final url = query.isEmpty ? path : path.replace(query: query);
     final client = await _upstream();
@@ -1200,6 +1430,13 @@ class ModelProxy {
         // cache's marks (`cache_control`); the one it is sent to untold refuses
         // an empty list of tools (Claude Code's side requests).
         request.headers.forEach((name, values) {
+          final lower = name.toLowerCase();
+          if (pluginGrant != null) {
+            if (_pluginAllowedHeaders.contains(lower)) {
+              upstreamRequest.headers.set(name, values);
+            }
+            return;
+          }
           if (!_notPassed.contains(name) &&
               !UsageHeaders.hintsOnly.contains(name) &&
               !(opencode && openCodeUntold.contains(name))) {
@@ -1208,10 +1445,12 @@ class ModelProxy {
         });
         customUpstreamHeaders(
           provider,
-          session: sessionId(
-            body,
-            header: request.headers.value(sessionHeaderName),
-          ),
+          session: pluginGrant != null
+              ? 'plugin:${pluginGrant.pluginId}'
+              : sessionId(
+                  body,
+                  header: request.headers.value(sessionHeaderName),
+                ),
           model: fast ? modelId : '${body['model'] ?? ''}',
         ).forEach(upstreamRequest.headers.set);
         upstreamRequest.headers.contentType = ContentType.json;
@@ -1339,8 +1578,9 @@ class ModelProxy {
     String modelId,
     String? session,
     String? sessionHeader,
-    UsageMeter? meter,
-  ) async {
+    UsageMeter? meter, {
+    String? sessionOverride,
+  }) async {
     final codex = _codex;
     if (codex == null) {
       await _fail(response, 501, 'ChatGPT accounts are not available here');
@@ -1350,7 +1590,9 @@ class ModelProxy {
       outgoing,
       supportedEfforts: provider.model(modelId)?.efforts,
     );
-    final cacheKey = promptCacheKey(body, header: sessionHeader);
+    final cacheKey = sessionOverride != null
+        ? promptCacheKeyOf(sessionOverride)
+        : promptCacheKey(body, header: sessionHeader);
     // The user's own headers on the Codex backend too, with the same
     // session and model variables.
     final custom = customUpstreamHeaders(
@@ -1539,6 +1781,7 @@ class ModelProxy {
     required String effort,
     required bool stream,
     String? sessionHeader,
+    String? sessionOverride,
     UsageMeter? meter,
   }) async {
     final accounts = _antigravity;
@@ -1549,8 +1792,10 @@ class ModelProxy {
         'Antigravity accounts are not available here',
       );
     }
-    final session = sessionId(body, header: sessionHeader);
-    final cacheKey = promptCacheKey(body, header: sessionHeader);
+    final session = sessionOverride ?? sessionId(body, header: sessionHeader);
+    final cacheKey = sessionOverride != null
+        ? promptCacheKeyOf(sessionOverride)
+        : promptCacheKey(body, header: sessionHeader);
     final conversation = antigravitySessionId(
       '${session ?? ''}\n${antigravityFirstUserText(body)}',
     );
@@ -2298,8 +2543,40 @@ typedef _Probe = ({Map<String, Object?> search, String model});
 /// A request being answered, for what answers it: its trace, and whether
 /// Claude Code is still there.
 class _Slot {
-  _Slot(this.gone) {
-    unawaited(gone?.then((_) => left = true));
+  _Slot(this._socketGone) : gone = _socketGone {
+    unawaited(_socketGone?.then((_) => left = true));
+  }
+
+  final Future<void>? _socketGone;
+  Completer<void>? _revoked;
+
+  /// When Claude Code's connection is closed or the plugin token is revoked.
+  Future<void>? gone;
+
+  /// Provider IDs targeted by a plugin request (URL path and `@<id>/<model>`).
+  String? pathProviderId;
+  String? targetProviderId;
+
+  /// Lazily enables token revocation signalling for plugin callers so app
+  /// keep-alive requests avoid allocating a [Completer] and [Future.any].
+  void enableRevocation() {
+    if (_revoked != null) return;
+    final revoked = _revoked = Completer<void>();
+    final socketGone = _socketGone;
+    gone = socketGone == null
+        ? revoked.future
+        : Future.any<void>([socketGone, revoked.future]);
+  }
+
+  bool usesDisallowedProvider(Set<String> allowedProviders) =>
+      (pathProviderId != null && !allowedProviders.contains(pathProviderId)) ||
+      (targetProviderId != null &&
+          !allowedProviders.contains(targetProviderId));
+
+  void revoke() {
+    left = true;
+    final revoked = _revoked;
+    if (revoked != null && !revoked.isCompleted) revoked.complete();
   }
 
   UsageTrace? trace;
@@ -2313,10 +2590,7 @@ class _Slot {
   /// A 200 `text/event-stream` response has started streaming to the client.
   bool eventsStarted = false;
 
-  /// When Claude Code's connection is closed: it gave up on the request.
-  final Future<void>? gone;
-
-  /// Claude Code gave up on it.
+  /// Claude Code gave up on it, or its plugin token was revoked.
   bool left = false;
 }
 

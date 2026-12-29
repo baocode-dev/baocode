@@ -38,6 +38,7 @@ import type {
   KernelTurn,
   KernelWorkspace,
   LocalizedText,
+  ModelProxyInfo,
   LogLevel,
   McpActionParams,
   McpHttpServerConfig,
@@ -780,6 +781,67 @@ async function main(): Promise<void> {
     },
     async closeLoopback(id: string): Promise<void> {
       await requestHost("host/closeLoopback", { id });
+    },
+    async modelProxy(options?: {
+      prompt?: boolean;
+    }): Promise<ModelProxyInfo | null> {
+      const prompt = options?.prompt !== false;
+      const result = await requestHost(
+        "host/modelProxy",
+        prompt ? {} : { prompt: false },
+        prompt ? HOST_LONG_REQUEST_TIMEOUT_MS : undefined,
+      );
+      if (result === null || result === undefined) return null;
+      const rec = asRecord(result);
+      const raw = "proxy" in rec ? rec.proxy : result;
+      if (raw === null || raw === undefined) return null;
+      const proxy = asRecord(raw);
+      if (
+        typeof proxy.baseUrl !== "string" ||
+        proxy.baseUrl.length === 0 ||
+        typeof proxy.token !== "string" ||
+        proxy.token.length === 0 ||
+        !Array.isArray(proxy.providers)
+      ) {
+        throw new Error("Invalid host/modelProxy response");
+      }
+      for (const entry of proxy.providers) {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+          throw new Error("Invalid host/modelProxy response");
+        }
+        const item = entry as Record<string, unknown>;
+        if (
+          typeof item.id !== "string" ||
+          item.id.length === 0 ||
+          typeof item.name !== "string" ||
+          typeof item.baseUrl !== "string" ||
+          item.baseUrl.length === 0 ||
+          !Array.isArray(item.models) ||
+          !item.models.every((m) => typeof m === "string")
+        ) {
+          throw new Error("Invalid host/modelProxy response");
+        }
+      }
+      if (proxy.default !== undefined && proxy.default !== null) {
+        if (
+          typeof proxy.default !== "object" ||
+          Array.isArray(proxy.default)
+        ) {
+          throw new Error("Invalid host/modelProxy response");
+        }
+        const def = proxy.default as Record<string, unknown>;
+        if (
+          typeof def.providerId !== "string" ||
+          def.providerId.length === 0 ||
+          typeof def.model !== "string" ||
+          def.model.length === 0 ||
+          typeof def.baseUrl !== "string" ||
+          def.baseUrl.length === 0
+        ) {
+          throw new Error("Invalid host/modelProxy response");
+        }
+      }
+      return proxy as unknown as ModelProxyInfo;
     },
     async readLocalCredentials(): Promise<Record<string, unknown> | null> {
       const result = await requestHost("host/readLocalCredentials", {});

@@ -24,4 +24,17 @@ Future<List<GeneratedImage>> generateImages(
 
 Future<void> stopModelProxy() async {}
 
+Future<({String baseUrl, String token})?> issuePluginModelProxyToken(
+  String pluginId, {
+  required String pluginLabel,
+  required Set<String> allowedProviders,
+}) async => null;
+
+void updatePluginModelProxyProviders(
+  String pluginId,
+  Set<String> allowedProviders,
+) {}
+
+void revokePluginModelProxyToken(String pluginId) {}
+
 final CodexService codexService = CodexUnavailable();

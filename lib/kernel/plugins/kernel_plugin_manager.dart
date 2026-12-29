@@ -202,6 +202,13 @@ abstract class KernelPluginManager extends ChangeNotifier {
   /// requests from plugins.
   Future<String?> Function(PluginPromptRequest request)? promptInputHandler;
 
+  /// Optional UI handler wired by `Workbench` to ask the user which
+  /// configured providers a plugin declaring `usesAppModels` may reach through
+  /// BaoCode's local model proxy. Returns approved provider IDs, or `null`
+  /// when denied or dismissed.
+  Future<Set<String>?> Function(PluginModelProxyConsentRequest request)?
+  modelProxyConsentHandler;
+
   List<InstalledPluginRecord> get installed;
   List<CatalogEntry> get catalog;
   Map<String, PluginCliProbe> get cliProbes;
@@ -491,6 +498,18 @@ abstract class KernelPluginManager extends ChangeNotifier {
   Future<void> setEnabled(String id, bool enabled);
 
   Future<void> reload(String id);
+
+  /// Currently authorized provider IDs for [pluginId]'s model proxy access.
+  Set<String> modelProxyAllowedProvidersOf(String pluginId) => const {};
+
+  /// Replaces [pluginId]'s allowed model proxy providers (empty set revokes).
+  Future<void> setModelProxyProviders(
+    String pluginId,
+    Set<String> providers,
+  ) async {}
+
+  /// Immediately revokes [pluginId]'s model proxy token and clears its grant.
+  Future<void> revokeModelProxyAccess(String pluginId) async {}
 
   Map<String, Object?> configOf(String id);
 
@@ -958,7 +977,10 @@ abstract class KernelPluginManager extends ChangeNotifier {
 
   /// Runs [uninstall] on [id] while persisting busy state and errors across
   /// view navigation.
-  Future<bool> startPluginUninstall(String id, {bool deleteData = false}) async {
+  Future<bool> startPluginUninstall(
+    String id, {
+    bool deleteData = false,
+  }) async {
     final canonicalId = _taskCanonicalId(id);
     if (_pluginBusy.containsKey(canonicalId)) return false;
     _pluginErrors.remove(canonicalId);
