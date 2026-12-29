@@ -1,44 +1,13 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixture } from "./harness.ts";
 import plugin from "../src/index.ts";
 
-// Real Codex CLI (0.180.0), real SQLite history and real stdio; the model endpoint alone is local.
-function resolveNativeCodexBinary(): string {
-  const fromEnv = process.env.BAOCODE_CODEX_TEST_BINARY?.trim();
-  if (fromEnv) return fromEnv;
-  const appData = process.env.APPDATA ?? join(homedir(), "AppData", "Roaming");
-  const candidates = [
-    join(
-      appData,
-      "baocode",
-      "kernels",
-      "data",
-      "codex",
-      "codex-cli",
-      "node_modules",
-      "@openai",
-      "codex-win32-x64",
-      "vendor",
-      "x86_64-pc-windows-msvc",
-      "bin",
-      "codex.exe",
-    ),
-    Bun.which("codex") ?? "",
-  ].filter(Boolean);
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-  throw new Error(
-    "Real codex binary not found. Set BAOCODE_CODEX_TEST_BINARY or ensure codex.exe is installed under BaoCode kernels/data/codex.",
-  );
-}
-
-const binary = resolveNativeCodexBinary();
-
-test(
+// Opt in with BAOCODE_CODEX_TEST_BINARY=/absolute/path/to/codex. Real CLI,
+// real SQLite history and real stdio; the model endpoint alone is local.
+const binary = process.env.BAOCODE_CODEX_TEST_BINARY;
+test.skipIf(!binary)(
   "native app-server round trip, resume, fork and rewind",
   async () => {
     const { dir, create, emit, states, host, events } = fixture();
@@ -197,7 +166,7 @@ enabled = false
   45_000,
 );
 
-test(
+test.skipIf(!binary)(
   "native MCP switch changes only the running session and leaves config.toml untouched",
   async () => {
     const { dir, create, emit, host } = fixture();
