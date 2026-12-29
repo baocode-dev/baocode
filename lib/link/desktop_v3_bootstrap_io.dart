@@ -3,6 +3,7 @@ import 'dart:async';
 import '../bots/bots.dart';
 import '../customize/customization_store.dart';
 import '../notifications/attention_host.dart';
+import '../update/version.dart';
 import '../workspace/workspace.dart';
 import 'desktop_v3_runtime.dart';
 import 'link_host.dart';
@@ -22,6 +23,7 @@ void attachDesktopV3Runtime({
     customizations: customizations,
     bots: bots,
     policyDiskStore: MeshPolicyDiskStore(MeshPolicyDiskStore.defaultPath()),
+    appVersion: appVersionString,
   );
   linkHost.meshSettings = runtime;
   platform.onIrohNodeBound = (identity, node) {

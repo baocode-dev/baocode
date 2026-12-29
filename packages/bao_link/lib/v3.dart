@@ -10,4 +10,5 @@ export 'src/v3/iroh_v3_transport.dart';
 export 'src/v3/v3_handshake.dart';
 export 'src/v3/v3_peer.dart';
 export 'src/v3/v3_router.dart';
+export 'src/v3/v3_screen_media.dart';
 export 'src/v3/v3_transport.dart';

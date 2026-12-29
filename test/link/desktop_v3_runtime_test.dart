@@ -14,21 +14,31 @@ import 'package:bao_link/v3.dart';
 import 'package:bao_proto/bao_proto.dart' as pb;
 import 'package:bao_remote/client.dart' show RemoteProtocol, RemoteTarget;
 import 'package:bao_remote/server.dart' show RemoteServer, RpcPeer;
+import 'package:bao_screen/bao_screen.dart';
 import 'package:baocode/bots/bot_folders.dart';
 import 'package:baocode/bots/bots.dart';
+import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/ide/file_service.dart';
+import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/kernel_event.dart';
+import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/link/desktop_v3_runtime.dart';
 import 'package:baocode/link/link_host.dart';
 import 'package:baocode/link/link_platform.dart';
 import 'package:baocode/link/link_platform_io.dart';
 import 'package:baocode/link/remote_active_banner.dart';
+import 'package:baocode/link/screen_host_service.dart';
 import 'package:baocode/link/v3_workspace_service.dart';
+import 'package:baocode/link/workspace_bridge.dart';
 import 'package:baocode/notifications/background_host_controller.dart';
+import 'package:baocode/platform/data_dir.dart';
 import 'package:baocode/remote/iroh_peer_backend.dart';
 import 'package:baocode/remote/remote_host_broker.dart';
 import 'package:baocode/remote/ssh_host.dart';
+import 'package:baocode/update/version.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart'
-    show Card, IconButton, Scaffold, SnackBar, Tooltip;
+    show Card, IconButton, Icons, Scaffold, SnackBar, Tooltip;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -1833,6 +1843,1286 @@ void main() {
       channel.dispose();
     }, timeout: const Timeout(Duration(seconds: 25)));
   });
+
+  group('Protocol v3 desktop P0 fixes', () {
+    test('P0-1: bridges LinkHost.phones permissions, respects revocations, '
+        'tracks screen toggles, metadata, and v3 online path', () async {
+      final serverId = LinkIdentity.generate();
+      final pairedPhoneId = LinkIdentity.generate();
+      final revokedPhoneId = LinkIdentity.generate();
+
+      final policyPath = p.join(tempDir.path, 'state', 'mesh_policy.json');
+      final policyDisk = MeshPolicyDiskStore(policyPath);
+      // Pre-seed an explicit revocation for revokedPhoneId on disk.
+      final seedStore = MeshPolicyStore()
+        ..revoke(revokedPhoneId.id, reason: 'user_revoked_previously');
+      await policyDisk.save(seedStore);
+
+      final fakePlatform = FakeLinkPlatform()
+        ..kept = {
+          'version': 2,
+          'identity': serverId.toJson(),
+          'enabled': true,
+          'allowScreenView': false,
+          'allowScreenControl': false,
+          'phones': [
+            PairedPhone(
+              key: pairedPhoneId.publicKey,
+              name: 'My Phone',
+              system: 'iOS 26.1',
+              pairedAt: DateTime.utc(2026, 12, 1),
+            ).toJson(),
+            PairedPhone(
+              key: revokedPhoneId.publicKey,
+              name: 'Revoked Phone',
+              system: 'iOS 26.0',
+              pairedAt: DateTime.utc(2026, 11, 1),
+            ).toJson(),
+          ],
+        };
+
+      final workspace = Workspace(projects: const [Project('demo', '/demo')]);
+      final linkHost = LinkHost(
+        workspace: workspace,
+        platform: fakePlatform,
+        wakeCheckInterval: Duration.zero,
+      );
+      final runtime = DesktopV3Runtime(
+        workspace: workspace,
+        linkHost: linkHost,
+        policyDiskStore: policyDisk,
+        blobRootDir: Directory(p.join(tempDir.path, 'p01_blobs')),
+        serverCacheDir: Directory(p.join(tempDir.path, 'p01_cache')),
+        relayDirectory: RelayDirectoryClient(
+          verifier: RelayDirectoryVerifier(publicKeys: const {}),
+          cacheStore: InMemoryRelayDirectoryCacheStore(),
+          fallbackRelays: const [],
+        ),
+      );
+      linkHost.meshSettings = runtime;
+
+      final serverLink = await IrohLinkNode.bindDual(
+        identity: serverId,
+        relays: const [],
+        portmap: false,
+        enable0Rtt: true,
+      );
+      final phoneLink = await IrohLinkNode.bindDual(
+        identity: pairedPhoneId,
+        relays: const [],
+        portmap: false,
+        enable0Rtt: true,
+      );
+      final phoneMesh = MeshNode(
+        identity: pairedPhoneId,
+        linkNode: phoneLink,
+        role: DeviceRole.mobile,
+      );
+      addTearDown(() async {
+        await phoneMesh.close(sendOfflineNotice: false);
+        await phoneLink.close();
+        await runtime.shutdown();
+        await serverLink.close();
+        linkHost.dispose();
+        workspace.dispose();
+      });
+
+      // Initialize runtime BEFORE linkHost.load() finishes to exercise the
+      // production startup race order (`attachDesktopV3Runtime` -> `load()`).
+      await runtime.initialize();
+      await linkHost.load();
+
+      // Paired phone automatically received base scopes without manual grants.
+      final pairedPolicy = runtime.policyStore.policyFor(pairedPhoneId.id);
+      expect(pairedPolicy, isNotNull);
+      expect(pairedPolicy!.revoked, isFalse);
+      expect(
+        pairedPolicy.grants.keys,
+        containsAll(const [
+          MeshScope.sessionRead,
+          MeshScope.sessionInteract,
+          MeshScope.filesProject,
+        ]),
+      );
+      expect(pairedPolicy.grants.containsKey(MeshScope.screenView), isFalse);
+      expect(pairedPolicy.grants.containsKey(MeshScope.screenControl), isFalse);
+      expect(pairedPolicy.grants.containsKey(MeshScope.remoteHost), isFalse);
+      expect(runtime.authGuard.globalScreenViewEnabled, isFalse);
+      expect(runtime.authGuard.globalScreenControlEnabled, isFalse);
+
+      // Explicitly revoked phone MUST NOT be resurrected on load or updates.
+      final revokedPolicy = runtime.policyStore.policyFor(revokedPhoneId.id);
+      expect(revokedPolicy?.revoked, isTrue);
+      expect(revokedPolicy?.grants, isEmpty);
+
+      // Screen toggles dynamically grant/revoke screenView & screenControl.
+      linkHost.setAllowScreenView(true);
+      expect(runtime.authGuard.globalScreenViewEnabled, isTrue);
+      expect(runtime.authGuard.globalScreenControlEnabled, isFalse);
+      expect(
+        runtime.policyStore
+            .policyFor(pairedPhoneId.id)
+            ?.grants
+            .containsKey(MeshScope.screenView),
+        isTrue,
+      );
+      expect(
+        runtime.policyStore
+            .policyFor(pairedPhoneId.id)
+            ?.grants
+            .containsKey(MeshScope.screenControl),
+        isFalse,
+      );
+      expect(runtime.policyStore.policyFor(revokedPhoneId.id)?.revoked, isTrue);
+
+      linkHost.setAllowScreenControl(true);
+      expect(runtime.authGuard.globalScreenControlEnabled, isTrue);
+      expect(
+        runtime.policyStore
+            .policyFor(pairedPhoneId.id)
+            ?.grants
+            .containsKey(MeshScope.screenControl),
+        isTrue,
+      );
+
+      linkHost.setAllowScreenView(false);
+      expect(runtime.authGuard.globalScreenViewEnabled, isFalse);
+      expect(runtime.authGuard.globalScreenControlEnabled, isFalse);
+      expect(
+        runtime.policyStore
+            .policyFor(pairedPhoneId.id)
+            ?.grants
+            .containsKey(MeshScope.screenView),
+        isFalse,
+      );
+      expect(
+        runtime.policyStore
+            .policyFor(pairedPhoneId.id)
+            ?.grants
+            .containsKey(MeshScope.screenControl),
+        isFalse,
+      );
+
+      // Real desktop metadata flows from LinkHost + appVersionString.
+      expect(runtime.effectiveDeviceName, 'Test Mac');
+      expect(runtime.effectiveOs, 'macOS 26.1');
+      expect(runtime.effectiveAppVersion, appVersionString);
+
+      final mesh = runtime.attachLinkNode(
+        serverId,
+        serverLink,
+        ownsLinkNode: false,
+      );
+      expect(mesh.deviceName, 'Test Mac');
+      expect(mesh.os, 'macOS 26.1');
+      expect(mesh.appVersion, appVersionString);
+
+      // Connect paired phone over real v3 -> SyncHello succeeds immediately
+      // and LinkHost reports v3 online status + LAN path.
+      final serverInfo = await serverLink.info();
+      final session = await phoneMesh.connectPeer(
+        LinkAddress(serverId.id, addrs: _loopback(serverInfo)),
+      );
+      expect(session, isNotNull);
+
+      final helloRes = await session!.v3Peer.sendSyncHello(
+        pb.SyncHello(protoVersion: pb.protocolV3Version),
+      );
+      expect(helloRes.ack.status, pb.SyncHelloStatus.SYNC_HELLO_STATUS_OK);
+
+      await _waitUntil(() => linkHost.isConnected(pairedPhoneId.id));
+      await _waitUntil(
+        () => linkHost.pathOf(pairedPhoneId.id)?.kind == LinkPathKind.lan,
+      );
+
+      // State RPC returns real desktop DeviceInfo.
+      final stateResp = await session.v3Peer.callRpc(
+        LinkMethods.state,
+        _encodeJson(const {}),
+      );
+      final stateJson = _decodeJson(stateResp.payload);
+      expect(
+        (stateJson['device'] as Map<String, Object?>?)?['name'],
+        'Test Mac',
+      );
+      expect(
+        (stateJson['device'] as Map<String, Object?>?)?['system'],
+        'macOS 26.1',
+      );
+
+      // Unpairing on desktop revokes policy & disconnects v3 peer immediately.
+      final phoneToUnpair = linkHost.phones.firstWhere(
+        (ph) => ph.id == pairedPhoneId.id,
+      );
+      linkHost.unpair(phoneToUnpair);
+      await _waitUntil(() => !linkHost.isConnected(pairedPhoneId.id));
+      expect(runtime.policyStore.policyFor(pairedPhoneId.id)?.revoked, isTrue);
+
+      // Re-pairing the same phone restores authorization.
+      runtime.authorizePairedPhone(pairedPhoneId.id);
+      final restored = runtime.policyStore.policyFor(pairedPhoneId.id);
+      expect(restored?.revoked, isFalse);
+      expect(
+        restored?.grants.keys,
+        containsAll(const [
+          MeshScope.sessionRead,
+          MeshScope.sessionInteract,
+          MeshScope.filesProject,
+        ]),
+      );
+    }, timeout: const Timeout(Duration(seconds: 30)));
+
+    test('P0-2: v3 remote screen uses STREAM_KIND_MEDIA with 17B header in either '
+        'arrival order, enforces screenControl, and never touches RemoteHostBroker', () async {
+      final serverId = LinkIdentity.generate();
+      final phoneId = LinkIdentity.generate();
+      final fakeScreenHost = _FakeV3BaoScreenHost();
+      final screenHost = ScreenHostService(host: fakeScreenHost);
+      final fakePlatform = FakeLinkPlatform()
+        ..kept = {
+          'version': 2,
+          'identity': serverId.toJson(),
+          'enabled': true,
+          'allowScreenView': true,
+          'allowScreenControl': true,
+          'phones': [
+            PairedPhone(
+              key: phoneId.publicKey,
+              name: 'Screen Phone',
+              system: 'iOS 26.1',
+              pairedAt: DateTime.utc(2026, 12, 1),
+            ).toJson(),
+          ],
+        };
+
+      final workspace = Workspace(projects: const [Project('demo', '/demo')]);
+      final linkHost = LinkHost(
+        workspace: workspace,
+        platform: fakePlatform,
+        screenHost: screenHost,
+        wakeCheckInterval: Duration.zero,
+      );
+      final runtime = DesktopV3Runtime(
+        workspace: workspace,
+        linkHost: linkHost,
+        screenHost: screenHost,
+        blobRootDir: Directory(p.join(tempDir.path, 'p02_blobs')),
+        serverCacheDir: Directory(p.join(tempDir.path, 'p02_cache')),
+        relayDirectory: RelayDirectoryClient(
+          verifier: RelayDirectoryVerifier(publicKeys: const {}),
+          cacheStore: InMemoryRelayDirectoryCacheStore(),
+          fallbackRelays: const [],
+        ),
+      );
+      linkHost.meshSettings = runtime;
+
+      final serverLink = await IrohLinkNode.bindDual(
+        identity: serverId,
+        relays: const [],
+        portmap: false,
+        enable0Rtt: true,
+      );
+      final phoneLink = await IrohLinkNode.bindDual(
+        identity: phoneId,
+        relays: const [],
+        portmap: false,
+        enable0Rtt: true,
+      );
+      final phoneMesh = MeshNode(
+        identity: phoneId,
+        linkNode: phoneLink,
+        role: DeviceRole.mobile,
+      );
+      addTearDown(() async {
+        await phoneMesh.close(sendOfflineNotice: false);
+        await phoneLink.close();
+        await runtime.shutdown();
+        await serverLink.close();
+        linkHost.dispose();
+        screenHost.dispose();
+        await fakeScreenHost.dispose();
+        workspace.dispose();
+      });
+
+      await linkHost.load();
+      await runtime.initialize();
+      runtime.attachLinkNode(serverId, serverLink, ownsLinkNode: false);
+
+      final serverInfo = await serverLink.info();
+      final session = await phoneMesh.connectPeer(
+        LinkAddress(serverId.id, addrs: _loopback(serverInfo)),
+      );
+      expect(session, isNotNull);
+
+      Future<
+        ({
+          V3BufferedRawStream control,
+          V3BufferedRawStream media,
+          Map<String, Object?> handshake,
+        })
+      >
+      openScreenPair({
+        required int pairByte,
+        required bool mediaFirst,
+        String mode = 'control',
+      }) async {
+        final pairId = Uint8List.fromList(List<int>.filled(16, pairByte));
+        late V3RawStream ctrlRaw;
+        late V3RawStream mediaRaw;
+        if (mediaFirst) {
+          mediaRaw = ((await session!.v3Peer.openMediaStream(
+            priority: pb.QuicPriority.QUIC_PRIORITY_LOW,
+            raw: true,
+          )) as V3IncomingRawStream).stream;
+          await mediaRaw.write(
+            V3ScreenMediaHeader.encode(
+              role: V3ScreenMediaHeader.roleMedia,
+              pairId: pairId,
+            ),
+          );
+          // Allow first half-open stream to register before companion arrives.
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+          ctrlRaw = ((await session.v3Peer.openMediaStream(
+            priority: pb.QuicPriority.QUIC_PRIORITY_HIGH,
+            raw: true,
+          )) as V3IncomingRawStream).stream;
+          await ctrlRaw.write(
+            V3ScreenMediaHeader.encode(
+              role: V3ScreenMediaHeader.roleControl,
+              pairId: pairId,
+            ),
+          );
+        } else {
+          ctrlRaw = ((await session!.v3Peer.openMediaStream(
+            priority: pb.QuicPriority.QUIC_PRIORITY_HIGH,
+            raw: true,
+          )) as V3IncomingRawStream).stream;
+          await ctrlRaw.write(
+            V3ScreenMediaHeader.encode(
+              role: V3ScreenMediaHeader.roleControl,
+              pairId: pairId,
+            ),
+          );
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+          mediaRaw = ((await session.v3Peer.openMediaStream(
+            priority: pb.QuicPriority.QUIC_PRIORITY_LOW,
+            raw: true,
+          )) as V3IncomingRawStream).stream;
+          await mediaRaw.write(
+            V3ScreenMediaHeader.encode(
+              role: V3ScreenMediaHeader.roleMedia,
+              pairId: pairId,
+            ),
+          );
+        }
+        final ctrlBuf = V3BufferedRawStream(ctrlRaw);
+        final mediaBuf = V3BufferedRawStream(mediaRaw);
+        await ctrlBuf.write(_encodeJson({'mode': mode, 'display': 'active'}));
+        final replyBytes = await ctrlBuf.readNextChunk(
+          timeout: const Duration(seconds: 5),
+        );
+        expect(replyBytes, isNotNull);
+        return (
+          control: ctrlBuf,
+          media: mediaBuf,
+          handshake: _decodeJson(replyBytes!),
+        );
+      }
+
+      // Case 1: Media (0x02) arrives BEFORE Control (0x01) — out-of-order pairing.
+      final outOfOrder = await openScreenPair(pairByte: 0x11, mediaFirst: true);
+      expect(outOfOrder.handshake['ok'], isTrue);
+      expect(outOfOrder.handshake['codec'], 'h264');
+      expect(outOfOrder.handshake['canControl'], isTrue);
+      expect(runtime.pendingMediaPairCount, 0);
+      // RemoteHostBroker was never touched.
+      expect(runtime.activeTracker.snapshot, isEmpty);
+
+      // StatusJsonPacket arrives on control stream.
+      final statusChunk = await outOfOrder.control.readNextChunk(
+        timeout: const Duration(seconds: 5),
+      );
+      expect(statusChunk, isNotNull);
+      final statusPacket = ScreenProtocol.decode(statusChunk!);
+      expect(statusPacket, isA<StatusJsonPacket>());
+      expect((statusPacket as StatusJsonPacket).status.canControl, isTrue);
+
+      // VideoFramePacket arrives on media stream.
+      fakeScreenHost.framesController.add(
+        EncodedVideoFrame(
+          flags: EncodedVideoFrame.flagIdr,
+          width: 1920,
+          height: 1080,
+          tsMs: 42,
+          nalBytes: Uint8List.fromList([0, 0, 0, 1, 0x65, 0xAA]),
+        ),
+      );
+      final videoChunk = await outOfOrder.media.readNextChunk(
+        timeout: const Duration(seconds: 5),
+      );
+      expect(videoChunk, isNotNull);
+      final videoPacket = ScreenProtocol.decode(videoChunk!);
+      expect(videoPacket, isA<VideoFramePacket>());
+      expect((videoPacket as VideoFramePacket).seq, 1);
+
+      // InputEventPacket & FrameAckPacket & StreamConfig(forceIdr) flow on control stream.
+      await outOfOrder.control.write(
+        const ShortcutEvent(shortcut: ScreenShortcut.copy).toWirePacket(),
+      );
+      await outOfOrder.control.write(
+        ScreenProtocol.encode(
+          const FrameAckPacket(lastDecodedSeq: 1, clientTsMs: 50),
+        ),
+      );
+      await outOfOrder.control.write(
+        ScreenProtocol.encode(
+          const StreamConfigPacket(config: ScreenStreamConfig(forceIdr: true)),
+        ),
+      );
+      await _waitUntil(() => fakeScreenHost.injectedInputs.isNotEmpty);
+      expect(
+        ScreenInputEvent.fromNativePayload(
+          fakeScreenHost.injectedInputs.single,
+        ),
+        const ShortcutEvent(shortcut: ScreenShortcut.copy),
+      );
+      await _waitUntil(
+        () => fakeScreenHost.updateCalls.any((c) => c['forceIdr'] == true),
+      );
+
+      outOfOrder.control.reset();
+      outOfOrder.media.reset();
+      await _waitUntil(() => !screenHost.isActive);
+
+      // Case 2: Control (0x01) arrives first while allowScreenControl is OFF ->
+      // viewing succeeds with canControl=false and input events are blocked.
+      linkHost.setAllowScreenControl(false);
+      fakeScreenHost.injectedInputs.clear();
+      final viewOnly = await openScreenPair(pairByte: 0x22, mediaFirst: false);
+      expect(viewOnly.handshake['ok'], isTrue);
+      expect(viewOnly.handshake['canControl'], isFalse);
+
+      await viewOnly.control.write(
+        const ShortcutEvent(shortcut: ScreenShortcut.paste).toWirePacket(),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(fakeScreenHost.injectedInputs, isEmpty);
+
+      viewOnly.control.reset();
+      viewOnly.media.reset();
+      await _waitUntil(() => !screenHost.isActive);
+    }, timeout: const Timeout(Duration(seconds: 30)));
+
+    test(
+      'P0-2 guards: rejects unauthorized peer, invalid role, duplicate role, '
+      'enforces per-peer half-open cap, timeout cleanup, and revoke teardown',
+      () async {
+        final peerId = LinkIdentity.generate().id;
+        final deniedPeerId = LinkIdentity.generate().id;
+        final fakeScreenHost = _FakeV3BaoScreenHost();
+        final screenHost = ScreenHostService(host: fakeScreenHost)
+          ..setAllowView(true);
+        final workspace = Workspace(projects: const [Project('demo', '/demo')]);
+        final runtime = DesktopV3Runtime(
+          workspace: workspace,
+          screenHost: screenHost,
+          mediaPairTimeout: const Duration(milliseconds: 150),
+          maxPendingMediaPairsPerPeer: 2,
+          blobRootDir: Directory(p.join(tempDir.path, 'p02g_blobs')),
+          serverCacheDir: Directory(p.join(tempDir.path, 'p02g_cache')),
+          relayDirectory: RelayDirectoryClient(
+            verifier: RelayDirectoryVerifier(publicKeys: const {}),
+            cacheStore: InMemoryRelayDirectoryCacheStore(),
+            fallbackRelays: const [],
+          ),
+        );
+        addTearDown(() async {
+          await runtime.shutdown();
+          screenHost.dispose();
+          await fakeScreenHost.dispose();
+          workspace.dispose();
+        });
+        await runtime.initialize();
+        runtime.policyStore.grant(
+          peerId,
+          CapabilityGrant(
+            scope: MeshScope.screenView,
+            duration: CapabilityGrantDuration.permanent,
+          ),
+        );
+
+        MemoryV3RawStream sendHalf(String targetPeer, Uint8List header) {
+          final (clientRaw, serverRaw) = MemoryV3RawStream.pair();
+          runtime.handleMediaStreamForTest(
+            targetPeer,
+            V3IncomingRawStream(
+              prefixByte: pb.StreamKind.STREAM_KIND_MEDIA.value,
+              stream: serverRaw,
+            ),
+          );
+          if (!clientRaw.isClosed) {
+            unawaited(clientRaw.write(header).catchError((_) {}));
+          }
+          return clientRaw;
+        }
+
+        // 1. Unauthorized peer (no screenView grant) is reset immediately.
+        final deniedRaw = sendHalf(
+          deniedPeerId,
+          V3ScreenMediaHeader.encode(
+            role: V3ScreenMediaHeader.roleControl,
+            pairId: Uint8List(16),
+          ),
+        );
+        await _waitUntil(() => deniedRaw.isClosed);
+        expect(runtime.pendingMediaPairCount, 0);
+
+        // 2. Invalid role byte (0x03) is reset immediately.
+        final badRoleRaw = sendHalf(
+          peerId,
+          Uint8List.fromList([0x03, ...List<int>.filled(16, 1)]),
+        );
+        await _waitUntil(() => badRoleRaw.isClosed);
+        expect(runtime.pendingMediaPairCount, 0);
+
+        // 3. Duplicate role (0x01 twice with same pairId) resets the duplicate.
+        final pairA = Uint8List.fromList(List<int>.filled(16, 0xAA));
+        final firstCtrl = sendHalf(
+          peerId,
+          V3ScreenMediaHeader.encode(
+            role: V3ScreenMediaHeader.roleControl,
+            pairId: pairA,
+          ),
+        );
+        await _waitUntil(() => runtime.pendingMediaPairCount == 1);
+        final dupCtrl = sendHalf(
+          peerId,
+          V3ScreenMediaHeader.encode(
+            role: V3ScreenMediaHeader.roleControl,
+            pairId: pairA,
+          ),
+        );
+        await _waitUntil(() => dupCtrl.isClosed);
+        expect(runtime.pendingMediaPairCount, 1);
+
+        // 4. Per-peer cap (maxPendingMediaPairsPerPeer = 2): 2nd pair accepted,
+        // 3rd pair rejected immediately.
+        final pairB = Uint8List.fromList(List<int>.filled(16, 0xBB));
+        final secondHalf = sendHalf(
+          peerId,
+          V3ScreenMediaHeader.encode(
+            role: V3ScreenMediaHeader.roleMedia,
+            pairId: pairB,
+          ),
+        );
+        await _waitUntil(() => runtime.pendingMediaPairCount == 2);
+        final pairC = Uint8List.fromList(List<int>.filled(16, 0xCC));
+        final cappedHalf = sendHalf(
+          peerId,
+          V3ScreenMediaHeader.encode(
+            role: V3ScreenMediaHeader.roleControl,
+            pairId: pairC,
+          ),
+        );
+        await _waitUntil(() => cappedHalf.isClosed);
+        expect(runtime.pendingMediaPairCount, 2);
+
+        // 5. Half-open timeout automatically resets and cleans up pending slots.
+        await _waitUntil(
+          () => runtime.pendingMediaPairCount == 0,
+          timeout: const Duration(seconds: 2),
+        );
+        expect(firstCtrl.isClosed, isTrue);
+        expect(secondHalf.isClosed, isTrue);
+
+        // 6. Revoking peer clears pending half-open streams immediately.
+        final pairD = Uint8List.fromList(List<int>.filled(16, 0xDD));
+        final beforeRevoke = sendHalf(
+          peerId,
+          V3ScreenMediaHeader.encode(
+            role: V3ScreenMediaHeader.roleControl,
+            pairId: pairD,
+          ),
+        );
+        await _waitUntil(() => runtime.pendingMediaPairCount == 1);
+        await runtime.revokePeer(peerId);
+        expect(runtime.pendingMediaPairCount, 0);
+        expect(beforeRevoke.isClosed, isTrue);
+      },
+    );
+
+    test('P0-3 & P0-4: pushes legacy.event on STREAM_KIND_PUSH, handles push/unpair, '
+        'materializes download LinkPieces, accepts bytesBase64 uploadPieces, and '
+        'preserves images/mentions/files on open/send', () async {
+      final serverId = LinkIdentity.generate();
+      final phoneId = LinkIdentity.generate();
+
+      final projectDir = Directory(p.join(tempDir.path, 'proj'));
+      await projectDir.create(recursive: true);
+      final sampleFile = File(p.join(projectDir.path, 'notes.bin'));
+      final sampleBytes = Uint8List.fromList(
+        List<int>.generate(4096, (i) => (i * 31) & 0xFF),
+      );
+      await sampleFile.writeAsBytes(sampleBytes);
+
+      final prevDataDir = DataDirectory.current;
+      final testDataDir = DataDirectory(p.join(tempDir.path, 'data'));
+      DataDirectory.current = testDataDir;
+      addTearDown(() => DataDirectory.current = prevDataDir);
+
+      final fakePlatform = FakeLinkPlatform()
+        ..kept = {
+          'version': 2,
+          'identity': serverId.toJson(),
+          'enabled': true,
+          'phones': [
+            PairedPhone(
+              key: phoneId.publicKey,
+              name: 'Work Phone',
+              system: 'iOS 26.1',
+              pairedAt: DateTime.utc(2026, 12, 1),
+            ).toJson(),
+          ],
+        };
+
+      final project = Project('proj', projectDir.path);
+      final recordedTurns = <KernelTurn>[];
+      late final KernelDescriptor recordingDescriptor;
+      recordingDescriptor = KernelDescriptor(
+        id: 'recording-v3',
+        label: 'Recording V3',
+        icon: Icons.smart_toy_outlined,
+        description: '',
+        create: (_) => _RecordingV3Kernel(recordingDescriptor, recordedTurns),
+      );
+      final workspace = Workspace(
+        projects: [project],
+        kernels: [recordingDescriptor],
+      );
+      final thread = workspace.startAgent(project);
+      final sessionId = WorkspaceBridge.idOf(thread);
+      final linkHost = LinkHost(
+        workspace: workspace,
+        platform: fakePlatform,
+        filesOf: (proj) => (files: IdeFileService(proj.root), paths: p.context),
+        wakeCheckInterval: Duration.zero,
+      );
+      final runtime = DesktopV3Runtime(
+        workspace: workspace,
+        linkHost: linkHost,
+        blobRootDir: Directory(p.join(tempDir.path, 'p03_blobs')),
+        serverCacheDir: Directory(p.join(tempDir.path, 'p03_cache')),
+        relayDirectory: RelayDirectoryClient(
+          verifier: RelayDirectoryVerifier(publicKeys: const {}),
+          cacheStore: InMemoryRelayDirectoryCacheStore(),
+          fallbackRelays: const [],
+        ),
+      );
+      linkHost.meshSettings = runtime;
+
+      final serverLink = await IrohLinkNode.bindDual(
+        identity: serverId,
+        relays: const [],
+        portmap: false,
+        enable0Rtt: true,
+      );
+      final phoneLink = await IrohLinkNode.bindDual(
+        identity: phoneId,
+        relays: const [],
+        portmap: false,
+        enable0Rtt: true,
+      );
+      final legacyPushes = <V3PushMessage>[];
+      final phoneMesh = MeshNode(
+        identity: phoneId,
+        linkNode: phoneLink,
+        role: DeviceRole.mobile,
+        onPush: (msg) {
+          if (msg.subscriptionId == V3PushSubscriptions.legacyEvent) {
+            legacyPushes.add(msg);
+          }
+        },
+      );
+      addTearDown(() async {
+        await phoneMesh.close(sendOfflineNotice: false);
+        await phoneLink.close();
+        await runtime.shutdown();
+        await serverLink.close();
+        linkHost.dispose();
+        workspace.dispose();
+      });
+
+      await linkHost.load();
+      await runtime.initialize();
+      runtime.attachLinkNode(serverId, serverLink, ownsLinkNode: false);
+
+      final serverInfo = await serverLink.info();
+      final session = await phoneMesh.connectPeer(
+        LinkAddress(serverId.id, addrs: _loopback(serverInfo)),
+      );
+      expect(session, isNotNull);
+
+      // 1. Open session via legacy fallback returns full LinkSessionUpdate
+      // (choices, items, etc.) and registers streaming follow.
+      final openResp = await session!.v3Peer.callRpc(
+        LinkMethods.open,
+        _encodeJson({'session': sessionId, 'window': 50}),
+      );
+      final openJson = _decodeJson(openResp.payload);
+      expect(openJson['session'], sessionId);
+      expect(openJson['items'], isA<List>());
+
+      // 2. Send via legacy LinkMethods.send with images + mentions + files
+      // preserves all fields and pushes streaming `session` update on
+      // STREAM_KIND_PUSH (`subscriptionId=6`, `method='legacy.event'`).
+      final png1x1 = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=',
+      );
+      final sendResp = await session.v3Peer.callRpc(
+        LinkMethods.send,
+        _encodeJson({
+          'session': sessionId,
+          'text': 'Check @notes.bin please',
+          'mentions': ['notes.bin'],
+          'files': ['extra.txt'],
+          'images': [
+            {
+              'data': base64Encode(png1x1),
+              'type': 'image/png',
+              'name': 'p.png',
+            },
+          ],
+        }),
+      );
+      final sendJson = _decodeJson(sendResp.payload);
+      expect(sendJson['session'], sessionId);
+
+      final userMsg = [
+        for (var i = 0; i < thread.session.itemCount; i++)
+          if (thread.session.itemAt(i) case final UserMessageItem msg) msg,
+      ].last;
+      expect(userMsg.images, hasLength(1));
+      expect(recordedTurns, hasLength(1));
+      expect(
+        recordedTurns.single.mentions,
+        containsAll(const ['notes.bin', 'extra.txt']),
+      );
+      expect(recordedTurns.single.images, hasLength(1));
+
+      // Legacy bridge pushes `session` event via V3PushSubscriptions.legacyEvent.
+      await _waitUntil(
+        () => legacyPushes.any((m) {
+          final body = _decodeJson(m.payload);
+          return m.method == 'legacy.event' &&
+              m.subscriptionId == V3PushSubscriptions.legacyEvent &&
+              body['event'] == LinkEvents.session;
+        }),
+      );
+
+      // Workspace mutation also pushes `state` event via legacy.event.
+      workspace.rename(thread, 'Renamed Over V3');
+      await _waitUntil(
+        () => legacyPushes.any((m) {
+          final body = _decodeJson(m.payload);
+          return m.method == 'legacy.event' &&
+              body['event'] == LinkEvents.state;
+        }),
+      );
+
+      // 3. Native `session.send` delegates through legacy bridge when
+      // onSendMessage is unset, preserving mentions/files & returning OpReceipt.
+      final v3SendResp = await session.v3Peer.callRpc(
+        'session.send',
+        _encodeJson({
+          'sessionId': sessionId,
+          'text': 'Second turn',
+          'files': ['second.txt'],
+        }),
+        clientOpId: _opId(0x77),
+      );
+      final receiptJson = _decodeJson(v3SendResp.payload);
+      expect(receiptJson['accepted'], isTrue);
+      expect(receiptJson['createdSessionId'], sessionId);
+      expect(recordedTurns, hasLength(2));
+      expect(recordedTurns.last.mentions, contains('second.txt'));
+
+      // 4. Download with `pieces: true` materializes LinkPieces into base64
+      // JSON without throwing JsonUnsupportedObjectError.
+      final downloadResp = await session.v3Peer.callRpc(
+        LinkMethods.download,
+        _encodeJson({
+          'project': project.path,
+          'path': 'notes.bin',
+          'pieces': true,
+        }),
+      );
+      final downloadJson = _decodeJson(downloadResp.payload);
+      expect(downloadJson['size'], sampleBytes.length);
+      expect(
+        base64Decode(downloadJson['data']! as String),
+        equals(sampleBytes),
+      );
+
+      // Oversized LinkPieces cancels cleanly without buffering.
+      var cancelledOversized = false;
+      final hugeController = StreamController<Uint8List>(
+        onCancel: () {
+          cancelledOversized = true;
+        },
+      );
+      final oversizedResult =
+          await V3WorkspaceService.materializeLinkPiecesForV3(
+            LinkPieces(LinkLimits.download + 1024, hugeController.stream),
+          );
+      expect(oversizedResult['tooLarge'], isTrue);
+      expect(oversizedResult['size'], LinkLimits.download + 1024);
+      expect(cancelledOversized, isTrue);
+
+      // 5. uploadPieces accepts inline `bytesBase64` + `size` over v3.
+      final uploadBytes = Uint8List.fromList(utf8.encode('uploaded over v3!'));
+      final uploadResp = await session.v3Peer.callRpc(
+        LinkMethods.uploadPieces,
+        _encodeJson({
+          'project': project.path,
+          'name': 'report.txt',
+          'size': uploadBytes.length,
+          'bytesBase64': base64Encode(uploadBytes),
+        }),
+      );
+      final uploadJson = _decodeJson(uploadResp.payload);
+      final uploadedPath = uploadJson['path']! as String;
+      expect(uploadedPath, endsWith('report.txt'));
+      expect(await File(uploadedPath).readAsBytes(), equals(uploadBytes));
+
+      // 6. LinkMethods.push registers APNs push config on LinkHost (no `unknown`).
+      final apnsToken = 'a' * 64;
+      await session.v3Peer.callRpc(
+        LinkMethods.push,
+        _encodeJson({
+          'token': apnsToken,
+          'sandbox': true,
+          'done': 'Done on {device}',
+        }),
+      );
+      expect(linkHost.phones.single.push?.token, apnsToken);
+      expect(linkHost.phones.single.push?.sandbox, isTrue);
+
+      // 7. LinkMethods.unpair replies cleanly, removes phone, and revokes peer.
+      await session.v3Peer.callRpc(LinkMethods.unpair, _encodeJson(const {}));
+      expect(linkHost.phones, isEmpty);
+      await _waitUntil(
+        () => runtime.policyStore.policyFor(phoneId.id)?.revoked == true,
+      );
+      await _waitUntil(() => !linkHost.isConnected(phoneId.id));
+    }, timeout: const Timeout(Duration(seconds: 30)));
+
+    test('review fix #1: shutdown() within 200ms of remote unpair persists '
+        'revocation tombstone across restart', () async {
+      final serverId = LinkIdentity.generate();
+      final phoneId = LinkIdentity.generate();
+      final policyPath = p.join(
+        tempDir.path,
+        'state',
+        'unpair_shutdown_policy.json',
+      );
+      final policyDisk = MeshPolicyDiskStore(policyPath);
+      final seedMobileJson = {
+        'version': 2,
+        'identity': serverId.toJson(),
+        'enabled': true,
+        'phones': [
+          PairedPhone(
+            key: phoneId.publicKey,
+            name: 'Unpair Race Phone',
+            system: 'iOS 26.1',
+            pairedAt: DateTime.utc(2026, 12, 1),
+          ).toJson(),
+        ],
+      };
+
+      final fakePlatform1 = FakeLinkPlatform()
+        ..kept = Map<String, Object?>.of(seedMobileJson);
+      final workspace1 = Workspace(projects: const [Project('demo', '/demo')]);
+      final linkHost1 = LinkHost(
+        workspace: workspace1,
+        platform: fakePlatform1,
+        wakeCheckInterval: Duration.zero,
+      );
+      final runtime1 = DesktopV3Runtime(
+        workspace: workspace1,
+        linkHost: linkHost1,
+        policyDiskStore: policyDisk,
+        blobRootDir: Directory(p.join(tempDir.path, 'rev1_blobs')),
+        serverCacheDir: Directory(p.join(tempDir.path, 'rev1_cache')),
+        relayDirectory: RelayDirectoryClient(
+          verifier: RelayDirectoryVerifier(publicKeys: const {}),
+          cacheStore: InMemoryRelayDirectoryCacheStore(),
+          fallbackRelays: const [],
+        ),
+      );
+      linkHost1.meshSettings = runtime1;
+
+      final serverLink1 = await IrohLinkNode.bindDual(
+        identity: serverId,
+        relays: const [],
+        portmap: false,
+        enable0Rtt: true,
+      );
+      final phoneLink = await IrohLinkNode.bindDual(
+        identity: phoneId,
+        relays: const [],
+        portmap: false,
+        enable0Rtt: true,
+      );
+      final phoneMesh = MeshNode(
+        identity: phoneId,
+        linkNode: phoneLink,
+        role: DeviceRole.mobile,
+      );
+      addTearDown(() async {
+        await phoneMesh.close(sendOfflineNotice: false);
+        await phoneLink.close();
+        await runtime1.shutdown();
+        await serverLink1.close();
+        linkHost1.dispose();
+        workspace1.dispose();
+      });
+
+      await linkHost1.load();
+      await runtime1.initialize();
+      runtime1.attachLinkNode(serverId, serverLink1, ownsLinkNode: false);
+
+      final serverInfo1 = await serverLink1.info();
+      final session1 = await phoneMesh.connectPeer(
+        LinkAddress(serverId.id, addrs: _loopback(serverInfo1)),
+      );
+      expect(session1, isNotNull);
+
+      // Phone invokes unpair, then desktop immediately shuts down BEFORE the
+      // 200ms drain timer can fire.
+      await session1!.v3Peer.callRpc(LinkMethods.unpair, _encodeJson(const {}));
+      await runtime1.shutdown();
+      await serverLink1.close();
+
+      // Simulate restart with a brand-new runtime reading the same
+      // mesh_policy.json (even if a stale mobile.json still listed the phone).
+      final fakePlatform2 = FakeLinkPlatform()
+        ..kept = Map<String, Object?>.of(seedMobileJson);
+      final workspace2 = Workspace(projects: const [Project('demo', '/demo')]);
+      final linkHost2 = LinkHost(
+        workspace: workspace2,
+        platform: fakePlatform2,
+        wakeCheckInterval: Duration.zero,
+      );
+      final runtime2 = DesktopV3Runtime(
+        workspace: workspace2,
+        linkHost: linkHost2,
+        policyDiskStore: MeshPolicyDiskStore(policyPath),
+        blobRootDir: Directory(p.join(tempDir.path, 'rev2_blobs')),
+        serverCacheDir: Directory(p.join(tempDir.path, 'rev2_cache')),
+        relayDirectory: RelayDirectoryClient(
+          verifier: RelayDirectoryVerifier(publicKeys: const {}),
+          cacheStore: InMemoryRelayDirectoryCacheStore(),
+          fallbackRelays: const [],
+        ),
+      );
+      linkHost2.meshSettings = runtime2;
+      addTearDown(() async {
+        await runtime2.shutdown();
+        linkHost2.dispose();
+        workspace2.dispose();
+      });
+
+      await runtime2.initialize();
+      await linkHost2.load();
+
+      final reloadedPolicy = runtime2.policyStore.policyFor(phoneId.id);
+      expect(reloadedPolicy?.revoked, isTrue);
+      expect(reloadedPolicy?.grants, isEmpty);
+    }, timeout: const Timeout(Duration(seconds: 25)));
+
+    test('review fix #3: per-peer unready media quota caps awaiting-17B-header '
+        'and paired-awaiting-handshake streams', () async {
+      final peerId = LinkIdentity.generate().id;
+      final fakeScreenHost = _FakeV3BaoScreenHost();
+      final screenHost = ScreenHostService(host: fakeScreenHost)
+        ..setAllowView(true);
+      final workspace = Workspace(projects: const [Project('demo', '/demo')]);
+      final runtime = DesktopV3Runtime(
+        workspace: workspace,
+        screenHost: screenHost,
+        mediaPairTimeout: const Duration(milliseconds: 220),
+        maxPendingMediaPairsPerPeer: 2,
+        blobRootDir: Directory(p.join(tempDir.path, 'p02_unready_blobs')),
+        serverCacheDir: Directory(p.join(tempDir.path, 'p02_unready_cache')),
+        relayDirectory: RelayDirectoryClient(
+          verifier: RelayDirectoryVerifier(publicKeys: const {}),
+          cacheStore: InMemoryRelayDirectoryCacheStore(),
+          fallbackRelays: const [],
+        ),
+      );
+      addTearDown(() async {
+        await runtime.shutdown();
+        screenHost.dispose();
+        await fakeScreenHost.dispose();
+        workspace.dispose();
+      });
+      await runtime.initialize();
+      runtime.policyStore.grant(
+        peerId,
+        CapabilityGrant(
+          scope: MeshScope.screenView,
+          duration: CapabilityGrantDuration.permanent,
+        ),
+      );
+
+      MemoryV3RawStream openSilentMediaStream() {
+        final (clientRaw, serverRaw) = MemoryV3RawStream.pair();
+        runtime.handleMediaStreamForTest(
+          peerId,
+          V3IncomingRawStream(
+            prefixByte: pb.StreamKind.STREAM_KIND_MEDIA.value,
+            stream: serverRaw,
+          ),
+        );
+        return clientRaw;
+      }
+
+      // Phase A: 2 silent streams waiting for 17-byte header consume the
+      // per-peer cap; the 3rd silent stream is immediately rejected & reset.
+      final silent1 = openSilentMediaStream();
+      final silent2 = openSilentMediaStream();
+      await _waitUntil(() => runtime.unreadyMediaSlotCount == 2);
+      expect(silent1.isClosed, isFalse);
+      expect(silent2.isClosed, isFalse);
+
+      final silent3 = openSilentMediaStream();
+      await _waitUntil(() => silent3.isClosed);
+      expect(runtime.unreadyMediaSlotCount, 2);
+
+      // Once mediaPairTimeout elapses, silent1 & silent2 are cleaned up.
+      await _waitUntil(
+        () => runtime.unreadyMediaSlotCount == 0,
+        timeout: const Duration(seconds: 2),
+      );
+      expect(silent1.isClosed, isTrue);
+      expect(silent2.isClosed, isTrue);
+
+      // Phase C: 2 paired control+media streams staying silent on handshake
+      // JSON consume the per-peer cap; a 3rd stream is immediately rejected.
+      Future<(MemoryV3RawStream, MemoryV3RawStream)> openSilentPair(
+        int pairByte,
+      ) async {
+        final pairId = Uint8List.fromList(List<int>.filled(16, pairByte));
+        final ctrl = openSilentMediaStream();
+        await ctrl.write(
+          V3ScreenMediaHeader.encode(
+            role: V3ScreenMediaHeader.roleControl,
+            pairId: pairId,
+          ),
+        );
+        await _waitUntil(() => runtime.pendingMediaPairCount == 1);
+        final media = openSilentMediaStream();
+        await media.write(
+          V3ScreenMediaHeader.encode(
+            role: V3ScreenMediaHeader.roleMedia,
+            pairId: pairId,
+          ),
+        );
+        await _waitUntil(() => runtime.pendingMediaPairCount == 0);
+        return (ctrl, media);
+      }
+
+      final (ctrl1, media1) = await openSilentPair(0x51);
+      expect(runtime.unreadyMediaSlotCount, 1);
+      final (ctrl2, media2) = await openSilentPair(0x52);
+      expect(runtime.unreadyMediaSlotCount, 2);
+      expect(ctrl1.isClosed, isFalse);
+      expect(media1.isClosed, isFalse);
+      expect(ctrl2.isClosed, isFalse);
+      expect(media2.isClosed, isFalse);
+
+      // 3rd stream while 2 pairs are awaiting handshake is rejected immediately.
+      final overflowStream = openSilentMediaStream();
+      await _waitUntil(() => overflowStream.isClosed);
+      expect(runtime.unreadyMediaSlotCount, 2);
+
+      // Revoking peer immediately tears down all handshaking pairs & clears slots.
+      await runtime.revokePeer(peerId);
+      expect(runtime.unreadyMediaSlotCount, 0);
+      expect(ctrl1.isClosed, isTrue);
+      expect(media1.isClosed, isTrue);
+      expect(ctrl2.isClosed, isTrue);
+      expect(media2.isClosed, isTrue);
+    });
+  });
+}
+
+class _FakeV3BaoScreenHost extends BaoScreenHost {
+  _FakeV3BaoScreenHost() : super.base();
+
+  final StreamController<EncodedVideoFrame> framesController =
+      StreamController<EncodedVideoFrame>.broadcast();
+  final StreamController<bool> localInputYieldController =
+      StreamController<bool>.broadcast();
+  final StreamController<ScreenPermissions> permissionsController =
+      StreamController<ScreenPermissions>.broadcast();
+  final List<Uint8List> injectedInputs = [];
+  final List<Map<String, Object?>> updateCalls = [];
+
+  @override
+  Stream<EncodedVideoFrame> get frames => framesController.stream;
+
+  @override
+  Stream<bool> get localInputYielding => localInputYieldController.stream;
+
+  @override
+  Stream<ScreenPermissions> get permissionsChanged =>
+      permissionsController.stream;
+
+  @override
+  Future<ScreenPermissions> checkPermissions() async =>
+      const ScreenPermissions(screen: true, input: true, platform: 'macos');
+
+  @override
+  Future<ScreenPermissions> requestPermissions({
+    bool screen = true,
+    bool input = false,
+  }) => checkPermissions();
+
+  @override
+  Future<bool> openPermissionSettings(ScreenPermissionKind kind) async => true;
+
+  @override
+  Future<List<ScreenDisplay>> listDisplays() async => const [
+    ScreenDisplay(
+      id: 0,
+      name: 'Main Display',
+      width: 1920,
+      height: 1080,
+      scale: 2.0,
+      primary: true,
+      active: true,
+    ),
+  ];
+
+  @override
+  Future<ScreenCaptureResult> startCapture({
+    required int displayId,
+    required int maxWidth,
+    required int maxHeight,
+    required int fps,
+    required int bitrateKbps,
+  }) async => const ScreenCaptureResult(ok: true, width: 1920, height: 1080);
+
+  @override
+  Future<bool> updateCapture({
+    int? displayId,
+    int? maxWidth,
+    int? maxHeight,
+    int? fps,
+    int? bitrateKbps,
+    bool? forceIdr,
+  }) async {
+    updateCalls.add({
+      'displayId': displayId,
+      'maxWidth': maxWidth,
+      'maxHeight': maxHeight,
+      'fps': fps,
+      'bitrateKbps': bitrateKbps,
+      'forceIdr': forceIdr ?? false,
+    });
+    return true;
+  }
+
+  @override
+  Future<void> stopCapture() async {}
+
+  @override
+  Future<bool> injectInput(Uint8List payload) async {
+    injectedInputs.add(Uint8List.fromList(payload));
+    return true;
+  }
+
+  @override
+  Future<String?> readClipboard() async => '';
+
+  @override
+  Future<bool> writeClipboard(String text) async => true;
+
+  @override
+  Future<void> dispose() async {
+    await framesController.close();
+    await localInputYieldController.close();
+    await permissionsController.close();
+  }
+}
+
+class _RecordingV3Kernel implements AgentKernel, AcceptsImages {
+  _RecordingV3Kernel(this.descriptor, this.turns);
+
+  @override
+  final KernelDescriptor descriptor;
+
+  final List<KernelTurn> turns;
+  final StreamController<KernelEvent> _events =
+      StreamController<KernelEvent>.broadcast();
+
+  @override
+  Stream<KernelEvent> get events => _events.stream;
+
+  @override
+  KernelHealth get health => KernelHealth.ready;
+
+  @override
+  String? get sessionId => null;
+
+  int _seq = 1;
+
+  @override
+  void send(KernelTurn turn) {
+    turns.add(turn);
+    _events
+      ..add(TurnStarted(_seq++, turn.id))
+      ..add(
+        ItemUpserted(
+          _seq++,
+          'user-${turn.id}',
+          UserMessageItem(text: turn.text, images: turn.images),
+        ),
+      )
+      ..add(
+        ItemUpserted(
+          _seq++,
+          'asst-${turn.id}',
+          const AssistantTextItem('reply over v3'),
+        ),
+      )
+      ..add(TurnEnded(_seq++, turn.id));
+  }
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void cancel() {}
+
+  @override
+  void restart() {}
+
+  @override
+  void prepare() {}
+
+  @override
+  void release() {}
+
+  @override
+  void dispose() {
+    unawaited(_events.close());
+  }
+
+  @override
+  Future<void> get stopped => Future.value();
 }
 
 final class _NoopV3FramedStream implements V3FramedStream {
