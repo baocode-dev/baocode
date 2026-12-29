@@ -359,7 +359,9 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     >
   >
   _pendingLegacyBridges = {};
+  final Map<String, Set<V3BufferedRawStream>> _awaitingHeaderMediaStreams = {};
   final Map<String, Map<String, _PendingMediaStream>> _pendingMediaPairs = {};
+  final Map<String, Set<_HandshakingMediaPair>> _handshakingMediaPairs = {};
   final Map<String, LinkPath> _peerPaths = {};
   final Map<String, StreamSubscription<LinkPath>> _peerPathSubs = {};
   final Map<String, bool> _peerAway = {};
@@ -507,6 +509,21 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     0,
     (sum, peerMap) => sum + peerMap.length,
   );
+
+  /// Total count of unready v3 media slots across all pre-session stages
+  /// (awaiting 17-byte header, half-open waiting for pair, and paired awaiting
+  /// control-stream handshake).
+  @visibleForTesting
+  int get unreadyMediaSlotCount =>
+      _awaitingHeaderMediaStreams.values.fold<int>(
+        0,
+        (sum, set) => sum + set.length,
+      ) +
+      pendingMediaPairCount +
+      _handshakingMediaPairs.values.fold<int>(
+        0,
+        (sum, set) => sum + set.length,
+      );
 
   /// Count of `forceNetworkChange()` triggers issued (useful for diagnostics
   /// and wake-recovery tests).
@@ -1247,7 +1264,9 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
         incoming.reset();
         return;
       }
-      await ensurePolicyLoaded();
+      if (!_policyLoaded) {
+        await ensurePolicyLoaded();
+      }
       if (_disposed) {
         incoming.reset();
         return;
@@ -1258,10 +1277,25 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
         return;
       }
 
+      // Atomic per-peer unready gate before allocating V3BufferedRawStream so
+      // silent header-waiters and silent handshaking pairs cannot bypass
+      // `maxPendingMediaPairsPerPeer`.
+      final awaitingSet = _awaitingHeaderMediaStreams[normalized];
+      final awaitingCount = awaitingSet?.length ?? 0;
+      final handshakingCount = _handshakingMediaPairs[normalized]?.length ?? 0;
+      if (awaitingCount + handshakingCount >= maxPendingMediaPairsPerPeer) {
+        incoming.reset();
+        return;
+      }
+
       final buffered = V3BufferedRawStream(
         incoming.stream,
         highWatermarkBytes: 64 * 1024,
       );
+      _awaitingHeaderMediaStreams
+          .putIfAbsent(normalized, () => <V3BufferedRawStream>{})
+          .add(buffered);
+
       final Uint8List? headerBytes;
       try {
         headerBytes = await buffered.readExact(
@@ -1269,9 +1303,11 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
           timeout: mediaPairTimeout,
         );
       } on Object {
+        _removeAwaitingHeaderStream(normalized, buffered);
         buffered.reset();
         return;
       }
+      _removeAwaitingHeaderStream(normalized, buffered);
       if (headerBytes == null) {
         buffered.reset();
         return;
@@ -1313,6 +1349,14 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
             _pendingMediaPairs.remove(normalized);
           }
 
+          final currentHandshaking =
+              _handshakingMediaPairs[normalized]?.length ?? 0;
+          if (currentHandshaking >= maxPendingMediaPairsPerPeer) {
+            buffered.reset();
+            existing.stream.reset();
+            return;
+          }
+
           final decision = authGuard.authorize(
             normalized,
             MeshScope.screenView,
@@ -1335,41 +1379,53 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
             mediaStream = buffered;
           }
 
-          controlStream
-            ..setHighWatermarkBytes(512 * 1024)
-            ..setPriority(ScreenStreamPriority.interactive);
-          mediaStream
-            ..setHighWatermarkBytes(512 * 1024)
-            ..setPriority(ScreenStreamPriority.media);
+          // Keep tight 64 KiB watermarks until handshake succeeds; ScreenHostService
+          // raises them to 512 KiB once the active session begins.
+          controlStream.setPriority(ScreenStreamPriority.interactive);
+          mediaStream.setPriority(ScreenStreamPriority.media);
+
+          final pairEntry = _HandshakingMediaPair(
+            control: controlStream,
+            media: mediaStream,
+          );
+          _handshakingMediaPairs
+              .putIfAbsent(normalized, () => <_HandshakingMediaPair>{})
+              .add(pairEntry);
 
           final session = _meshNode?.peerOf(normalized);
           final resolvedName = linkHost?.phoneNameOf(normalized) ?? normalized;
-          unawaited(
-            screenHost.handleV3StreamPair(
-              peerId: normalized,
-              deviceName: resolvedName,
-              controlStream: controlStream,
-              mediaStream: mediaStream,
-              resolvePath: () async {
-                if (session != null && !session.isClosed) {
-                  return session.connection.linkPath();
-                }
-                return peerPathOf(normalized) ?? LinkPath.none;
-              },
-              pathUpdates: session?.connection.linkPaths,
-              peerClosed: session?.connection.closed.then((_) {}),
-              isPeerClosed: () =>
-                  _disposed ||
-                  _pendingUnpairPeers.contains(normalized) ||
-                  (session?.isClosed ?? false),
-              canControlPeer: () => _canPeerControlScreen(normalized),
-            ),
-          );
+          unawaited(() async {
+            try {
+              await screenHost.handleV3StreamPair(
+                peerId: normalized,
+                deviceName: resolvedName,
+                controlStream: controlStream,
+                mediaStream: mediaStream,
+                resolvePath: () async {
+                  if (session != null && !session.isClosed) {
+                    return session.connection.linkPath();
+                  }
+                  return peerPathOf(normalized) ?? LinkPath.none;
+                },
+                pathUpdates: session?.connection.linkPaths,
+                peerClosed: session?.connection.closed.then((_) {}),
+                isPeerClosed: () =>
+                    _disposed ||
+                    _pendingUnpairPeers.contains(normalized) ||
+                    (session?.isClosed ?? false),
+                canControlPeer: () => _canPeerControlScreen(normalized),
+                handshakeTimeout: mediaPairTimeout,
+              );
+            } finally {
+              _removeHandshakingPair(normalized, pairEntry);
+            }
+          }());
           return;
         }
       }
 
-      if (peerMap.length >= maxPendingMediaPairsPerPeer) {
+      final activeHandshaking = _handshakingMediaPairs[normalized]?.length ?? 0;
+      if (peerMap.length + activeHandshaking >= maxPendingMediaPairsPerPeer) {
         if (peerMap.isEmpty) _pendingMediaPairs.remove(normalized);
         buffered.reset();
         return;
@@ -1409,18 +1465,61 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     }());
   }
 
-  void _clearPendingMediaPairs(String peerId) {
-    final removed = _pendingMediaPairs.remove(peerId.toLowerCase());
-    if (removed == null) return;
-    for (final entry in removed.values) {
-      entry.timer.cancel();
-      entry.stream.reset();
+  void _removeAwaitingHeaderStream(
+    String normalized,
+    V3BufferedRawStream stream,
+  ) {
+    final set = _awaitingHeaderMediaStreams[normalized];
+    if (set == null) return;
+    set.remove(stream);
+    if (set.isEmpty) {
+      _awaitingHeaderMediaStreams.remove(normalized);
     }
-    removed.clear();
+  }
+
+  void _removeHandshakingPair(String normalized, _HandshakingMediaPair pair) {
+    final set = _handshakingMediaPairs[normalized];
+    if (set == null) return;
+    set.remove(pair);
+    if (set.isEmpty) {
+      _handshakingMediaPairs.remove(normalized);
+    }
+  }
+
+  void _clearPendingMediaPairs(String peerId) {
+    final normalized = peerId.toLowerCase();
+    final awaiting = _awaitingHeaderMediaStreams.remove(normalized);
+    if (awaiting != null) {
+      for (final stream in [...awaiting]) {
+        stream.reset();
+      }
+      awaiting.clear();
+    }
+    final removed = _pendingMediaPairs.remove(normalized);
+    if (removed != null) {
+      for (final entry in removed.values) {
+        entry.timer.cancel();
+        entry.stream.reset();
+      }
+      removed.clear();
+    }
+    final handshaking = _handshakingMediaPairs.remove(normalized);
+    if (handshaking != null) {
+      for (final pair in [...handshaking]) {
+        pair.control.reset();
+        pair.media.reset();
+      }
+      handshaking.clear();
+    }
   }
 
   void _clearAllPendingMediaPairs() {
-    for (final peerId in _pendingMediaPairs.keys.toList()) {
+    final peers = <String>{
+      ..._awaitingHeaderMediaStreams.keys,
+      ..._pendingMediaPairs.keys,
+      ..._handshakingMediaPairs.keys,
+    };
+    for (final peerId in peers) {
       _clearPendingMediaPairs(peerId);
     }
   }
@@ -1761,7 +1860,14 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
       timer.cancel();
     }
     _pendingUnpairTimers.clear();
+    final pendingUnpairs = _pendingUnpairPeers.toList();
     _pendingUnpairPeers.clear();
+    if (pendingUnpairs.isNotEmpty) {
+      for (final peerId in pendingUnpairs) {
+        policyStore.revoke(peerId, reason: 'peer_unpaired');
+      }
+      _persistPolicySoon();
+    }
     _clearAllPendingMediaPairs();
     for (final peerId in _peerPathSubs.keys.toList()) {
       _stopPeerPathWatch(peerId);
@@ -1818,4 +1924,11 @@ final class _PendingMediaStream {
   final int role;
   final V3BufferedRawStream stream;
   final Timer timer;
+}
+
+final class _HandshakingMediaPair {
+  const _HandshakingMediaPair({required this.control, required this.media});
+
+  final V3BufferedRawStream control;
+  final V3BufferedRawStream media;
 }

@@ -169,6 +169,18 @@ class V3BufferedRawStream {
     return builder.takeBytes();
   }
 
+  /// Pushes unconsumed trailing [bytes] back to the head of the read queue so
+  /// the next [readExact], [readNextChunk], or [incoming] consumer receives
+  /// them first.
+  void unread(Uint8List bytes) {
+    if (bytes.isEmpty || _closed) return;
+    if (_incomingController != null) {
+      throw StateError('incoming stream already attached');
+    }
+    _queue.addFirst(bytes);
+    _bufferedBytes += bytes.length;
+  }
+
   /// Reads the next non-empty chunk from the stream (or `null` on EOF).
   Future<Uint8List?> readNextChunk({Duration? timeout}) async {
     if (_incomingController != null) {

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:bao_link/bao_link.dart';
 import 'package:bao_link/v3.dart';
@@ -690,7 +691,6 @@ class ScreenHostService extends ChangeNotifier {
           if (resolvedInput == null || identical(resolvedInput, channel)) {
             return null;
           }
-          ownsInput = true;
           return _LinkScreenChannel(
             resolvedInput!,
             onApplyPriority: onApplyStreamPriority,
@@ -698,6 +698,7 @@ class ScreenHostService extends ChangeNotifier {
         },
         sendStatusAfterStart: true,
       );
+      ownsInput = true;
       return result;
     } finally {
       if (!ownsInput &&
@@ -707,6 +708,10 @@ class ScreenHostService extends ChangeNotifier {
       }
     }
   }
+
+  /// Maximum byte length allowed for the initial UTF-8 JSON handshake object
+  /// on a Protocol v3 remote screen control stream.
+  static const int _maxV3HandshakeBytes = 8 * 1024;
 
   /// Handles a paired Protocol v3 remote screen session carried over two
   /// `STREAM_KIND_MEDIA` (`raw: true`) streams after their 17-byte
@@ -734,29 +739,26 @@ class ScreenHostService extends ChangeNotifier {
     final controlChannel = _V3ScreenChannel(controlStream);
     final mediaChannel = _V3ScreenChannel(mediaStream);
     var sessionStarted = false;
+    var handshakeReplySent = false;
     try {
-      final firstChunk = await controlStream.readNextChunk(
-        timeout: handshakeTimeout,
-      );
-      if (firstChunk == null || firstChunk.isEmpty) {
-        controlStream.reset();
-        mediaStream.reset();
-        return;
-      }
-      final Map<String, Object?> params;
+      final Map<String, Object?>? params;
       try {
-        final decoded = jsonDecode(utf8.decode(firstChunk));
-        if (decoded is! Map<String, Object?>) {
-          throw const FormatException('Handshake must be a JSON object');
-        }
-        params = decoded;
-      } on Object catch (error) {
+        params = await _readV3HandshakeParams(
+          controlStream,
+          timeout: handshakeTimeout,
+        );
+      } on FormatException catch (error) {
         await _sendV3HandshakeError(
           controlStream,
           mediaStream,
           code: 'bad',
-          message: 'Invalid screen handshake payload: $error',
+          message: 'Invalid screen handshake payload: ${error.message}',
         );
+        return;
+      }
+      if (params == null) {
+        controlStream.reset();
+        mediaStream.reset();
         return;
       }
 
@@ -776,21 +778,29 @@ class ScreenHostService extends ChangeNotifier {
         resolveInputChannel: () async => controlChannel,
         canControlPeer: canControlPeer,
         onBeforeStartSession: (reply) async {
+          handshakeReplySent = true;
           await controlStream.write(
             Uint8List.fromList(utf8.encode(jsonEncode(reply))),
           );
         },
         sendStatusAfterStart: true,
       );
+      controlStream.setHighWatermarkBytes(512 * 1024);
+      mediaStream.setHighWatermarkBytes(512 * 1024);
       sessionStarted = true;
     } on LinkRemoteException catch (error) {
       if (!sessionStarted) {
-        await _sendV3HandshakeError(
-          controlStream,
-          mediaStream,
-          code: error.code,
-          message: error.message,
-        );
+        if (handshakeReplySent) {
+          controlStream.reset();
+          mediaStream.reset();
+        } else {
+          await _sendV3HandshakeError(
+            controlStream,
+            mediaStream,
+            code: error.code,
+            message: error.message,
+          );
+        }
       }
     } on Object {
       if (!sessionStarted) {
@@ -798,6 +808,108 @@ class ScreenHostService extends ChangeNotifier {
         mediaStream.reset();
       }
     }
+  }
+
+  /// Reads one complete UTF-8 JSON handshake object from [controlStream],
+  /// supporting both single-frame writes and split/coalesced raw byte chunks
+  /// up to [_maxV3HandshakeBytes]. Any trailing bytes after the closing `}`
+  /// are pushed back via [V3BufferedRawStream.unread].
+  Future<Map<String, Object?>?> _readV3HandshakeParams(
+    V3BufferedRawStream controlStream, {
+    required Duration timeout,
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    final builder = BytesBuilder(copy: false);
+    while (true) {
+      final remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) {
+        throw TimeoutException('Timed out waiting for screen handshake');
+      }
+      final chunk = await controlStream.readNextChunk(timeout: remaining);
+      if (chunk == null) {
+        if (builder.isEmpty) return null;
+        throw const FormatException('Truncated screen handshake JSON');
+      }
+      if (builder.length + chunk.length > _maxV3HandshakeBytes) {
+        throw const FormatException(
+          'Screen handshake JSON exceeds $_maxV3HandshakeBytes bytes',
+        );
+      }
+      builder.add(chunk);
+      final bytes = builder.toBytes();
+      final endIndex = _findJsonObjectEnd(bytes);
+      if (endIndex == -1) {
+        throw const FormatException('Handshake must be a JSON object');
+      }
+      if (endIndex == null) {
+        // Incomplete JSON object split across raw stream chunks; read more.
+        continue;
+      }
+      final jsonSlice = endIndex + 1 == bytes.length
+          ? bytes
+          : Uint8List.sublistView(bytes, 0, endIndex + 1);
+      final Object? decoded;
+      try {
+        decoded = jsonDecode(utf8.decode(jsonSlice));
+      } on FormatException {
+        rethrow;
+      }
+      if (decoded is! Map<String, Object?>) {
+        throw const FormatException('Handshake must be a JSON object');
+      }
+      if (endIndex + 1 < bytes.length) {
+        controlStream.unread(
+          Uint8List.fromList(Uint8List.sublistView(bytes, endIndex + 1)),
+        );
+      }
+      return decoded;
+    }
+  }
+
+  /// Scans UTF-8 [bytes] for a complete top-level JSON object `{...}`.
+  ///
+  /// Returns:
+  /// - `>= 0`: byte index of the matching closing `}`.
+  /// - `null`: valid prefix of an incomplete JSON object (more bytes needed).
+  /// - `-1`: invalid leading token (first non-whitespace byte is not `{`).
+  static int? _findJsonObjectEnd(Uint8List bytes) {
+    var start = 0;
+    while (start < bytes.length) {
+      final b = bytes[start];
+      if (b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D) {
+        start++;
+        continue;
+      }
+      break;
+    }
+    if (start >= bytes.length) return null;
+    if (bytes[start] != 0x7B /* '{' */ ) return -1;
+
+    var depth = 0;
+    var inString = false;
+    var escaped = false;
+    for (var i = start; i < bytes.length; i++) {
+      final b = bytes[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (b == 0x5C /* '\\' */ ) {
+          escaped = true;
+        } else if (b == 0x22 /* '"' */ ) {
+          inString = false;
+        }
+        continue;
+      }
+      if (b == 0x22 /* '"' */ ) {
+        inString = true;
+      } else if (b == 0x7B /* '{' */ ) {
+        depth++;
+      } else if (b == 0x7D /* '}' */ ) {
+        depth--;
+        if (depth == 0) return i;
+      }
+    }
+    return null;
   }
 
   Future<void> _sendV3HandshakeError(

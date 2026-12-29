@@ -1605,9 +1605,13 @@ class WorkspaceBridge {
   }
 
   /// Maximum raw byte payload accepted by [_uploadPieces] when passed inline
-  /// via `bytesBase64` over a Protocol v3 JSON-RPC frame (fits comfortably
-  /// within the 32 MiB RPC frame limit after Base64 expansion).
-  static const int maxInlineUploadPiecesBytes = 24 * 1024 * 1024;
+  /// via `bytesBase64` over a Protocol v3 JSON-RPC frame (23 MiB expands to
+  /// ~30.67 MiB Base64, leaving comfortable headroom for JSON and envelope
+  /// overhead inside the 32 MiB `defaultMaxFrameBytes` ceiling).
+  static const int maxInlineUploadPiecesBytes = 23 * 1024 * 1024;
+
+  static const int _maxInlineUploadPiecesBase64Chars =
+      ((maxInlineUploadPiecesBytes + 2) ~/ 3) * 4;
 
   /// [_upload], the file's bytes in pieces after the request
   /// ([LinkMethods.uploadPieces]): of any size, written as they come. Also
@@ -1624,13 +1628,31 @@ class WorkspaceBridge {
     }
     final rawBase64 = params['bytesBase64'];
     if (rawBase64 is String) {
+      final declaredSize = (params['size'] as num?)?.toInt();
+      if (declaredSize != null && declaredSize < 0) {
+        throw LinkRemoteException('bad', 'Negative size: $declaredSize');
+      }
+      if (declaredSize != null && declaredSize > maxInlineUploadPiecesBytes) {
+        return {'tooLarge': true, 'size': declaredSize};
+      }
+      if (rawBase64.length > _maxInlineUploadPiecesBase64Chars) {
+        final pad = rawBase64.endsWith('==')
+            ? 2
+            : rawBase64.endsWith('=')
+            ? 1
+            : 0;
+        final estimatedSize = (rawBase64.length ~/ 4) * 3 - pad;
+        return {
+          'tooLarge': true,
+          'size': declaredSize ?? (estimatedSize > 0 ? estimatedSize : 0),
+        };
+      }
       final Uint8List bytes;
       try {
         bytes = await _decodeBytesAsync(rawBase64);
       } on FormatException {
         throw const LinkRemoteException('bad', 'Not base64');
       }
-      final declaredSize = (params['size'] as num?)?.toInt();
       if (declaredSize != null && declaredSize != bytes.length) {
         throw LinkRemoteException(
           'bad',

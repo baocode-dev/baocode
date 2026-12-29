@@ -2360,7 +2360,9 @@ void main() {
               stream: serverRaw,
             ),
           );
-          unawaited(clientRaw.write(header));
+          if (!clientRaw.isClosed) {
+            unawaited(clientRaw.write(header).catchError((_) {}));
+          }
           return clientRaw;
         }
 
@@ -2713,6 +2715,246 @@ void main() {
       );
       await _waitUntil(() => !linkHost.isConnected(phoneId.id));
     }, timeout: const Timeout(Duration(seconds: 30)));
+
+    test('review fix #1: shutdown() within 200ms of remote unpair persists '
+        'revocation tombstone across restart', () async {
+      final serverId = LinkIdentity.generate();
+      final phoneId = LinkIdentity.generate();
+      final policyPath = p.join(
+        tempDir.path,
+        'state',
+        'unpair_shutdown_policy.json',
+      );
+      final policyDisk = MeshPolicyDiskStore(policyPath);
+      final seedMobileJson = {
+        'version': 2,
+        'identity': serverId.toJson(),
+        'enabled': true,
+        'phones': [
+          PairedPhone(
+            key: phoneId.publicKey,
+            name: 'Unpair Race Phone',
+            system: 'iOS 26.1',
+            pairedAt: DateTime.utc(2026, 12, 1),
+          ).toJson(),
+        ],
+      };
+
+      final fakePlatform1 = FakeLinkPlatform()
+        ..kept = Map<String, Object?>.of(seedMobileJson);
+      final workspace1 = Workspace(projects: const [Project('demo', '/demo')]);
+      final linkHost1 = LinkHost(
+        workspace: workspace1,
+        platform: fakePlatform1,
+        wakeCheckInterval: Duration.zero,
+      );
+      final runtime1 = DesktopV3Runtime(
+        workspace: workspace1,
+        linkHost: linkHost1,
+        policyDiskStore: policyDisk,
+        blobRootDir: Directory(p.join(tempDir.path, 'rev1_blobs')),
+        serverCacheDir: Directory(p.join(tempDir.path, 'rev1_cache')),
+        relayDirectory: RelayDirectoryClient(
+          verifier: RelayDirectoryVerifier(publicKeys: const {}),
+          cacheStore: InMemoryRelayDirectoryCacheStore(),
+          fallbackRelays: const [],
+        ),
+      );
+      linkHost1.meshSettings = runtime1;
+
+      final serverLink1 = await IrohLinkNode.bindDual(
+        identity: serverId,
+        relays: const [],
+        portmap: false,
+        enable0Rtt: true,
+      );
+      final phoneLink = await IrohLinkNode.bindDual(
+        identity: phoneId,
+        relays: const [],
+        portmap: false,
+        enable0Rtt: true,
+      );
+      final phoneMesh = MeshNode(
+        identity: phoneId,
+        linkNode: phoneLink,
+        role: DeviceRole.mobile,
+      );
+      addTearDown(() async {
+        await phoneMesh.close(sendOfflineNotice: false);
+        await phoneLink.close();
+        await runtime1.shutdown();
+        await serverLink1.close();
+        linkHost1.dispose();
+        workspace1.dispose();
+      });
+
+      await linkHost1.load();
+      await runtime1.initialize();
+      runtime1.attachLinkNode(serverId, serverLink1, ownsLinkNode: false);
+
+      final serverInfo1 = await serverLink1.info();
+      final session1 = await phoneMesh.connectPeer(
+        LinkAddress(serverId.id, addrs: _loopback(serverInfo1)),
+      );
+      expect(session1, isNotNull);
+
+      // Phone invokes unpair, then desktop immediately shuts down BEFORE the
+      // 200ms drain timer can fire.
+      await session1!.v3Peer.callRpc(LinkMethods.unpair, _encodeJson(const {}));
+      await runtime1.shutdown();
+      await serverLink1.close();
+
+      // Simulate restart with a brand-new runtime reading the same
+      // mesh_policy.json (even if a stale mobile.json still listed the phone).
+      final fakePlatform2 = FakeLinkPlatform()
+        ..kept = Map<String, Object?>.of(seedMobileJson);
+      final workspace2 = Workspace(projects: const [Project('demo', '/demo')]);
+      final linkHost2 = LinkHost(
+        workspace: workspace2,
+        platform: fakePlatform2,
+        wakeCheckInterval: Duration.zero,
+      );
+      final runtime2 = DesktopV3Runtime(
+        workspace: workspace2,
+        linkHost: linkHost2,
+        policyDiskStore: MeshPolicyDiskStore(policyPath),
+        blobRootDir: Directory(p.join(tempDir.path, 'rev2_blobs')),
+        serverCacheDir: Directory(p.join(tempDir.path, 'rev2_cache')),
+        relayDirectory: RelayDirectoryClient(
+          verifier: RelayDirectoryVerifier(publicKeys: const {}),
+          cacheStore: InMemoryRelayDirectoryCacheStore(),
+          fallbackRelays: const [],
+        ),
+      );
+      linkHost2.meshSettings = runtime2;
+      addTearDown(() async {
+        await runtime2.shutdown();
+        linkHost2.dispose();
+        workspace2.dispose();
+      });
+
+      await runtime2.initialize();
+      await linkHost2.load();
+
+      final reloadedPolicy = runtime2.policyStore.policyFor(phoneId.id);
+      expect(reloadedPolicy?.revoked, isTrue);
+      expect(reloadedPolicy?.grants, isEmpty);
+    }, timeout: const Timeout(Duration(seconds: 25)));
+
+    test('review fix #3: per-peer unready media quota caps awaiting-17B-header '
+        'and paired-awaiting-handshake streams', () async {
+      final peerId = LinkIdentity.generate().id;
+      final fakeScreenHost = _FakeV3BaoScreenHost();
+      final screenHost = ScreenHostService(host: fakeScreenHost)
+        ..setAllowView(true);
+      final workspace = Workspace(projects: const [Project('demo', '/demo')]);
+      final runtime = DesktopV3Runtime(
+        workspace: workspace,
+        screenHost: screenHost,
+        mediaPairTimeout: const Duration(milliseconds: 220),
+        maxPendingMediaPairsPerPeer: 2,
+        blobRootDir: Directory(p.join(tempDir.path, 'p02_unready_blobs')),
+        serverCacheDir: Directory(p.join(tempDir.path, 'p02_unready_cache')),
+        relayDirectory: RelayDirectoryClient(
+          verifier: RelayDirectoryVerifier(publicKeys: const {}),
+          cacheStore: InMemoryRelayDirectoryCacheStore(),
+          fallbackRelays: const [],
+        ),
+      );
+      addTearDown(() async {
+        await runtime.shutdown();
+        screenHost.dispose();
+        await fakeScreenHost.dispose();
+        workspace.dispose();
+      });
+      await runtime.initialize();
+      runtime.policyStore.grant(
+        peerId,
+        CapabilityGrant(
+          scope: MeshScope.screenView,
+          duration: CapabilityGrantDuration.permanent,
+        ),
+      );
+
+      MemoryV3RawStream openSilentMediaStream() {
+        final (clientRaw, serverRaw) = MemoryV3RawStream.pair();
+        runtime.handleMediaStreamForTest(
+          peerId,
+          V3IncomingRawStream(
+            prefixByte: pb.StreamKind.STREAM_KIND_MEDIA.value,
+            stream: serverRaw,
+          ),
+        );
+        return clientRaw;
+      }
+
+      // Phase A: 2 silent streams waiting for 17-byte header consume the
+      // per-peer cap; the 3rd silent stream is immediately rejected & reset.
+      final silent1 = openSilentMediaStream();
+      final silent2 = openSilentMediaStream();
+      await _waitUntil(() => runtime.unreadyMediaSlotCount == 2);
+      expect(silent1.isClosed, isFalse);
+      expect(silent2.isClosed, isFalse);
+
+      final silent3 = openSilentMediaStream();
+      await _waitUntil(() => silent3.isClosed);
+      expect(runtime.unreadyMediaSlotCount, 2);
+
+      // Once mediaPairTimeout elapses, silent1 & silent2 are cleaned up.
+      await _waitUntil(
+        () => runtime.unreadyMediaSlotCount == 0,
+        timeout: const Duration(seconds: 2),
+      );
+      expect(silent1.isClosed, isTrue);
+      expect(silent2.isClosed, isTrue);
+
+      // Phase C: 2 paired control+media streams staying silent on handshake
+      // JSON consume the per-peer cap; a 3rd stream is immediately rejected.
+      Future<(MemoryV3RawStream, MemoryV3RawStream)> openSilentPair(
+        int pairByte,
+      ) async {
+        final pairId = Uint8List.fromList(List<int>.filled(16, pairByte));
+        final ctrl = openSilentMediaStream();
+        await ctrl.write(
+          V3ScreenMediaHeader.encode(
+            role: V3ScreenMediaHeader.roleControl,
+            pairId: pairId,
+          ),
+        );
+        await _waitUntil(() => runtime.pendingMediaPairCount == 1);
+        final media = openSilentMediaStream();
+        await media.write(
+          V3ScreenMediaHeader.encode(
+            role: V3ScreenMediaHeader.roleMedia,
+            pairId: pairId,
+          ),
+        );
+        await _waitUntil(() => runtime.pendingMediaPairCount == 0);
+        return (ctrl, media);
+      }
+
+      final (ctrl1, media1) = await openSilentPair(0x51);
+      expect(runtime.unreadyMediaSlotCount, 1);
+      final (ctrl2, media2) = await openSilentPair(0x52);
+      expect(runtime.unreadyMediaSlotCount, 2);
+      expect(ctrl1.isClosed, isFalse);
+      expect(media1.isClosed, isFalse);
+      expect(ctrl2.isClosed, isFalse);
+      expect(media2.isClosed, isFalse);
+
+      // 3rd stream while 2 pairs are awaiting handshake is rejected immediately.
+      final overflowStream = openSilentMediaStream();
+      await _waitUntil(() => overflowStream.isClosed);
+      expect(runtime.unreadyMediaSlotCount, 2);
+
+      // Revoking peer immediately tears down all handshaking pairs & clears slots.
+      await runtime.revokePeer(peerId);
+      expect(runtime.unreadyMediaSlotCount, 0);
+      expect(ctrl1.isClosed, isTrue);
+      expect(media1.isClosed, isTrue);
+      expect(ctrl2.isClosed, isTrue);
+      expect(media2.isClosed, isTrue);
+    });
   });
 }
 
