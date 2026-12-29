@@ -291,7 +291,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     if (_disposed) return;
     _syncOrchestratorBinding();
     if (event is KernelInfoChanged) {
-      _applyPendingModeIfReady();
+      if (isOrchestratorMode) {
+        _ensureAgentKernelMode();
+      } else {
+        _applyPendingModeIfReady();
+      }
     }
     if (event case SessionRenamed(:final title, :final automatic)) {
       if (!automatic || _renamed == null || _renamed!.automatic) {
@@ -1010,8 +1014,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     _boundOrchestratorSessionId = targetSessionId;
     if (_exitBeforeRestore) {
       runtime.exit(nextMode: _exitBeforeRestoreMode);
-    } else if (_initialOrchestratorMode case final initial?) {
-      runtime.restoreEnabled(initial);
+    } else if (_initialOrchestratorMode == true) {
+      runtime.restoreEnabled(true);
     }
     await runtime.loadFromDisk(targetSessionId);
     if (_disposed) return;
@@ -1020,7 +1024,6 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       _pendingModeToApply = null;
       _ensureAgentKernelMode();
     } else if (!_modePickedThisRun &&
-        _initialOrchestratorMode == null &&
         runtime.restoredSessionMode != null &&
         runtime.restoredSessionMode != orchestratorModeId) {
       _preferredSessionMode = runtime.restoredSessionMode;

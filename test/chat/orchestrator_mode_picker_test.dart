@@ -203,6 +203,7 @@ _createEnv({
   String sid = 'fake-orch-v3-session',
   MemoryOrchestratorBoardStorage? boardStorage,
   SessionRecord? resume,
+  Map<String, String> settings = const {},
 }) {
   final storage = boardStorage ?? MemoryOrchestratorBoardStorage();
   final store = OrchestratorBoardStore(storage: storage);
@@ -215,12 +216,20 @@ _createEnv({
     label: 'Claude Code',
     icon: Icons.auto_awesome_rounded,
     description: '',
-    create: (_) => kernel = _FakeModeKernel(descriptor, sid: sid),
+    create: (ctx) => kernel = _FakeModeKernel(
+      descriptor,
+      sid: sid,
+      initialMode: ctx.settings[KernelChoiceKind.mode.name] ?? 'agent',
+    ),
   );
   final session = ChatSession(
     kernel: descriptor,
     kernels: [descriptor],
-    kernelContext: KernelContext(cwd: '/workspace/orch-v3', resume: resume),
+    kernelContext: KernelContext(
+      cwd: '/workspace/orch-v3',
+      resume: resume,
+      settings: settings,
+    ),
     historyCount: 0,
     orchestratorBoardStore: store,
     orchestratorHost: host,
@@ -840,9 +849,12 @@ void main() {
         ),
       );
 
+      // Simulate real v2.0.18 upgrade state: prefs kept `mode: 'agent'` and no
+      // `.board.mode.json` exists yet.
       final openEnv = _createEnv(
         sid: 'legacy-open',
         boardStorage: boardStorage,
+        settings: const {'mode': 'agent'},
         resume: SessionRecord(
           id: 'legacy-open',
           title: 'Legacy Open',
@@ -853,6 +865,7 @@ void main() {
       final closedEnv = _createEnv(
         sid: 'legacy-closed',
         boardStorage: boardStorage,
+        settings: const {'mode': 'agent'},
         resume: SessionRecord(
           id: 'legacy-closed',
           title: 'Legacy Closed',
@@ -1332,6 +1345,195 @@ void main() {
 
       expect(env.session.isOrchestratorMode, isFalse);
       expect(env.kernel.currentModeId, 'plan');
+    });
+
+    test(
+      'async KernelInfoChanged converges Orchestrator kernel mode to agent',
+      () async {
+        late _FakeModeKernel kAsync;
+        late final KernelDescriptor dAsync;
+        dAsync = KernelDescriptor(
+          id: 'async-orch-plugin',
+          label: 'Async Orch Plugin',
+          icon: Icons.bolt_rounded,
+          description: '',
+          create: (_) => kAsync = _FakeModeKernel(
+            dAsync,
+            sid: 'async-orch-sid',
+            initialMode: 'ask',
+            modeOptions: const [],
+          ),
+        );
+        final session = ChatSession(
+          kernel: dAsync,
+          kernels: [dAsync],
+          kernelContext: const KernelContext(
+            cwd: '/workspace/orch-v3',
+            settings: {'mode': orchestratorModeId},
+          ),
+          historyCount: 0,
+        );
+        addTearDown(session.dispose);
+
+        expect(session.isOrchestratorMode, isTrue);
+        // Kernel options arrive asynchronously starting in `ask`.
+        kAsync.setModeOptions(const [
+          KernelOption('agent', 'Agent', Icons.all_inclusive_rounded, ''),
+          KernelOption('ask', 'Ask', Icons.chat_bubble_outline_rounded, ''),
+          KernelOption('plan', 'Plan', Icons.checklist_rounded, ''),
+        ]);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(session.isOrchestratorMode, isTrue);
+        expect(session.activeModeId, orchestratorModeId);
+        expect(kAsync.currentModeId, 'agent');
+      },
+    );
+
+    test(
+      'board.mode.json wins over stale prefs when resuming after crash',
+      () async {
+        final boardStorage = MemoryOrchestratorBoardStorage();
+        final seedStore = OrchestratorBoardStore(storage: boardStorage);
+        await seedStore.writeSessionMode('crash-mode-sid', 'plan');
+        await seedStore.appendEvent(
+          'crash-mode-sid',
+          (seq) => OrchestratorEvent(
+            seq: seq,
+            ts: DateTime(2026, 12, 29),
+            type: OrchestratorEventType.title,
+            title: 'Exited to Plan before prefs flushed',
+          ),
+        );
+
+        final env = _createEnv(
+          sid: 'crash-mode-sid',
+          boardStorage: boardStorage,
+          settings: const {'mode': 'agent'},
+          resume: SessionRecord(
+            id: 'crash-mode-sid',
+            title: '崩溃恢复',
+            updatedAt: DateTime(2026, 12, 29),
+            cwd: '/workspace/orch-v3',
+          ),
+        );
+        addTearDown(env.session.dispose);
+
+        await Future<void>.delayed(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+        expect(env.session.isOrchestratorMode, isFalse);
+        expect(env.session.activeModeId, 'plan');
+        expect(env.kernel.currentModeId, 'plan');
+      },
+    );
+
+    test('reopening old session never inherits global Orchestrator and untouched reuse aligns mode across create/startAgent/newIdeChat', () async {
+      final tmpDir = Directory.systemTemp
+          .createTempSync('orch-mode-guard')
+          .resolveSymbolicLinksSync();
+      addTearDown(() {
+        if (Directory(tmpDir).existsSync()) {
+          Directory(tmpDir).deleteSync(recursive: true);
+        }
+      });
+
+      final prefs = MemoryPreferenceStore({
+        'settings': {
+          KernelChoiceKind.mode.name: orchestratorModeId,
+          'permission': 'bypassPermissions',
+        },
+        'agents': const <String, Object?>{},
+      });
+      final catalog = _FakeSessionCatalog([
+        SessionRecord(
+          id: 'old-normal-sid',
+          title: '老普通会话',
+          updatedAt: DateTime(2026, 12, 28, 10, 0),
+          cwd: tmpDir,
+        ),
+      ]);
+      var nextSid = 0;
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        catalog: catalog,
+        create: (ctx) => _FakeModeKernel(
+          descriptor,
+          sid: ctx.resume?.id ?? 'guard-new-${++nextSid}',
+          initialMode: ctx.settings[KernelChoiceKind.mode.name] ?? 'agent',
+        ),
+      );
+      final project = Project('app', tmpDir);
+
+      final ws = Workspace(
+        kernels: [descriptor],
+        projects: [project],
+        preferences: prefs,
+      );
+      addTearDown(ws.dispose);
+      await ws.load();
+      await ws.refresh();
+
+      // 1) Old session without saved mode MUST NOT inherit global Orchestrator.
+      final oldSession = ws.threads.firstWhere((t) => t.id == 'old-normal-sid');
+      expect(oldSession.session.isOrchestratorMode, isFalse);
+      expect(oldSession.session.activeModeId, 'agent');
+      expect(
+        oldSession.session.kernelContext.settings[KernelChoiceKind.mode.name],
+        'agent',
+      );
+
+      // 2) Create an untouched Orchestrator thread not in a pane (by creating a
+      //    second main chat and leaving the first untouched, then selecting
+      //    something else).
+      final orchMain = ws.create(project: project);
+      expect(orchMain.session.isOrchestratorMode, isTrue);
+
+      // Switch to oldSession so orchMain has no pane conflict when checking
+      // startAgent reuse (default no-arg call).
+      ws.select(oldSession);
+      ws.closePane(orchMain);
+      final sub = ws.startAgent(project);
+      expect(identical(sub, orchMain), isFalse);
+      expect(sub.session.isOrchestratorMode, isFalse);
+
+      // 3) Switching from Orchestrator -> Plan clears global default (`null`);
+      //    subsequent create() must NOT reuse the untouched Orchestrator thread.
+      orchMain.session.modes!.onSelected(
+        orchMain.session.modes!.options.firstWhere((o) => o.id == 'plan'),
+      );
+      // Wait — test specifically with a fresh untouched Orchestrator thread
+      // while global default has been cleared to null.
+      final orchUntouched = ws.create(project: project);
+      orchUntouched.session.enterOrchestratorMode();
+      await Future<void>.delayed(Duration.zero);
+      oldSession.session.enterOrchestratorMode();
+      await Future<void>.delayed(Duration.zero);
+      oldSession.session.modes!.onSelected(
+        oldSession.session.modes!.options.firstWhere((o) => o.id == 'plan'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        (prefs.preferences['settings'] as Map?)?[KernelChoiceKind.mode.name],
+        isNull,
+      );
+
+      final afterCleared = ws.create(project: project);
+      expect(identical(afterCleared, orchUntouched), isFalse);
+      expect(afterCleared.session.isOrchestratorMode, isFalse);
+      expect(afterCleared.session.activeModeId, 'agent');
+
+      // 4) newIdeChat skips untouched draft-empty tab whose mode differs from global default.
+      final ideTab1 = ws.newIdeChat(tmpDir);
+      expect(ideTab1.session.isOrchestratorMode, isFalse);
+      oldSession.session.enterOrchestratorMode();
+      await Future<void>.delayed(Duration.zero);
+      final ideTab2 = ws.newIdeChat(tmpDir);
+      expect(identical(ideTab2, ideTab1), isFalse);
+      expect(ideTab2.session.isOrchestratorMode, isTrue);
     });
   });
 }

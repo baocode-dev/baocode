@@ -1116,13 +1116,17 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             kernelContext: KernelContext(
               cwd: session.cwd,
               resume: session,
-              // As it was left, or as a new agent starts.
+              // As it was left, or as a new agent starts. Only inherit
+              // Orchestrator when this session itself saved it — never from
+              // the global default for new conversations.
               settings: _sanitizeModeForAgent(
                 _setUp(session.cwd, {
                   ..._preferredSettingsFor(session.cwd),
                   ...?_agentSettings[session.id],
                 }),
                 disallowOrchestrator:
+                    _agentSettings[session.id]?[KernelChoiceKind.mode.name] !=
+                        orchestratorModeId ||
                     isAppFolder(session.cwd) ||
                     _orchestratorWorkerIds.contains(session.id),
               ),
@@ -1542,10 +1546,36 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
+  bool _untouchedMatchesMode(
+    AgentThread thread,
+    String folder, {
+    required bool inheritOrchestrator,
+  }) {
+    if (!inheritOrchestrator) {
+      return !thread.session.isOrchestratorMode;
+    }
+    final hasDraft =
+        (thread.session.draft.content?.isNotEmpty ?? false) ||
+        thread.session.draft.images.isNotEmpty;
+    if (hasDraft) return true;
+    final expectedMode = isAppFolder(folder)
+        ? 'agent'
+        : (_settings[KernelChoiceKind.mode.name] ?? 'agent');
+    final actual = thread.session.activeModeId;
+    return actual == null || actual == expectedMode;
+  }
+
   /// A new chat in [folder]'s tabs, shown: an untouched one there reused.
   AgentThread newIdeChat(String folder) {
     final thread =
-        ideChats(folder).where(_isUntouched).firstOrNull ??
+        ideChats(folder)
+            .where(
+              (t) =>
+                  _isUntouched(t) &&
+                  !isOrchestratorWorkerThread(t) &&
+                  _untouchedMatchesMode(t, folder, inheritOrchestrator: true),
+            )
+            .firstOrNull ??
         _newThread(projectAt(folder), inheritOrchestrator: true);
     _addIdeChat(folder, thread);
     _save();
@@ -3135,8 +3165,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
               (t) =>
                   t.project == project &&
                   _isUntouched(t) &&
+                  !isOrchestratorWorkerThread(t) &&
                   !_hasPane(t) &&
-                  !heirs.containsValue(t),
+                  !heirs.containsValue(t) &&
+                  _untouchedMatchesMode(
+                    t,
+                    project.path,
+                    inheritOrchestrator: true,
+                  ),
             )
             .firstOrNull ??
         _newThread(project, inheritOrchestrator: true);
@@ -4496,7 +4532,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
                       (t) =>
                           t.project == project &&
                           _isUntouched(t) &&
-                          !shown.containsValue(t),
+                          !isOrchestratorWorkerThread(t) &&
+                          !shown.containsValue(t) &&
+                          _untouchedMatchesMode(
+                            t,
+                            project.path,
+                            inheritOrchestrator: true,
+                          ),
                     )
                     .firstOrNull ??
                 _newThread(project, inheritOrchestrator: true),
@@ -4752,18 +4794,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (project == null) {
       throw StateError('No project to create an agent in');
     }
-    final expectedMode = _settings[KernelChoiceKind.mode.name];
     for (final thread in _threads) {
       if (thread.project == project &&
           _isUntouched(thread) &&
-          !isOrchestratorWorkerThread(thread)) {
-        if (expectedMode != null &&
-            !isAppFolder(project.path) &&
-            thread.session.activeModeId != expectedMode &&
-            (thread.session.draft.content?.isEmpty ?? true) &&
-            thread.session.draft.images.isEmpty) {
-          continue;
-        }
+          !isOrchestratorWorkerThread(thread) &&
+          _untouchedMatchesMode(
+            thread,
+            project.path,
+            inheritOrchestrator: true,
+          )) {
         select(thread);
         return thread;
       }
@@ -4894,7 +4933,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         if (thread.project == project &&
             _isUntouched(thread) &&
             !_hasPane(thread) &&
-            !isOrchestratorWorkerThread(thread)) {
+            !isOrchestratorWorkerThread(thread) &&
+            _untouchedMatchesMode(
+              thread,
+              project.path,
+              inheritOrchestrator: false,
+            )) {
           return thread;
         }
       }
