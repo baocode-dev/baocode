@@ -25896,6 +25896,36 @@ abstract class AppLocalizations {
   /// **'Hide'**
   String get pluginsPromptHideSecret;
 
+  /// No description provided for @pluginsPromptFormRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} is required.'**
+  String pluginsPromptFormRequired(String field);
+
+  /// No description provided for @pluginsPromptFormInvalidInteger.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be a whole number.'**
+  String pluginsPromptFormInvalidInteger(String field);
+
+  /// No description provided for @pluginsPromptFormNumberMin.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be at least {min}.'**
+  String pluginsPromptFormNumberMin(String field, String min);
+
+  /// No description provided for @pluginsPromptFormNumberMax.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be at most {max}.'**
+  String pluginsPromptFormNumberMax(String field, String max);
+
+  /// No description provided for @pluginsPromptFormNumberRange.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be between {min} and {max}.'**
+  String pluginsPromptFormNumberRange(String field, String min, String max);
+
   /// No description provided for @pluginsStatusHeading.
   ///
   /// In en, this message translates to:

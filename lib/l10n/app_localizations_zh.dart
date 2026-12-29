@@ -15054,6 +15054,31 @@ class AppLocalizationsZh extends AppLocalizations {
   String get pluginsPromptHideSecret => '隐藏';
 
   @override
+  String pluginsPromptFormRequired(String field) {
+    return '$field 为必填项。';
+  }
+
+  @override
+  String pluginsPromptFormInvalidInteger(String field) {
+    return '$field 必须是整数。';
+  }
+
+  @override
+  String pluginsPromptFormNumberMin(String field, String min) {
+    return '$field 不能小于 $min。';
+  }
+
+  @override
+  String pluginsPromptFormNumberMax(String field, String max) {
+    return '$field 不能大于 $max。';
+  }
+
+  @override
+  String pluginsPromptFormNumberRange(String field, String min, String max) {
+    return '$field 必须在 $min 到 $max 之间。';
+  }
+
+  @override
   String get pluginsStatusHeading => '状态';
 
   @override

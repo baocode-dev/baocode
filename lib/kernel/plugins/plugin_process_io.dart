@@ -87,6 +87,7 @@ class PluginProcess {
     this._onCloseLoopback,
     this._onReadLocalCredentials,
     this._onPromptInput,
+    this._onPromptForm,
     this.onModelProxy,
     this._onMcpCall,
     this._onStoreNote,
@@ -201,6 +202,8 @@ class PluginProcess {
   final Future<void> Function(String id)? _onCloseLoopback;
   final Future<Map<String, Object?>?> Function()? _onReadLocalCredentials;
   final Future<String?> Function(PluginPromptRequest request)? _onPromptInput;
+  final Future<Map<String, Object?>?> Function(PluginPromptFormRequest request)?
+  _onPromptForm;
   final Future<Map<String, Object?>?> Function({required bool prompt})?
   onModelProxy;
   final Future<Map<String, Object?>?> Function(
@@ -613,6 +616,18 @@ class PluginProcess {
       if (handler == null) return const {'value': null};
       final value = await handler(request);
       return {'value': value};
+    };
+
+    peer.handlers['host/promptForm'] = (params, _) async {
+      if (params is! Map) {
+        throw const FormatException('host/promptForm requires an object.');
+      }
+      final request = PluginPromptFormRequest.fromJson(params);
+      final handler = _onPromptForm;
+      if (handler == null) return const {'values': null};
+      final values = await handler(request);
+      if (values == null) return const {'values': null};
+      return {'values': _sanitizePromptFormValues(request, values)};
     };
 
     peer.handlers['host/modelProxy'] = (params, _) async {
@@ -1410,6 +1425,28 @@ class PluginProcess {
     } on Object {
       return '$value';
     }
+  }
+
+  static Map<String, Object?> _sanitizePromptFormValues(
+    PluginPromptFormRequest request,
+    Map<String, Object?> raw,
+  ) {
+    final sanitized = <String, Object?>{};
+    for (final field in request.fields) {
+      if (!raw.containsKey(field.key)) continue;
+      final value = raw[field.key];
+      switch (field.type) {
+        case PluginPromptFormFieldType.string:
+          if (value is String) sanitized[field.key] = value;
+        case PluginPromptFormFieldType.number:
+          if (value is num && value.isFinite) sanitized[field.key] = value;
+        case PluginPromptFormFieldType.boolean:
+          if (value is bool) sanitized[field.key] = value;
+        case PluginPromptFormFieldType.enumeration:
+          if (value is String) sanitized[field.key] = value;
+      }
+    }
+    return sanitized;
   }
 
   static Future<void> _killProcessTree(

@@ -9974,6 +9974,58 @@
   "pluginsPromptConfirm": "Confirm",
   "pluginsPromptShowSecret": "Show",
   "pluginsPromptHideSecret": "Hide",
+  "pluginsPromptFormRequired": "{field} is required.",
+  "@pluginsPromptFormRequired": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsPromptFormInvalidInteger": "{field} must be a whole number.",
+  "@pluginsPromptFormInvalidInteger": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsPromptFormNumberMin": "{field} must be at least {min}.",
+  "@pluginsPromptFormNumberMin": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "min": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsPromptFormNumberMax": "{field} must be at most {max}.",
+  "@pluginsPromptFormNumberMax": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "max": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsPromptFormNumberRange": "{field} must be between {min} and {max}.",
+  "@pluginsPromptFormNumberRange": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "min": {
+        "type": "String"
+      },
+      "max": {
+        "type": "String"
+      }
+    }
+  },
   "pluginsStatusHeading": "Status",
   "pluginsStatusLoading": "Loading status…",
   "pluginsStatusEmpty": "No status reported yet.",

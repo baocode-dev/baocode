@@ -15966,6 +15966,31 @@ class AppLocalizationsEn extends AppLocalizations {
   String get pluginsPromptHideSecret => 'Hide';
 
   @override
+  String pluginsPromptFormRequired(String field) {
+    return '$field is required.';
+  }
+
+  @override
+  String pluginsPromptFormInvalidInteger(String field) {
+    return '$field must be a whole number.';
+  }
+
+  @override
+  String pluginsPromptFormNumberMin(String field, String min) {
+    return '$field must be at least $min.';
+  }
+
+  @override
+  String pluginsPromptFormNumberMax(String field, String max) {
+    return '$field must be at most $max.';
+  }
+
+  @override
+  String pluginsPromptFormNumberRange(String field, String min, String max) {
+    return '$field must be between $min and $max.';
+  }
+
+  @override
   String get pluginsStatusHeading => 'Status';
 
   @override

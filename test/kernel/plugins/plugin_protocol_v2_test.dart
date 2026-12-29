@@ -738,6 +738,17 @@ void main() {
           onSetSecret: (key, value) async => secrets[key] = value,
           onDeleteSecret: (key) async => secrets.remove(key),
           onPromptInput: (req) async => 'typed:${req.title.fallback}',
+          onPromptForm: (req) async {
+            if (req.title.fallback == 'Cancel') return null;
+            return {
+              'modelId': 'gpt-4o',
+              'apiKey': 'sk-never-logged-secret',
+              'maxTokens': 8192,
+              'supportsTools': true,
+              'protocol': 'openai-chat',
+              'extra': 'should-be-dropped',
+            };
+          },
           onDownloadAsset: (req) async => (path: req.destPath, size: 42),
           onForwardLoopback: (port) async => (localPort: port + 1, id: 'l1'),
           onCloseLoopback: (id) async => closedLoopbacks.add(id),
@@ -848,6 +859,121 @@ void main() {
               as Map)['value'],
           'typed:Code',
         );
+        final formRes =
+            ((await channel.callHost('host/promptForm', {
+                      'title': {'en': 'Add Model', 'zh': '添加模型'},
+                      'fields': [
+                        {
+                          'key': 'modelId',
+                          'type': 'string',
+                          'label': 'Model ID',
+                          'required': true,
+                        },
+                        {
+                          'key': 'apiKey',
+                          'type': 'string',
+                          'label': 'API Key',
+                          'secret': true,
+                        },
+                        {
+                          'key': 'maxTokens',
+                          'type': 'number',
+                          'label': 'Max Tokens',
+                          'min': 1,
+                          'max': 200000,
+                          'integer': true,
+                        },
+                        {
+                          'key': 'supportsTools',
+                          'type': 'boolean',
+                          'label': 'Tool Call',
+                          'defaultValue': true,
+                        },
+                        {
+                          'key': 'protocol',
+                          'type': 'enum',
+                          'label': 'Protocol',
+                          'options': [
+                            {'value': 'openai-chat', 'label': 'OpenAI Chat'},
+                            {'value': 'anthropic', 'label': 'Anthropic'},
+                          ],
+                        },
+                      ],
+                    }))['result']
+                    as Map)['values']
+                as Map;
+        expect(formRes, {
+          'modelId': 'gpt-4o',
+          'apiKey': 'sk-never-logged-secret',
+          'maxTokens': 8192,
+          'supportsTools': true,
+          'protocol': 'openai-chat',
+        });
+        expect(formRes.containsKey('extra'), isFalse);
+        expect(
+          process.recentLogs.join('\n'),
+          isNot(contains('sk-never-logged-secret')),
+        );
+        expect(
+          ((await channel.callHost('host/promptForm', {
+                'title': 'Cancel',
+                'fields': [
+                  {'key': 'a', 'type': 'string', 'label': 'A'},
+                ],
+              }))['result']
+              as Map)['values'],
+          isNull,
+        );
+        for (final invalidPayload in [
+          {'title': 'Empty', 'fields': <Object>[]},
+          {
+            'title': 'Proto',
+            'fields': [
+              {'key': '__proto__', 'type': 'string', 'label': 'Bad'},
+            ],
+          },
+          {
+            'title': 'Ctor',
+            'fields': [
+              {'key': 'constructor', 'type': 'string', 'label': 'Bad'},
+            ],
+          },
+          {
+            'title': 'Dup',
+            'fields': [
+              {'key': 'x', 'type': 'string', 'label': 'X1'},
+              {'key': 'x', 'type': 'boolean', 'label': 'X2'},
+            ],
+          },
+          {
+            'title': 'BadType',
+            'fields': [
+              {'key': 'x', 'type': 'date', 'label': 'X'},
+            ],
+          },
+          {
+            'title': 'EmptyEnum',
+            'fields': [
+              {'key': 'e', 'type': 'enum', 'label': 'E', 'options': <Object>[]},
+            ],
+          },
+          {
+            'title': 'BadRange',
+            'fields': [
+              {'key': 'n', 'type': 'number', 'label': 'N', 'min': 10, 'max': 1},
+            ],
+          },
+        ]) {
+          final errRes = await channel.callHost(
+            'host/promptForm',
+            invalidPayload,
+          );
+          expect(
+            errRes['error'],
+            isNotNull,
+            reason: 'Expected error for $invalidPayload',
+          );
+        }
         expect(
           ((await channel.callHost('host/downloadAsset', {
                 'url': 'https://example.com/a.tgz',

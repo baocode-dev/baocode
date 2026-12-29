@@ -16020,6 +16020,31 @@ class AppLocalizationsVi extends AppLocalizations {
   String get pluginsPromptHideSecret => 'Ẩn';
 
   @override
+  String pluginsPromptFormRequired(String field) {
+    return '$field là bắt buộc.';
+  }
+
+  @override
+  String pluginsPromptFormInvalidInteger(String field) {
+    return '$field phải là một số nguyên.';
+  }
+
+  @override
+  String pluginsPromptFormNumberMin(String field, String min) {
+    return '$field phải lớn hơn hoặc bằng $min.';
+  }
+
+  @override
+  String pluginsPromptFormNumberMax(String field, String max) {
+    return '$field phải nhỏ hơn hoặc bằng $max.';
+  }
+
+  @override
+  String pluginsPromptFormNumberRange(String field, String min, String max) {
+    return '$field phải nằm trong khoảng từ $min đến $max.';
+  }
+
+  @override
   String get pluginsStatusHeading => 'Trạng thái';
 
   @override
