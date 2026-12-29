@@ -5,15 +5,15 @@
     "leookun",
     "kun6687"
   ],
-  "updatedAt": "2026-12-29T07:44:08.013Z",
+  "updatedAt": "2026-12-29T07:50:40.048Z",
   "summary": {
     "totalContributors": 99,
-    "totalContributions": 341,
-    "totalPrs": 170,
-    "totalMergedPrs": 170,
+    "totalContributions": 342,
+    "totalPrs": 171,
+    "totalMergedPrs": 171,
     "totalIssues": 171,
     "totalRootCauseIssues": 48,
-    "totalPoints": 12579.9,
+    "totalPoints": 12632.7,
     "tiers": {
       "S": 10,
       "A": 13,
@@ -25,23 +25,23 @@
     {
       "login": "bestK",
       "tier": "A",
-      "totalPoints": 3994.7,
-      "prPoints": 3989.7,
+      "totalPoints": 4047.5,
+      "prPoints": 4042.5,
       "issuePoints": 5,
-      "prCount": 57,
-      "mergedPrCount": 57,
+      "prCount": 58,
+      "mergedPrCount": 58,
       "supersededPrCount": 0,
       "issueCount": 1,
       "rootCauseIssueCount": 0,
-      "avgQuality": 77.3,
+      "avgQuality": 77.5,
       "avgDesign": 15.7,
-      "cleanMergeRate": 0.526,
+      "cleanMergeRate": 0.534,
       "specialties": [
         "l10n",
         "editor",
         "remote"
       ],
-      "lastActiveAt": "2026-12-29T07:02:03Z",
+      "lastActiveAt": "2026-12-29T07:50:33Z",
       "highlights": [
         {
           "id": "pr#1656",
@@ -2752,6 +2752,44 @@
     }
   ],
   "contributions": [
+    {
+      "id": "pr#1895",
+      "kind": "pr",
+      "number": 1895,
+      "author": "bestK",
+      "title": "fix(antigravity): match truncated transcript tool_calls args when tracking background commands",
+      "state": "merged",
+      "mergedAt": "2026-12-29T07:50:33Z",
+      "mergeSha": "10f9f5a0c815",
+      "filesChanged": 5,
+      "additions": 221,
+      "deletions": 25,
+      "testFilesCount": 1,
+      "files": [
+        "assets/kernel_host/VERSION",
+        "assets/kernel_host/bundled.tar.gz",
+        "kernels/plugins/antigravity/src/subagent_watcher.ts",
+        "kernels/plugins/antigravity/src/transport.ts",
+        "kernels/plugins/antigravity/test/transport.test.ts"
+      ],
+      "linkedIssues": [],
+      "rubric": {
+        "impact": 16,
+        "design": 18,
+        "craft": 18,
+        "verification": 18,
+        "scope": 18
+      },
+      "tier": "small",
+      "polish": "clean",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "以奇偶转义感知的截断 JSON 前缀解码修复 Antigravity 长命令截断后后台任务漏匹配与 priority:later 卡队列，端到端测试与 Bun 1.4.2 产物同步完备。",
+      "quality": 88,
+      "multiplier": 0.6,
+      "polishFactor": 1,
+      "points": 52.8
+    },
     {
       "id": "pr#1888",
       "kind": "pr",
