@@ -5111,11 +5111,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     return FileLinkTarget(
       open: embedded
           ? (request) => _openRequestInIde(thread, request)
-          // From the conversation: the file alone, its list out of the way.
+          // From the conversation: the file alone, its list out of the
+          // way while the panel is not shown for this conversation; once
+          // shown, the list stays as the user has it.
           : (request) => _sidePanel.open(
               thread.session,
               _agentChangeIn(thread.session, request),
-              listAway: true,
+              listAway: !_sidePanelShownFor(thread),
             ),
       inPanel: !embedded,
       openInIde: embedded
