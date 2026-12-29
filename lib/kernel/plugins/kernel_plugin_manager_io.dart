@@ -2868,6 +2868,8 @@ class IoKernelPluginManager extends KernelPluginManager {
             _secrets.delete(KernelPluginManager.kvSecretKeyOf(record.id, key)),
         onPromptInput: (request) =>
             promptInputHandler?.call(request) ?? Future.value(null),
+        onPromptForm: (request) =>
+            promptFormHandler?.call(request) ?? Future.value(null),
         onModelProxy: ({required bool prompt}) =>
             resolveModelProxy(record.id, prompt: prompt, isRemote: false),
         onActionProgress: (progress) =>
@@ -2919,6 +2921,8 @@ class IoKernelPluginManager extends KernelPluginManager {
             _secrets.delete(KernelPluginManager.kvSecretKeyOf(record.id, key)),
         onPromptInput: (request) =>
             promptInputHandler?.call(request) ?? Future.value(null),
+        onPromptForm: (request) =>
+            promptFormHandler?.call(request) ?? Future.value(null),
         onModelProxy: ({required bool prompt}) =>
             resolveModelProxy(record.id, prompt: prompt, isRemote: true),
         onDownloadAsset: (request) => bridge.downloadAsset(host, request),

@@ -239,15 +239,310 @@ void main() {
         const PluginPromptRequest(
           title: LocalizedText.plain('Step 2'),
           defaultValue: 'kept-value',
+          cancelLabel: LocalizedText.plain('Skip'),
         ),
       );
       await tester.pumpAndSettle();
+      expect(find.text('Skip'), findsOneWidget);
       await tester.tap(find.widgetWithText(IdeButton, 'Confirm'));
       await tester.pumpAndSettle();
       expect(await confirmed, 'kept-value');
       expect(find.byType(Tooltip), findsNothing);
       expect(find.byType(AlertDialog), findsNothing);
     });
+  });
+
+  group('showPluginPromptFormDialog', () {
+    testWidgets(
+      'submits strongly typed values for all 4 field types and supports secret toggle',
+      (tester) async {
+        tester.view.physicalSize = const Size(960, 820);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final context = await _pumpHost(tester, locale: const Locale('zh'));
+        final future = showPluginPromptFormDialog(
+          context,
+          const PluginPromptFormRequest(
+            title: LocalizedText({'en': 'Add Custom Model', 'zh': '添加自定义模型'}),
+            message: LocalizedText({
+              'en': 'Fill model settings.',
+              'zh': '配置模型接入参数。',
+            }),
+            confirmLabel: LocalizedText({'en': 'Save', 'zh': '保存模型'}),
+            cancelLabel: LocalizedText({'en': 'Close', 'zh': '放弃'}),
+            fields: [
+              PluginPromptFormField(
+                key: 'modelId',
+                type: PluginPromptFormFieldType.string,
+                label: LocalizedText({'en': 'Model ID', 'zh': '模型 ID'}),
+                placeholder: LocalizedText.plain('gpt-4o, deepseek-chat'),
+                defaultValue: 'deepseek-chat',
+                required: true,
+              ),
+              PluginPromptFormField(
+                key: 'apiKey',
+                type: PluginPromptFormFieldType.string,
+                label: LocalizedText({'en': 'API Key', 'zh': 'API 密钥'}),
+                defaultValue: 'sk-initial',
+                secret: true,
+              ),
+              PluginPromptFormField(
+                key: 'notes',
+                type: PluginPromptFormFieldType.string,
+                label: LocalizedText({'en': 'Notes', 'zh': '备注'}),
+                multiline: true,
+                defaultValue: 'line 1',
+              ),
+              PluginPromptFormField(
+                key: 'maxTokens',
+                type: PluginPromptFormFieldType.number,
+                label: LocalizedText({'en': 'Max Tokens', 'zh': '最大输出 Token'}),
+                defaultValue: 8192,
+                min: 1,
+                max: 200000,
+                integer: true,
+                required: true,
+              ),
+              PluginPromptFormField(
+                key: 'temperature',
+                type: PluginPromptFormFieldType.number,
+                label: LocalizedText({'en': 'Temperature', 'zh': '采样温度'}),
+                defaultValue: 0.7,
+                min: 0,
+                max: 2,
+              ),
+              PluginPromptFormField(
+                key: 'protocol',
+                type: PluginPromptFormFieldType.enumeration,
+                label: LocalizedText({'en': 'Protocol', 'zh': '接口协议'}),
+                defaultValue: 'openai-chat',
+                required: true,
+                options: [
+                  PluginPromptFormOption(
+                    value: 'openai-chat',
+                    label: LocalizedText.plain('OpenAI Chat'),
+                  ),
+                  PluginPromptFormOption(
+                    value: 'anthropic',
+                    label: LocalizedText.plain('Anthropic Messages'),
+                  ),
+                ],
+              ),
+              PluginPromptFormField(
+                key: 'toolCall',
+                type: PluginPromptFormFieldType.boolean,
+                label: LocalizedText({'en': 'Tool Call', 'zh': '工具调用'}),
+                defaultValue: true,
+              ),
+              PluginPromptFormField(
+                key: 'reasoning',
+                type: PluginPromptFormFieldType.boolean,
+                label: LocalizedText({'en': 'Reasoning', 'zh': '深度推理'}),
+                defaultValue: false,
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('添加自定义模型'), findsOneWidget);
+        expect(find.text('配置模型接入参数。'), findsOneWidget);
+        expect(find.text('保存模型'), findsOneWidget);
+        expect(find.text('放弃'), findsOneWidget);
+
+        // Secret field starts masked and toggles on eye tap.
+        final secretBoxFinder = find.byWidgetPredicate(
+          (w) => w is IdeInputBox && w.semanticsLabel == 'API 密钥',
+        );
+        expect(tester.widget<IdeInputBox>(secretBoxFinder).obscureText, isTrue);
+        await tester.tap(find.byIcon(Codicons.eye));
+        await tester.pump();
+        expect(
+          tester.widget<IdeInputBox>(secretBoxFinder).obscureText,
+          isFalse,
+        );
+
+        // Switch enum option via SettingsDropdown.
+        await tester.tap(find.text('OpenAI Chat'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Anthropic Messages'));
+        await tester.pumpAndSettle();
+
+        // Toggle reasoning boolean on.
+        await tester.tap(find.text('深度推理'));
+        await tester.pump();
+
+        // Update modelId and submit.
+        final modelEditable = find.descendant(
+          of: find.byWidgetPredicate(
+            (w) => w is IdeInputBox && w.semanticsLabel == '模型 ID',
+          ),
+          matching: find.byType(EditableText),
+        );
+        await tester.enterText(modelEditable, 'claude-sonnet-4');
+
+        await tester.tap(find.widgetWithText(IdeButton, '保存模型'));
+        await tester.pumpAndSettle();
+
+        final result = await future;
+        expect(result, {
+          'modelId': 'claude-sonnet-4',
+          'apiKey': 'sk-initial',
+          'notes': 'line 1',
+          'maxTokens': 8192,
+          'temperature': 0.7,
+          'protocol': 'anthropic',
+          'toolCall': true,
+          'reasoning': true,
+        });
+        expect(result!['maxTokens'], isA<int>());
+        expect(result['temperature'], isA<double>());
+        expect(result['toolCall'], isA<bool>());
+      },
+    );
+
+    testWidgets(
+      'validates required fields and numeric bounds inline before submitting',
+      (tester) async {
+        tester.view.physicalSize = const Size(900, 760);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final context = await _pumpHost(tester);
+        final future = showPluginPromptFormDialog(
+          context,
+          const PluginPromptFormRequest(
+            title: LocalizedText.plain('Custom Model'),
+            fields: [
+              PluginPromptFormField(
+                key: 'modelId',
+                type: PluginPromptFormFieldType.string,
+                label: LocalizedText.plain('Model ID'),
+                required: true,
+              ),
+              PluginPromptFormField(
+                key: 'maxTokens',
+                type: PluginPromptFormFieldType.number,
+                label: LocalizedText.plain('Max Tokens'),
+                min: 1,
+                max: 1000,
+                integer: true,
+                required: true,
+              ),
+              PluginPromptFormField(
+                key: 'optionalLimit',
+                type: PluginPromptFormFieldType.number,
+                label: LocalizedText.plain('Optional Limit'),
+              ),
+              PluginPromptFormField(
+                key: 'protocol',
+                type: PluginPromptFormFieldType.enumeration,
+                label: LocalizedText.plain('Protocol'),
+                required: true,
+                options: [
+                  PluginPromptFormOption(
+                    value: 'openai',
+                    label: LocalizedText.plain('OpenAI Compatible'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Typing a non-numeric value validates immediately inline.
+        final tokensEditable = find.descendant(
+          of: find.byWidgetPredicate(
+            (w) => w is IdeInputBox && w.semanticsLabel == 'Max Tokens',
+          ),
+          matching: find.byType(EditableText),
+        );
+        await tester.enterText(tokensEditable, 'abc');
+        await tester.pump();
+        expect(find.text('Max Tokens must be a valid number.'), findsOneWidget);
+
+        // Non-integer triggers integer validation immediately.
+        await tester.enterText(tokensEditable, '12.5');
+        await tester.pump();
+        expect(find.text('Max Tokens must be a whole number.'), findsOneWidget);
+
+        // Out of range triggers range validation immediately.
+        await tester.enterText(tokensEditable, '5000');
+        await tester.pump();
+        expect(
+          find.text('Max Tokens must be between 1 and 1000.'),
+          findsOneWidget,
+        );
+
+        // Clicking Confirm while invalid blocks submission and flags required fields.
+        await tester.tap(find.widgetWithText(IdeButton, 'Confirm'));
+        await tester.pump();
+        expect(find.text('Model ID is required.'), findsOneWidget);
+        expect(find.text('Protocol is required.'), findsOneWidget);
+
+        // Fix all fields and submit; optional blank number is omitted.
+        final idEditable = find.descendant(
+          of: find.byWidgetPredicate(
+            (w) => w is IdeInputBox && w.semanticsLabel == 'Model ID',
+          ),
+          matching: find.byType(EditableText),
+        );
+        await tester.enterText(idEditable, 'my-model');
+        await tester.enterText(tokensEditable, '512');
+        await tester.tap(find.text('Select…'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('OpenAI Compatible'));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.widgetWithText(IdeButton, 'Confirm'));
+        await tester.pumpAndSettle();
+
+        expect(await future, {
+          'modelId': 'my-model',
+          'maxTokens': 512,
+          'protocol': 'openai',
+        });
+      },
+    );
+
+    testWidgets(
+      'returns null on Cancel / Escape and handles narrow viewport without overflow',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 480);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final context = await _pumpHost(tester);
+        final request = PluginPromptFormRequest(
+          title: const LocalizedText.plain('Long Form'),
+          fields: [
+            for (var i = 0; i < 8; i++)
+              PluginPromptFormField(
+                key: 'f$i',
+                type: i % 2 == 0
+                    ? PluginPromptFormFieldType.string
+                    : PluginPromptFormFieldType.boolean,
+                label: LocalizedText.plain('Field $i'),
+              ),
+          ],
+        );
+
+        final viaEsc = showPluginPromptFormDialog(context, request);
+        await tester.pumpAndSettle();
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(await viaEsc, isNull);
+
+        final viaCancel = showPluginPromptFormDialog(context, request);
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(IdeButton, 'Cancel'));
+        await tester.pumpAndSettle();
+        expect(await viaCancel, isNull);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   group('RemotePluginSetupCard Sign in localization', () {
