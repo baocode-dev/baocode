@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { chmod, mkdir, readFile, stat, unlink } from "node:fs/promises";
+import { createReadStream, existsSync, renameSync } from "node:fs";
+import { chmod, mkdir, open, readFile, stat, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createGunzip } from "node:zlib";
 import type { KernelHostContext } from "@baocode/kernel-sdk";
+import { clearDefaultModeRequestUserInputArgCache } from "./connection.ts";
+import { codexClientRegistry, normalizeComparePath } from "./shared_contracts.ts";
 
 const REGISTRY = "https://registry.npmjs.org/@openai/codex/";
 const MAX_METADATA_BYTES = 1 * 1024 * 1024;
@@ -131,32 +133,24 @@ async function writeFileStream(
   destination: string,
   write: (writeChunk: (chunk: Buffer) => Promise<void>) => Promise<void>,
 ): Promise<void> {
-  const out = createWriteStream(destination);
-  const done = new Promise<void>((resolve, reject) => {
-    out.once("finish", resolve);
-    out.once("error", reject);
-  });
+  // Use FileHandle + explicit `await handle.close()` instead of WriteStream's
+  // `"finish"` event so the kernel write FD is guaranteed closed before returning
+  // (preventing Linux `ETXTBSY` when a waiting process immediately spawns the binary).
+  const handle = await open(destination, "w");
+  let closed = false;
   try {
     await write(async (chunk) => {
-      if (!out.write(chunk)) {
-        await new Promise<void>((resolve, reject) => {
-          const onDrain = () => {
-            out.off("error", onError);
-            resolve();
-          };
-          const onError = (err: Error) => {
-            out.off("drain", onDrain);
-            reject(err);
-          };
-          out.once("drain", onDrain);
-          out.once("error", onError);
-        });
+      let offset = 0;
+      while (offset < chunk.length) {
+        const { bytesWritten } = await handle.write(chunk, offset, chunk.length - offset);
+        if (bytesWritten <= 0) throw new Error("Short write while extracting Codex archive");
+        offset += bytesWritten;
       }
     });
-    out.end();
-    await done;
+    await handle.close();
+    closed = true;
   } catch (err) {
-    out.destroy();
+    if (!closed) await handle.close().catch(() => {});
     await unlink(destination).catch(() => {});
     throw err;
   }
@@ -186,7 +180,7 @@ async function extractTarPrefixFromDisk(
   source.pipe(gunzip);
 
   const iterator = gunzip[Symbol.asyncIterator]();
-  let carry = Buffer.alloc(0);
+  let carry: Buffer = Buffer.alloc(0);
   let carryOffset = 0;
 
   async function nextChunk(): Promise<Buffer | null> {
@@ -323,6 +317,75 @@ async function extractTarPrefixFromDisk(
   }
 }
 
+/**
+ * Acquires the maintenance lock on the managed CLI root, stops any running
+ * Codex clients using it to prevent Windows `EPERM`,
+ * blocks new spawns while `fn` runs, and clears feature-flag caches afterward.
+ */
+export async function withManagedCliMaintenanceLock<T>(
+  managedRoot: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  return codexClientRegistry.withMaintenanceLock({ binaryPath: managedRoot }, async () => {
+    const result = await fn();
+    clearDefaultModeRequestUserInputArgCache(managedRoot);
+    return result;
+  });
+}
+
+/** Atomically replaces `managedRoot` with `nextDir` under the maintenance lock, rolling back on failure. */
+export async function replaceManagedCliDirectory(
+  managedRoot: string,
+  nextDir: string,
+  backupDir: string,
+): Promise<{ keepBackup: boolean }> {
+  return withManagedCliMaintenanceLock(managedRoot, async () => {
+    let keepBackup = false;
+    if (existsSync(managedRoot)) renameSync(managedRoot, backupDir);
+    try {
+      renameSync(nextDir, managedRoot);
+      return { keepBackup };
+    } catch (err) {
+      if (existsSync(backupDir)) {
+        keepBackup = true;
+        renameSync(backupDir, managedRoot);
+        keepBackup = false;
+      }
+      throw err;
+    }
+  });
+}
+
+async function withExtractionLock<T>(
+  managedRoot: string | undefined,
+  extractRoot: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const normManaged = normalizeComparePath(managedRoot);
+  const normExtract = normalizeComparePath(extractRoot);
+  if (!normManaged || normManaged === normExtract) {
+    return withManagedCliMaintenanceLock(extractRoot, fn);
+  }
+  const sep = process.platform === "win32" ? "\\" : "/";
+  if (normExtract.startsWith(normManaged + sep)) {
+    // extractRoot is nested inside managedRoot; locking managedRoot covers both without deadlock.
+    return withManagedCliMaintenanceLock(managedRoot!, fn);
+  }
+  if (normManaged.startsWith(normExtract + sep)) {
+    // managedRoot is nested inside extractRoot; locking extractRoot covers both without deadlock.
+    return withManagedCliMaintenanceLock(extractRoot, fn);
+  }
+  // Disjoint paths: lock in canonical order to prevent AB-BA deadlocks across concurrent updates.
+  if (normManaged < normExtract) {
+    return withManagedCliMaintenanceLock(managedRoot!, () =>
+      codexClientRegistry.withMaintenanceLock({ binaryPath: extractRoot }, fn),
+    );
+  }
+  return codexClientRegistry.withMaintenanceLock({ binaryPath: extractRoot }, () =>
+    withManagedCliMaintenanceLock(managedRoot!, fn),
+  );
+}
+
 /** A remote host may have neither npm nor registry access. The official
  * platform package includes native helpers and runs without a node shim. */
 export async function stageRemote(ctx: KernelHostContext, root: string, signal: AbortSignal) {
@@ -345,11 +408,15 @@ export async function stageRemote(ctx: KernelHostContext, root: string, signal: 
     throw Error("Unexpected Codex distribution");
   const digest = Buffer.from(sri[1], "base64").toString("hex");
   const prefix = "package/vendor/" + cpu + "-" + os + "/";
+  const managedRoot = ctx.pluginDataDir ? join(ctx.pluginDataDir, "codex-cli") : undefined;
   await uploaded(
     ctx,
     signal,
     suffix,
-    (path) => extractTarPrefixFromDisk(path, prefix, root, signal),
+    (path) =>
+      withExtractionLock(managedRoot, root, () =>
+        extractTarPrefixFromDisk(path, prefix, root, signal),
+      ),
     digest,
   );
   return version;

@@ -1,4 +1,5 @@
 import { existsSync, openSync, closeSync, readSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { open as openAsync, readdir as readdirAsync, readFile as readFileAsync, stat as statAsync } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type {
@@ -35,9 +36,32 @@ export type ParsedSlashInvocation =
   | { kind: "unknownSkill"; name: string }
   | { kind: "invoke"; target: ResolvedSkillTarget; args: string };
 
+export interface ScanLocalCodexSkillsOptions {
+  cwd?: string;
+  host: KernelHostContext;
+  accountCodexHome?: string;
+  /**
+   * For synchronous `scanLocalCodexSkills`: whether to also walk `plugins/cache` synchronously.
+   * Defaults to `false` so connection startup never blocks the event loop on deep plugin caches;
+   * use `scanLocalCodexSkillsAsync` for complete non-blocking scans including `plugins/cache`.
+   */
+  includePluginCache?: boolean;
+  /** Forces a fresh async scan even if an in-flight scan already exists for this scope. */
+  force?: boolean;
+}
+
 const MAX_DESCRIPTION_LEN = 160;
 const FRONTMATTER_READ_BYTES = 8 * 1024;
 const SKIP_DIRS = new Set([".git", "node_modules", ".plugin-appserver"]);
+
+interface LocalSkillsCacheEntry {
+  skills: CodexSkillEntry[];
+  includesPluginCache: boolean;
+  updatedAt: number;
+}
+
+const localSkillsCache = new Map<string, LocalSkillsCacheEntry>();
+const inflightLocalScans = new Map<string, Promise<CodexSkillEntry[]>>();
 
 export function cleanSkillDescription(raw: unknown): string {
   if (typeof raw !== "string") return "";
@@ -75,7 +99,7 @@ export function stripFrontmatter(raw: string): string {
 function parseSimpleFrontmatter(raw: string): Record<string, string> {
   const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   if (!match) return {};
-  const lines = match[1].split(/\r?\n/);
+  const lines = match[1]!.split(/\r?\n/);
   const out: Record<string, string> = {};
   let currentKey: string | null = null;
   let blockMode: "folded" | "literal" | null = null;
@@ -103,8 +127,8 @@ function parseSimpleFrontmatter(raw: string): Record<string, string> {
     }
     const kv = line.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
     if (!kv) continue;
-    const key = kv[1];
-    const value = kv[2].trim();
+    const key = kv[1]!;
+    const value = kv[2]!.trim();
     if (value === ">" || value === ">-" || value === "|" || value === "|-") {
       currentKey = key;
       blockMode = value.startsWith(">") ? "folded" : "literal";
@@ -117,6 +141,21 @@ function parseSimpleFrontmatter(raw: string): Record<string, string> {
   return out;
 }
 
+function parseOpenAiYamlText(raw: string): {
+  displayName?: string;
+  shortDescription?: string;
+  defaultPrompt?: string;
+} {
+  const displayName = raw.match(/^\s*display_name\s*:\s*(.+)$/m)?.[1];
+  const shortDescription = raw.match(/^\s*short_description\s*:\s*(.+)$/m)?.[1];
+  const defaultPrompt = raw.match(/^\s*default_prompt\s*:\s*(.+)$/m)?.[1];
+  return {
+    ...(displayName ? { displayName: unquoteYamlScalar(displayName) } : {}),
+    ...(shortDescription ? { shortDescription: unquoteYamlScalar(shortDescription) } : {}),
+    ...(defaultPrompt ? { defaultPrompt: unquoteYamlScalar(defaultPrompt) } : {}),
+  };
+}
+
 function parseOpenAiYamlInterface(skillDir: string): {
   displayName?: string;
   shortDescription?: string;
@@ -125,15 +164,21 @@ function parseOpenAiYamlInterface(skillDir: string): {
   const yamlPath = join(skillDir, "agents", "openai.yaml");
   if (!existsSync(yamlPath)) return {};
   try {
-    const raw = readFileSync(yamlPath, "utf8");
-    const displayName = raw.match(/^\s*display_name\s*:\s*(.+)$/m)?.[1];
-    const shortDescription = raw.match(/^\s*short_description\s*:\s*(.+)$/m)?.[1];
-    const defaultPrompt = raw.match(/^\s*default_prompt\s*:\s*(.+)$/m)?.[1];
-    return {
-      ...(displayName ? { displayName: unquoteYamlScalar(displayName) } : {}),
-      ...(shortDescription ? { shortDescription: unquoteYamlScalar(shortDescription) } : {}),
-      ...(defaultPrompt ? { defaultPrompt: unquoteYamlScalar(defaultPrompt) } : {}),
-    };
+    return parseOpenAiYamlText(readFileSync(yamlPath, "utf8"));
+  } catch {
+    return {};
+  }
+}
+
+async function parseOpenAiYamlInterfaceAsync(skillDir: string): Promise<{
+  displayName?: string;
+  shortDescription?: string;
+  defaultPrompt?: string;
+}> {
+  const yamlPath = join(skillDir, "agents", "openai.yaml");
+  try {
+    const raw = await readFileAsync(yamlPath, "utf8");
+    return parseOpenAiYamlText(raw);
   } catch {
     return {};
   }
@@ -147,6 +192,17 @@ function readPrefixUtf8(filePath: string, maxBytes: number): string {
     return buf.subarray(0, bytesRead).toString("utf8");
   } finally {
     closeSync(fd);
+  }
+}
+
+async function readPrefixUtf8Async(filePath: string, maxBytes: number): Promise<string> {
+  const handle = await openAsync(filePath, "r");
+  try {
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const { bytesRead } = await handle.read(buf, 0, maxBytes, 0);
+    return buf.subarray(0, bytesRead).toString("utf8");
+  } finally {
+    await handle.close();
   }
 }
 
@@ -165,6 +221,22 @@ function resolveAmbientCodexHome(host: KernelHostContext): string | undefined {
   if (fromEnv) return resolve(fromEnv);
   const userHome = resolveUserHome(host);
   return userHome ? resolve(join(userHome, ".codex")) : undefined;
+}
+
+function normalizeScopePart(value: string | undefined): string {
+  if (!value) return "";
+  const abs = resolve(value);
+  return process.platform === "win32" ? abs.toLowerCase() : abs;
+}
+
+function buildLocalSkillsCacheKey(opts: ScanLocalCodexSkillsOptions): string {
+  if (opts.host.hostInfo?.isRemote) return "remote";
+  return [
+    normalizeScopePart(opts.cwd),
+    normalizeScopePart(opts.accountCodexHome),
+    normalizeScopePart(resolveAmbientCodexHome(opts.host)),
+    normalizeScopePart(resolveUserHome(opts.host)),
+  ].join("|");
 }
 
 /**
@@ -271,15 +343,174 @@ function walkSkillDir(
   }
 }
 
+async function isDirectoryAsync(target: string): Promise<boolean> {
+  try {
+    return (await statAsync(target)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function pathExistsAsync(target: string): Promise<boolean> {
+  try {
+    await statAsync(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function walkSkillDirAsync(
+  dir: string,
+  scope: string,
+  maxDepth: number,
+  out: CodexSkillEntry[],
+  seenPaths: Set<string>,
+): Promise<void> {
+  if (maxDepth < 0) return;
+  let entries;
+  try {
+    entries = await readdirAsync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+
+  for (const entry of entries) {
+    if (entry.name === "SKILL.md" && (entry.isFile() || entry.isSymbolicLink())) {
+      const skillPath = join(dir, entry.name);
+      if (seenPaths.has(skillPath)) return;
+      seenPaths.add(skillPath);
+      try {
+        const [header, iface] = await Promise.all([
+          readPrefixUtf8Async(skillPath, FRONTMATTER_READ_BYTES),
+          parseOpenAiYamlInterfaceAsync(dir),
+        ]);
+        const fm = parseSimpleFrontmatter(header);
+        const name = nonEmptyString(fm.name) ?? basename(dir);
+        const description = cleanSkillDescription(iface.shortDescription ?? fm.description ?? "");
+        out.push({
+          name,
+          description,
+          path: skillPath,
+          scope,
+          ...(iface.displayName ? { displayName: iface.displayName } : {}),
+          ...(iface.defaultPrompt ? { defaultPrompt: iface.defaultPrompt } : {}),
+          source: "local",
+        });
+      } catch {
+        // Ignore unreadable SKILL.md files.
+      }
+      return;
+    }
+  }
+
+  if (maxDepth === 0) return;
+  for (const entry of entries) {
+    if (SKIP_DIRS.has(entry.name)) continue;
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+    const child = join(dir, entry.name);
+    if (entry.isSymbolicLink()) {
+      if (!(await isDirectoryAsync(child))) continue;
+    }
+    await walkSkillDirAsync(child, scope, maxDepth - 1, out, seenPaths);
+  }
+}
+
 /**
- * Fast synchronous scan of Codex skill directories so the `/` popup shows
- * repo and user skills immediately on chat open before `app-server` connects.
+ * Synchronously returns the latest cached local skill snapshot for the given scope.
+ * Never performs disk I/O; returns `[]` before the first scan finishes.
  */
-export function scanLocalCodexSkills(opts: {
-  cwd?: string;
-  host: KernelHostContext;
-  accountCodexHome?: string;
-}): CodexSkillEntry[] {
+export function getCachedLocalCodexSkills(opts: ScanLocalCodexSkillsOptions): CodexSkillEntry[] {
+  if (opts.host.hostInfo?.isRemote) return [];
+  const cached = localSkillsCache.get(buildLocalSkillsCacheKey(opts));
+  return cached ? [...cached.skills] : [];
+}
+
+/**
+ * Asynchronous non-blocking scan of all local Codex skill roots (including
+ * deep `plugins/cache`), updating the shared in-memory snapshot cache.
+ */
+export async function scanLocalCodexSkillsAsync(
+  opts: ScanLocalCodexSkillsOptions,
+): Promise<CodexSkillEntry[]> {
+  if (opts.host.hostInfo?.isRemote) return [];
+  const cacheKey = buildLocalSkillsCacheKey(opts);
+  if (!opts.force) {
+    const existing = inflightLocalScans.get(cacheKey);
+    if (existing) return existing.then((skills) => [...skills]);
+  }
+
+  const scan = (async (): Promise<CodexSkillEntry[]> => {
+    const raw: CodexSkillEntry[] = [];
+    const seenPaths = new Set<string>();
+    const scannedRoots = new Set<string>();
+
+    const scanRoot = async (rootDir: string, scope: string, maxDepth: number) => {
+      const abs = resolve(rootDir);
+      const key = process.platform === "win32" ? abs.toLowerCase() : abs;
+      if (scannedRoots.has(key)) return;
+      scannedRoots.add(key);
+      if (!(await isDirectoryAsync(abs))) return;
+      await walkSkillDirAsync(abs, scope, maxDepth, raw, seenPaths);
+    };
+
+    if (opts.cwd) {
+      let cursor = resolve(opts.cwd);
+      for (let depth = 0; depth < 6; depth++) {
+        await scanRoot(join(cursor, ".agents", "skills"), "repo", 3);
+        await scanRoot(join(cursor, ".codex", "skills"), "repo", 3);
+        if (await pathExistsAsync(join(cursor, ".git"))) break;
+        const parent = dirname(cursor);
+        if (parent === cursor) break;
+        cursor = parent;
+      }
+    }
+
+    const userHome = resolveUserHome(opts.host);
+    if (userHome) {
+      await scanRoot(join(userHome, ".agents", "skills"), "user", 3);
+    }
+    const ambientHome = resolveAmbientCodexHome(opts.host);
+    const homes = [opts.accountCodexHome, ambientHome].filter((h): h is string => Boolean(h));
+    for (const home of homes) {
+      await scanRoot(join(home, "skills"), "user", 3);
+      await scanRoot(join(home, "plugins", "cache"), "user", 5);
+    }
+
+    const deduped = dedupeCodexSkills(raw);
+    localSkillsCache.set(cacheKey, {
+      skills: deduped,
+      includesPluginCache: true,
+      updatedAt: Date.now(),
+    });
+    return [...deduped];
+  })().finally(() => {
+    if (inflightLocalScans.get(cacheKey) === scan) {
+      inflightLocalScans.delete(cacheKey);
+    }
+  });
+
+  inflightLocalScans.set(cacheKey, scan);
+  return scan;
+}
+
+/** Spec-aligned aliases for non-blocking local skill cache access & background refresh. */
+export const getCachedLocalSkills = getCachedLocalCodexSkills;
+export const refreshLocalSkillsAsync = scanLocalCodexSkillsAsync;
+
+/** Clears the local skills cache (for unit tests). */
+export function clearLocalCodexSkillsCacheForTest(): void {
+  localSkillsCache.clear();
+  inflightLocalScans.clear();
+}
+
+/**
+ * Fast synchronous compatibility scan of Codex skill directories so the `/` popup
+ * shows repo and user skills immediately before `app-server` connects.
+ * By default skips deep `plugins/cache` traversal to avoid blocking the main loop
+ * (pass `includePluginCache: true` or use `scanLocalCodexSkillsAsync` for full scans).
+ */
+export function scanLocalCodexSkills(opts: ScanLocalCodexSkillsOptions): CodexSkillEntry[] {
   if (opts.host.hostInfo?.isRemote) return [];
   const raw: CodexSkillEntry[] = [];
   const seenPaths = new Set<string>();
@@ -320,10 +551,22 @@ export function scanLocalCodexSkills(opts: {
   const homes = [opts.accountCodexHome, ambientHome].filter((h): h is string => Boolean(h));
   for (const home of homes) {
     scanRoot(join(home, "skills"), "user", 3);
-    scanRoot(join(home, "plugins", "cache"), "user", 5);
+    if (opts.includePluginCache === true) {
+      scanRoot(join(home, "plugins", "cache"), "user", 5);
+    }
   }
 
-  return dedupeCodexSkills(raw);
+  const deduped = dedupeCodexSkills(raw);
+  const cacheKey = buildLocalSkillsCacheKey(opts);
+  const existing = localSkillsCache.get(cacheKey);
+  if (!existing || !existing.includesPluginCache || opts.includePluginCache === true) {
+    localSkillsCache.set(cacheKey, {
+      skills: deduped,
+      includesPluginCache: opts.includePluginCache === true,
+      updatedAt: Date.now(),
+    });
+  }
+  return deduped;
 }
 
 export function normalizeSkillPathKey(filePath: string): string {

@@ -92,6 +92,10 @@ test.skipIf(!binary)(
       host.env = {
         PATH: process.env.PATH,
         HOME: dir,
+        USERPROFILE: dir,
+        TEMP: dir,
+        TMP: dir,
+        ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}),
         CODEX_HOME: home,
         NO_PROXY: "127.0.0.1",
         RUST_LOG: "error",
@@ -196,7 +200,15 @@ args = [${JSON.stringify(tool)}]
 `;
     writeFileSync(config, before);
     host.config = { binaryPath: binary };
-    host.env = { HOME: dir, PATH: process.env.PATH, CODEX_HOME: home };
+    host.env = {
+      HOME: dir,
+      USERPROFILE: dir,
+      TEMP: dir,
+      TMP: dir,
+      ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {}),
+      PATH: process.env.PATH,
+      CODEX_HOME: home,
+    };
     const session = await create();
     await session.prepare!(emit);
     const refresh = async () =>
