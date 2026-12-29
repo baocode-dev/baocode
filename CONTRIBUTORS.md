@@ -4,23 +4,23 @@
 
 Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-dev/baocode) are scored by **Value × Taste × Craftsmanship** — never by LOC or raw PR count. See [`docs/contributor-scoring.md`](docs/contributor-scoring.md) for the full rubric and anti-gaming rules.
 
-> **Snapshot (2026-12-29)**: **96** community contributors · **165** credited PRs · **162** accepted issues (**43** root-cause) · **12186.9** total points · Tiers: S=9, A=14, B=20, C=53
+> **Snapshot (2026-12-29)**: **99** community contributors · **170** credited PRs · **171** accepted issues (**48** root-cause) · **12579.9** total points · Tiers: S=10, A=13, B=20, C=56
 
 ## Community Leaderboard
 
 | Rank | Contributor | Tier | Points | PRs | Issues | Avg Q | Avg Design | Clean | Specialties | Top Highlight |
 | ---: | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- | :--- |
-| 1 | [@bestK](https://github.com/bestK) | **A** | **3909.7** | 56 | 1 | 77.2 | 15.7 | 52% | `l10n`, `editor`, `chat` | [#1656](https://github.com/baocode-dev/baocode/pull/1656) feat(browser): identify profiles with zero perm… |
-| 2 | [@calonye](https://github.com/calonye) | **A** | **690** | 8 | 2 | 73.8 | 14.6 | 50% | `chat`, `editor`, `l10n` | [#1476](https://github.com/baocode-dev/baocode/pull/1476) fix(usage): disambiguate duplicate row keys tha… |
-| 3 | [@Hr-byte-art](https://github.com/Hr-byte-art) | **S** | **606** | 7 | 3 | 81.7 | 16.4 | 43% | `l10n`, `workbench`, `settings` | [#441](https://github.com/baocode-dev/baocode/pull/441) fix(models): A provider's key read once, a fail… |
-| 4 | [@timerring](https://github.com/timerring) | **A** | **567.7** | 7 | 4 | 76.4 | 16 | 71% | `l10n`, `remote`, `editor` | [#1799](https://github.com/baocode-dev/baocode/pull/1799) fix(ide): preserve local files when SSH downloa… |
-| 5 | [@zkldwxz](https://github.com/zkldwxz) | **S** | **516.9** | 8 | 2 | 78.5 | 15.8 | 63% | `chat`, `workbench`, `l10n` | [#1790](https://github.com/baocode-dev/baocode/pull/1790) feat(models): support session Fast toggle for M… |
+| 1 | [@bestK](https://github.com/bestK) | **A** | **3994.7** | 57 | 1 | 77.3 | 15.7 | 53% | `l10n`, `editor`, `remote` | [#1656](https://github.com/baocode-dev/baocode/pull/1656) feat(browser): identify profiles with zero perm… |
+| 2 | [@timerring](https://github.com/timerring) | **S** | **706.9** | 9 | 5 | 78.4 | 16.1 | 67% | `l10n`, `remote`, `stash` | [#1799](https://github.com/baocode-dev/baocode/pull/1799) fix(ide): preserve local files when SSH downloa… |
+| 3 | [@calonye](https://github.com/calonye) | **A** | **690** | 8 | 2 | 73.8 | 14.6 | 50% | `chat`, `editor`, `l10n` | [#1476](https://github.com/baocode-dev/baocode/pull/1476) fix(usage): disambiguate duplicate row keys tha… |
+| 4 | [@Hr-byte-art](https://github.com/Hr-byte-art) | **S** | **606** | 7 | 3 | 81.7 | 16.4 | 43% | `l10n`, `workbench`, `settings` | [#441](https://github.com/baocode-dev/baocode/pull/441) fix(models): A provider's key read once, a fail… |
+| 5 | [@zkldwxz](https://github.com/zkldwxz) | **S** | **591.9** | 9 | 4 | 79.2 | 15.9 | 67% | `chat`, `workbench`, `l10n` | [#1790](https://github.com/baocode-dev/baocode/pull/1790) feat(models): support session Fast toggle for M… |
 | 6 | [@miyling](https://github.com/miyling) | **S** | **505.2** | 5 | 1 | 80.4 | 16.2 | 80% | `kernels`, `remote` | [#1700](https://github.com/baocode-dev/baocode/pull/1700) fix(antigravity): fix hydrateStore failure latc… |
 | 7 | [@DedSecer](https://github.com/DedSecer) | **S** | **461.9** | 6 | 6 | 79.3 | 16.8 | 50% | `editor`, `l10n`, `workbench` | [#806](https://github.com/baocode-dev/baocode/pull/806) fix(macos): ignore notifications from closed Fl… |
 | 8 | [@zhanpoint](https://github.com/zhanpoint) | **S** | **409.4** | 5 | 8 | 78 | 15.4 | 40% | `chat`, `settings`, `kernels` | [#1495](https://github.com/baocode-dev/baocode/pull/1495) feat(theme): add theme customization overlays a… |
-| 9 | [@clddup](https://github.com/clddup) | **S** | **340** | 6 | 3 | 82.8 | 16.7 | 67% | `chat`, `l10n`, `kernels` | [#1716](https://github.com/baocode-dev/baocode/pull/1716) fix(plugins): preserve inline diffs for plugin … |
-| 10 | [@ShutUpAI](https://github.com/ShutUpAI) | **S** | **323.8** | 4 | 1 | 86 | 17.5 | 25% | `editor`, `l10n`, `platform` | [#1346](https://github.com/baocode-dev/baocode/pull/1346) fix(terminal): use installed UTF-8 locales on m… |
-| 11 | [@xhdyycx](https://github.com/xhdyycx) | **S** | **298.7** | 3 | 5 | 81.3 | 16.3 | 0% | `workbench`, `kernels`, `orchestrator` | [#1786](https://github.com/baocode-dev/baocode/pull/1786) fix(plugins): prevent cold-start enabledPlugins… |
+| 9 | [@xhdyycx](https://github.com/xhdyycx) | **S** | **348.5** | 4 | 5 | 81.8 | 16.5 | 25% | `orchestrator`, `workbench`, `kernels` | [#1786](https://github.com/baocode-dev/baocode/pull/1786) fix(plugins): prevent cold-start enabledPlugins… |
+| 10 | [@clddup](https://github.com/clddup) | **S** | **340** | 6 | 3 | 82.8 | 16.7 | 67% | `chat`, `l10n`, `kernels` | [#1716](https://github.com/baocode-dev/baocode/pull/1716) fix(plugins): preserve inline diffs for plugin … |
+| 11 | [@ShutUpAI](https://github.com/ShutUpAI) | **S** | **323.8** | 4 | 1 | 86 | 17.5 | 25% | `editor`, `l10n`, `platform` | [#1346](https://github.com/baocode-dev/baocode/pull/1346) fix(terminal): use installed UTF-8 locales on m… |
 | 12 | [@cniu6](https://github.com/cniu6) | **B** | **221.7** | 6 | 0 | 56.3 | 12.7 | 50% | `settings`, `docs`, `l10n` | [#21](https://github.com/baocode-dev/baocode/pull/21) feat(models): native streaming tests with compa… |
 | 13 | [@hatricks-s](https://github.com/hatricks-s) | **S** | **194.9** | 3 | 1 | 79 | 16.3 | 33% | `browser`, `l10n`, `platform` | [#1440](https://github.com/baocode-dev/baocode/pull/1440) fix(proxy): give a reply whose upstream repeats… |
 | 14 | [@APLaS-Plus](https://github.com/APLaS-Plus) | **B** | **170.4** | 4 | 1 | 69 | 13.8 | 0% | `remote`, `chat`, `ci-tooling` | [#835](https://github.com/baocode-dev/baocode/pull/835) feat(remote): support Linux on RISC-V for SSH r… |
@@ -35,7 +35,7 @@ Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-de
 | 23 | [@xzitzx](https://github.com/xzitzx) | **A** | **124.1** | 2 | 0 | 79.5 | 16 | 0% | `l10n`, `remote`, `settings` | [#1344](https://github.com/baocode-dev/baocode/pull/1344) fix(remote): prune old baocode-server builds |
 | 24 | [@Sxuan-Coder](https://github.com/Sxuan-Coder) | **A** | **114.8** | 2 | 0 | 76 | 14 | 50% | `chat`, `l10n`, `workbench` | [#528](https://github.com/baocode-dev/baocode/pull/528) /btw: ask on the side in a conversation of its … |
 | 25 | [@duzefu](https://github.com/duzefu) | **B** | **109.6** | 2 | 1 | 70.5 | 14 | 0% | `editor`, `l10n`, `chat` | [#1358](https://github.com/baocode-dev/baocode/pull/1358) fix(chat): resolve remote ~/ and support direct… |
-| 26 | [@wzh2545498854](https://github.com/wzh2545498854) | **B** | **90** | 0 | 18 | — | — | — | — | 18 accepted issues |
+| 26 | [@wzh2545498854](https://github.com/wzh2545498854) | **B** | **105** | 0 | 21 | — | — | — | — | 21 accepted issues |
 | 27 | [@payAgain](https://github.com/payAgain) | **A** | **87** | 1 | 1 | 82 | 16 | 100% | — | [#1746](https://github.com/baocode-dev/baocode/pull/1746) feat(sidebar): import dropped folders as chat p… |
 | 28 | [@Jialeiv](https://github.com/Jialeiv) | **A** | **81** | 1 | 0 | 90 | 18 | 0% | `workbench`, `kernels` | [#1487](https://github.com/baocode-dev/baocode/pull/1487) fix(claude_code): preserve \[1m\] model launch, c… |
 | 29 | [@duyaofei](https://github.com/duyaofei) | **B** | **73.4** | 1 | 1 | 76 | 16 | 0% | — | [#1305](https://github.com/baocode-dev/baocode/pull/1305) fix(appearance): resolve Linux code fonts under… |
@@ -61,51 +61,54 @@ Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-de
 | 49 | [@AndisWarm](https://github.com/AndisWarm) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
 | 50 | [@bakaninja9527](https://github.com/bakaninja9527) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
 | 51 | [@Frosty-Lunar](https://github.com/Frosty-Lunar) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 52 | [@jiankekejian](https://github.com/jiankekejian) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 53 | [@ldy779](https://github.com/ldy779) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 54 | [@lutfi238](https://github.com/lutfi238) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 55 | [@spacexun2](https://github.com/spacexun2) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 56 | [@szluyu99](https://github.com/szluyu99) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 57 | [@Apcan](https://github.com/Apcan) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
-| 58 | [@iFanze](https://github.com/iFanze) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
-| 59 | [@X-SCI-TECH](https://github.com/X-SCI-TECH) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
-| 60 | [@xbchub](https://github.com/xbchub) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
-| 61 | [@zmor-Yihang](https://github.com/zmor-Yihang) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
-| 62 | [@1316168367](https://github.com/1316168367) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 63 | [@7DX0](https://github.com/7DX0) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 64 | [@AbyssRei](https://github.com/AbyssRei) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 65 | [@Acteryth](https://github.com/Acteryth) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 66 | [@balanceM](https://github.com/balanceM) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 67 | [@boxiaolanya2008](https://github.com/boxiaolanya2008) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 68 | [@caowenjun0301](https://github.com/caowenjun0301) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 69 | [@DeterminantMatrix](https://github.com/DeterminantMatrix) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 70 | [@guokes](https://github.com/guokes) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 71 | [@HereOrCode](https://github.com/HereOrCode) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 72 | [@hjiqi](https://github.com/hjiqi) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 73 | [@huyangv](https://github.com/huyangv) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 74 | [@Jesn](https://github.com/Jesn) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 75 | [@jiujiude](https://github.com/jiujiude) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 76 | [@k23223](https://github.com/k23223) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 77 | [@KARkitkat](https://github.com/KARkitkat) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 78 | [@kon68999-code](https://github.com/kon68999-code) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 79 | [@lioilLRM](https://github.com/lioilLRM) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 80 | [@lllllxxxxx111](https://github.com/lllllxxxxx111) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 81 | [@MIONKING](https://github.com/MIONKING) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 82 | [@monsm](https://github.com/monsm) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 83 | [@Rodots](https://github.com/Rodots) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 84 | [@sakura-xiamu](https://github.com/sakura-xiamu) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 85 | [@SinCOS](https://github.com/SinCOS) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 86 | [@Son-not-fish](https://github.com/Son-not-fish) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 87 | [@stelvetica](https://github.com/stelvetica) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 88 | [@sv3nbeast](https://github.com/sv3nbeast) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 89 | [@Tamshen](https://github.com/Tamshen) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 90 | [@weipeng321](https://github.com/weipeng321) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 91 | [@whr884657](https://github.com/whr884657) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 92 | [@wncf](https://github.com/wncf) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 93 | [@yangxiaopeipei](https://github.com/yangxiaopeipei) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 94 | [@Yosaki1773](https://github.com/Yosaki1773) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 95 | [@Zheng-up](https://github.com/Zheng-up) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 96 | [@zsz2018](https://github.com/zsz2018) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 52 | [@hcwhan](https://github.com/hcwhan) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 53 | [@jiankekejian](https://github.com/jiankekejian) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 54 | [@ldy779](https://github.com/ldy779) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 55 | [@lutfi238](https://github.com/lutfi238) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 56 | [@spacexun2](https://github.com/spacexun2) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 57 | [@szluyu99](https://github.com/szluyu99) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 58 | [@zurdoh](https://github.com/zurdoh) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 59 | [@Apcan](https://github.com/Apcan) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
+| 60 | [@iFanze](https://github.com/iFanze) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
+| 61 | [@X-SCI-TECH](https://github.com/X-SCI-TECH) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
+| 62 | [@xbchub](https://github.com/xbchub) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
+| 63 | [@zmor-Yihang](https://github.com/zmor-Yihang) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
+| 64 | [@1316168367](https://github.com/1316168367) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 65 | [@7DX0](https://github.com/7DX0) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 66 | [@AbyssRei](https://github.com/AbyssRei) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 67 | [@Acteryth](https://github.com/Acteryth) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 68 | [@balanceM](https://github.com/balanceM) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 69 | [@boxiaolanya2008](https://github.com/boxiaolanya2008) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 70 | [@caowenjun0301](https://github.com/caowenjun0301) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 71 | [@dengshixing](https://github.com/dengshixing) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 72 | [@DeterminantMatrix](https://github.com/DeterminantMatrix) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 73 | [@guokes](https://github.com/guokes) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 74 | [@HereOrCode](https://github.com/HereOrCode) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 75 | [@hjiqi](https://github.com/hjiqi) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 76 | [@huyangv](https://github.com/huyangv) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 77 | [@Jesn](https://github.com/Jesn) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 78 | [@jiujiude](https://github.com/jiujiude) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 79 | [@k23223](https://github.com/k23223) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 80 | [@KARkitkat](https://github.com/KARkitkat) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 81 | [@kon68999-code](https://github.com/kon68999-code) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 82 | [@lioilLRM](https://github.com/lioilLRM) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 83 | [@lllllxxxxx111](https://github.com/lllllxxxxx111) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 84 | [@MIONKING](https://github.com/MIONKING) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 85 | [@monsm](https://github.com/monsm) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 86 | [@Rodots](https://github.com/Rodots) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 87 | [@sakura-xiamu](https://github.com/sakura-xiamu) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 88 | [@SinCOS](https://github.com/SinCOS) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 89 | [@Son-not-fish](https://github.com/Son-not-fish) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 90 | [@stelvetica](https://github.com/stelvetica) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 91 | [@sv3nbeast](https://github.com/sv3nbeast) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 92 | [@Tamshen](https://github.com/Tamshen) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 93 | [@weipeng321](https://github.com/weipeng321) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 94 | [@whr884657](https://github.com/whr884657) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 95 | [@wncf](https://github.com/wncf) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 96 | [@yangxiaopeipei](https://github.com/yangxiaopeipei) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 97 | [@Yosaki1773](https://github.com/Yosaki1773) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 98 | [@Zheng-up](https://github.com/Zheng-up) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 99 | [@zsz2018](https://github.com/zsz2018) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
 
 ## Tier Criteria
 

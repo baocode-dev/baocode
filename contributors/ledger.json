@@ -5,43 +5,43 @@
     "leookun",
     "kun6687"
   ],
-  "updatedAt": "2026-12-29T06:27:38.382Z",
+  "updatedAt": "2026-12-29T07:44:08.013Z",
   "summary": {
-    "totalContributors": 96,
-    "totalContributions": 327,
-    "totalPrs": 165,
-    "totalMergedPrs": 165,
-    "totalIssues": 162,
-    "totalRootCauseIssues": 43,
-    "totalPoints": 12186.9,
+    "totalContributors": 99,
+    "totalContributions": 341,
+    "totalPrs": 170,
+    "totalMergedPrs": 170,
+    "totalIssues": 171,
+    "totalRootCauseIssues": 48,
+    "totalPoints": 12579.9,
     "tiers": {
-      "S": 9,
-      "A": 14,
+      "S": 10,
+      "A": 13,
       "B": 20,
-      "C": 53
+      "C": 56
     }
   },
   "contributors": [
     {
       "login": "bestK",
       "tier": "A",
-      "totalPoints": 3909.7,
-      "prPoints": 3904.7,
+      "totalPoints": 3994.7,
+      "prPoints": 3989.7,
       "issuePoints": 5,
-      "prCount": 56,
-      "mergedPrCount": 56,
+      "prCount": 57,
+      "mergedPrCount": 57,
       "supersededPrCount": 0,
       "issueCount": 1,
       "rootCauseIssueCount": 0,
-      "avgQuality": 77.2,
+      "avgQuality": 77.3,
       "avgDesign": 15.7,
-      "cleanMergeRate": 0.518,
+      "cleanMergeRate": 0.526,
       "specialties": [
         "l10n",
         "editor",
-        "chat"
+        "remote"
       ],
-      "lastActiveAt": "2026-12-28T12:06:54Z",
+      "lastActiveAt": "2026-12-29T07:02:03Z",
       "highlights": [
         {
           "id": "pr#1656",
@@ -72,6 +72,59 @@
           "tier": "major",
           "polish": "clean",
           "summary": "标题栏拖拽分屏/交换并处理macOS拖拽事件，5份测试完整；Swift状态机略重。"
+        }
+      ]
+    },
+    {
+      "login": "timerring",
+      "tier": "S",
+      "totalPoints": 706.9,
+      "prPoints": 667.9,
+      "issuePoints": 39,
+      "prCount": 9,
+      "mergedPrCount": 9,
+      "supersededPrCount": 0,
+      "issueCount": 5,
+      "rootCauseIssueCount": 2,
+      "avgQuality": 78.4,
+      "avgDesign": 16.1,
+      "cleanMergeRate": 0.667,
+      "specialties": [
+        "l10n",
+        "remote",
+        "stash"
+      ],
+      "lastActiveAt": "2026-12-29T07:13:11Z",
+      "highlights": [
+        {
+          "id": "pr#1799",
+          "number": 1799,
+          "title": "fix(ide): preserve local files when SSH downloads are interrupted",
+          "points": 172.8,
+          "quality": 96,
+          "tier": "critical",
+          "polish": "minor",
+          "summary": "SSH 下载先落临时文件校验尺寸与权限再原子替换，根治中断丢文件风险，332 行高质量测试。"
+        },
+        {
+          "id": "pr#1801",
+          "number": 1801,
+          "title": "fix(claude-code): prevent queue stalls after CLI startup failures",
+          "points": 132,
+          "quality": 88,
+          "tier": "major",
+          "polish": "clean",
+          "summary": "CLI启动失败时将未发出队列消息转入既有待定状态防止卡死，零返工含测试"
+        },
+        {
+          "id": "pr#1798",
+          "number": 1798,
+          "title": "fix(ssh): keep the CLI update menu visible when Claude Code version checks fail",
+          "points": 88,
+          "quality": 88,
+          "tier": "standard",
+          "polish": "clean",
+          "summary": "不缓存失败的--version探测并保留重试入口，根因准，3份测试136行。"
         }
       ]
     },
@@ -182,78 +235,25 @@
       ]
     },
     {
-      "login": "timerring",
-      "tier": "A",
-      "totalPoints": 567.7,
-      "prPoints": 540.7,
-      "issuePoints": 27,
-      "prCount": 7,
-      "mergedPrCount": 7,
-      "supersededPrCount": 0,
-      "issueCount": 4,
-      "rootCauseIssueCount": 1,
-      "avgQuality": 76.4,
-      "avgDesign": 16,
-      "cleanMergeRate": 0.714,
-      "specialties": [
-        "l10n",
-        "remote",
-        "editor"
-      ],
-      "lastActiveAt": "2026-12-28T03:03:55Z",
-      "highlights": [
-        {
-          "id": "pr#1799",
-          "number": 1799,
-          "title": "fix(ide): preserve local files when SSH downloads are interrupted",
-          "points": 172.8,
-          "quality": 96,
-          "tier": "critical",
-          "polish": "minor",
-          "summary": "SSH 下载先落临时文件校验尺寸与权限再原子替换，根治中断丢文件风险，332 行高质量测试。"
-        },
-        {
-          "id": "pr#1801",
-          "number": 1801,
-          "title": "fix(claude-code): prevent queue stalls after CLI startup failures",
-          "points": 132,
-          "quality": 88,
-          "tier": "major",
-          "polish": "clean",
-          "summary": "CLI启动失败时将未发出队列消息转入既有待定状态防止卡死，零返工含测试"
-        },
-        {
-          "id": "pr#1798",
-          "number": 1798,
-          "title": "fix(ssh): keep the CLI update menu visible when Claude Code version checks fail",
-          "points": 88,
-          "quality": 88,
-          "tier": "standard",
-          "polish": "clean",
-          "summary": "不缓存失败的--version探测并保留重试入口，根因准，3份测试136行。"
-        }
-      ]
-    },
-    {
       "login": "zkldwxz",
       "tier": "S",
-      "totalPoints": 516.9,
-      "prPoints": 492.9,
-      "issuePoints": 24,
-      "prCount": 8,
-      "mergedPrCount": 8,
+      "totalPoints": 591.9,
+      "prPoints": 543.9,
+      "issuePoints": 48,
+      "prCount": 9,
+      "mergedPrCount": 9,
       "supersededPrCount": 0,
-      "issueCount": 2,
-      "rootCauseIssueCount": 2,
-      "avgQuality": 78.5,
-      "avgDesign": 15.8,
-      "cleanMergeRate": 0.625,
+      "issueCount": 4,
+      "rootCauseIssueCount": 4,
+      "avgQuality": 79.2,
+      "avgDesign": 15.9,
+      "cleanMergeRate": 0.667,
       "specialties": [
         "chat",
         "workbench",
         "l10n"
       ],
-      "lastActiveAt": "2026-12-28T11:57:10Z",
+      "lastActiveAt": "2026-12-29T07:33:46Z",
       "highlights": [
         {
           "id": "pr#1790",
@@ -446,6 +446,59 @@
       ]
     },
     {
+      "login": "xhdyycx",
+      "tier": "S",
+      "totalPoints": 348.5,
+      "prPoints": 309.5,
+      "issuePoints": 39,
+      "prCount": 4,
+      "mergedPrCount": 4,
+      "supersededPrCount": 0,
+      "issueCount": 5,
+      "rootCauseIssueCount": 2,
+      "avgQuality": 81.8,
+      "avgDesign": 16.5,
+      "cleanMergeRate": 0.25,
+      "specialties": [
+        "orchestrator",
+        "workbench",
+        "kernels"
+      ],
+      "lastActiveAt": "2026-12-29T06:58:13Z",
+      "highlights": [
+        {
+          "id": "pr#1786",
+          "number": 1786,
+          "title": "fix(plugins): prevent cold-start enabledPlugins cache poisoning and ensure CLI probes before plugin_list",
+          "points": 120.2,
+          "quality": 89,
+          "tier": "major",
+          "polish": "minor",
+          "summary": "初始化前不缓存enabledPlugins，原子替换_loadInstalled并在listOf等probe，测试扎实。"
+        },
+        {
+          "id": "pr#1788",
+          "number": 1788,
+          "title": "fix(session_tools): support unique short ID prefixes and titles across session and bot tools",
+          "points": 72.9,
+          "quality": 81,
+          "tier": "standard",
+          "polish": "minor",
+          "summary": "支持 8 位短 ID 前缀与标题解析（#1621），防 new-* 碰撞；维护者删子串匹配。"
+        },
+        {
+          "id": "pr#1787",
+          "number": 1787,
+          "title": "fix(session_tools): preserve canonical session IDs for external callers listing orchestrator coordinator threads",
+          "points": 66.6,
+          "quality": 74,
+          "tier": "standard",
+          "polish": "minor",
+          "summary": "修外部拿到'指挥官'而非规范UUID的串线bug；但测试含大量格式噪音。"
+        }
+      ]
+    },
+    {
       "login": "clddup",
       "tier": "S",
       "totalPoints": 340,
@@ -548,59 +601,6 @@
           "tier": "standard",
           "polish": "minor",
           "summary": "Markdown SVG 内联静态 <style>（#858），白名单属性+同源 URL+解析预算，测试完备。"
-        }
-      ]
-    },
-    {
-      "login": "xhdyycx",
-      "tier": "S",
-      "totalPoints": 298.7,
-      "prPoints": 259.7,
-      "issuePoints": 39,
-      "prCount": 3,
-      "mergedPrCount": 3,
-      "supersededPrCount": 0,
-      "issueCount": 5,
-      "rootCauseIssueCount": 2,
-      "avgQuality": 81.3,
-      "avgDesign": 16.3,
-      "cleanMergeRate": 0,
-      "specialties": [
-        "workbench",
-        "kernels",
-        "orchestrator"
-      ],
-      "lastActiveAt": "2026-12-28T03:39:19Z",
-      "highlights": [
-        {
-          "id": "pr#1786",
-          "number": 1786,
-          "title": "fix(plugins): prevent cold-start enabledPlugins cache poisoning and ensure CLI probes before plugin_list",
-          "points": 120.2,
-          "quality": 89,
-          "tier": "major",
-          "polish": "minor",
-          "summary": "初始化前不缓存enabledPlugins，原子替换_loadInstalled并在listOf等probe，测试扎实。"
-        },
-        {
-          "id": "pr#1788",
-          "number": 1788,
-          "title": "fix(session_tools): support unique short ID prefixes and titles across session and bot tools",
-          "points": 72.9,
-          "quality": 81,
-          "tier": "standard",
-          "polish": "minor",
-          "summary": "支持 8 位短 ID 前缀与标题解析（#1621），防 new-* 碰撞；维护者删子串匹配。"
-        },
-        {
-          "id": "pr#1787",
-          "number": 1787,
-          "title": "fix(session_tools): preserve canonical session IDs for external callers listing orchestrator coordinator threads",
-          "points": 66.6,
-          "quality": 74,
-          "tier": "standard",
-          "polish": "minor",
-          "summary": "修外部拿到'指挥官'而非规范UUID的串线bug；但测试含大量格式噪音。"
         }
       ]
     },
@@ -1230,19 +1230,19 @@
     {
       "login": "wzh2545498854",
       "tier": "B",
-      "totalPoints": 90,
+      "totalPoints": 105,
       "prPoints": 0,
-      "issuePoints": 90,
+      "issuePoints": 105,
       "prCount": 0,
       "mergedPrCount": 0,
       "supersededPrCount": 0,
-      "issueCount": 18,
+      "issueCount": 21,
       "rootCauseIssueCount": 0,
       "avgQuality": null,
       "avgDesign": null,
       "cleanMergeRate": null,
       "specialties": [],
-      "lastActiveAt": "2026-12-28T03:39:19Z",
+      "lastActiveAt": "2026-12-29T07:36:04Z",
       "highlights": []
     },
     {
@@ -1887,6 +1887,24 @@
       "highlights": []
     },
     {
+      "login": "hcwhan",
+      "tier": "C",
+      "totalPoints": 12,
+      "prPoints": 0,
+      "issuePoints": 12,
+      "prCount": 0,
+      "mergedPrCount": 0,
+      "supersededPrCount": 0,
+      "issueCount": 1,
+      "rootCauseIssueCount": 1,
+      "avgQuality": null,
+      "avgDesign": null,
+      "cleanMergeRate": null,
+      "specialties": [],
+      "lastActiveAt": "2026-12-29T07:42:56Z",
+      "highlights": []
+    },
+    {
       "login": "jiankekejian",
       "tier": "C",
       "totalPoints": 12,
@@ -1974,6 +1992,24 @@
       "cleanMergeRate": null,
       "specialties": [],
       "lastActiveAt": "2026-12-13T08:03:29Z",
+      "highlights": []
+    },
+    {
+      "login": "zurdoh",
+      "tier": "C",
+      "totalPoints": 12,
+      "prPoints": 0,
+      "issuePoints": 12,
+      "prCount": 0,
+      "mergedPrCount": 0,
+      "supersededPrCount": 0,
+      "issueCount": 1,
+      "rootCauseIssueCount": 1,
+      "avgQuality": null,
+      "avgDesign": null,
+      "cleanMergeRate": null,
+      "specialties": [],
+      "lastActiveAt": "2026-12-29T07:36:11Z",
       "highlights": []
     },
     {
@@ -2190,6 +2226,24 @@
       "cleanMergeRate": null,
       "specialties": [],
       "lastActiveAt": "2026-11-29T15:29:14Z",
+      "highlights": []
+    },
+    {
+      "login": "dengshixing",
+      "tier": "C",
+      "totalPoints": 5,
+      "prPoints": 0,
+      "issuePoints": 5,
+      "prCount": 0,
+      "mergedPrCount": 0,
+      "supersededPrCount": 0,
+      "issueCount": 1,
+      "rootCauseIssueCount": 0,
+      "avgQuality": null,
+      "avgDesign": null,
+      "cleanMergeRate": null,
+      "specialties": [],
+      "lastActiveAt": "2026-12-29T07:36:24Z",
       "highlights": []
     },
     {
@@ -2699,6 +2753,79 @@
   ],
   "contributions": [
     {
+      "id": "pr#1888",
+      "kind": "pr",
+      "number": 1888,
+      "author": "zkldwxz",
+      "title": "fix(orchestrator): allow panning wide graph to all nodes and preserve off-screen hit-testing",
+      "state": "merged",
+      "mergedAt": "2026-12-29T07:27:18Z",
+      "mergeSha": "267a17419f02",
+      "filesChanged": 2,
+      "additions": 427,
+      "deletions": 163,
+      "testFilesCount": 1,
+      "files": [
+        "lib/orchestrator/ui/orchestrator_graph_view.dart",
+        "test/orchestrator/ui/orchestrator_board_dock_test.dart"
+      ],
+      "linkedIssues": [
+        1882
+      ],
+      "rubric": {
+        "impact": 16,
+        "design": 17,
+        "craft": 16,
+        "verification": 17,
+        "scope": 19
+      },
+      "tier": "small",
+      "polish": "clean",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "以 constrained:false 与基于 fitMatrix 的动态 boundaryMargin 修复宽图平移锁死及视口外节点命中截断，兼容小图原有 ±240 边界并附扎实回归测试。",
+      "quality": 85,
+      "multiplier": 0.6,
+      "polishFactor": 1,
+      "points": 51
+    },
+    {
+      "id": "issue#1885",
+      "kind": "issue",
+      "number": 1885,
+      "author": "zurdoh",
+      "title": "[Feature] Ctrl+P 搜索将「文件」分组置顶，且选中文件后保持文件目录展开",
+      "state": "closed",
+      "createdAt": "2026-12-29T06:56:20Z",
+      "closedAt": "2026-12-29T07:36:11Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_root_cause",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "精准定位 SearchPalette 异步顶推与 _openInSidePanel listAway: true 导致文件树收起根因，已在 #1891 修复。",
+      "points": 12
+    },
+    {
+      "id": "issue#1882",
+      "kind": "issue",
+      "number": 1882,
+      "author": "zkldwxz",
+      "title": "[Bug] 编排模式关系图节点较多时无法滑动到最左侧父对话（指挥官）及最右侧节点",
+      "state": "closed",
+      "createdAt": "2026-12-29T06:31:07Z",
+      "closedAt": "2026-12-29T07:33:46Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_root_cause",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "精准定位编排关系图宽图溢出、InteractiveViewer 边界锁死及 hit-test 截断三层根因，已在 #1888 修复。",
+      "points": 12
+    },
+    {
       "id": "issue#1878",
       "kind": "issue",
       "number": 1878,
@@ -2751,6 +2878,226 @@
       "scoredBy": "neon+deepseek",
       "summary": "提供最小复现并精准定位 hasActivity 永久为真导致编排器关闭后 isOrchestratorMember 锁死外部 session_* 工具的根因（PR #1880）。",
       "points": 12
+    },
+    {
+      "id": "pr#1873",
+      "kind": "pr",
+      "number": 1873,
+      "author": "xhdyycx",
+      "title": "fix(orchestrator): prioritize auth failures over quota and alert once per worker auth/quota stall",
+      "state": "merged",
+      "mergedAt": "2026-12-29T06:58:13Z",
+      "mergeSha": "0a4e7d6860e6",
+      "filesChanged": 2,
+      "additions": 152,
+      "deletions": 12,
+      "testFilesCount": 1,
+      "files": [
+        "lib/orchestrator/orchestrator_host.dart",
+        "test/orchestrator/orchestrator_host_test.dart"
+      ],
+      "linkedIssues": [],
+      "rubric": {
+        "impact": 14,
+        "design": 17,
+        "craft": 16,
+        "verification": 17,
+        "scope": 19
+      },
+      "tier": "small",
+      "polish": "clean",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "修复编排器认证失败被配额措辞误判及同 head 下重复停滞告警，3 处优先级统一且补齐 3 个回归测试。",
+      "quality": 83,
+      "multiplier": 0.6,
+      "polishFactor": 1,
+      "points": 49.8
+    },
+    {
+      "id": "pr#1872",
+      "kind": "pr",
+      "number": 1872,
+      "author": "bestK",
+      "title": "fix(remote): trigger full re-bootstrap when baocode-server is missing on resume",
+      "state": "merged",
+      "mergedAt": "2026-12-29T07:02:03Z",
+      "mergeSha": "5cb4a834a8aa",
+      "filesChanged": 5,
+      "additions": 484,
+      "deletions": 22,
+      "testFilesCount": 3,
+      "files": [
+        "lib/remote/ssh_host.dart",
+        "packages/bao_remote/lib/src/client/ssh_launcher.dart",
+        "packages/bao_remote/test/ssh_redial_resilience_test.dart",
+        "test/remote/ssh_host_reconnect_test.dart",
+        "test/remote/ssh_launcher_test.dart"
+      ],
+      "linkedIssues": [],
+      "rubric": {
+        "impact": 17,
+        "design": 17,
+        "craft": 16,
+        "verification": 17,
+        "scope": 18
+      },
+      "tier": "standard",
+      "polish": "clean",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "修复 SSH --resume 远端 server 缺失退出码 127 被吞导致的重拨循环，三层联动触发完整重装并附真实 /bin/sh 端到端测试。",
+      "quality": 85,
+      "multiplier": 1,
+      "polishFactor": 1,
+      "points": 85
+    },
+    {
+      "id": "issue#1863",
+      "kind": "issue",
+      "number": 1863,
+      "author": "wzh2545498854",
+      "title": "反重力页面显示bug",
+      "state": "closed",
+      "createdAt": "2026-12-28T16:51:37Z",
+      "closedAt": "2026-12-29T07:35:58Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_standard",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "提供清晰复现截图定位反重力插件更新双进度条，已在 #1886 修复。",
+      "points": 5
+    },
+    {
+      "id": "pr#1853",
+      "kind": "pr",
+      "number": 1853,
+      "author": "timerring",
+      "title": "fix(chat): preserve queued images when restoring drafts after restart",
+      "state": "merged",
+      "mergedAt": "2026-12-29T07:05:44Z",
+      "mergeSha": "d04c4ac7c74c",
+      "filesChanged": 2,
+      "additions": 247,
+      "deletions": 61,
+      "testFilesCount": 1,
+      "files": [
+        "lib/workspace/workspace.dart",
+        "test/workspace_test.dart"
+      ],
+      "linkedIssues": [],
+      "rubric": {
+        "impact": 17,
+        "design": 18,
+        "craft": 17,
+        "verification": 18,
+        "scope": 19
+      },
+      "tier": "small",
+      "polish": "clean",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "修复重启恢复排队与待定草稿时图片静默丢失缺陷，编号预留与逐消息 embed 重建设计干净克制且含端到端回归测试。",
+      "quality": 89,
+      "multiplier": 0.6,
+      "polishFactor": 1,
+      "points": 53.4
+    },
+    {
+      "id": "pr#1851",
+      "kind": "pr",
+      "number": 1851,
+      "author": "timerring",
+      "title": "fix(stash): preserve notes and attachments when a merge fails",
+      "state": "merged",
+      "mergedAt": "2026-12-29T07:13:10Z",
+      "mergeSha": "a7ede45e8dfa",
+      "filesChanged": 5,
+      "additions": 457,
+      "deletions": 55,
+      "testFilesCount": 2,
+      "files": [
+        "lib/stash/stash_disk.dart",
+        "lib/stash/stash_disk_io.dart",
+        "lib/stash/stash_store.dart",
+        "test/stash/stash_disk_io_test.dart",
+        "test/stash/stash_store_test.dart"
+      ],
+      "linkedIssues": [
+        1849
+      ],
+      "rubric": {
+        "impact": 17,
+        "design": 15,
+        "craft": 15,
+        "verification": 17,
+        "scope": 18
+      },
+      "tier": "standard",
+      "polish": "minor",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "修复便签合并目标保存失败导致来源正文丢失与附件移位缺陷，经维护者补齐锁内回滚隔离与路径边界校验后合入。",
+      "quality": 82,
+      "multiplier": 1,
+      "polishFactor": 0.9,
+      "points": 73.8
+    },
+    {
+      "id": "issue#1849",
+      "kind": "issue",
+      "number": 1849,
+      "author": "timerring",
+      "title": "[Bug] 合并便签时目标保存失败，重新加载后来源正文丢失、附件已移位",
+      "state": "closed",
+      "createdAt": "2026-12-28T16:12:23Z",
+      "closedAt": "2026-12-29T07:13:11Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_root_cause",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "提供真实锁文件复现与逐字节对照，精准定位便签合并目标保存失败导致来源正文丢失与附件移位根因，已在 #1851 修复。",
+      "points": 12
+    },
+    {
+      "id": "issue#1845",
+      "kind": "issue",
+      "number": 1845,
+      "author": "wzh2545498854",
+      "title": "反重力账号额度进度显示不一致",
+      "state": "closed",
+      "createdAt": "2026-12-28T15:11:10Z",
+      "closedAt": "2026-12-29T07:17:04Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_standard",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "提供对照截图定位对话底栏弹窗与设置页额度进度条口径反向，已在 #1887 修复。",
+      "points": 5
+    },
+    {
+      "id": "issue#1841",
+      "kind": "issue",
+      "number": 1841,
+      "author": "wzh2545498854",
+      "title": "agent修改md文档之后，点击文件，看不到改动的内容",
+      "state": "closed",
+      "createdAt": "2026-12-28T14:41:00Z",
+      "closedAt": "2026-12-29T07:36:04Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_standard",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "反馈点击改动 Markdown 文件看不到 diff，解锁 IDE 与侧边栏双路径修复 #1889。",
+      "points": 5
     },
     {
       "id": "pr#1840",
@@ -2964,6 +3311,42 @@
       "multiplier": 1,
       "polishFactor": 0.9,
       "points": 70.2
+    },
+    {
+      "id": "issue#1828",
+      "kind": "issue",
+      "number": 1828,
+      "author": "hcwhan",
+      "title": "[功能建议] 未选用 Claude Code 时，不默认创建或写入 .claude 相关内容（例如仅使用内置核心）",
+      "state": "closed",
+      "createdAt": "2026-12-28T07:52:52Z",
+      "closedAt": "2026-12-29T07:42:56Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_root_cause",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "精准定位启动期写入 ~/.claude.json 与 ~/.claude/skills/ 全部写入点，Layer 1 启动零污染已在 #1892 落地。",
+      "points": 12
+    },
+    {
+      "id": "issue#1827",
+      "kind": "issue",
+      "number": 1827,
+      "author": "dengshixing",
+      "title": "[功能建议]chatgpt当上下文达到1M , 请求会返回502 , 是否可以支持自动压缩上下文",
+      "state": "closed",
+      "createdAt": "2026-12-28T07:48:39Z",
+      "closedAt": "2026-12-29T07:36:24Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_standard",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "反馈 ChatGPT 上下文达 1M 报 502 与自动压缩问题，解锁 Responses context_length_exceeded 代理翻译与重试修复 #1894。",
+      "points": 5
     },
     {
       "id": "issue#1821",
@@ -4537,6 +4920,24 @@
       "multiplier": 1,
       "polishFactor": 0.65,
       "points": 38.4
+    },
+    {
+      "id": "issue#1695",
+      "kind": "issue",
+      "number": 1695,
+      "author": "zkldwxz",
+      "title": "Bun 插件宿主内存持续增长（未启用 --smol 及 SwarmWatcher 缓存/全量快照放大）",
+      "state": "closed",
+      "createdAt": "2026-12-23T06:35:49Z",
+      "closedAt": "2026-12-29T06:59:51Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_root_cause",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "精准定位 Bun 插件宿主 --smol 与 SwarmWatcher 缓存放大三处源码根因，已在 #1765 修复。",
+      "points": 12
     },
     {
       "id": "issue#1693",
