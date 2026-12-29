@@ -6,9 +6,13 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_screen.dart';
+import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/side_panel/side_panel_controller.dart';
 import 'package:baocode/chat/side_panel/side_panel_view.dart';
+import 'package:baocode/chat/widgets/fold_line.dart';
+import 'package:baocode/chat/widgets/tool_call_row.dart';
 import 'package:baocode/ide/ide_quick_input.dart';
 import 'package:baocode/keybindings/chat_keybindings.dart';
 import 'package:bao_editor/monaco/flutter/keybinding_entry.dart';
@@ -420,6 +424,178 @@ void main() {
     await tester.pump();
     expect(workspace.current, isNot(same(before)));
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  // #1639: a file link in the conversation keeps the side panel's file
+  // tree open while the panel shows; a link with the panel not shown opens
+  // it for the file alone, its list out of the way.
+  testWidgets('a file link in the conversation keeps the side panel\'s file '
+      'tree open while the panel shows', (tester) async {
+    final workspace = await pumpApp(tester);
+    // A small conversation whose turn has a search's matches.
+    workspace.select(
+      workspace.threads.firstWhere(
+        (thread) =>
+            thread.title == 'Fix selection jitter in streaming thoughts',
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // The side panel, its file tree shown.
+    await press(tester, LogicalKeyboardKey.keyB, control: true, alt: true);
+    await tester.pumpAndSettle();
+    final view = tester.widget<AgentSidePanelView>(
+      find.byType(AgentSidePanelView),
+    );
+    expect(view.panel.listShown, isTrue);
+
+    // The turn's steps, opened: the search's matches within, one of them a
+    // file the conversation names.
+    await tester.tap(find.byType(StepsFoldLine).first);
+    await tester.pumpAndSettle();
+    final search = find.byWidgetPredicate(
+      (widget) => widget is ToolCallRow && widget.kind == ToolKind.grep,
+    );
+    await tester.tap(search.last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('lib/main.dart:142'));
+    await tester.pumpAndSettle();
+
+    // Opened, and the file tree kept as it was.
+    final tabs = view.panel.tabsOf(view.session);
+    expect(tabs.active?.path, endsWith('lib/main.dart'));
+    expect(view.panel.listShown, isTrue);
+  });
+
+  testWidgets('a file link in the conversation with the side panel not shown '
+      'opens it for the file alone', (tester) async {
+    final workspace = await pumpApp(tester);
+    workspace.select(
+      workspace.threads.firstWhere(
+        (thread) =>
+            thread.title == 'Fix selection jitter in streaming thoughts',
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // The panel not shown: the link opens it for the file, its list out of
+    // the way.
+    await tester.tap(find.byType(StepsFoldLine).first);
+    await tester.pumpAndSettle();
+    final search = find.byWidgetPredicate(
+      (widget) => widget is ToolCallRow && widget.kind == ToolKind.grep,
+    );
+    await tester.tap(search.last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('lib/main.dart:142'));
+    await tester.pumpAndSettle();
+
+    final view = tester.widget<AgentSidePanelView>(
+      find.byType(AgentSidePanelView),
+    );
+    expect(view.panel.isShown, isTrue);
+    expect(
+      view.panel.tabsOf(view.session).active?.path,
+      endsWith('lib/main.dart'),
+    );
+    expect(view.panel.listShown, isFalse);
+
+    // Expanding the file tree once open keeps it open on subsequent links.
+    view.panel.toggleList();
+    await tester.pumpAndSettle();
+    expect(view.panel.listShown, isTrue);
+    await tester.tap(find.text('lib/main.dart:142'));
+    await tester.pumpAndSettle();
+    expect(view.panel.listShown, isTrue);
+  });
+
+  testWidgets('a file link in the conversation respects a file tree hidden '
+      'by hand', (tester) async {
+    final workspace = await pumpApp(tester);
+    workspace.select(
+      workspace.threads.firstWhere(
+        (thread) =>
+            thread.title == 'Fix selection jitter in streaming thoughts',
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // The panel shown, its file tree hidden by hand.
+    await press(tester, LogicalKeyboardKey.keyB, control: true, alt: true);
+    await tester.pumpAndSettle();
+    final view = tester.widget<AgentSidePanelView>(
+      find.byType(AgentSidePanelView),
+    );
+    view.panel.toggleList();
+    await tester.pumpAndSettle();
+    expect(view.panel.listShown, isFalse);
+
+    await tester.tap(find.byType(StepsFoldLine).first);
+    await tester.pumpAndSettle();
+    final search = find.byWidgetPredicate(
+      (widget) => widget is ToolCallRow && widget.kind == ToolKind.grep,
+    );
+    await tester.tap(search.last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('lib/main.dart:142'));
+    await tester.pumpAndSettle();
+
+    // The file opened, the file tree kept hidden.
+    expect(
+      view.panel.tabsOf(view.session).active?.path,
+      endsWith('lib/main.dart'),
+    );
+    expect(view.panel.listShown, isFalse);
+  });
+
+  testWidgets('in split view, a file link checks its own pane\'s side panel '
+      'visibility rather than the focused pane\'s', (tester) async {
+    final workspace = await pumpApp(tester);
+    tester.view.physicalSize = const Size(1800, 900);
+    await tester.pumpAndSettle();
+    final first = workspace.threads.firstWhere(
+      (thread) => thread.title == 'Fix selection jitter in streaming thoughts',
+    );
+    final other = sidebarOrder(workspace)
+        .firstWhere((thread) => !identical(thread, first));
+    workspace.select(first);
+    await tester.pumpAndSettle();
+
+    // Open a second pane beside it; open first's side panel with the file tree
+    // visible, while keeping the focused pane (other) with its panel closed.
+    workspace.openBeside(other, first, PaneSide.right);
+    await tester.pumpAndSettle();
+
+    await press(tester, LogicalKeyboardKey.digit1, control: true);
+    await tester.pumpAndSettle();
+    await press(tester, LogicalKeyboardKey.keyB, control: true, alt: true);
+    await tester.pumpAndSettle();
+
+    final view = tester.widget<AgentSidePanelView>(
+      find.byType(AgentSidePanelView),
+    );
+    expect(view.panel.shownIn(first.session), isTrue);
+    expect(view.panel.listShown, isTrue);
+
+    // Focus the second pane whose own side panel is closed.
+    await press(tester, LogicalKeyboardKey.digit2, control: true);
+    await tester.pumpAndSettle();
+    expect(workspace.current, same(other));
+    expect(view.panel.isShown, isFalse);
+
+    // Opening a file link belonging to `first` while `other` is focused must
+    // check `first`'s panel visibility and keep the file tree open.
+    final firstChat = tester
+        .widgetList<ChatScreen>(find.byType(ChatScreen))
+        .firstWhere((screen) => identical(screen.session, first.session));
+    firstChat.fileLinks!.open(const FileOpenRequest('/tmp/p/lib/main.dart'));
+    await tester.pumpAndSettle();
+
+    expect(
+      view.panel.tabsOf(first.session).active?.path,
+      endsWith('lib/main.dart'),
+    );
+    expect(view.panel.listShown, isTrue);
+  });
 }
 
 /// A dialog with a text field over the window, left open.
