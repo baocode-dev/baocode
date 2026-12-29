@@ -1229,7 +1229,7 @@ class _AccountQuota extends StatelessWidget {
   }
 }
 
-/// A window: a bar of what is left, how much, and when it starts over.
+/// A window: a bar of what is used, how much, and when it starts over.
 class _WindowLine extends StatelessWidget {
   const _WindowLine({
     required this.name,
@@ -1244,10 +1244,10 @@ class _WindowLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final left = window.leftPercent;
-    final color = left <= 10
+    final used = window.usedPercent.clamp(0.0, 100.0);
+    final color = used >= 90
         ? themeColors['errorForeground']
-        : left <= 30
+        : used >= 70
         ? AppColors.caution
         : AppColors.added;
     final style = TextStyle(color: AppColors.textMuted, fontSize: 11);
@@ -1274,7 +1274,7 @@ class _WindowLine extends StatelessWidget {
               borderRadius: BorderRadius.circular(2),
             ),
             child: FractionallySizedBox(
-              widthFactor: left / 100,
+              widthFactor: used / 100,
               child: Container(
                 decoration: BoxDecoration(
                   color: color,
@@ -1287,7 +1287,7 @@ class _WindowLine extends StatelessWidget {
           Flexible(
             child: Text(
               [
-                l10n.modelsQuotaRemaining(left.round()),
+                l10n.modelsQuotaUsed(used.round()),
                 if (window.resetsAt case final at?)
                   quotaResets(l10n, at, DateTime.now()),
               ].join(' · '),
