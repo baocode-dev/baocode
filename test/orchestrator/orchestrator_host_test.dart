@@ -1588,6 +1588,127 @@ void main() {
     );
 
     test(
+      'coordinator block prioritizes auth failure over quota wording',
+      () async {
+        setupWorkspace(stallDelay: const Duration(milliseconds: 25));
+        final fixedNow = DateTime.utc(2026, 12, 28, 10, 0);
+        coordKernel.emitError(
+          '401 Unauthorized: missing bearer token for quota',
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        final detected = WorkspaceOrchestratorHost.detectCoordinatorBlock(
+          coordThread.session,
+          now: fixedNow,
+        );
+        expect(detected, isNotNull);
+        expect(detected!.block.isAuth, isTrue);
+        expect(detected.block.isQuota, isFalse);
+        expect(detected.block.resetsAt, isNull);
+      },
+    );
+
+    test('worker auth error alerts once per head without handover and wins over quota', () async {
+      setupWorkspace(stallDelay: const Duration(milliseconds: 25));
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+      final kernelsBefore = spawnedKernels.length;
+
+      await runtime.recordSpawn(
+        name: 'backend',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build feature',
+      );
+      host.attachWorkerThread('backend', wThread);
+
+      wKernel.emitError('401 Unauthorized: missing bearer token for quota');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // Acknowledge the immediate worker-error post so the watchdog evaluates
+      // the member failure branch directly.
+      runtime.readBoard(reader: orchestratorCoordinatorName, since: 0);
+      coordKernel.finishLastTurn();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      expect(runtime.snapshot.stallAlert, isNotNull);
+      expect(
+        runtime.snapshot.stallAlert!.reason,
+        contains('requires manual sign-in'),
+      );
+      final member = runtime.snapshot.memberByNameOrSession('backend')!;
+      expect(member.failureIsQuota, isFalse);
+      expect(member.sessionId, wKernel.sessionId);
+      expect(spawnedKernels, hasLength(kernelsBefore));
+      final watchdogWakes = coordKernel.receivedTurns
+          .where((t) => t.text.contains('[Stall Watchdog'))
+          .toList();
+      expect(watchdogWakes, hasLength(1));
+
+      coordKernel.finishLastTurn();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(
+        coordKernel.receivedTurns
+            .where((t) => t.text.contains('[Stall Watchdog'))
+            .length,
+        1,
+      );
+    });
+
+    test('plain 401 worker error does not trigger handover and alerts once per head', () async {
+      setupWorkspace(stallDelay: const Duration(milliseconds: 25));
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+      final kernelsBefore = spawnedKernels.length;
+
+      await runtime.recordSpawn(
+        name: 'backend',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build feature',
+      );
+      host.attachWorkerThread('backend', wThread);
+
+      wKernel.emitError('401 Unauthorized');
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      runtime.readBoard(reader: orchestratorCoordinatorName, since: 0);
+      coordKernel.finishLastTurn();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      expect(runtime.snapshot.stallAlert, isNotNull);
+      expect(
+        runtime.snapshot.stallAlert!.reason,
+        contains('requires manual sign-in'),
+      );
+      final member = runtime.snapshot.memberByNameOrSession('backend')!;
+      expect(member.failureIsQuota, isFalse);
+      expect(member.sessionId, wKernel.sessionId);
+      expect(spawnedKernels, hasLength(kernelsBefore));
+      expect(
+        coordKernel.receivedTurns
+            .where((t) => t.text.contains('[Stall Watchdog'))
+            .length,
+        1,
+      );
+
+      coordKernel.finishLastTurn();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(
+        coordKernel.receivedTurns
+            .where((t) => t.text.contains('[Stall Watchdog'))
+            .length,
+        1,
+      );
+    });
+
+    test(
       'coordinator quota block suppresses watchdog wakes, defers peer wakes, '
       'and clears on model switch, retry, or recovery',
       () async {

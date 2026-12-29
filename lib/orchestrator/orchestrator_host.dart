@@ -560,8 +560,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     for (var i = session.itemCount - 1; i >= 0; i--) {
       final item = session.itemAt(i);
       if (item case NoticeItem(kind: NoticeKind.error, :final text)) {
-        final isQuota = rateLimitPattern.hasMatch(text);
-        final isAuth = !isQuota && authFailurePattern.hasMatch(text);
+        final isAuth = authFailurePattern.hasMatch(text);
+        final isQuota = !isAuth && rateLimitPattern.hasMatch(text);
         if (!isQuota && !isAuth) continue;
         final errorId = session.itemIdAt(i) ?? 'idx:$i:${text.hashCode}';
         if (suppressedErrorId != null && errorId == suppressedErrorId) {
@@ -664,6 +664,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   Timer? _stallTimer;
   int _stallAlertHead = -1;
   int _stallAlertCountForHead = 0;
+  final Set<String> _singleAlertSignatures = {};
 
   static bool _canDeliverNow(ChatSession session) =>
       !session.isDisposed &&
@@ -1042,7 +1043,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         failure = firstLine.length > 240
             ? '${firstLine.substring(0, 240)}…'
             : firstLine;
-        failureIsQuota = rateLimitPattern.hasMatch(text);
+        failureIsQuota =
+            !authFailurePattern.hasMatch(text) &&
+            rateLimitPattern.hasMatch(text);
         break;
       }
       if (!sawTailItem &&
@@ -1572,6 +1575,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     if (head != _stallAlertHead) {
       _stallAlertHead = head;
       _stallAlertCountForHead = 0;
+      _singleAlertSignatures.clear();
     }
     _scheduleStallCheck();
   }
@@ -1633,7 +1637,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
           final itemId = session.itemIdAt(i) ?? 'err-$i';
           if (seenErrors.add(itemId)) {
             sawNewError = true;
-            if (rateLimitPattern.hasMatch(text) &&
+            if (!authFailurePattern.hasMatch(text) &&
+                rateLimitPattern.hasMatch(text) &&
                 _rateLimitInFlight.add(memberName)) {
               final firstLine = text.split('\n').first.trim();
               unawaited(
@@ -2849,6 +2854,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     if (_stallAlertHead != snap.head) {
       _stallAlertHead = snap.head;
       _stallAlertCountForHead = 0;
+      _singleAlertSignatures.clear();
     }
     if (_stallAlertCountForHead >= maxStallAlertsPerHead) {
       return;
@@ -2862,6 +2868,10 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       if (_allActiveWorkersDone(snap)) {
         unawaited(runtime.closeCompletedBoardSilently());
       }
+      return;
+    }
+    if (diagnosis.singleAlertKey case final key?
+        when !_singleAlertSignatures.add(key)) {
       return;
     }
 
@@ -2896,10 +2906,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     return hasActive;
   }
 
-  static ({String reason, String? targetName})? _diagnoseStall(
-    OrchestratorRuntime runtime,
-    OrchestratorSnapshot snap,
-  ) {
+  static ({String reason, String? targetName, String? singleAlertKey})?
+  _diagnoseStall(OrchestratorRuntime runtime, OrchestratorSnapshot snap) {
     // (a) Unread posts for coordinator.
     final coordRead = runtime.lastReadSeqFor(orchestratorCoordinatorName);
     final killedNames = {
@@ -2923,18 +2931,27 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             'Unread board post #${latestUnreadForCoord.seq} from '
             '"${latestUnreadForCoord.from}" awaiting coordinator review',
         targetName: latestUnreadForCoord.from,
+        singleAlertKey: null,
       );
     }
 
     // (b) Member error / quota failure or unanswered @mention (ignoring paused).
     for (final m in snap.members) {
       if (m.status == OrchestratorLiveStatus.killed || m.paused) continue;
-      if (m.failure != null && m.failure!.isNotEmpty) {
+      final failure = m.failure;
+      if (failure != null && failure.isNotEmpty) {
+        final isAuth = authFailurePattern.hasMatch(failure);
+        final isQuota = !isAuth && m.failureIsQuota;
         return (
-          reason: m.failureIsQuota
-              ? 'Worker "${m.name}" hit quota/rate limit: ${m.failure}'
-              : 'Worker "${m.name}" stopped with error: ${m.failure}',
+          reason: isAuth
+              ? 'Worker "${m.name}" requires manual sign-in: $failure'
+              : isQuota
+              ? 'Worker "${m.name}" hit quota/rate limit: $failure'
+              : 'Worker "${m.name}" stopped with error: $failure',
           targetName: m.name,
+          singleAlertKey: (isAuth || isQuota)
+              ? '${isAuth ? 'auth' : 'quota'}:${m.name}:$failure'
+              : null,
         );
       }
     }
@@ -2971,6 +2988,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
                 'Unanswered @${member.name} from "${msg.from}" (#${msg.seq}); '
                 'worker is ${member.status.name}',
             targetName: member.name,
+            singleAlertKey: null,
           );
         }
       }
@@ -2990,6 +3008,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             'All threads idle while ${unfinishedUnpaused.length} worker(s) have not '
             'posted [done]: ${unfinishedUnpaused.join(', ')}',
         targetName: unfinishedUnpaused.first,
+        singleAlertKey: null,
       );
     }
 
