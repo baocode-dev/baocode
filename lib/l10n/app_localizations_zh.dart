@@ -14154,6 +14154,21 @@ class AppLocalizationsZh extends AppLocalizations {
   String get rewindFilesRemember => '记住我的选择';
 
   @override
+  String get chatRewindToMessage => '回退到此处';
+
+  @override
+  String get rewindHereConfirmTitle => '回退到此处？';
+
+  @override
+  String get rewindHereConfirmDetail => '这条消息及之后的对话会被丢弃，消息会回到输入框，不会自动发送。';
+
+  @override
+  String get rewindHereRevertFiles => '这条消息之后的文件改动会一并撤回。';
+
+  @override
+  String get rewindHereKeepFiles => '这条消息之后的文件改动会保留。';
+
+  @override
   String get generalSettingsRewindFiles => '修改历史消息';
 
   @override

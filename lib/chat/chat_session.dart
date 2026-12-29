@@ -2293,10 +2293,36 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     UserPlace? from,
     bool revertFiles = false,
   }) {
+    if (message.isEmpty) return;
+    // Sent once the agent has gone back: turned down, it would follow
+    // all of the conversation.
+    unawaited(
+      _rewindTo(index, revertFiles: revertFiles).then((rewound) {
+        if (rewound && !_disposed) send(message, from: from);
+      }),
+    );
+  }
+
+  /// Rewinds to before the user message at [index] without resending it,
+  /// optionally undoing file changes ([rewindFiles]). Returns the original
+  /// message for the composer, or null if the rewind did not happen.
+  Future<ComposerMessage?> rewindToMessage(
+    int index, {
+    bool rewindFiles = false,
+  }) async {
+    if (index < 0 || index >= _transcript.length) return null;
+    final item = _transcript.itemAt(index);
+    if (item is! UserMessageItem) return null;
+    final message = ComposerMessage(text: item.text, images: item.images);
+    return await _rewindTo(index, revertFiles: rewindFiles) ? message : null;
+  }
+
+  /// Rewinds the kernel to before the user message at [index] and drops
+  /// the marks and review of the turns from it on; whether it went back.
+  Future<bool> _rewindTo(int index, {required bool revertFiles}) async {
     if (_kernel case final RewindsConversation kernel
         when index >= 0 &&
             index < _transcript.length &&
-            !message.isEmpty &&
             _transcript.itemAt(index) is UserMessageItem) {
       stop();
       var turns = 0;
@@ -2314,34 +2340,28 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         _transcript.itemAt,
         itemIdAt: _transcript.idAt,
       );
-      // Sent once the agent has gone back: turned down, it would follow
-      // all of the conversation.
-      unawaited(
-        kernel
-            .rewind(
-              itemId: _transcript.idAt(index) ?? '$index',
-              index: index,
-              turns: turns,
-              lastSeen: lastSeen,
-            )
-            .then((rewound) async {
-              if (!rewound || _disposed) return;
-              if (sessionId case final id? when droppedMarks.isNotEmpty) {
-                ChatMessageMarks.removeKeys(id, droppedMarks);
-              }
-              if (_activeReview case final review?) {
-                if (revertFiles) {
-                  // What a turn stopped just now may still be writing.
-                  await review.look();
-                  await review.rewind(dropped);
-                } else {
-                  await review.forgetTurns(dropped);
-                }
-              }
-              if (!_disposed) send(message, from: from);
-            }),
+      final rewound = await kernel.rewind(
+        itemId: _transcript.idAt(index) ?? '$index',
+        index: index,
+        turns: turns,
+        lastSeen: lastSeen,
       );
+      if (!rewound || _disposed) return false;
+      if (sessionId case final id? when droppedMarks.isNotEmpty) {
+        ChatMessageMarks.removeKeys(id, droppedMarks);
+      }
+      if (_activeReview case final review?) {
+        if (revertFiles) {
+          // What a turn stopped just now may still be writing.
+          await review.look();
+          await review.rewind(dropped);
+        } else {
+          await review.forgetTurns(dropped);
+        }
+      }
+      return true;
     }
+    return false;
   }
 
   /// The user messages from [index] on (by their ids): the turns they

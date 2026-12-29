@@ -12,18 +12,27 @@ const _named = 8;
 /// sent again ([plan], what that would do): asked when there are some,
 /// unless [RewindFilesSetting] says. Null when the user turned it down
 /// (the message is still being edited).
+///
+/// With [sending] false, buttons omit sending; when files are not asked
+/// about, [confirm] asks before proceeding.
 Future<bool?> askRewindFiles(
   BuildContext context,
-  Future<List<RewindFile>> Function() plan,
-) async {
+  Future<List<RewindFile>> Function() plan, {
+  bool sending = true,
+  Future<bool> Function(bool revertFiles, bool hasFiles)? confirm,
+}) async {
   final setting = RewindFilesSetting.current();
   final files = await plan();
-  if (files.isEmpty) return false;
+  Future<bool?> proceed(bool revert, bool hasFiles) async =>
+      await confirm!(revert, hasFiles) ? revert : null;
+  if (files.isEmpty) {
+    return confirm == null ? false : await proceed(false, false);
+  }
   switch (setting) {
     case RewindFilesSetting.revert:
-      return true;
+      return confirm == null ? true : await proceed(true, true);
     case RewindFilesSetting.keep:
-      return false;
+      return confirm == null ? false : await proceed(false, true);
     case RewindFilesSetting.ask:
   }
   if (!context.mounted) return null;
@@ -32,7 +41,10 @@ Future<bool?> askRewindFiles(
     context,
     message: l10n.rewindFilesTitle,
     detail: rewindFilesDetail(l10n, files),
-    buttons: [l10n.rewindFilesRevert, l10n.rewindFilesKeep],
+    buttons: [
+      sending ? l10n.rewindFilesRevert : l10n.generalSettingsRewindRevert,
+      sending ? l10n.rewindFilesKeep : l10n.generalSettingsRewindKeep,
+    ],
     checkbox: l10n.rewindFilesRemember,
     type: IdeDialogType.question,
   );

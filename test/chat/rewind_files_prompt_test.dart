@@ -68,4 +68,70 @@ void main() {
     expect(await asked, isTrue);
     expect(written, RewindFilesSetting.revert);
   });
+
+  testWidgets('confirms instead when the files are not asked about, keeping '
+      'the setting\'s choice', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    final context = tester.element(find.byType(SizedBox));
+    final some = [_file('a.txt', RewindOutcome.restore)];
+    final seen = <(bool, bool)>[];
+
+    // No files changed: confirmed, the files are left (false).
+    expect(
+      await askRewindFiles(
+        context,
+        () async => const [],
+        sending: false,
+        confirm: (revert, hasFiles) async {
+          seen.add((revert, hasFiles));
+          return true;
+        },
+      ),
+      isFalse,
+    );
+    expect(seen.last, (false, false));
+
+    // Remembered keep: confirmed, the files stay kept (false), not reverted.
+    RewindFilesSetting.current = () => RewindFilesSetting.keep;
+    expect(
+      await askRewindFiles(
+        context,
+        () async => some,
+        sending: false,
+        confirm: (revert, hasFiles) async {
+          seen.add((revert, hasFiles));
+          return true;
+        },
+      ),
+      isFalse,
+    );
+    expect(seen.last, (false, true));
+
+    // Remembered revert: confirmed, they go back (true).
+    RewindFilesSetting.current = () => RewindFilesSetting.revert;
+    expect(
+      await askRewindFiles(
+        context,
+        () async => some,
+        sending: false,
+        confirm: (revert, hasFiles) async {
+          seen.add((revert, hasFiles));
+          return true;
+        },
+      ),
+      isTrue,
+    );
+    expect(seen.last, (true, true));
+
+    // Turned down: null, whatever the setting.
+    expect(
+      await askRewindFiles(
+        context,
+        () async => some,
+        sending: false,
+        confirm: (revert, hasFiles) async => false,
+      ),
+      isNull,
+    );
+  });
 }

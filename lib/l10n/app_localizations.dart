@@ -24306,6 +24306,36 @@ abstract class AppLocalizations {
   /// **'Remember my choice'**
   String get rewindFilesRemember;
 
+  /// Action on a sent user message and title of its confirm button: drops that message and everything after it without sending, putting the message back in the input.
+  ///
+  /// In en, this message translates to:
+  /// **'Rewind to here'**
+  String get chatRewindToMessage;
+
+  /// No description provided for @rewindHereConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Rewind to this message?'**
+  String get rewindHereConfirmTitle;
+
+  /// No description provided for @rewindHereConfirmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'This message and everything after it will be discarded. It goes back to the input box and is not sent.'**
+  String get rewindHereConfirmDetail;
+
+  /// No description provided for @rewindHereRevertFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'The file changes made after this message will be undone.'**
+  String get rewindHereRevertFiles;
+
+  /// No description provided for @rewindHereKeepFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'The file changes made after this message will be kept.'**
+  String get rewindHereKeepFiles;
+
   /// No description provided for @generalSettingsRewindFiles.
   ///
   /// In en, this message translates to:

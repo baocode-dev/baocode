@@ -14,6 +14,7 @@ import 'package:super_sliver_list/super_sliver_list.dart';
 import '../base/smooth_scroll.dart';
 import '../diagnostics/frame_watch.dart';
 import '../ide/ide_commands.dart' show IdeKeybinding;
+import '../ide/ide_dialog.dart';
 import '../ide/ide_find_widget.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_menu.dart';
@@ -904,6 +905,67 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       from: UserPlace.computer,
       revertFiles: revertFiles,
     );
+  }
+
+  /// Rewinds the conversation to before the user message at [index],
+  /// without sending it; null where it cannot.
+  VoidCallback? _rewindAt(int index) =>
+      _feed.canEditMessages ? () => unawaited(_rewindToMessage(index)) : null;
+
+  /// Rewinds the conversation to before the user message at [index]
+  /// without sending it: asks about the files and whether to go ahead,
+  /// drops it and everything after, and puts it back in the composer.
+  Future<void> _rewindToMessage(int index) async {
+    final feed = _feed;
+    if (feed is! ChatSession || _askingRewind) return;
+    _askingRewind = true;
+    try {
+      final revertFiles = await askRewindFiles(
+        context,
+        () => feed.rewindPlanAt(index),
+        sending: false,
+        confirm: (revert, hasFiles) async {
+          if (!mounted) return false;
+          final l10n = context.l10n;
+          final result = await showIdeInputDialog(
+            context,
+            message: l10n.rewindHereConfirmTitle,
+            detail: [
+              l10n.rewindHereConfirmDetail,
+              if (hasFiles)
+                revert ? l10n.rewindHereRevertFiles : l10n.rewindHereKeepFiles,
+            ].join('\n\n'),
+            buttons: [l10n.chatRewindToMessage],
+            type: IdeDialogType.question,
+          );
+          return result != null && result.button >= 0;
+        },
+      );
+      if (revertFiles == null || !mounted || !identical(_feed, feed)) return;
+      final message = await feed.rewindToMessage(
+        index,
+        rewindFiles: revertFiles,
+      );
+      if (message == null) return;
+      _editDrafts[feed]?.removeWhere((i, _) => i >= index);
+      if (_editDrafts[feed]?.isEmpty ?? false) _editDrafts[feed] = null;
+      if (mounted && identical(_feed, feed)) {
+        setState(() {
+          // Everything from the message on is gone; so are its steps.
+          _expanded.removeWhere((i, _) => i >= index);
+          _foldOpen.removeWhere((key, _) => key.$2 >= index);
+          _unfoldedTurns.clear();
+          if (_editingIndex case final editing? when editing >= index) {
+            feed.editing = null;
+            _editingIndex = _editingBaseline = _closingIndex = null;
+            _clearEditorScrollTracking();
+          }
+        });
+      }
+      feed.draft.restore(message.text, message.images);
+    } finally {
+      _askingRewind = false;
+    }
   }
 
   /// Under the status row of the turn under way, the last of all, whether
@@ -4332,6 +4394,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                           text: item.text,
                           images: item.images,
                           onEdit: () => _startEditing(index),
+                          onRewind: item.fromAgent == null
+                              ? _rewindAt(index)
+                              : null,
                         ),
                       ),
                     ),
@@ -4807,6 +4872,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         onToggle: () => _toggle(index),
         onEdit: item is UserMessageItem && item.fromAgent == null
             ? () => _startEditing(index)
+            : null,
+        onRewind: item is UserMessageItem && item.fromAgent == null
+            ? _rewindAt(index)
             : null,
         onMoveToBackground: _feed.moveToBackgroundAt(index),
         onStop: _feed.stopAt(index),

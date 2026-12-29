@@ -10,16 +10,22 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
+import '../../ide/ide_menu.dart';
+import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/codicons.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
+import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_find.dart';
 import '../chat_models.dart';
 import '../composer/composer_embeds.dart';
 import '../composer/composer_files.dart'
     show codeAppendix, hasMoreNewlinesThan, splitCodeAppendix;
+import '../side_panel/file_link_menu.dart';
 import '../user_message_style.dart';
 import 'assistant_text.dart';
+import 'code_citation.dart';
 import 'fade_curve.dart';
 import 'image_thumbnails.dart';
 import 'inline_code.dart';
@@ -46,11 +52,16 @@ class UserMessageBubble extends StatefulWidget {
     required this.text,
     this.images = const [],
     this.onEdit,
+    this.onRewind,
   });
 
   final String text;
   final List<ImageAttachment> images;
   final VoidCallback? onEdit;
+
+  /// Goes back to before this message without sending it; no button when
+  /// null (the conversation cannot rewind).
+  final VoidCallback? onRewind;
 
   /// Its corners; what answers it is inset this much at either side.
   static const radius = 8.0;
@@ -235,6 +246,19 @@ TextSpan _messageSpan(
 
 class _UserMessageBubbleState extends State<UserMessageBubble> {
   Offset? _pressedAt;
+  bool _bubbleHover = false;
+  bool _actionHover = false;
+
+  bool get _hovered => _bubbleHover || _actionHover;
+
+  @override
+  void didUpdateWidget(UserMessageBubble oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onRewind == null && _hovered) {
+      _bubbleHover = false;
+      _actionHover = false;
+    }
+  }
 
   /// The press went to an image or a tag (which opens it whole instead).
   /// It hears the press first, being deeper (see [PreviewPressScope]).
@@ -276,16 +300,69 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
   Widget _build(BuildContext context, UserMessageStyle style) {
     final fitted = style == UserMessageStyle.bubble;
     final message = _buildBubble(context, fitted: fitted);
-    // As tall a tree either way, the bubble moving nowhere as the style
-    // changes. Fitted: at the right, as wide as its text up to most of the
-    // column; the Align takes the column's width, which centers what is
-    // narrower.
-    return Align(
-      alignment: Alignment.centerRight,
-      child: _WidthFactor(
-        maxWidthFactor: fitted ? _fittedWidth : 1,
-        child: message,
+    final onRewind = widget.onRewind;
+    if (onRewind == null) {
+      return Align(
+        alignment: Alignment.centerRight,
+        child: _WidthFactor(
+          maxWidthFactor: fitted ? _fittedWidth : 1,
+          child: message,
+        ),
+      );
+    }
+    Widget button() => Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: themeColors['chat.requestBorder']),
       ),
+      child: CodeBlockIconButton(
+        icon: Codicons.history,
+        tooltip: context.l10n.chatRewindToMessage,
+        onTap: onRewind,
+      ),
+    );
+    final bubble = ChatMenuActionsRegion(
+      actions: (c) => [
+        IdeMenuAction(c.l10n.chatRewindToMessage, onSelected: onRewind),
+      ],
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _bubbleHover = true),
+        onExit: (_) => setState(() => _bubbleHover = false),
+        child: fitted
+            ? message
+            : Stack(
+                children: [
+                  message,
+                  if (_hovered)
+                    PositionedDirectional(top: 4, end: 4, child: button()),
+                ],
+              ),
+      ),
+    );
+    if (!fitted) {
+      return Align(
+        alignment: Alignment.centerRight,
+        child: _WidthFactor(maxWidthFactor: 1, child: bubble),
+      );
+    }
+    // Place hover action outside the bubble's leading edge so short bubbles
+    // ("ok") are never covered and the bubble stays fixed on hover.
+    return _BubbleWithAction(
+      rtl: Directionality.of(context) == TextDirection.rtl,
+      children: [
+        _WidthFactor(maxWidthFactor: 1, child: bubble),
+        if (_hovered)
+          MouseRegion(
+            onEnter: (_) => setState(() => _actionHover = true),
+            onExit: (_) => setState(() => _actionHover = false),
+            child: Padding(
+              padding: const EdgeInsetsDirectional.only(end: 4),
+              child: button(),
+            ),
+          ),
+      ],
     );
   }
 
@@ -886,6 +963,119 @@ class _RenderWidthFactor extends RenderProxyBox {
       child.getDryLayout(_childConstraints(constraints)),
     );
   }
+}
+
+/// Right-aligns its first child (capped at [_UserMessageBubbleState._fittedWidth])
+/// and places an optional hover action flush against its leading edge.
+class _BubbleWithAction extends MultiChildRenderObjectWidget {
+  const _BubbleWithAction({required this.rtl, required super.children});
+  final bool rtl;
+
+  @override
+  _RenderBubbleWithAction createRenderObject(BuildContext context) =>
+      _RenderBubbleWithAction(rtl);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderBubbleWithAction ro) {
+    if (ro._rtl == rtl) return;
+    ro
+      .._rtl = rtl
+      ..markNeedsLayout();
+  }
+}
+
+class _BubbleActionParentData extends ContainerBoxParentData<RenderBox> {}
+
+class _RenderBubbleWithAction extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _BubbleActionParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _BubbleActionParentData> {
+  _RenderBubbleWithAction(this._rtl);
+  bool _rtl;
+  static const _factor = _UserMessageBubbleState._fittedWidth;
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _BubbleActionParentData) {
+      child.parentData = _BubbleActionParentData();
+    }
+  }
+
+  BoxConstraints _bubbleConstraints(BoxConstraints c) => c.hasBoundedWidth
+      ? BoxConstraints(
+          maxWidth: c.maxWidth * _factor,
+          minHeight: c.minHeight,
+          maxHeight: c.maxHeight,
+        )
+      : c;
+
+  @override
+  void performLayout() {
+    final bubble = firstChild;
+    if (bubble == null) {
+      size = constraints.smallest;
+      return;
+    }
+    bubble.layout(_bubbleConstraints(constraints), parentUsesSize: true);
+    final w = constraints.hasBoundedWidth
+        ? constraints.maxWidth
+        : bubble.size.width;
+    final action = childAfter(bubble);
+    final aSize = action == null
+        ? Size.zero
+        : (action..layout(
+                BoxConstraints.loose(
+                  Size(
+                    math.max(0.0, w - bubble.size.width),
+                    bubble.size.height,
+                  ),
+                ),
+                parentUsesSize: true,
+              ))
+              .size;
+    final h = math.max(bubble.size.height, aSize.height);
+    size = constraints.constrain(Size(w, h));
+    final bx = _rtl ? 0.0 : w - bubble.size.width;
+    (bubble.parentData as _BubbleActionParentData).offset = Offset(
+      bx,
+      (h - bubble.size.height) / 2,
+    );
+    if (action != null) {
+      (action.parentData as _BubbleActionParentData).offset = Offset(
+        _rtl ? bubble.size.width : math.max(0.0, bx - aSize.width),
+        (h - aSize.height) / 2,
+      );
+    }
+  }
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    final bubble = firstChild;
+    if (bubble == null) return constraints.smallest;
+    final b = bubble.getDryLayout(_bubbleConstraints(constraints));
+    return constraints.constrain(
+      Size(
+        constraints.hasBoundedWidth ? constraints.maxWidth : b.width,
+        b.height,
+      ),
+    );
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) =>
+      firstChild?.getMinIntrinsicHeight(width * _factor) ?? 0;
+
+  @override
+  double computeMaxIntrinsicHeight(double width) =>
+      firstChild?.getMaxIntrinsicHeight(width * _factor) ?? 0;
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      defaultPaint(context, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
 }
 
 /// A [UserMessageStyle.bubble] bubble's outline: its editor's corners
