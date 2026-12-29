@@ -722,7 +722,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   log({ method, params });
   const reply = (result) => send({ id, result });
   switch (method) {
-    case "initialize": reply({}); break;
+    case "initialize":
+      if (process.env.DELAY_INIT_HOME && (process.env.CODEX_HOME ?? "").includes(process.env.DELAY_INIT_HOME)) {
+        await Bun.sleep(100);
+      }
+      reply({}); break;
     case "model/list": reply({ data: [{ model: "gpt-test", isDefault: true, supportedReasoningEfforts: [] }] }); break;
     case "skills/list": reply({ data: [] }); break;
     case "mcpServerStatus/list": reply({ data: [] }); break;
@@ -739,6 +743,36 @@ for await (const line of createInterface({ input: process.stdin })) {
       const inputText = params.input?.[0]?.text ?? "";
       send({ method: "turn/started", params: { threadId: tid, turn: { id: turnId } } });
       reply({ turn: { id: turnId } });
+      if (process.env.MID_TURN_FAIL_HOME && (process.env.CODEX_HOME ?? "").includes(process.env.MID_TURN_FAIL_HOME)) {
+        send({
+          method: "item/completed",
+          params: {
+            threadId: tid,
+            turnId,
+            item: { id: "cmd-done-" + turnId, type: "commandExecution", command: "echo step1", status: "completed", exitCode: 0, aggregatedOutput: "step1" },
+          },
+        });
+        send({
+          method: "item/started",
+          params: {
+            threadId: tid,
+            turnId,
+            item: { id: "cmd-inflight-" + turnId, type: "commandExecution", command: "npm test", status: "inProgress" },
+          },
+        });
+        send({
+          method: "turn/completed",
+          params: {
+            threadId: tid,
+            turn: {
+              id: turnId,
+              status: "failed",
+              error: { message: "You've hit your usage limit. Try again in 15m." },
+            },
+          },
+        });
+        break;
+      }
       if (process.env.FAIL_HOME_SUBSTR && (process.env.CODEX_HOME ?? "").includes(process.env.FAIL_HOME_SUBSTR)) {
         send({
           method: "turn/completed",
@@ -750,6 +784,35 @@ for await (const line of createInterface({ input: process.stdin })) {
               error: { message: "You've hit your usage limit. Try again in 15m." },
             },
           },
+        });
+        break;
+      }
+      if (process.env.FAIL_SECOND_HOME && (process.env.CODEX_HOME ?? "").includes(process.env.FAIL_SECOND_HOME)) {
+        send({
+          method: "turn/completed",
+          params: {
+            threadId: tid,
+            turn: {
+              id: turnId,
+              status: "failed",
+              error: { message: "You've hit your usage limit. Try again in 15m." },
+            },
+          },
+        });
+        break;
+      }
+      if (process.env.ERROR_THEN_COMPLETE_HOME && (process.env.CODEX_HOME ?? "").includes(process.env.ERROR_THEN_COMPLETE_HOME)) {
+        send({
+          method: "error",
+          params: {
+            threadId: tid,
+            willRetry: false,
+            error: { message: "You've hit your usage limit. Try again in 15m." },
+          },
+        });
+        send({
+          method: "turn/completed",
+          params: { threadId: tid, turn: { id: turnId, status: "completed" } },
         });
         break;
       }
@@ -887,8 +950,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         return [];
       }
     };
-    const send = (text: string, id = `t-${Math.random().toString(36).slice(2, 8)}`) =>
-      session.send({ id, text, images: [], attachments: [] } as KernelTurn, emit);
+    const send = (text: string, id = `t-${Math.random().toString(36).slice(2, 8)}`, notes?: string[]) =>
+      session.send({ id, text, images: [], attachments: [], ...(notes ? { notes } : {}) } as KernelTurn, emit);
 
     return { dir, host, hostEnv, store, slotA, slotB, session, emit, events, states, reportedAccounts, readLogs, send };
   }
@@ -991,5 +1054,107 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(exhaustedEnded?.type === "turnEnded" ? exhaustedEnded.interrupted : false).toBe(true);
     expect(exhausted.readLogs().filter((l) => l.method === "turn/start")).toHaveLength(2);
     expect(exhausted.store.toSnapshot().accounts.every((a) => a.status === "limited")).toBe(true);
+  });
+
+  test("consecutive mid-turn failover (A -> B -> C) preserves progress and marks in-flight commands as not completed", async () => {
+    const f = makeAccountFixture();
+    const makeFakeJwt = (email: string) => {
+      const h = Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url");
+      const p = Buffer.from(JSON.stringify({ email, "https://api.openai.com/auth": { chatgpt_plan_type: "plus" } })).toString("base64url");
+      return `${h}.${p}.sig`;
+    };
+    const slotCDir = join(f.dir, "src-c");
+    mkdirSync(slotCDir, { recursive: true });
+    writeFileSync(
+      join(slotCDir, "auth.json"),
+      JSON.stringify({ tokens: { id_token: makeFakeJwt("gamma@example.com"), access_token: "at", refresh_token: "rt-c" } }),
+      "utf8",
+    );
+    const slotC = f.store.upsertFromCodexHome(slotCDir, { makeActive: false })!;
+    f.store.setBalanceStrategy("fill-first");
+    f.hostEnv.MID_TURN_FAIL_HOME = f.slotA.id;
+    f.hostEnv.FAIL_SECOND_HOME = f.slotB.id;
+
+    await f.send("run multi-step", "t1");
+
+    const ended = f.events.find((e) => e.type === "turnEnded" && e.turnId === "t1");
+    expect(ended?.type === "turnEnded" ? ended.interrupted : true).toBe(false);
+    expect(f.store.activeAccountId).toBe(slotC.id);
+
+    const turnStarts = f.readLogs().filter((l) => l.method === "turn/start");
+    expect(turnStarts).toHaveLength(3);
+    expect(turnStarts[2]?.codexHome).toBe(f.store.slotCodexHome(slotC.id));
+    const inputs = (turnStarts[2]?.params?.input as Array<{ text?: string }> | undefined) ?? [];
+    const combined = inputs.map((i) => i.text ?? "").join("\n");
+    expect(combined).toContain("Continue.");
+    expect(combined).toContain("Ran command: echo step1");
+    expect(combined).toContain("Interrupted/failed command (not completed): npm test");
+  });
+
+  test("syncAccountBeforeTurn injects full handoff and replaces stale incremental Dart handoff", async () => {
+    const f = makeAccountFixture();
+    await f.send("first on A", "t1");
+    f.store.setBalanceStrategy("fill-first");
+    f.store.markSlotLimited(f.slotA.id, Date.now() + 60_000, "usage limit");
+
+    const staleIncremental =
+      "<system-reminder>\nThis conversation went on with another model since you last took part in it. What was said and done since follows, as JSON, for you to take it up from.\n</system-reminder>";
+    await f.send("follow up", "t2", [staleIncremental]);
+
+    const turnStarts = f.readLogs().filter((l) => l.method === "turn/start");
+    expect(turnStarts).toHaveLength(2);
+    expect(turnStarts[1]?.codexHome).toBe(f.store.slotCodexHome(f.slotB.id));
+    const texts = ((turnStarts[1]?.params?.input as Array<{ text?: string }> | undefined) ?? []).map(
+      (i) => i.text ?? "",
+    );
+    const joined = texts.join("\n");
+    expect(joined).toContain("earlier question");
+    expect(joined).toContain("earlier answer");
+    expect(joined).not.toContain("This conversation went on with another model");
+  });
+
+  test("streaming switch A -> B -> A clears pendingAccountSwitch and keeps session on A", async () => {
+    const f = makeAccountFixture();
+    const turnPromise = f.send("HOLD_STREAM", "t1");
+    await Bun.sleep(20);
+    await codexAccountsHandler.activate!(f.host, f.slotB.id, new AbortController().signal);
+    await codexAccountsHandler.activate!(f.host, f.slotA.id, new AbortController().signal);
+    await turnPromise;
+    await Bun.sleep(40);
+
+    expect(f.events.some((e) => e.type === "accountSwitched")).toBe(false);
+    await f.send("after revert", "t2");
+    const turnStarts = f.readLogs().filter((l) => l.method === "turn/start");
+    expect(turnStarts[0]?.codexHome).toBe(f.store.slotCodexHome(f.slotA.id));
+    expect(turnStarts[1]?.codexHome).toBe(f.store.slotCodexHome(f.slotA.id));
+  });
+
+  test("manual activate during slow prepare() does not emit stale failed health", async () => {
+    const f = makeAccountFixture();
+    f.hostEnv.DELAY_INIT_HOME = f.slotA.id;
+    const prep = f.session.prepare!(f.emit);
+    await Bun.sleep(20);
+    await codexAccountsHandler.activate!(f.host, f.slotB.id, new AbortController().signal);
+    await prep;
+    await Bun.sleep(20);
+
+    expect(f.states.some((s) => s.health?.status === "failed")).toBe(false);
+    await f.send("first turn", "t1");
+    const turnStarts = f.readLogs().filter((l) => l.method === "turn/start");
+    expect(turnStarts[0]?.codexHome).toBe(f.store.slotCodexHome(f.slotB.id));
+  });
+
+  test("surfaces error notification if server sends fatal error followed by completed status", async () => {
+    const f = makeAccountFixture();
+    f.hostEnv.ERROR_THEN_COMPLETE_HOME = f.slotA.id;
+    await f.send("weird server", "t1");
+    expect(
+      f.events.some(
+        (e) =>
+          e.type === "itemUpserted" &&
+          e.item.t === "notice" &&
+          e.item.text.includes("usage limit"),
+      ),
+    ).toBe(true);
   });
 });

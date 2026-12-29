@@ -968,12 +968,14 @@ class CodexSession implements KernelSession {
 
   async prepare(emit: SessionEmitter): Promise<void> {
     this.currentEmit = emit;
+    const generation = this.generation;
     try {
       await this.ensureConnected(emit);
-      if (this.resumeId && !this.threadId) {
+      if (this.resumeId && !this.threadId && !this.disposed && this.generation === generation) {
         await this.ensureThread(emit);
       }
     } catch (err) {
+      if (this.disposed || this.generation !== generation) return;
       const message = err instanceof Error ? err.message : String(err);
       emit.health({ status: "failed", message });
     }
@@ -1195,6 +1197,22 @@ class CodexSession implements KernelSession {
     return promise;
   }
 
+  private isFullHandoffNote(note: string): boolean {
+    return (
+      note.includes("<system-reminder>") &&
+      note.includes("This conversation began with another model before you joined it.")
+    );
+  }
+
+  private isAnyHandoffNote(note: string): boolean {
+    return (
+      note.includes("<system-reminder>") &&
+      (note.includes("This conversation began with another model before you joined it.") ||
+        note.includes("This conversation went on with another model since you last took part in it.") ||
+        note.includes("The conversation so far (prior turns moved from another Codex account):"))
+    );
+  }
+
   private buildTurnInput(
     turn: KernelTurn,
     opts?: {
@@ -1202,6 +1220,7 @@ class CodexSession implements KernelSession {
       overrideText?: string;
       includeAttachments?: boolean;
       allowSkillResolve?: boolean;
+      replaceHandoffNotes?: boolean;
     },
   ): { input: Array<Record<string, unknown>>; fallbackInput?: Array<Record<string, unknown>> } {
     const rawText = opts?.overrideText ?? turn.text;
@@ -1212,7 +1231,10 @@ class CodexSession implements KernelSession {
       Boolean(this.ctx.mcpServers?.some((s) => s.name === "remote"));
     const includeAttachments = opts?.includeAttachments !== false;
     const allowSkillResolve = opts?.allowSkillResolve !== false;
-    const notes = includeAttachments ? (turn.notes ?? []) : [];
+    const rawNotes = includeAttachments ? (turn.notes ?? []) : [];
+    const notes = opts?.replaceHandoffNotes
+      ? rawNotes.filter((note) => !this.isAnyHandoffNote(note))
+      : rawNotes;
     const imageItems = includeAttachments
       ? (turn.images ?? []).map((image) => ({
           type: "image",
@@ -1424,11 +1446,15 @@ class CodexSession implements KernelSession {
         }
       }
     } else {
-      // Strategy changes take effect on the next turn preflight / failover.
+      // Strategy changes apply to new sessions and subsequent failover selection.
       return;
     }
 
-    if (!targetId || targetId === this.currentAccountId) return;
+    if (!targetId) return;
+    if (targetId === this.currentAccountId) {
+      this.pendingAccountSwitch = null;
+      return;
+    }
 
     if (this.running || this.activeTurnId || this.queue.length > 0) {
       this.pendingAccountSwitch = targetId;
@@ -1455,15 +1481,19 @@ class CodexSession implements KernelSession {
       const emit = opts.emit ?? this.currentEmit;
       const prevId = this.currentAccountId;
       if (prevId === targetId && !opts.inTurnFailover) return;
+      if (
+        !opts.inTurnFailover &&
+        (this.running || this.activeTurnId || this.queue.length > 0)
+      ) {
+        this.pendingAccountSwitch = targetId;
+        return;
+      }
       const store = this.getAccountStore();
       const prevSlot = prevId ? store?.find(prevId) : undefined;
       const nextSlot = store?.find(targetId);
 
-      if (opts.inTurnFailover) {
-        await this.recycleClientForFailover();
-      } else {
-        await this.stopClient();
-      }
+      // Always recycle the client without ending an active turn or cancelling queued turns.
+      await this.recycleClientForFailover();
 
       const hadHistory = opts.emitSwitchEvent;
       this.threadId = null;
@@ -1512,6 +1542,7 @@ class CodexSession implements KernelSession {
           account: formatCodexAccountDisplay(nextSlot),
           fromAccount: formatCodexAccountDisplay(prevSlot),
           name: "Codex",
+          resetThread: true,
         });
       }
       if (opts.emitIdleHealth && !this.disposed) {
@@ -1529,25 +1560,29 @@ class CodexSession implements KernelSession {
     return promise;
   }
 
-  private async syncAccountBeforeTurn(emit: SessionEmitter): Promise<void> {
+  private async syncAccountBeforeTurn(emit: SessionEmitter): Promise<boolean> {
     if (this.accountSwitchPromise) {
       await this.accountSwitchPromise;
     }
-    if (this.disposed) return;
+    if (this.disposed) return false;
 
     if (this.pendingAccountSwitch) {
       const targetId = this.pendingAccountSwitch;
       this.pendingAccountSwitch = null;
-      await this.switchAccount(targetId, {
-        emitSwitchEvent: this.hasConversationHistory(),
-        inTurnFailover: true,
-        emit,
-      });
-      return;
+      const hadHistory = this.hasConversationHistory();
+      if (targetId !== this.currentAccountId) {
+        await this.switchAccount(targetId, {
+          emitSwitchEvent: hadHistory,
+          inTurnFailover: true,
+          emit,
+        });
+        return hadHistory;
+      }
+      return false;
     }
 
     const store = this.getAccountStore();
-    if (!store || store.accounts.length === 0) return;
+    if (!store || store.accounts.length === 0) return false;
     const activeId = store.activeAccountId;
     const current = this.currentAccountId ? store.find(this.currentAccountId) : undefined;
 
@@ -1558,17 +1593,19 @@ class CodexSession implements KernelSession {
           ? activeSlot
           : store.selectNextAvailable({ strategy: "fill-first" });
       if (fallback && fallback.id !== this.currentAccountId) {
+        const hadHistory = this.hasConversationHistory();
         await this.switchAccount(fallback.id, {
-          emitSwitchEvent: this.hasConversationHistory(),
+          emitSwitchEvent: hadHistory,
           inTurnFailover: true,
           emit,
         });
+        return hadHistory;
       }
-      return;
+      return false;
     }
 
     if (store.balanceStrategy === "manual") {
-      return;
+      return false;
     }
 
     const snap = store.toSnapshot();
@@ -1579,13 +1616,16 @@ class CodexSession implements KernelSession {
         exclude: [current.id],
       });
       if (next && next.id !== this.currentAccountId) {
+        const hadHistory = this.hasConversationHistory();
         await this.switchAccount(next.id, {
-          emitSwitchEvent: this.hasConversationHistory(),
+          emitSwitchEvent: hadHistory,
           inTurnFailover: true,
           emit,
         });
+        return hadHistory;
       }
     }
+    return false;
   }
 
   private classifyFailoverIfEligible(message: string): CodexFailoverClassification | null {
@@ -1646,7 +1686,7 @@ class CodexSession implements KernelSession {
     if (midTurnProgress) {
       const summary =
         progressSummary.length > 0
-          ? `\nAlready completed actions before the switch:\n${progressSummary
+          ? `\nActions recorded before the switch:\n${progressSummary
               .slice(-20)
               .map((s) => `- ${s}`)
               .join("\n")}\n`
@@ -1654,7 +1694,7 @@ class CodexSession implements KernelSession {
       parts.push(
         "The previous account hit its quota limit mid-turn after the progress recorded above." +
           summary +
-          " Continue seamlessly from where it stopped to complete the user's request without repeating already completed steps or mentioning the account switch.",
+          " Continue seamlessly from where it stopped to complete the user's request. Do not repeat completed actions; re-run any action marked as interrupted/failed (not completed) if it is still needed. Do not mention the account switch.",
       );
     }
     if (parts.length === 0) return null;
@@ -1748,7 +1788,7 @@ class CodexSession implements KernelSession {
         initialPromptOverride = buildGoalInitialPrompt(goalCmd.condition);
       }
 
-      await this.syncAccountBeforeTurn(emit);
+      const switchedBeforeTurn = await this.syncAccountBeforeTurn(emit);
       if (this.activeTurnId !== turn.id) return;
 
       if (allowSkillResolve && /^\/(?:skills?)(?:\s|$)/i.test(command)) {
@@ -1803,10 +1843,27 @@ class CodexSession implements KernelSession {
       const maxFailovers = Math.max(0, (storeForFailover?.accounts.length ?? 1) - 1);
       let failoverAttempts = 0;
       let failoverReminder: string | null = null;
+      let replaceHandoffNotes = false;
       let resumeMidTurn = false;
       let continuationReason: string | null = null;
       let iteration = 0;
+      let recordedIteration = -1;
       const skipGoalCheck = command === "/diff";
+
+      if (
+        switchedBeforeTurn &&
+        !(turn.notes ?? []).some((note) => this.isFullHandoffNote(note))
+      ) {
+        failoverReminder = await this.buildFailoverHandoff(
+          false,
+          [],
+          initialPromptOverride ?? turn.text,
+        );
+        if (this.activeTurnId !== turn.id) return;
+        if (failoverReminder) {
+          replaceHandoffNotes = true;
+        }
+      }
 
       const tryFailover = async (
         message: string,
@@ -1835,6 +1892,9 @@ class CodexSession implements KernelSession {
           initialPromptOverride ?? turn.text,
         );
         if (this.activeTurnId !== turn.id || this.disposed) return false;
+        if (failoverReminder) {
+          replaceHandoffNotes = true;
+        }
         resumeMidTurn = midTurn;
         await this.switchAccount(next.id, {
           emitSwitchEvent: true,
@@ -1842,9 +1902,9 @@ class CodexSession implements KernelSession {
           emit,
         });
         if (this.activeTurnId !== turn.id || this.disposed) return false;
-        this.turnHadText = false;
-        this.turnHadToolExecution = false;
-        this.turnCompletedSummaries = [];
+        // Keep turnHadText / turnHadToolExecution / turnCompletedSummaries across
+        // consecutive failovers within the same turn (A -> B -> C) so completed
+        // side effects are never re-executed from scratch.
         this.activeTurnFailure = null;
         failoverAttempts += 1;
         return true;
@@ -1919,13 +1979,12 @@ class CodexSession implements KernelSession {
 
         const goal = this.activeGoal;
         const goalReminder = goal ? buildGoalInstruction(goal.condition) : null;
+        const hasFailoverReminder = failoverReminder !== null;
         const combinedReminder =
-          iteration === 0
-            ? [fallbackReminder, failoverReminder, goalReminder].filter(Boolean).join("\n\n") ||
-              null
-            : [fallbackReminder, failoverReminder, goalReminder].filter(Boolean).join("\n\n") ||
-              null;
+          [fallbackReminder, failoverReminder, goalReminder].filter(Boolean).join("\n\n") || null;
         failoverReminder = null;
+        const shouldReplaceHandoff = hasFailoverReminder && replaceHandoffNotes;
+        replaceHandoffNotes = false;
 
         const effectiveOverride = resumeMidTurn
           ? "Continue."
@@ -1944,9 +2003,11 @@ class CodexSession implements KernelSession {
           overrideText: effectiveOverride,
           includeAttachments,
           allowSkillResolve: allowSkill,
+          replaceHandoffNotes: shouldReplaceHandoff,
         });
 
-        if (failoverAttempts === 0) {
+        if (recordedIteration !== iteration) {
+          recordedIteration = iteration;
           this.appendGoalTranscript(
             "User",
             effectiveOverride ?? turn.text,
@@ -2033,9 +2094,13 @@ class CodexSession implements KernelSession {
           if (await tryFailover(failure.message, failure.classification)) {
             continue;
           }
+          if (this.activeTurnId !== turn.id) return;
           emit.notice(`${turn.id}:error`, "error", failure.message);
           this.endTurn(turn.id, true);
           return;
+        }
+        if (failure) {
+          emit.notice(`${turn.id}:error`, "error", failure.message);
         }
 
         if (
@@ -3024,13 +3089,13 @@ class CodexSession implements KernelSession {
           });
         } catch (err) {
           await attemptMcpConfig.close();
-          if (!this.disposed) {
+          if (!this.disposed && this.generation === generation) {
             const message = err instanceof Error ? err.message : String(err);
             emit.health({ status: "failed", message });
           }
           throw err;
         }
-        if (this.disposed) {
+        if (this.disposed || this.generation !== generation) {
           await attemptClient.close();
           await attemptMcpConfig.close();
           throw new Error("Codex session disposed");
@@ -3071,7 +3136,7 @@ class CodexSession implements KernelSession {
             );
             continue;
           }
-          if (!this.disposed) {
+          if (!this.disposed && this.generation === generation) {
             const message = err instanceof Error ? err.message : String(err);
             if (stderrTail) {
               this.ctx.host.log?.("warn", "Codex app-server failed to initialize", {
@@ -3867,7 +3932,14 @@ class CodexSession implements KernelSession {
         if (turn?.id && this.serverTurnId && turn.id !== this.serverTurnId) return;
         if (turn?.id && this.activeTurnId) this.acceptTurnId(this.activeTurnId, turn.id);
         if (turn?.status === "completed") {
-          this.activeTurnFailure = null;
+          if (this.activeTurnFailure && !this.subTurnResolver) {
+            this.currentEmit.notice(
+              `${this.activeTurnId ?? "turn"}:error`,
+              "error",
+              this.activeTurnFailure.message,
+            );
+            this.activeTurnFailure = null;
+          }
         } else if (turn?.status === "failed" && turn.error?.message) {
           const classification = this.classifyFailoverIfEligible(turn.error.message);
           if (classification && this.subTurnResolver) {
@@ -4205,8 +4277,16 @@ class CodexSession implements KernelSession {
         if (cmdText) {
           const exitCode = typeof merged.exitCode === "number" ? ` (exit ${merged.exitCode})` : "";
           const snippet = cmdOut.trim().slice(-1500);
+          const cmdStatus = nonEmptyCodexString(merged.status);
+          const succeeded =
+            cmdStatus === "completed" ||
+            (cmdStatus === undefined && (merged.exitCode === undefined || merged.exitCode === 0));
           this.turnHadToolExecution = true;
-          this.turnCompletedSummaries.push(`Ran command: ${cmdText.slice(0, 160)}${exitCode}`);
+          this.turnCompletedSummaries.push(
+            succeeded
+              ? `Ran command: ${cmdText.slice(0, 160)}${exitCode}`
+              : `Interrupted/failed command (not completed): ${cmdText.slice(0, 160)}${exitCode || (cmdStatus ? ` (${cmdStatus})` : "")}`,
+          );
           this.appendGoalTranscript(
             "Command",
             snippet ? `${cmdText}${exitCode}\n${snippet}` : `${cmdText}${exitCode}`,
@@ -4262,7 +4342,11 @@ class CodexSession implements KernelSession {
         const statusRaw = nonEmptyCodexString(merged.status) ?? "completed";
         const { output } = extractCodexMcpContent(merged.result);
         this.turnHadToolExecution = true;
-        this.turnCompletedSummaries.push(`MCP tool: mcp__${server}__${tool} (${statusRaw})`);
+        this.turnCompletedSummaries.push(
+          statusRaw === "completed"
+            ? `MCP tool: mcp__${server}__${tool} (completed)`
+            : `Interrupted/failed MCP tool (not completed): mcp__${server}__${tool} (${statusRaw})`,
+        );
         this.appendGoalTranscript(
           "Tool",
           output

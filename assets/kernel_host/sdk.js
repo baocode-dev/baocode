@@ -545,7 +545,8 @@ function createSessionEmitter(sendEvent, sendState, sendStream) {
         type: "accountSwitched",
         account: info.account,
         fromAccount: info.fromAccount,
-        name: info.name
+        name: info.name,
+        resetThread: info.resetThread
       }));
     },
     compactionRecorded(info) {

@@ -17,6 +17,7 @@ import type {
 import {
   CodexAccountStore,
   DEFAULT_CODEX_COOLDOWN_MS,
+  MIN_CODEX_COOLDOWN_MS,
   classifyCodexFailoverError,
   codexAccountsHandler,
   resolveCodexHomeForAccount,
@@ -372,6 +373,56 @@ for await (const line of createInterface({ input: process.stdin })) {
       kind: "quota",
       resetUntilMs: now + DEFAULT_CODEX_COOLDOWN_MS,
     });
+    expect(classifyCodexFailoverError("Request failed with status: 429", now)).toEqual({
+      kind: "quota",
+      resetUntilMs: now + DEFAULT_CODEX_COOLDOWN_MS,
+    });
+
+    // Decimal relative duration ("1.5 hours") and trailing sentence after clock time.
+    const inDecimal = classifyCodexFailoverError(
+      "Usage limit hit. Try again in 1.5 hours. Upgrade to Pro for more.",
+      now,
+    );
+    expect(inDecimal).toEqual({ kind: "quota", resetUntilMs: now + 90 * 60_000 });
+
+    const atWithTrailingSentence = classifyCodexFailoverError(
+      "You've hit your usage limit. Try again at 2:58 PM. Upgrade to Pro to keep going.",
+      now,
+    );
+    expect(atWithTrailingSentence?.kind).toBe("quota");
+    if (atWithTrailingSentence?.kind === "quota") {
+      const dt = new Date(atWithTrailingSentence.resetUntilMs);
+      expect(dt.getDate()).toBe(29);
+      expect(dt.getHours()).toBe(14);
+      expect(dt.getMinutes()).toBe(58);
+    }
+
+    // No-year date + clock time parses cleanly instead of returning NaN/fallback.
+    const noYearDate = classifyCodexFailoverError(
+      "You've hit your usage limit. Try again at Dec 30, 2:58 PM.",
+      now,
+    );
+    expect(noYearDate?.kind).toBe("quota");
+    if (noYearDate?.kind === "quota") {
+      const dt = new Date(noYearDate.resetUntilMs);
+      expect(dt.getMonth()).toBe(11);
+      expect(dt.getDate()).toBe(30);
+      expect(dt.getHours()).toBe(14);
+      expect(dt.getMinutes()).toBe(58);
+    }
+
+    // Very-soon clock time is clamped to MIN_CODEX_COOLDOWN_MS.
+    const almostNow = classifyCodexFailoverError(
+      "Usage limit reached. Try again at 10:00:01 AM.",
+      now,
+    );
+    expect(almostNow).toEqual({
+      kind: "quota",
+      resetUntilMs: now + MIN_CODEX_COOLDOWN_MS,
+    });
+
+    // Bare business number 429 must not be misclassified as quota exhaustion.
+    expect(classifyCodexFailoverError("Order 429 could not be saved", now)).toBeNull();
 
     // Signed-out auth failure.
     expect(
@@ -414,6 +465,33 @@ for await (const line of createInterface({ input: process.stdin })) {
     const snapA = snap.accounts.find((x) => x.id === a.id)!;
     expect(snapA.status).toBe("limited");
     expect(snapA.limitedUntil).toBe(resetAt);
+
+    // updateSlotQuota (e.g. refreshQuota) and upsert keep unexpired runtime cooldown.
+    store.updateSlotQuota(a.id, {
+      quotaGroups: [],
+      error: null,
+    });
+    expect(store.toSnapshot(now).accounts.find((x) => x.id === a.id)?.status).toBe("limited");
+    expect(store.toSnapshot(now).accounts.find((x) => x.id === a.id)?.limitedUntil).toBe(resetAt);
+    expect(store.toSnapshot(now).accounts.find((x) => x.id === a.id)?.error).toBe("usage limit");
+
+    store.upsertFromCodexHome(s1, { quotaGroups: [] });
+    expect(store.toSnapshot(now).accounts.find((x) => x.id === a.id)?.status).toBe("limited");
+    expect(store.toSnapshot(now).accounts.find((x) => x.id === a.id)?.limitedUntil).toBe(resetAt);
+
+    // Once cooldown expires, account recovers to "ready" without leaving stale limit error.
+    const afterExpiry = store.toSnapshot(resetAt + 1_000).accounts.find((x) => x.id === a.id)!;
+    expect(afterExpiry.status).toBe("ready");
+    expect(afterExpiry.limitedUntil).toBeNull();
+    expect(afterExpiry.error).toBeNull();
+
+    // Non-limit error remains visible as "error".
+    store.updateSlotQuota(a.id, { error: "proxy unreachable" });
+    const withRealErr = store.toSnapshot(resetAt + 1_000).accounts.find((x) => x.id === a.id)!;
+    expect(withRealErr.status).toBe("error");
+    expect(withRealErr.error).toBe("proxy unreachable");
+    // Restore clean state on a for downstream assertions.
+    store.markSlotLimited(a.id, resetAt, "usage limit");
 
     // Manual mode never auto-switches away from a limited active account.
     store.setBalanceStrategy("manual");

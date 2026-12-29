@@ -703,6 +703,8 @@ export type KernelEvent =
       account?: string | null;
       fromAccount?: string | null;
       name?: string | null;
+      /** True when the plugin invalidated its remote thread/session id and wants the host to reset sync pointers. */
+      resetThread?: boolean;
     }
   | {
       type: "compactionRecorded";
@@ -790,6 +792,7 @@ export interface SessionEmitter {
     account?: string | null;
     fromAccount?: string | null;
     name?: string | null;
+    resetThread?: boolean;
   }): void;
   compactionRecorded(info: {
     trigger?: "manual" | "auto";

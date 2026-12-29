@@ -197,6 +197,7 @@ export function createSessionEmitter(
       account?: string | null;
       fromAccount?: string | null;
       name?: string | null;
+      resetThread?: boolean;
     }) {
       sendEvent(
         compact({
@@ -204,6 +205,7 @@ export function createSessionEmitter(
           account: info.account,
           fromAccount: info.fromAccount,
           name: info.name,
+          resetThread: info.resetThread,
         }) as KernelEvent,
       );
     },

@@ -73,7 +73,7 @@ export const DEFAULT_CODEX_COOLDOWN_MS = 5 * 60_000;
 const SIGNED_OUT_ERROR =
   /your access token could not be refreshed|please log out and sign in again|not logged in|authentication required|sign in required/i;
 const CODEX_QUOTA_ERROR =
-  /usage_limit_reached|usageLimitExceeded|usage[\s_-]*limit|rate_limit_exceeded|rate[\s_-]*limit|too many requests|\b429\b/i;
+  /usage_limit_reached|usageLimitExceeded|usage[\s_-]*limit|rate_limit_exceeded|rate[\s_-]*limit|too many requests|http\s*429|\b(?:status|code|error)\s*[:=]?\s*429\b|\b429\s+too\s+many\s+requests\b/i;
 
 export type CodexFailoverClassification =
   | { kind: "quota"; resetUntilMs: number }
@@ -125,7 +125,7 @@ export function parseCodexResetUntilMs(
   message: string,
   nowMs: number = Date.now(),
 ): number | null {
-  const inMatch = /\btry again in\s+([^.,;\n]+)/i.exec(message);
+  const inMatch = /\btry again in\s+([^,;\n]+?)(?=\.\s|\.$|[;\n]|$)/i.exec(message);
   if (inMatch?.[1]) {
     const ms = parseDurationMs(inMatch[1]);
     if (ms > 0) {
@@ -133,7 +133,7 @@ export function parseCodexResetUntilMs(
     }
   }
 
-  const atMatch = /\btry again at\s+([^;\n]+)/i.exec(message);
+  const atMatch = /\btry again at\s+([^;\n]+?)(?=\.\s|\.$|[;\n]|$)/i.exec(message);
   if (atMatch?.[1]) {
     const raw = atMatch[1].trim().replace(/[.,!]+$/, "").trim();
     // 1. Time-only form: "2:58 PM" or "14:58" or "2:58:30 PM"
@@ -151,7 +151,7 @@ export function parseCodexResetUntilMs(
         if (candidate.getTime() <= nowMs) {
           candidate.setDate(candidate.getDate() + 1);
         }
-        return candidate.getTime();
+        return Math.max(nowMs + MIN_CODEX_COOLDOWN_MS, candidate.getTime());
       }
     }
 
@@ -161,12 +161,16 @@ export function parseCodexResetUntilMs(
     if (!Number.isFinite(parsed) || parsed <= nowMs) {
       const hasYear = /\b\d{4}\b/.test(cleaned);
       if (!hasYear) {
+        const withYear = (y: number) =>
+          /\d{1,2}:\d{2}/.test(cleaned)
+            ? cleaned.replace(/,?\s+(\d{1,2}:\d{2})/, `, ${y} $1`)
+            : `${cleaned} ${y}`;
         const year = new Date(nowMs).getFullYear();
-        const thisYear = Date.parse(`${cleaned} ${year}`);
+        const thisYear = Date.parse(withYear(year));
         if (Number.isFinite(thisYear) && thisYear > nowMs) {
           parsed = thisYear;
         } else {
-          const nextYear = Date.parse(`${cleaned} ${year + 1}`);
+          const nextYear = Date.parse(withYear(year + 1));
           if (Number.isFinite(nextYear) && nextYear > nowMs) {
             parsed = nextYear;
           }
@@ -257,6 +261,24 @@ function computeLimitedUntil(
   return latest;
 }
 
+function mergeLimitedUntil(
+  existingLimitedUntil: number | null | undefined,
+  quotaGroups: readonly PluginQuotaGroup[],
+  nowMs: number,
+): number | null {
+  const quotaLimited = computeLimitedUntil(quotaGroups, nowMs);
+  const runtimeLimited =
+    typeof existingLimitedUntil === "number" &&
+    Number.isFinite(existingLimitedUntil) &&
+    existingLimitedUntil > nowMs
+      ? existingLimitedUntil
+      : null;
+  if (quotaLimited !== null && runtimeLimited !== null) {
+    return Math.max(quotaLimited, runtimeLimited);
+  }
+  return quotaLimited ?? runtimeLimited;
+}
+
 export interface StoredCodexAccount {
   id: string;
   label: string;
@@ -267,6 +289,7 @@ export interface StoredCodexAccount {
   quotaGroups: PluginQuotaGroup[];
   quotaUpdatedAt: number | null;
   limitedUntil: number | null;
+  limitedError?: boolean;
   error: string | null;
   status: PluginAccountStatus;
   createdAt: number;
@@ -393,6 +416,9 @@ export class CodexAccountStore {
               typeof rec.limitedUntil === "number" && Number.isFinite(rec.limitedUntil)
                 ? rec.limitedUntil
                 : null,
+            limitedError:
+              rec.limitedError === true ||
+              (status === "limited" && typeof rec.limitedUntil === "number"),
             error: typeof rec.error === "string" && rec.error.trim() ? rec.error.trim() : null,
             status,
             createdAt: typeof rec.createdAt === "number" ? rec.createdAt : Date.now(),
@@ -529,10 +555,19 @@ export class CodexAccountStore {
       if (opts?.quotaGroups) {
         existing.quotaGroups = opts.quotaGroups;
         existing.quotaUpdatedAt = opts.quotaUpdatedAt ?? nowMs;
-        existing.limitedUntil = computeLimitedUntil(opts.quotaGroups, nowMs);
+        existing.limitedUntil = mergeLimitedUntil(existing.limitedUntil, opts.quotaGroups, nowMs);
       }
-      existing.error = null;
-      existing.status = existing.limitedUntil && existing.limitedUntil > nowMs ? "limited" : "ready";
+      const stillLimited =
+        typeof existing.limitedUntil === "number" &&
+        Number.isFinite(existing.limitedUntil) &&
+        existing.limitedUntil > nowMs;
+      if (!stillLimited) {
+        existing.error = null;
+        existing.limitedError = false;
+      } else if (!existing.limitedError) {
+        existing.error = null;
+      }
+      existing.status = stillLimited ? "limited" : "ready";
       existing.updatedAt = nowMs;
       if (opts?.makeActive || !this.state.activeAccountId) {
         this.state.activeAccountId = existing.id;
@@ -678,12 +713,24 @@ export class CodexAccountStore {
     if (update.quotaGroups) {
       slot.quotaGroups = update.quotaGroups;
       slot.quotaUpdatedAt = nowMs;
-      slot.limitedUntil = computeLimitedUntil(update.quotaGroups, nowMs);
+      slot.limitedUntil = mergeLimitedUntil(slot.limitedUntil, update.quotaGroups, nowMs);
     }
-    slot.error = update.error ?? null;
+    const activeCooldown =
+      typeof slot.limitedUntil === "number" &&
+      Number.isFinite(slot.limitedUntil) &&
+      slot.limitedUntil > nowMs;
+    if (update.error) {
+      slot.error = update.error;
+      slot.limitedError = false;
+    } else if (activeCooldown && slot.limitedError) {
+      // Preserve the runtime limit message while its cooldown is still active.
+    } else {
+      slot.error = null;
+      slot.limitedError = false;
+    }
     slot.status = update.signedOut
       ? "signedOut"
-      : slot.limitedUntil && slot.limitedUntil > nowMs
+      : activeCooldown
         ? "limited"
         : slot.error
           ? "error"
@@ -714,6 +761,7 @@ export class CodexAccountStore {
     slot.limitedUntil = prevUntil !== null ? Math.max(prevUntil, nextUntil) : nextUntil;
     if (error !== undefined) {
       slot.error = error && error.trim() ? error.trim() : null;
+      slot.limitedError = Boolean(slot.error);
     }
     if (slot.status !== "signedOut") {
       slot.status = "limited";
@@ -730,6 +778,7 @@ export class CodexAccountStore {
     const nowMs = Date.now();
     slot.status = "signedOut";
     slot.error = error.trim() || "Sign in required";
+    slot.limitedError = false;
     slot.updatedAt = nowMs;
     this.persist();
     return slot;
@@ -780,23 +829,19 @@ export class CodexAccountStore {
     this.ensureLoaded();
     const activeId = this.state.activeAccountId;
     const accounts: PluginAccountInfo[] = this.state.accounts.map((slot) => {
-      const quotaLimited = computeLimitedUntil(slot.quotaGroups, nowMs);
-      const slotLimited =
-        typeof slot.limitedUntil === "number" &&
-        Number.isFinite(slot.limitedUntil) &&
-        slot.limitedUntil > nowMs
-          ? slot.limitedUntil
-          : null;
-      const limited =
-        quotaLimited !== null && slotLimited !== null
-          ? Math.max(quotaLimited, slotLimited)
-          : (quotaLimited ?? slotLimited);
+      const limited = mergeLimitedUntil(slot.limitedUntil, slot.quotaGroups, nowMs);
+      const effectiveError =
+        limited === null &&
+        (slot.limitedError === true ||
+          (slot.limitedError === undefined && slot.status === "limited"))
+          ? null
+          : slot.error;
       const status: PluginAccountStatus =
         slot.status === "signedOut"
           ? "signedOut"
           : limited !== null
             ? "limited"
-            : slot.error
+            : effectiveError
               ? "error"
               : "ready";
       return {
@@ -809,7 +854,7 @@ export class CodexAccountStore {
         ...(slot.quotaGroups.length > 0 ? { quotaGroups: slot.quotaGroups } : {}),
         quotaUpdatedAt: slot.quotaUpdatedAt,
         limitedUntil: limited,
-        error: slot.error,
+        error: effectiveError,
         status,
       };
     });

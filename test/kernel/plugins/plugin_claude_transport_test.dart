@@ -5115,7 +5115,24 @@ void main() {
         const Duration(seconds: 5),
       );
 
-      // Emit accountSwitched from the plugin process.
+      // 1. accountSwitched WITHOUT resetThread must NOT wipe sync pointers.
+      channel.sendNotification('session/event', {
+        'instanceId': createdInstanceId,
+        'event': {
+          'type': 'accountSwitched',
+          'account': 'be***@example.com',
+          'fromAccount': 'al***@example.com',
+          'name': 'Antigravity-like',
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      final keptNote = store.extras.lastWhere(
+        (e) => e['type'] == PluginClaudeTransport.syncType,
+      );
+      expect(keptNote['remoteSessionId'], 'thread-A-1');
+      expect(keptNote['syncedUuid'], a1['uuid']);
+
+      // 2. accountSwitched WITH resetThread: true DOES reset sync pointers.
       channel.sendNotification('session/event', {
         'instanceId': createdInstanceId,
         'event': {
@@ -5123,6 +5140,7 @@ void main() {
           'account': 'be***@example.com',
           'fromAccount': 'al***@example.com',
           'name': 'Codex',
+          'resetThread': true,
         },
       });
       await Future<void>.delayed(const Duration(milliseconds: 30));

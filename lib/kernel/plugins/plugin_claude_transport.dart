@@ -4250,11 +4250,12 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     if (_closed) return;
     switch (event['type']) {
       case 'accountSwitched':
-        if (!_isClaudeStream) {
-          // Event-mode plugins (e.g. Codex) own isolated per-account threads,
-          // so switching accounts invalidates the persisted remote thread id
-          // and sync pointer. Resetting both ensures the next turn sends full
-          // handoff history to the new account's fresh thread.
+        if (!_isClaudeStream && event['resetThread'] == true) {
+          // Only reset sync pointers when the event-mode plugin explicitly
+          // signals that switching accounts invalidated its remote thread
+          // (e.g. Codex isolated per-account CODEX_HOME). Leaving other
+          // plugins untouched avoids spurious full-history re-injection when
+          // they resume an existing remote session.
           _remoteSessionId = null;
           _syncedUuid = null;
           _store.note({
