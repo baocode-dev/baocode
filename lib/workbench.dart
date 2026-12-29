@@ -5293,7 +5293,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (request.range case final range?) {
       return _openCode(thread, request.path, range.start, range.end);
     }
-    if (request.diff) _revealAgentChange(thread, request.path);
+    if (request.diff) {
+      _revealAgentChange(thread, request.path);
+      _ide?.showMarkdownSource(request.path);
+    }
     _inIdeOf(thread, (ide) => ide.open(request.path));
   }
 
@@ -6088,6 +6091,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       return _openCode(thread, change.path, lines.start, lines.end);
     }
     _revealAgentChange(thread, change.path);
+    _ide?.showMarkdownSource(change.path);
     _inIdeOf(thread, (ide) => ide.open(change.path));
   }
 

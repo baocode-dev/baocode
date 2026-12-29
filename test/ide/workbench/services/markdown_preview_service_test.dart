@@ -181,4 +181,39 @@ void main() {
     low();
     expect(panes.paneFor(doc)?.id, 'first');
   });
+
+  testWidgets('showSource marks markdown path as source, ignores others, and '
+      'avoids redundant notifies', (tester) async {
+    await setUpPreview(tester);
+    await workspace.open(inRoot('README.md'));
+    final readme = workspace.active!;
+    expect(markdown.previewing(readme), isTrue);
+
+    var changes = 0;
+    markdown.addListener(() => changes++);
+
+    // Non-markdown path is ignored.
+    markdown.showSource(inRoot('a.txt'));
+    expect(changes, 0);
+    expect(kept, 0);
+    expect(storage.collect().containsKey('markdownSource'), isFalse);
+
+    // Markdown path switches to source, notifies, and persists.
+    markdown.showSource(inRoot('README.md'));
+    expect(markdown.previewing(readme), isFalse);
+    expect(changes, 1);
+    expect(kept, 1);
+    expect(storage.collect()['markdownSource'], [inRoot('README.md')]);
+
+    // Calling again keeps it in source without extra notifications, and moves
+    // it to the end of the kept list.
+    markdown.showSource(inRoot('notes.md'));
+    expect(changes, 2);
+    markdown.showSource(inRoot('README.md'));
+    expect(changes, 2);
+    expect(storage.collect()['markdownSource'], [
+      inRoot('notes.md'),
+      inRoot('README.md'),
+    ]);
+  });
 }

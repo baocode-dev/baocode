@@ -85,6 +85,23 @@ class MarkdownPreviewService extends ChangeNotifier
   IdeMarkdownPreviewState? previewOf(IdeDocument doc) =>
       GlobalObjectKey<IdeMarkdownPreviewState>(doc).currentState;
 
+  /// Shows [path] as its markdown source instead of its preview (e.g. when
+  /// opening an agent's diff). The user can still switch back to preview.
+  void showSource(String path) {
+    if (!isMarkdownPath(path)) return;
+    if (!_sources.add(path)) {
+      _sources
+        ..remove(path)
+        ..add(path);
+      return;
+    }
+    while (_sources.length > _keptSources) {
+      _sources.remove(_sources.first);
+    }
+    storage.changed();
+    notifyListeners();
+  }
+
   /// Shows the active markdown document's preview, or its source: in
   /// either, where the other's caret was (or about where it was scrolled
   /// to), or the source at [at] (a line and column, one-based).

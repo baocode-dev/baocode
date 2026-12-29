@@ -160,11 +160,35 @@ class IdeAgentEdits extends ChangeNotifier {
 
   /// Where the editor of the file at [path] is among its change's parts:
   /// the same for the editor and the bar over it, whichever comes first.
-  IdeAgentHunks hunksOf(String path) =>
-      _hunks.putIfAbsent(path, () => IdeAgentHunks(open: _openPending));
+  IdeAgentHunks hunksOf(String path) => _hunks.putIfAbsent(
+    path,
+    () => IdeAgentHunks(open: _openPending, onReveal: () => _revealed(path)),
+  );
 
   /// Opens a file in the IDE's editor (see [IdeAgentHunks.open]).
   ValueChanged<String>? open;
+
+  /// Called when [IdeAgentHunks.reveal] asks to show a file's diff (e.g. to
+  /// flip a markdown tab from preview to source).
+  ValueChanged<String>? onReveal;
+
+  final Set<String> _pendingReveals = {};
+
+  void _revealed(String path) {
+    if (onReveal case final callback?) {
+      callback(path);
+    } else {
+      _pendingReveals.add(path);
+    }
+  }
+
+  /// Paths whose diff was requested before [onReveal] attached.
+  List<String> takePendingReveals() {
+    if (_pendingReveals.isEmpty) return const [];
+    final paths = [..._pendingReveals];
+    _pendingReveals.clear();
+    return paths;
+  }
 
   /// The next file with a change pending, opened at its first part.
   void _openPending(String path) {
@@ -250,12 +274,15 @@ String agentHunkKept(
 /// kept or undone, the caret goes on to the next; after a file's last, the
 /// next file with a change pending opens ([open]).
 class IdeAgentHunks extends ChangeNotifier {
-  IdeAgentHunks({this.open});
+  IdeAgentHunks({this.open, this.onReveal});
 
   /// Opens the next file with a change pending (see
   /// [IdeAgentEdit.nextPending]) once this one's is all kept or undone, at
   /// its first part.
   final ValueChanged<String>? open;
+
+  /// Called when [reveal] asks to show this file's diff.
+  final VoidCallback? onReveal;
 
   IdeAgentDiff? _agent;
   List<LineRangeMapping> _changes = const [];
@@ -301,6 +328,7 @@ class IdeAgentHunks extends ChangeNotifier {
   /// none), else the first: once the diff is known, and the editor is there.
   void reveal({int? line}) {
     _revealAt = line ?? 0;
+    onReveal?.call();
     _update();
   }
 

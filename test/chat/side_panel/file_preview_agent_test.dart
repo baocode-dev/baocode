@@ -9,7 +9,9 @@ import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/side_panel/file_preview.dart';
 import 'package:baocode/ide/file_service.dart';
 import 'package:baocode/ide/ide_agent_edits.dart';
+import 'package:baocode/ide/ide_code_diff.dart';
 import 'package:baocode/ide/ide_find_widget.dart';
+import 'package:baocode/ide/markdown/markdown_preview.dart';
 import 'package:baocode/kernel/agent_kernel.dart' show KernelContext;
 import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/theme/codicons.dart';
@@ -284,6 +286,89 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pump();
     expect(find.byType(IdeFindWidget), findsNothing);
+  });
+
+  testWidgets('markdown opened with diff defaults to IdeCodeDiff and can '
+      'switch to preview', (tester) async {
+    tester.view.physicalSize = const Size(1000, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final mdPath = p.join(_root, 'README.md');
+    final mdFiles = _Files({mdPath: '# Title\n\nUpdated line\n'});
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: FilePreview(
+            request: FileOpenRequest(
+              mdPath,
+              diff: true,
+              original: () async => '# Title\n\nOriginal line\n',
+            ),
+            files: mdFiles,
+            root: _root,
+          ),
+        ),
+      ),
+    );
+    await settle(tester);
+    expect(find.byType(IdeCodeDiff), findsOneWidget);
+    expect(find.byType(IdeMarkdownPreview), findsNothing);
+
+    await tester.tap(find.text('Preview'));
+    await tester.pumpAndSettle();
+    expect(find.byType(IdeMarkdownPreview), findsOneWidget);
+    expect(find.byType(IdeCodeDiff), findsNothing);
+  });
+
+  testWidgets('previewed markdown switches to source with Keep and Undo when '
+      'agentChange becomes true', (tester) async {
+    tester.view.physicalSize = const Size(1000, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final mdPath = p.join(_root, 'NOTES.md');
+    final mdFiles = _Files({mdPath: '# Notes\n\nnew line\n'});
+    review = _Review(_root, mdPath, '# Notes\n\nold line\n');
+    final chat = ChatSession(
+      kernel: MockKernels.claudeCode,
+      kernelContext: KernelContext(cwd: _root),
+      historyCount: 0,
+      openReview: (root, {session}) async => review,
+    );
+    addTearDown(chat.dispose);
+    chat.attach();
+    final request = ValueNotifier(FileOpenRequest(mdPath));
+    addTearDown(request.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder(
+            valueListenable: request,
+            builder: (context, req, _) => ListenableBuilder(
+              listenable: chat,
+              builder: (context, _) => ListenableBuilder(
+                listenable: chat.changeReview ?? chat,
+                builder: (context, _) => FilePreview(
+                  request: req,
+                  files: mdFiles,
+                  root: _root,
+                  agentEdit: IdeAgentEdit.inSession(chat, mdPath),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await settle(tester);
+    expect(find.byType(IdeMarkdownPreview), findsOneWidget);
+    expect(find.text('Keep'), findsNothing);
+
+    request.value = FileOpenRequest(mdPath, agentChange: true);
+    await settle(tester);
+    expect(find.byType(IdeMarkdownPreview), findsNothing);
+    expect(find.text('Keep'), findsOneWidget);
+    expect(find.text('Undo'), findsOneWidget);
   });
 }
 

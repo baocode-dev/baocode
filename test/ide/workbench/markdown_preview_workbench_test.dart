@@ -1,6 +1,7 @@
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/composer/composer_files.dart';
 import 'package:baocode/chat/composer/file_drop.dart';
+import 'package:baocode/ide/ide_agent_edits.dart';
 import 'package:baocode/ide/ide_editor.dart';
 import 'package:baocode/ide/ide_tab_bar.dart';
 import 'package:baocode/ide/ide_workbench.dart';
@@ -256,5 +257,35 @@ void main() {
       );
       expect(tree.contents[inRoot('shot.png')], 'png');
     });
+  });
+
+  testWidgets('opening a markdown file with a pending agent change shows its '
+      'source directly and still allows toggling to preview', (tester) async {
+    final agentEdits = IdeAgentEdits();
+    addTearDown(agentEdits.dispose);
+    final mdPath = inRoot('README.md');
+    agentEdits.hunksOf(mdPath).reveal();
+
+    await pumpWorkbench(
+      tester,
+      files,
+      open: ['README.md'],
+      agentEdits: agentEdits,
+    );
+    await tester.pumpAndSettle();
+    expect(editor, findsOneWidget);
+    expect(preview, findsNothing);
+
+    // User can still switch back to preview manually.
+    await tester.tap(inTabBar('Preview'));
+    await tester.pumpAndSettle();
+    expect(preview, findsOneWidget);
+    expect(editor, findsNothing);
+
+    // Opening the next pending agent change flips back to source.
+    agentEdits.open!(mdPath);
+    await tester.pumpAndSettle();
+    expect(editor, findsOneWidget);
+    expect(preview, findsNothing);
   });
 }
