@@ -177,7 +177,30 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       _lastOrchestratorStructureRevision = runtime.structureRevision;
       runtime.addListener(_orchestratorChanged);
     }
+    final initialModeSetting = kernelContext
+        .settings[KernelChoiceKind.mode.name]
+        ?.trim();
+    if (initialModeSetting != null && initialModeSetting.isNotEmpty) {
+      _preferredSessionMode = initialModeSetting;
+      if (initialModeSetting == orchestratorModeId) {
+        _initialOrchestratorMode = true;
+      } else if (initialModeSetting != 'agent') {
+        _initialOrchestratorMode = false;
+        _pendingModeToApply = initialModeSetting;
+      } else {
+        _pendingModeToApply = initialModeSetting;
+      }
+    }
     _connect(kernel ?? this.kernels.first);
+    if (_initialOrchestratorMode == true) {
+      _ensureAgentKernelMode();
+      orchestrator.restoreEnabled(true);
+    } else if (_initialOrchestratorMode == false) {
+      _orchestrator?.restoreEnabled(false);
+      _applyPendingModeIfReady();
+    } else if (_pendingModeToApply != null) {
+      _applyPendingModeIfReady();
+    }
     final restoreId =
         kernelContext.resume?.id ??
         (_customBoardStore != null ? _kernel.sessionId : null);
@@ -193,6 +216,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   String? _boundOrchestratorSessionId;
   String? _restoredOrchestratorSessionId;
   int? _lastOrchestratorStructureRevision;
+  bool? _initialOrchestratorMode;
+  String? _preferredSessionMode;
+  String? _pendingModeToApply;
+  bool _modePickedThisRun = false;
+  bool _exitingOrchestrator = false;
+  bool _exitBeforeRestore = false;
 
   /// Whether its messages sent while the agent works show where they
   /// were sent ([KernelWorkspace.queuedInPlace]).
@@ -232,9 +261,30 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// sequence.
   final Map<String, int> _keptPaths = {};
 
+  KernelContext _kernelContextFor({String? modeId}) {
+    final rawMode =
+        modeId ?? kernelContext.settings[KernelChoiceKind.mode.name];
+    if (rawMode == null || rawMode.isEmpty) return kernelContext;
+    final sanitizedMode = rawMode == orchestratorModeId ? 'agent' : rawMode;
+    if (kernelContext.settings[KernelChoiceKind.mode.name] == sanitizedMode) {
+      return kernelContext;
+    }
+    return KernelContext(
+      cwd: kernelContext.cwd,
+      resume: kernelContext.resume,
+      settings: {
+        ...kernelContext.settings,
+        KernelChoiceKind.mode.name: sanitizedMode,
+      },
+      workspace: kernelContext.workspace,
+    );
+  }
+
   void _connect(KernelDescriptor descriptor) {
     _toldSchedulerTarget = null;
-    _kernel = descriptor.create(kernelContext);
+    _kernel = descriptor.create(
+      _kernelContextFor(modeId: _preferredSessionMode),
+    );
     if ((_kernel, _openReview, kernelContext.cwd) case (
       final WatchesEdits kernel,
       _?,
@@ -250,6 +300,15 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   void _apply(KernelEvent event) {
     if (_disposed) return;
     _syncOrchestratorBinding();
+    if (event is KernelInfoChanged) {
+      if (isOrchestratorMode) {
+        if (!_exitingOrchestrator) {
+          _ensureAgentKernelMode();
+        }
+      } else {
+        _applyPendingModeIfReady();
+      }
+    }
     if (event case SessionRenamed(:final title, :final automatic)) {
       if (!automatic || _renamed == null || _renamed!.automatic) {
         _renamed = (title: title, automatic: automatic);
@@ -548,6 +607,14 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       queuedInPlace: _queuedInPlace,
     );
     _connect(descriptor);
+    if (isOrchestratorMode) {
+      _ensureAgentKernelMode();
+    } else if (_preferredSessionMode case final wanted?
+        when wanted.isNotEmpty) {
+      _pendingModeToApply = wanted;
+      _applyPendingModeIfReady();
+    }
+    _syncOrchestratorBinding();
     notifyListeners();
   }
 
@@ -610,6 +677,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     _ => null,
   };
 
+  /// The session's active unified mode id (`agent`, `ask`, `plan`, or
+  /// [orchestratorModeId]), or null when the kernel declares no modes.
+  String? get activeModeId =>
+      isOrchestratorMode ? orchestratorModeId : modes?.selected.id;
+
   KernelChoice? _modeChoice(KernelChoiceSource source) {
     final options = source.options;
     if (options.isEmpty) return null;
@@ -620,8 +692,27 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         orElse: () => options.first,
       ),
       onSelected: (option) {
+        _modePickedThisRun = true;
+        _preferredSessionMode = option.id;
+        _pendingModeToApply = null;
         if (isOrchestratorMode) {
-          exitOrchestratorMode();
+          // Guard against synchronous broadcast re-entrancy (`sync: true` in
+          // production AgentKernel): select the target mode on the kernel
+          // before exiting Orchestrator so listeners never see an intermediate
+          // `agent` state, while suppressing `_ensureAgentKernelMode()` during
+          // the synchronous `KernelInfoChanged` callback.
+          _exitingOrchestrator = true;
+          try {
+            source.select(option.id);
+          } finally {
+            _exitingOrchestrator = false;
+          }
+          exitOrchestratorMode(nextMode: option.id);
+          return;
+        }
+        if (kernelContext.resume != null || _customBoardStore != null) {
+          _exitBeforeRestore = true;
+          _exitBeforeRestoreMode = option.id;
         }
         source.select(option.id);
       },
@@ -677,16 +768,51 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     _orchestrator?.stopAllMembers();
   }
 
+  String? _exitBeforeRestoreMode;
+
   /// Enters Orchestrator mode (keeping the underlying kernel in executable
   /// `Agent` mode).
   void enterOrchestratorMode() {
+    _modePickedThisRun = true;
+    _exitBeforeRestore = false;
+    _exitBeforeRestoreMode = null;
+    _preferredSessionMode = orchestratorModeId;
+    _pendingModeToApply = null;
     _ensureAgentKernelMode();
-    orchestrator.enter();
+    final runtime = orchestrator;
+    final targetId = sessionId ?? kernelContext.resume?.id;
+    if (targetId != null &&
+        targetId.isNotEmpty &&
+        _boundOrchestratorSessionId != targetId) {
+      _boundOrchestratorSessionId = targetId;
+      runtime.bindSession(sessionId: targetId, cwd: kernelContext.cwd);
+    }
+    runtime.enter();
   }
 
   /// Exits Orchestrator mode and returns to regular single-agent mode.
-  void exitOrchestratorMode() {
-    _orchestrator?.exit();
+  ///
+  /// When [nextMode] is provided (e.g. `agent`, `ask`, `plan`), it is stored
+  /// as the session's remembered mode across restarts.
+  void exitOrchestratorMode({String? nextMode}) {
+    final targetMode = (nextMode != null && nextMode.trim().isNotEmpty)
+        ? nextMode.trim()
+        : 'agent';
+    _modePickedThisRun = true;
+    _exitBeforeRestore = true;
+    _exitBeforeRestoreMode = targetMode;
+    _preferredSessionMode = targetMode;
+    _pendingModeToApply = null;
+    final runtime = _orchestrator;
+    if (runtime == null) return;
+    final targetId = sessionId ?? kernelContext.resume?.id;
+    if (targetId != null &&
+        targetId.isNotEmpty &&
+        _boundOrchestratorSessionId != targetId) {
+      _boundOrchestratorSessionId = targetId;
+      runtime.bindSession(sessionId: targetId, cwd: kernelContext.cwd);
+    }
+    runtime.exit(nextMode: targetMode);
   }
 
   /// Selects a model and/or effort on this session while strictly respecting
@@ -829,6 +955,31 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
   }
 
+  void _applyPendingModeIfReady() {
+    final wanted = _pendingModeToApply;
+    if (wanted == null || wanted.isEmpty || isOrchestratorMode) return;
+    if (_kernel case final SelectsMode kernel) {
+      final options = kernel.mode.options;
+      if (options.isEmpty) return;
+      _pendingModeToApply = null;
+      final match = options.where((option) => option.id == wanted).firstOrNull;
+      if (match != null) {
+        if (kernel.mode.selected != match.id) {
+          kernel.mode.select(match.id);
+        }
+        return;
+      }
+      // Graceful fallback when the target kernel does not support the
+      // remembered mode (e.g. switching from Ask/Plan to a kernel without it).
+      final fallback =
+          options.where((option) => option.id == 'agent').firstOrNull ??
+          options.first;
+      if (kernel.mode.selected != fallback.id) {
+        kernel.mode.select(fallback.id);
+      }
+    }
+  }
+
   void _ensureAgentKernelMode() {
     if (_kernel case final SelectsMode kernel) {
       final agent = kernel.mode.options
@@ -875,12 +1026,32 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     _restoredOrchestratorSessionId = targetSessionId;
     final store = _customBoardStore ?? OrchestratorBoardStore.instance;
     final existing = await store.readEvents(targetSessionId);
-    if (_disposed || existing.isEmpty) return;
+    if (_disposed) return;
+    final persistedMode = await store.readSessionMode(targetSessionId);
+    if (_disposed) return;
+    if (existing.isEmpty && persistedMode == null) return;
     if (_orchestrator != null && _orchestrator!.hasActivity) return;
 
     final runtime = orchestrator;
     _boundOrchestratorSessionId = targetSessionId;
+    if (_exitBeforeRestore) {
+      runtime.exit(nextMode: _exitBeforeRestoreMode);
+    } else if (_initialOrchestratorMode case final initial?) {
+      runtime.restoreEnabled(initial);
+    }
     await runtime.loadFromDisk(targetSessionId);
+    if (_disposed) return;
+    if (runtime.isEnabled) {
+      _preferredSessionMode = orchestratorModeId;
+      _pendingModeToApply = null;
+      _ensureAgentKernelMode();
+    } else if (!_modePickedThisRun &&
+        runtime.restoredSessionMode != null &&
+        runtime.restoredSessionMode != orchestratorModeId) {
+      _preferredSessionMode = runtime.restoredSessionMode;
+      _pendingModeToApply = runtime.restoredSessionMode;
+      _applyPendingModeIfReady();
+    }
   }
 
   KernelChoice? get permissions => switch (_kernel) {

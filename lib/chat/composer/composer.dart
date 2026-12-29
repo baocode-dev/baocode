@@ -15,6 +15,7 @@ import '../../keybindings/chat_keybindings.dart';
 import '../../keybindings/key_chord.dart';
 import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
+import '../../orchestrator/orchestrator_board.dart' show orchestratorModeId;
 import '../../remote/remote_location.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_optical_widgets.dart';
@@ -2555,12 +2556,10 @@ class ChatComposerState extends State<ChatComposer>
     );
   }
 
-  static const _orchestratorModeId = '__orchestrator__';
-
   KernelOption _orchestratorModeOption(BuildContext context) {
     final isZh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
     return KernelOption(
-      _orchestratorModeId,
+      orchestratorModeId,
       'Orchestrator',
       Codicons.typeHierarchySub,
       isZh
@@ -2604,7 +2603,7 @@ class ChatComposerState extends State<ChatComposer>
       tapRegionGroupId: widget.tapRegionGroupId,
       focusNode: _focusNode,
       onSelected: (option) {
-        if (option.id == _orchestratorModeId) {
+        if (option.id == orchestratorModeId) {
           session.enterOrchestratorMode();
           _focusNode.requestFocus();
           return;
