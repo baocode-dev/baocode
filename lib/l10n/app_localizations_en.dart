@@ -16540,4 +16540,180 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$protocol account pool · $_temp0';
   }
+
+  @override
+  String get sidebarTags => 'Tags';
+
+  @override
+  String get sidebarAddTag => 'Add Tag…';
+
+  @override
+  String get sidebarNewTag => 'New Tag…';
+
+  @override
+  String get sidebarEditTags => 'Edit Tags…';
+
+  @override
+  String get tagPickerTitle => 'Tags';
+
+  @override
+  String get tagPickerEditTitle => 'Edit Tag';
+
+  @override
+  String get tagPickerNameHint => 'Tag name (empty for dot)';
+
+  @override
+  String get tagPickerAdd => 'Add';
+
+  @override
+  String get tagPickerClear => 'Clear';
+
+  @override
+  String get tagPickerEdit => 'Edit';
+
+  @override
+  String get tagPickerExisting => 'Tags';
+
+  @override
+  String get tagPickerColorDot => 'Color dot';
+
+  @override
+  String get tagPickerColorRed => 'Red';
+
+  @override
+  String get tagPickerColorOrange => 'Orange';
+
+  @override
+  String get tagPickerColorYellow => 'Yellow';
+
+  @override
+  String get tagPickerColorGreen => 'Green';
+
+  @override
+  String get tagPickerColorCyan => 'Cyan';
+
+  @override
+  String get tagPickerColorBlue => 'Blue';
+
+  @override
+  String get tagPickerColorPurple => 'Purple';
+
+  @override
+  String get tagPickerColorMagenta => 'Magenta';
+
+  @override
+  String get tagPickerColorNeutral => 'Neutral';
+
+  @override
+  String get cmdShowTodoTree => 'Show Todo Tree';
+
+  @override
+  String get todoTreeTitle => 'Todo Tree';
+
+  @override
+  String get todoTreeGroupByFile => 'Group by File';
+
+  @override
+  String get todoTreeGroupByTag => 'Group by Tag';
+
+  @override
+  String get todoTreeConfigureTags => 'Configure Tags';
+
+  @override
+  String get todoTreeTagsLabel => 'Tags (comma-separated)';
+
+  @override
+  String get todoTreeApplyTags => 'Apply Tags';
+
+  @override
+  String get todoTreeResetTags => 'Reset to Default Tags';
+
+  @override
+  String get todoTreeFilterPlaceholder => 'Filter todos...';
+
+  @override
+  String get todoTreeClearFilter => 'Clear Filter';
+
+  @override
+  String get todoTreeEmpty => 'No TODO comments found.';
+
+  @override
+  String get todoTreeNoMatches => 'No matching TODO comments.';
+
+  @override
+  String get todoTreeLimitHit => 'Result limit reached';
+
+  @override
+  String todoTreeSummaryFiles(int items, int files) {
+    String _temp0 = intl.Intl.pluralLogic(
+      items,
+      locale: localeName,
+      other: '$items items',
+      one: '1 item',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      files,
+      locale: localeName,
+      other: '$files files',
+      one: '1 file',
+    );
+    return '$_temp0 in $_temp1';
+  }
+
+  @override
+  String todoTreeSummaryTags(int items, int tags) {
+    String _temp0 = intl.Intl.pluralLogic(
+      items,
+      locale: localeName,
+      other: '$items items',
+      one: '1 item',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      tags,
+      locale: localeName,
+      other: '$tags tags',
+      one: '1 tag',
+    );
+    return '$_temp0 across $_temp1';
+  }
+
+  @override
+  String voiceModelDownloading(String model) {
+    return 'Downloading $model…';
+  }
+
+  @override
+  String voiceModelUnpacking(String model) {
+    return 'Preparing $model…';
+  }
+
+  @override
+  String voiceAutoDetectLanguage(String language) {
+    return 'Auto-detect · $language';
+  }
+
+  @override
+  String get voiceListening => 'Listening…';
+
+  @override
+  String get voiceFinalizing => 'Finalizing…';
+
+  @override
+  String get voiceReleaseSpaceHint => 'Release Space to finish · Esc to cancel';
+
+  @override
+  String get voiceMicPermissionDenied =>
+      'Microphone access is denied. Enable it in system privacy settings.';
+
+  @override
+  String get voiceNoMicDevice => 'No active microphone input device found.';
+
+  @override
+  String get voiceNoLinuxAudioBackend =>
+      'No Linux audio capture tool found. Install PipeWire (pw-record), PulseAudio (parec), or ALSA (arecord).';
+
+  @override
+  String voiceInputFailed(String error) {
+    return 'Voice input failed: $error';
+  }
 }

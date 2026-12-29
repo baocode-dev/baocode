@@ -1,0 +1,35 @@
+# bao_asr's library for this runner's targets, built on main for rust/ as
+# it is (bao_asr.yml), into packages/bao_asr/build/prebuilt/, where its
+# build hook takes it rather than compile tinyasr again. With none in the
+# cache (rust/ changed on a tag or PR, or bao_asr.yml has yet to run), the
+# hook builds it.
+name: bao_asr, prebuilt
+description: Restores bao_asr's library built on main, for its build hook
+inputs:
+  kind:
+    description: Target group (desktop)
+    default: desktop
+  root:
+    description: Where this repository is checked out
+    default: .
+  save:
+    description: Save the folder instead (bao_asr.yml, once it is built)
+    default: 'false'
+outputs:
+  hit:
+    description: Whether the library was in the cache
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - id: restore
+      if: inputs.save != 'true'
+      uses: actions/cache/restore@v5
+      with:
+        path: ${{ inputs.root }}/packages/bao_asr/build/prebuilt
+        key: bao-asr-v1-${{ inputs.kind }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('{0}/packages/bao_asr/rust/**', inputs.root)) }}
+    - if: inputs.save == 'true'
+      uses: actions/cache/save@v5
+      with:
+        path: ${{ inputs.root }}/packages/bao_asr/build/prebuilt
+        key: bao-asr-v1-${{ inputs.kind }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('{0}/packages/bao_asr/rust/**', inputs.root)) }}

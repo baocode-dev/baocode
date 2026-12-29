@@ -7,6 +7,7 @@ import '../claude/claude_runtime.dart';
 import '../claude/claude_settings_file.dart';
 import '../claude/claude_unavailable.dart';
 import '../claude/cli_locator.dart';
+import '../platform/process_tree.dart';
 import '../protocol.dart';
 import '../rpc/rpc_peer.dart';
 import 'remote_server.dart' show paramsOf;
@@ -104,6 +105,7 @@ class ServerClaude {
         environment: env,
         includeParentEnvironment: false,
       );
+      trackManagedChildProcess(process.pid);
     } on Object {
       if (file != null) await ClaudeSettingsFile.delete(file);
       rethrow;

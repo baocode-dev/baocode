@@ -485,6 +485,93 @@ void main() {
     expect(traces.last.received.single.body, contains('"id":"msg_2"'));
   });
 
+  test('while tracing, _Call.events truncates in real time once over budget '
+      'and appends a truncation marker without unbounded growth', () {
+    final traces = <UsageTrace>[];
+    meter = ClaudeUsageMeter(
+      record: (call, {trace}) {
+        kept.add(call);
+        if (trace != null) traces.add(trace);
+      },
+      session: () => 's1',
+      tracing: () => true,
+      maxTraceBody: 256,
+      clock: () => now,
+    );
+
+    // Streamed call exceeding 256 chars across many deltas.
+    meter.receive(
+      event({
+        'type': 'message_start',
+        'message': {
+          'id': 'msg_big_stream',
+          'usage': {'input_tokens': 10},
+        },
+      }),
+    );
+    for (var i = 0; i < 40; i++) {
+      meter.receive(
+        event({
+          'type': 'content_block_delta',
+          'index': 0,
+          'delta': {'type': 'text_delta', 'text': 'chunk-$i-${'z' * 30}'},
+        }),
+      );
+    }
+    meter.receive(event({'type': 'message_stop'}));
+
+    // Whole assistant call exceeding 256 chars.
+    meter.receive(
+      assistant('msg_big_whole', {
+        'input_tokens': 5,
+        'output_tokens': 7,
+      }, parent: 't1'),
+    );
+    meter.receive({
+      'type': 'assistant',
+      'parent_tool_use_id': 't1',
+      'message': {
+        'id': 'msg_big_whole',
+        'usage': {'input_tokens': 5, 'output_tokens': 9},
+        'content': [
+          {'type': 'text', 'text': 'w' * 500},
+        ],
+      },
+    });
+    meter.receive({'type': 'result'});
+
+    expect(traces, hasLength(2));
+    final streamed = UsageTrace.fromJson(traces.first.toJson())!;
+    expect(streamed.received.single.truncated, isTrue);
+    expect(
+      streamed.received.single.body,
+      endsWith(UsageTraceMessage.truncationMarker),
+    );
+    expect(
+      streamed.received.single.body.length,
+      lessThanOrEqualTo(256 + UsageTraceMessage.truncationMarker.length),
+    );
+    // Late chunks were dropped in real time instead of accumulating.
+    expect(streamed.received.single.body, isNot(contains('chunk-39')));
+    expect(
+      UsageTraceMessage.truncationMarker
+          .allMatches(streamed.received.single.body)
+          .length,
+      1,
+    );
+
+    final whole = UsageTrace.fromJson(traces.last.toJson())!;
+    expect(whole.received.single.truncated, isTrue);
+    expect(
+      whole.received.single.body,
+      endsWith(UsageTraceMessage.truncationMarker),
+    );
+    expect(
+      whole.received.single.body.length,
+      lessThanOrEqualTo(256 + UsageTraceMessage.truncationMarker.length),
+    );
+  });
+
   test('without tracing, no answer kept', () {
     meter
       ..receive(

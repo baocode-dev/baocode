@@ -59,6 +59,7 @@ class StdioTransport extends McpTransport {
       runInShell: Platform.isWindows,
     );
     _process = process;
+    trackManagedChildProcess(process.pid);
     process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
@@ -110,6 +111,9 @@ class StdioTransport extends McpTransport {
     final process = _process;
     _process = null;
     if (process == null) return;
+    // Snapshot descendants before closing stdin so an MCP launcher (e.g.
+    // `npx` or `cmd.exe`) exiting quickly cannot orphan its `node` server.
+    final snapshot = snapshotProcessTreeSync(process.pid);
     try {
       await process.stdin.close();
     } on Object {
@@ -119,7 +123,13 @@ class StdioTransport extends McpTransport {
       const Duration(seconds: 2),
       onTimeout: () => -1,
     );
-    if (exited == -1) await killTree(process.pid);
+    if (exited == -1 || !snapshot.isEmpty) {
+      await killTree(
+        process.pid,
+        exited: process.exitCode.then<void>((_) {}),
+        initialSnapshot: snapshot,
+      );
+    }
   }
 }
 
@@ -255,8 +265,9 @@ class StreamableHttpTransport extends McpTransport {
       request.headers.set(key, value);
     }
     if (auth case final auth?) {
-      for (final MapEntry(:key, :value)
-          in (await auth().timeout(remaining())).entries) {
+      for (final MapEntry(:key, :value) in (await auth().timeout(
+        remaining(),
+      )).entries) {
         request.headers.set(key, value);
       }
     }

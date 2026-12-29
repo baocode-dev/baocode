@@ -4,6 +4,9 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:bao_agent/bao_agent.dart'
+    show killTree, trackManagedChildProcess;
+
 /// Runs [body], which starts processes, on an isolate of its own, for what
 /// it returns or throws (both sent back, so to be sent). A process is
 /// started by forking this one, which holds up the isolate that asks for
@@ -109,6 +112,7 @@ Future<ProcessResult> _runCommand(
     includeParentEnvironment: includeParentEnvironment,
     runInShell: runInShell,
   );
+  trackManagedChildProcess(process.pid);
   final decoder = Utf8Decoder(allowMalformed: allowMalformedUtf8);
   final stdoutFuture = process.stdout.transform(decoder).join();
   final stderrFuture = process.stderr.transform(decoder).join();
@@ -118,7 +122,7 @@ Future<ProcessResult> _runCommand(
     try {
       exitCode = await process.exitCode.timeout(timeout);
     } on TimeoutException {
-      process.kill();
+      unawaited(killTree(process.pid, force: true));
       unawaited(stdoutFuture.catchError((Object _) => ''));
       unawaited(stderrFuture.catchError((Object _) => ''));
       rethrow;
@@ -153,6 +157,7 @@ Future<ProcessRun> _run(
     workingDirectory: workingDirectory,
     environment: environment,
   );
+  trackManagedChildProcess(process.pid);
   final stdout = BytesBuilder(copy: false);
   final stderr = StringBuffer();
   final reading = Future.wait([
@@ -169,7 +174,7 @@ Future<ProcessRun> _run(
   final code = await process.exitCode.timeout(
     timeout,
     onTimeout: () {
-      process.kill();
+      unawaited(killTree(process.pid, force: true));
       return -1;
     },
   );

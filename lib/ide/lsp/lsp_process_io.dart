@@ -3,7 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/local.dart'
-    show WatchChange, stopProcessTree, watchRecursively;
+    show
+        WatchChange,
+        stopProcessTree,
+        trackManagedChildProcess,
+        watchRecursively;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -17,6 +21,7 @@ import 'lsp_workspace_resolver.dart';
 class _IoLspProcess implements LspProcess {
   _IoLspProcess(this._process) {
     LspProcesses._live.add(this);
+    trackManagedChildProcess(_process.pid);
     // Writes to a server that died fail here, not as uncaught errors.
     _process.stdin.done.then<void>((_) {}, onError: (Object _) {});
     unawaited(LspProcesses.registry.add(_process.pid));

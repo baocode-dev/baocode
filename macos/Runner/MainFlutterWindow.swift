@@ -827,6 +827,9 @@ class MainFlutterWindow: BaoWindow {
     // The channel build's login window (see lib/channel/account/).
     loginWindow = LoginWindowChannel(messenger: messenger)
 
+    // On-device voice input microphone capture (see lib/voice/).
+    voiceAudio = VoiceAudioChannel(messenger: messenger)
+
     // Paths the system asks the app to open (see AppDelegate.swift).
     OpenRequests.shared.attach(to: messenger)
 
@@ -910,6 +913,7 @@ class MainFlutterWindow: BaoWindow {
 
   private var attention: Attention?
   private var loginWindow: LoginWindowChannel?
+  private var voiceAudio: VoiceAudioChannel?
 
   /// Kept out of sight while the nib shows it at launch, until the app
   /// has finished launching (see awakeFromNib).

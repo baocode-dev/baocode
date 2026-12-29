@@ -53,6 +53,7 @@ class LayoutContribution extends WorkbenchRegistrations {
           'Show Source Control',
           IdeSideView.sourceControl,
         ),
+        show('workbench.view.todoTree', 'Show Todo Tree', IdeSideView.todoTree),
         show(
           'workbench.view.extensions',
           'Show Extensions',

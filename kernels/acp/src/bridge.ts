@@ -22,10 +22,12 @@ import { fileURLToPath } from "node:url";
 import {
   findExecutable,
   formatForeignBriefReminder,
+  killProcessTreeBestEffort,
   parseCliArgs,
   parseUnifiedDiff,
   resolveSessionMcpServers,
   resolveSpawnCommand,
+  spawnProcessTree,
   splitPath,
 } from "@baocode/kernel-sdk";
 import type {
@@ -906,7 +908,7 @@ async function probeVersion(
   }
   try {
     const spawnSpec = resolveSpawnCommand(executable, versionArgs, { env });
-    const proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
+    const proc = spawnProcessTree([spawnSpec.command, ...spawnSpec.args], {
       stdout: "pipe",
       stderr: "pipe",
       stdin: "ignore",
@@ -914,11 +916,7 @@ async function probeVersion(
       windowsHide: true,
     });
     const timer = setTimeout(() => {
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // Ignore already exited.
-      }
+      killProcessTreeBestEffort(proc, { signal: "SIGKILL" });
     }, DEFAULT_VERSION_TIMEOUT_MS);
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(proc.stdout).text().catch(() => ""),
@@ -1109,7 +1107,7 @@ function spawnManagedTerminal(
     argv = [command, ...args];
   }
 
-  const proc = Bun.spawn(argv, {
+  const proc = spawnProcessTree(argv, {
     cwd: termCwd,
     env: envMap,
     stdin: "ignore",
@@ -1569,9 +1567,14 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
     let activeReplayUserId: string | null = null;
     let replayUserText = "";
     let activitySet = false;
+    const boundSessionId =
+      ctx.sessionId?.trim() || ctx.resume?.id?.trim() || undefined;
+    const sessionEnv: Record<string, string | undefined> | undefined =
+      boundSessionId ? { BAOCODE_SESSION_ID: boundSessionId } : undefined;
     let currentEnv: Record<string, string | undefined> = buildMergedEnv(
       host,
       opts,
+      sessionEnv,
     );
 
     // Push initial default options/commands/health
@@ -1709,11 +1712,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
       for (const [id, term] of terminals) {
         terminals.delete(id);
         if (term.exitStatus === null) {
-          try {
-            term.proc.kill("SIGTERM");
-          } catch {
-            // Ignore already exited.
-          }
+          killProcessTreeBestEffort(term.proc, { signal: "SIGTERM" });
         }
       }
     }
@@ -2289,11 +2288,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           const terminalId = asString(params.terminalId);
           const term = terminalId ? terminals.get(terminalId) : undefined;
           if (term && term.exitStatus === null) {
-            try {
-              term.proc.kill("SIGTERM");
-            } catch {
-              // Ignore already exited.
-            }
+            killProcessTreeBestEffort(term.proc, { signal: "SIGTERM" });
           }
           return {};
         }
@@ -2304,11 +2299,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           if (term) {
             terminals.delete(terminalId!);
             if (term.exitStatus === null) {
-              try {
-                term.proc.kill("SIGTERM");
-              } catch {
-                // Ignore already exited.
-              }
+              killProcessTreeBestEffort(term.proc, { signal: "SIGTERM" });
             }
           }
           return {};
@@ -2392,7 +2383,10 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
         );
         assertActive();
         clientProxyKey = JSON.stringify(host.proxyEnv ?? {});
-        currentEnv = buildMergedEnv(host, opts, spec.env);
+        currentEnv = buildMergedEnv(host, opts, {
+          ...spec.env,
+          ...sessionEnv,
+        });
         intentionalClose = false;
         serverModel = null;
         serverMode = null;

@@ -1,6 +1,10 @@
 // @bun
 // acp/src/client.ts
-import { resolveSpawnCommand } from "@baocode/kernel-sdk";
+import {
+  resolveSpawnCommand,
+  spawnProcessTree,
+  terminateProcessTree
+} from "@baocode/kernel-sdk";
 var ACP_CLOSED_CODE = -32099;
 var ACP_TIMEOUT_CODE = -32098;
 var ACP_METHOD_NOT_FOUND = -32601;
@@ -102,7 +106,7 @@ class AcpClient {
     const spawnSpec = resolveSpawnCommand(options.command, options.args, {
       env: options.env
     });
-    this.proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
+    this.proc = spawnProcessTree([spawnSpec.command, ...spawnSpec.args], {
       cwd: options.cwd,
       env: cleanEnv(options.env),
       stdin: "pipe",
@@ -210,35 +214,18 @@ class AcpClient {
       return this.closePromise;
     this.markClosed("ACP client closed");
     this.closePromise = (async () => {
-      try {
-        await this.stdin.end?.();
-      } catch {}
-      if (this._exitCode !== null)
-        return;
-      try {
-        this.proc.kill("SIGTERM");
-      } catch {}
-      const waitWithTimeout = async (ms) => {
-        let timer;
-        try {
-          return await Promise.race([
-            this.exited.then(() => true),
-            new Promise((r) => {
-              timer = setTimeout(() => r(false), ms);
-            })
-          ]);
-        } finally {
-          if (timer !== undefined)
-            clearTimeout(timer);
+      if (this._exitCode !== null) {
+        if (process.platform !== "win32") {
+          await terminateProcessTree(this.proc, {
+            graceMs: Math.min(graceMs, 400)
+          });
         }
-      };
-      const exitedInTime = await waitWithTimeout(graceMs);
-      if (!exitedInTime && this._exitCode === null) {
-        try {
-          this.proc.kill("SIGKILL");
-        } catch {}
-        await waitWithTimeout(500);
+        return;
       }
+      await terminateProcessTree(this.proc, {
+        graceMs,
+        closeStdin: () => this.stdin.end?.()
+      });
     })();
     return this.closePromise;
   }
@@ -397,15 +384,17 @@ import {
   resolve,
   sep
 } from "path";
-import process from "process";
+import process2 from "process";
 import { fileURLToPath } from "url";
 import {
   findExecutable,
   formatForeignBriefReminder,
+  killProcessTreeBestEffort,
   parseCliArgs,
   parseUnifiedDiff,
   resolveSessionMcpServers,
   resolveSpawnCommand as resolveSpawnCommand2,
+  spawnProcessTree as spawnProcessTree2,
   splitPath
 } from "@baocode/kernel-sdk";
 var DEFAULT_VERSION_TIMEOUT_MS = 3000;
@@ -1057,7 +1046,7 @@ async function probeVersion(executable, versionArgs, env) {
   }
   try {
     const spawnSpec = resolveSpawnCommand2(executable, versionArgs, { env });
-    const proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
+    const proc = spawnProcessTree2([spawnSpec.command, ...spawnSpec.args], {
       stdout: "pipe",
       stderr: "pipe",
       stdin: "ignore",
@@ -1065,9 +1054,7 @@ async function probeVersion(executable, versionArgs, env) {
       windowsHide: true
     });
     const timer = setTimeout(() => {
-      try {
-        proc.kill("SIGKILL");
-      } catch {}
+      killProcessTreeBestEffort(proc, { signal: "SIGKILL" });
     }, DEFAULT_VERSION_TIMEOUT_MS);
     const [stdout, stderr, exitCode] = await Promise.all([
       new Response(proc.stdout).text().catch(() => ""),
@@ -1190,11 +1177,11 @@ function spawnManagedTerminal(id, params, workspaceRoot, baseEnv) {
   }
   let argv;
   if (!hasArgs && /[\s|&;<>()$`"']/.test(command) && !existsSync(command)) {
-    argv = process.platform === "win32" ? ["cmd.exe", "/c", command] : ["/bin/sh", "-c", command];
+    argv = process2.platform === "win32" ? ["cmd.exe", "/c", command] : ["/bin/sh", "-c", command];
   } else {
     argv = [command, ...args];
   }
-  const proc = Bun.spawn(argv, {
+  const proc = spawnProcessTree2(argv, {
     cwd: termCwd,
     env: envMap,
     stdin: "ignore",
@@ -1350,7 +1337,7 @@ function createAcpKernel(opts) {
     if (opts.resolveLaunch) {
       let spec;
       try {
-        spec = await opts.resolveLaunch(host, process.cwd(), {}, "health");
+        spec = await opts.resolveLaunch(host, process2.cwd(), {}, "health");
       } catch (err) {
         return {
           status: "failed",
@@ -1414,7 +1401,7 @@ function createAcpKernel(opts) {
   async function queryAcpSessions(host, cwd) {
     let spec;
     try {
-      spec = await resolveLaunch(host, cwd ?? process.cwd(), {}, "catalog");
+      spec = await resolveLaunch(host, cwd ?? process2.cwd(), {}, "catalog");
     } catch {
       return [];
     }
@@ -1502,7 +1489,7 @@ function createAcpKernel(opts) {
     }
   } : undefined;
   function createSession(ctx) {
-    const workspaceRoot = ctx.cwd ? resolve(ctx.cwd) : process.cwd();
+    const workspaceRoot = ctx.cwd ? resolve(ctx.cwd) : process2.cwd();
     const { emit, host } = ctx;
     let client = null;
     let startPromise = null;
@@ -1561,7 +1548,9 @@ function createAcpKernel(opts) {
     let activeReplayUserId = null;
     let replayUserText = "";
     let activitySet = false;
-    let currentEnv = buildMergedEnv(host, opts);
+    const boundSessionId = ctx.sessionId?.trim() || ctx.resume?.id?.trim() || undefined;
+    const sessionEnv = boundSessionId ? { BAOCODE_SESSION_ID: boundSessionId } : undefined;
+    let currentEnv = buildMergedEnv(host, opts, sessionEnv);
     const initialPatch = {
       health: { status: "idle" }
     };
@@ -1672,9 +1661,7 @@ function createAcpKernel(opts) {
       for (const [id, term] of terminals) {
         terminals.delete(id);
         if (term.exitStatus === null) {
-          try {
-            term.proc.kill("SIGTERM");
-          } catch {}
+          killProcessTreeBestEffort(term.proc, { signal: "SIGTERM" });
         }
       }
     }
@@ -2104,9 +2091,7 @@ function createAcpKernel(opts) {
           const terminalId = asString(params.terminalId);
           const term = terminalId ? terminals.get(terminalId) : undefined;
           if (term && term.exitStatus === null) {
-            try {
-              term.proc.kill("SIGTERM");
-            } catch {}
+            killProcessTreeBestEffort(term.proc, { signal: "SIGTERM" });
           }
           return {};
         }
@@ -2116,9 +2101,7 @@ function createAcpKernel(opts) {
           if (term) {
             terminals.delete(terminalId);
             if (term.exitStatus === null) {
-              try {
-                term.proc.kill("SIGTERM");
-              } catch {}
+              killProcessTreeBestEffort(term.proc, { signal: "SIGTERM" });
             }
           }
           return {};
@@ -2181,7 +2164,10 @@ function createAcpKernel(opts) {
         const spec = await resolveLaunch(host, workspaceRoot, desiredSettings, "session");
         assertActive();
         clientProxyKey = JSON.stringify(host.proxyEnv ?? {});
-        currentEnv = buildMergedEnv(host, opts, spec.env);
+        currentEnv = buildMergedEnv(host, opts, {
+          ...spec.env,
+          ...sessionEnv
+        });
         intentionalClose = false;
         serverModel = null;
         serverMode = null;

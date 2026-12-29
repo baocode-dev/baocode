@@ -15583,4 +15583,155 @@ class AppLocalizationsZh extends AppLocalizations {
   String pluginsModelProxyAccountPool(String protocol, int count) {
     return '$protocol 账号池 · $count 个账号';
   }
+
+  @override
+  String get sidebarTags => '标签';
+
+  @override
+  String get sidebarAddTag => '添加标签…';
+
+  @override
+  String get sidebarNewTag => '新建标签…';
+
+  @override
+  String get sidebarEditTags => '编辑标签…';
+
+  @override
+  String get tagPickerTitle => '标签';
+
+  @override
+  String get tagPickerEditTitle => '编辑标签';
+
+  @override
+  String get tagPickerNameHint => '标签名（留空为纯色点）';
+
+  @override
+  String get tagPickerAdd => '添加';
+
+  @override
+  String get tagPickerClear => '清除';
+
+  @override
+  String get tagPickerEdit => '编辑';
+
+  @override
+  String get tagPickerExisting => '已有标签';
+
+  @override
+  String get tagPickerColorDot => '纯色点';
+
+  @override
+  String get tagPickerColorRed => '红色';
+
+  @override
+  String get tagPickerColorOrange => '橙色';
+
+  @override
+  String get tagPickerColorYellow => '黄色';
+
+  @override
+  String get tagPickerColorGreen => '绿色';
+
+  @override
+  String get tagPickerColorCyan => '青色';
+
+  @override
+  String get tagPickerColorBlue => '蓝色';
+
+  @override
+  String get tagPickerColorPurple => '紫色';
+
+  @override
+  String get tagPickerColorMagenta => '品红';
+
+  @override
+  String get tagPickerColorNeutral => '中性灰';
+
+  @override
+  String get cmdShowTodoTree => '显示待办树';
+
+  @override
+  String get todoTreeTitle => '待办树';
+
+  @override
+  String get todoTreeGroupByFile => '按文件分组';
+
+  @override
+  String get todoTreeGroupByTag => '按标签分组';
+
+  @override
+  String get todoTreeConfigureTags => '配置标签';
+
+  @override
+  String get todoTreeTagsLabel => '标签（逗号分隔）';
+
+  @override
+  String get todoTreeApplyTags => '应用标签';
+
+  @override
+  String get todoTreeResetTags => '恢复默认标签';
+
+  @override
+  String get todoTreeFilterPlaceholder => '筛选待办...';
+
+  @override
+  String get todoTreeClearFilter => '清除筛选';
+
+  @override
+  String get todoTreeEmpty => '未找到 TODO 注释。';
+
+  @override
+  String get todoTreeNoMatches => '没有匹配的 TODO 注释。';
+
+  @override
+  String get todoTreeLimitHit => '已达到结果上限';
+
+  @override
+  String todoTreeSummaryFiles(int items, int files) {
+    return '$files 个文件中共 $items 项';
+  }
+
+  @override
+  String todoTreeSummaryTags(int items, int tags) {
+    return '$tags 个标签中共 $items 项';
+  }
+
+  @override
+  String voiceModelDownloading(String model) {
+    return '正在下载 $model…';
+  }
+
+  @override
+  String voiceModelUnpacking(String model) {
+    return '正在解压 $model…';
+  }
+
+  @override
+  String voiceAutoDetectLanguage(String language) {
+    return '自动检测 · $language';
+  }
+
+  @override
+  String get voiceListening => '正在聆听…';
+
+  @override
+  String get voiceFinalizing => '正在整理…';
+
+  @override
+  String get voiceReleaseSpaceHint => '松开空格完成 · Esc 取消';
+
+  @override
+  String get voiceMicPermissionDenied => '麦克风权限被拒绝，请在系统隐私设置中允许 BaoCode 使用麦克风。';
+
+  @override
+  String get voiceNoMicDevice => '未检测到可用的麦克风设备。';
+
+  @override
+  String get voiceNoLinuxAudioBackend =>
+      '未找到 Linux 录音工具，请安装 PipeWire (pw-record)、PulseAudio (parec) 或 ALSA (arecord)。';
+
+  @override
+  String voiceInputFailed(String error) {
+    return '语音输入失败：$error';
+  }
 }

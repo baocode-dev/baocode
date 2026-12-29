@@ -4169,6 +4169,12 @@ class CodexSession implements KernelSession {
             env: {
               ...launch.env,
               ...attemptMcpConfig.env,
+              ...((this.ctx.sessionId?.trim() || this.ctx.resume?.id?.trim())
+                ? {
+                    BAOCODE_SESSION_ID:
+                      this.ctx.sessionId?.trim() || this.ctx.resume?.id?.trim(),
+                  }
+                : {}),
             },
             ...callbacksFor(() => attemptRef),
           });

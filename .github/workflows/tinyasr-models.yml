@@ -1,0 +1,246 @@
+# Packages and hosts dkaraush/tinyasr model files on R2 at
+# `https://dl.baocode.dev/models/tinyasr/<version>/` with immutable caching,
+# license provenance (`LICENSE`, `LICENSE-EXCEPTION.md`, `SOURCE.txt`), and a
+# short-cached `latest.json` pointer for on-device voice input downloads.
+#
+#   git tag tinyasr-models-8bdecc4d2bdd && git push origin tinyasr-models-8bdecc4d2bdd
+#                                      package the pinned upstream commit and
+#                                      publish to R2 (requires `tinyasr-models-*`
+#                                      in the `release` environment tag rules)
+#   Actions -> TinyASR Models -> Run workflow
+#                                      dry-run by default; set `publish: true`
+#                                      to upload (requires the branch to be
+#                                      allowed by the `release` environment)
+name: TinyASR Models
+
+on:
+  push:
+    tags: ['tinyasr-models-*']
+  pull_request:
+    paths:
+      - .github/workflows/tinyasr-models.yml
+      - tool/build_tinyasr_manifest.mjs
+      - tool/build_tinyasr_manifest.test.mjs
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: Commit SHA, tag, or branch of dkaraush/tinyasr to host
+        required: false
+        default: '8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0'
+        type: string
+      publish:
+        description: Upload packaged models and latest.json to R2 / dl.baocode.dev
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tinyasr-models-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DEFAULT_UPSTREAM_REF: '8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0'
+  UPSTREAM_REPO: 'https://github.com/dkaraush/tinyasr.git'
+  CDN_BASE_URL: 'https://dl.baocode.dev/models/tinyasr'
+
+jobs:
+  test:
+    name: Test manifest builder
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run unit tests
+        run: node --test tool/build_tinyasr_manifest.test.mjs
+
+  package:
+    name: Verify upstream models & manifest
+    needs: [test]
+    if: github.event_name == 'workflow_dispatch' || (github.ref_type == 'tag' && startsWith(github.ref_name, 'tinyasr-models-'))
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      commit: ${{ steps.meta.outputs.commit }}
+      published_at: ${{ steps.meta.outputs.published_at }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Resolve upstream ref
+        id: ref
+        env:
+          INPUT_REF: ${{ inputs.upstream_ref }}
+        run: |
+          ref="${INPUT_REF:-$DEFAULT_UPSTREAM_REF}"
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ -z "$INPUT_REF" ]; then
+            suffix="${GITHUB_REF_NAME#tinyasr-models-}"
+            if [[ "$suffix" =~ ^[0-9a-f]{40}$ ]]; then
+              ref="$suffix"
+            elif [ "$suffix" != "${DEFAULT_UPSTREAM_REF:0:12}" ] && [ "$suffix" != "$DEFAULT_UPSTREAM_REF" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match DEFAULT_UPSTREAM_REF (${DEFAULT_UPSTREAM_REF:0:12}) and is not a full 40-char commit SHA"
+              exit 1
+            fi
+          fi
+          if [[ ! "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] || [[ "$ref" == *".."* ]]; then
+            echo "::error::Invalid upstream_ref '$ref'"
+            exit 1
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "Upstream ref: $ref"
+      - name: Sparse-checkout dkaraush/tinyasr
+        env:
+          UPSTREAM_REF: ${{ steps.ref.outputs.ref }}
+        run: |
+          git init upstream
+          git -C upstream remote add origin "$UPSTREAM_REPO"
+          git -C upstream sparse-checkout init --no-cone
+          git -C upstream sparse-checkout set '/models/*.gz' '/LICENSE' '/LICENSE-EXCEPTION.md' '/web/index.html'
+          git -C upstream fetch --depth=1 --filter=blob:none origin -- "$UPSTREAM_REF"
+          git -C upstream checkout --detach FETCH_HEAD
+          echo "Resolved commit: $(git -C upstream rev-parse HEAD)"
+      - name: Build manifest (dry-run, no copy)
+        id: meta
+        run: |
+          commit=$(git -C upstream rev-parse HEAD)
+          published_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          node tool/build_tinyasr_manifest.mjs \
+            --upstream-dir upstream \
+            --out-dir dist \
+            --commit "$commit" \
+            --base-url "$CDN_BASE_URL" \
+            --published-at "$published_at" \
+            --skip-copy
+          version=$(jq -r '.version' dist/latest.json)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "published_at=$published_at" >> "$GITHUB_OUTPUT"
+          cat dist/latest.json
+      - uses: actions/upload-artifact@v6
+        with:
+          name: tinyasr-manifests
+          if-no-files-found: error
+          path: |
+            dist/latest.json
+            dist/${{ steps.meta.outputs.version }}/manifest.json
+            dist/${{ steps.meta.outputs.version }}/SOURCE.txt
+
+  publish:
+    name: Publish to dl.baocode.dev/models/tinyasr/
+    needs: [package]
+    if: >-
+      (github.ref_type == 'tag' && startsWith(github.ref_name, 'tinyasr-models-')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    environment: release
+    concurrency:
+      group: tinyasr-models-publish
+      cancel-in-progress: false
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+      UPSTREAM_COMMIT: ${{ needs.package.outputs.commit }}
+      PUBLISHED_AT: ${{ needs.package.outputs.published_at }}
+      R2_BUCKET: ${{ vars.R2_BUCKET }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: auto
+      AWS_ENDPOINT_URL: https://${{ secrets.R2_ACCOUNT_ID }}.r2.cloudflarestorage.com
+      # R2 does not accept every checksum newer AWS CLIs send by default.
+      AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+      AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Sparse-checkout exact upstream commit
+        run: |
+          git init upstream
+          git -C upstream remote add origin "$UPSTREAM_REPO"
+          git -C upstream sparse-checkout init --no-cone
+          git -C upstream sparse-checkout set '/models/*.gz' '/LICENSE' '/LICENSE-EXCEPTION.md' '/web/index.html'
+          git -C upstream fetch --depth=1 --filter=blob:none origin -- "$UPSTREAM_COMMIT"
+          git -C upstream checkout --detach FETCH_HEAD
+          actual=$(git -C upstream rev-parse HEAD)
+          [ "$actual" = "$UPSTREAM_COMMIT" ] || { echo "::error::commit mismatch: $actual != $UPSTREAM_COMMIT"; exit 1; }
+      - name: Build release directory & manifest
+        run: |
+          node tool/build_tinyasr_manifest.mjs \
+            --upstream-dir upstream \
+            --out-dir dist \
+            --commit "$UPSTREAM_COMMIT" \
+            --version "$VERSION" \
+            --base-url "$CDN_BASE_URL" \
+            --published-at "$PUBLISHED_AT"
+      - name: Reject overwrite of conflicting immutable manifest
+        run: |
+          url="$CDN_BASE_URL/$VERSION/manifest.json"
+          remote_file=$(mktemp)
+          trap 'rm -f "$remote_file"' EXIT
+          code=$(curl -sS -o "$remote_file" -w '%{http_code}' -H 'Accept-Encoding: identity' "$url")
+          if [ "$code" = "200" ]; then
+            local_sha=$(jq -r '.manifestSha256' dist/latest.json)
+            remote_sha=$(sha256sum "$remote_file" | awk '{print $1}')
+            if [ "$remote_sha" != "$local_sha" ]; then
+              echo "::error::Immutable $url already exists with different sha256 ($remote_sha != $local_sha); refusing to overwrite"
+              exit 1
+            fi
+            echo "Existing immutable $url matches local sha256 ($local_sha)"
+          elif [ "$code" = "404" ]; then
+            echo "No existing $url (404); proceeding with initial upload"
+          else
+            echo "::error::Unexpected HTTP $code checking existing $url"
+            exit 1
+          fi
+      - name: Upload immutable versioned assets
+        run: |
+          dir="dist/$VERSION"
+          immutable='public, max-age=31536000, immutable'
+          aws s3 cp "$dir" "s3://$R2_BUCKET/models/tinyasr/$VERSION/" \
+            --recursive --exclude '*' --include '*.gz' \
+            --cache-control "$immutable" --content-type application/gzip
+          for f in LICENSE LICENSE-EXCEPTION.md SOURCE.txt; do
+            aws s3 cp "$dir/$f" "s3://$R2_BUCKET/models/tinyasr/$VERSION/$f" \
+              --cache-control "$immutable" --content-type 'text/plain; charset=utf-8'
+          done
+          aws s3 cp "$dir/manifest.json" "s3://$R2_BUCKET/models/tinyasr/$VERSION/manifest.json" \
+            --cache-control "$immutable" --content-type application/json
+      - name: Verify immutable assets and remote manifest sha256
+        run: |
+          dir="dist/$VERSION"
+          for file in "$dir"/*; do
+            name=$(basename "$file")
+            url="$CDN_BASE_URL/$VERSION/$name"
+            expected=$(stat -c %s "$file")
+            served=$(curl -fsSI -H 'Accept-Encoding: identity' "$url" | tr -d '\r' | awk 'tolower($1) == "content-length:" { print $2 }')
+            echo "$url: $served bytes (expected $expected)"
+            [ "$served" = "$expected" ] || { echo "::error::$url size mismatch ($served != $expected)"; exit 1; }
+          done
+          expected_sha=$(jq -r '.manifestSha256' dist/latest.json)
+          manifest_url="$CDN_BASE_URL/$VERSION/manifest.json"
+          curl -fsS -H 'Accept-Encoding: identity' "$manifest_url" | sha256sum | awk -v expected="$expected_sha" '$1 == expected { ok=1 } END { exit !ok }'
+          echo "Verified remote $manifest_url sha256 == $expected_sha"
+      - name: Upload latest.json last and verify
+        run: |
+          aws s3 cp dist/latest.json "s3://$R2_BUCKET/models/tinyasr/latest.json" \
+            --cache-control 'public, max-age=300' --content-type application/json
+          latest_url="$CDN_BASE_URL/latest.json"
+          fetched=$(curl -fsS -H 'Accept-Encoding: identity' "${latest_url}?cb=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}")
+          expected_ver=$(jq -r '.version' dist/latest.json)
+          expected_sha=$(jq -r '.manifestSha256' dist/latest.json)
+          got_ver=$(printf '%s' "$fetched" | jq -r '.version')
+          got_sha=$(printf '%s' "$fetched" | jq -r '.manifestSha256')
+          [ "$got_ver" = "$expected_ver" ] || { echo "::error::latest.json version mismatch ($got_ver != $expected_ver)"; exit 1; }
+          [ "$got_sha" = "$expected_sha" ] || { echo "::error::latest.json manifestSha256 mismatch ($got_sha != $expected_sha)"; exit 1; }
+          manifest_url=$(printf '%s' "$fetched" | jq -r '.manifestUrl')
+          [ "$manifest_url" = "$CDN_BASE_URL/$expected_ver/manifest.json" ] || { echo "::error::latest.json manifestUrl mismatch ($manifest_url)"; exit 1; }
+          echo "## TinyASR models \`$VERSION\` (\`${UPSTREAM_COMMIT::12}\`)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Published [$latest_url]($latest_url) -> [$manifest_url]($manifest_url)" >> "$GITHUB_STEP_SUMMARY"

@@ -180,6 +180,7 @@ class TaskManager {
       includeParentEnvironment: false,
     );
     task.process = process;
+    trackManagedChildProcess(process.pid);
     unawaited(process.stdin.close().catchError((_) {}));
     final sink = File(task.outputFile).openWrite(mode: FileMode.append);
     final output = ProcessOutput(process, sink.add, sink.add);
@@ -189,7 +190,12 @@ class TaskManager {
         : Timer(limit, () {
             if (task.status.done) return;
             task.timedOut = true;
-            unawaited(killTree(process.pid));
+            unawaited(
+              killTree(
+                process.pid,
+                exited: process.exitCode.then<void>((_) {}),
+              ),
+            );
           });
     unawaited(() async {
       final code = await process.exitCode;
@@ -369,7 +375,7 @@ class TaskManager {
     task.status = TaskStatus.killed;
     task.cancel.cancel('stopped');
     if (task.process case final process?) {
-      await killTree(process.pid);
+      await killTree(process.pid, exited: process.exitCode.then<void>((_) {}));
     }
     if (!task.isShell) finish(task, TaskStatus.killed);
     // A shell's end is noted when its process exits: soon after.
@@ -386,7 +392,10 @@ class TaskManager {
       await stop(task.id);
     }
     for (final command in [...foreground.values]) {
-      await killTree(command.process.pid);
+      await killTree(
+        command.process.pid,
+        exited: command.process.exitCode.then<void>((_) {}),
+      );
     }
   }
 }

@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:bao_remote/local.dart'
+    show stopProcessTree, trackManagedChildProcess;
 import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -92,6 +94,7 @@ Future<ProcessResult> _run(
   String? input,
 }) async {
   final process = await Process.start(executable, arguments);
+  trackManagedChildProcess(process.pid);
   // Leniently: what goes to stderr is not always UTF-8 (PowerShell's
   // progress, in the system's code page on a Chinese Windows).
   const decoder = Utf8Decoder(allowMalformed: true);
@@ -102,7 +105,13 @@ Future<ProcessResult> _run(
   final code = await process.exitCode.timeout(
     const Duration(seconds: 30),
     onTimeout: () {
-      process.kill();
+      unawaited(
+        stopProcessTree(
+          process.pid,
+          exited: process.exitCode.then<void>((_) {}),
+          force: true,
+        ),
+      );
       return -1;
     },
   );

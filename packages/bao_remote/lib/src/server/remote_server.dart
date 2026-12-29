@@ -445,6 +445,7 @@ class RemoteServer {
         environment: environment,
         includeParentEnvironment: args['login'] != true,
       );
+      trackManagedChildProcess(process.pid);
       if (role == 'lsp' && cwd != null) {
         unawaited(
           _lspRegistry.register(
@@ -467,7 +468,16 @@ class RemoteServer {
         environment: environment,
         includeParentEnvironment: args['login'] != true,
       );
-      unawaited(call.cancelled.then((_) => process.kill()));
+      trackManagedChildProcess(process.pid);
+      unawaited(
+        call.cancelled.then(
+          (_) => stopProcessTree(
+            process.pid,
+            exited: process.exitCode.then<void>((_) {}),
+            useIsolate: false,
+          ),
+        ),
+      );
       final stdout = process.stdout
           .transform(const Utf8Decoder(allowMalformed: true))
           .join();
@@ -558,6 +568,7 @@ class RemoteServer {
           environment: environment,
           includeParentEnvironment: false,
         );
+        trackManagedChildProcess(process.pid);
       } on Object {
         if (settings != null) await ClaudeSettingsFile.delete(settings);
         rethrow;
@@ -975,11 +986,13 @@ class _ServerProcess {
   }
 
   void kill({bool force = false}) {
-    unawaited(closeStdin());
+    // Snapshot and signal descendants before closing stdin so EOF-triggered
+    // self-exit cannot race against child discovery.
     killProcessTree(
       _process.pid,
       force ? ProcessSignal.sigkill : ProcessSignal.sigterm,
     );
+    unawaited(closeStdin());
   }
 
   Future<void> stop({
@@ -988,12 +1001,12 @@ class _ServerProcess {
   }) async {
     if (_exited.isCompleted) return;
     if (reason != null) _stopReason ??= reason;
-    unawaited(closeStdin());
     await stopProcessTree(
       _process.pid,
       exited: _exited.future,
       timeout: timeout,
       useIsolate: false,
+      onSignaled: () => unawaited(closeStdin()),
     );
   }
 }

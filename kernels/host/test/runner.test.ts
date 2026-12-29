@@ -2295,4 +2295,103 @@ describe("kernels/host runner", () => {
     await harness.request("shutdown");
     expect(await harness.proc.exited).toBe(0);
   });
+
+  if (process.platform !== "win32") {
+    test("runner enters its own POSIX process group and sweeps leaked plugin subprocess trees on stdin EOF", async () => {
+      const dir = makeTempDir();
+      const pidFile = join(dir, "leaked.json");
+      writeFileSync(
+        join(dir, "index.ts"),
+        `
+        import { writeFileSync } from "node:fs";
+        import { spawnProcessTree } from "@baocode/kernel-sdk";
+
+        export default {
+          createSession() {
+            return {
+              async send(turn, emit) {
+                // Deliberately spawn a child -> SIGTERM-ignoring grandchild and
+                // NEVER dispose it in the plugin to verify runner.ts sweeps it.
+                const child = spawnProcessTree(
+                  ["/bin/sh", "-c", 'trap "" TERM; sleep 60 & echo GC:$!; wait'],
+                  { stdin: "ignore", stdout: "pipe", stderr: "ignore" },
+                );
+                const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
+                const decoder = new TextDecoder();
+                let gcPid = 0;
+                let text = "";
+                try {
+                  while (gcPid === 0) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    text += decoder.decode(value, { stream: true });
+                    const m = /GC:(\\d+)/.exec(text);
+                    if (m) gcPid = Number.parseInt(m[1], 10);
+                  }
+                } finally {
+                  reader.releaseLock();
+                }
+                writeFileSync(
+                  ${JSON.stringify(pidFile)},
+                  JSON.stringify({ childPid: child.pid, grandchildPid: gcPid }),
+                );
+                emit.turnStarted(turn.id);
+                emit.assistantDone(turn.id + ":a", "spawned");
+                emit.turnEnded(turn.id);
+              },
+            };
+          },
+        };
+        `,
+      );
+
+      const harness = new RunnerHarness({
+        pluginDir: dir,
+        entry: "./index.ts",
+        sdkPath: SDK_TS,
+        acpPath: ACP_TS,
+      });
+
+      await harness.request("initialize", {});
+
+      // Verify runner.ts isolated itself into its own PGID == runner.pid.
+      const pgidRes = Bun.spawnSync(["ps", "-o", "pgid=", "-p", String(harness.proc.pid)], {
+        stdout: "pipe",
+        stderr: "ignore",
+      });
+      const runnerPgid = Number.parseInt(new TextDecoder().decode(pgidRes.stdout).trim(), 10);
+      expect(runnerPgid).toBe(harness.proc.pid);
+
+      await harness.request("session/create", { instanceId: "leak-test" });
+      await harness.request("session/send", {
+        instanceId: "leak-test",
+        turn: { id: "t1", text: "spawn" },
+      });
+
+      const { childPid, grandchildPid } = JSON.parse(readFileSync(pidFile, "utf-8")) as {
+        childPid: number;
+        grandchildPid: number;
+      };
+      expect(childPid).toBeGreaterThan(1);
+      expect(grandchildPid).toBeGreaterThan(1);
+      expect(() => process.kill(grandchildPid, 0)).not.toThrow();
+
+      // Close stdin without calling shutdown; runner must sweep both child & grandchild.
+      harness.closeStdin();
+      expect(await harness.proc.exited).toBe(0);
+
+      const deadline = Date.now() + 5_000;
+      let gcAlive = true;
+      while (Date.now() < deadline) {
+        try {
+          process.kill(grandchildPid, 0);
+          await Bun.sleep(30);
+        } catch {
+          gcAlive = false;
+          break;
+        }
+      }
+      expect(gcAlive).toBe(false);
+    });
+  }
 });

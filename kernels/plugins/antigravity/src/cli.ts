@@ -16,7 +16,11 @@ import {
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { PromptInputOptions } from "@baocode/kernel-sdk";
+import {
+  killProcessTreeBestEffort,
+  spawnProcessTree,
+  type PromptInputOptions,
+} from "@baocode/kernel-sdk";
 import { ensurePrimaryFileToken, usesFileTokenStorage } from "./credentials.ts";
 import {
   AGY_EFFORTS,
@@ -333,7 +337,7 @@ async function execCli(opts: {
 }): Promise<{ stdout: string; stderr: string; exitCode: number }> {
   let proc: ReturnType<typeof Bun.spawn>;
   try {
-    proc = Bun.spawn([opts.executable, ...opts.args], {
+    proc = spawnProcessTree([opts.executable, ...opts.args], {
       env: {
         ...opts.environment,
         AGY_CLI_DISABLE_AUTO_UPDATE: "true",
@@ -1582,24 +1586,7 @@ export interface HeadlessRemoteSignInOptions {
 export function killProcessBestEffort(
   proc: ReturnType<typeof Bun.spawn>,
 ): void {
-  try {
-    if (isWindowsPlatform()) {
-      Bun.spawn(["taskkill", "/pid", String(proc.pid), "/T", "/F"], {
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-        windowsHide: true,
-      });
-    } else {
-      proc.kill("SIGTERM");
-    }
-  } catch {
-    try {
-      proc.kill();
-    } catch {
-      // Ignore already exited.
-    }
-  }
+  killProcessTreeBestEffort(proc, { signal: "SIGTERM" });
 }
 
 async function readLines(
@@ -1667,7 +1654,7 @@ export async function runHeadlessRemoteSignIn(
 
   let proc: ReturnType<typeof Bun.spawn>;
   try {
-    proc = Bun.spawn(
+    proc = spawnProcessTree(
       [
         opts.executable,
         "acp",

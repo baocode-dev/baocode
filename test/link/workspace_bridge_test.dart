@@ -2311,6 +2311,39 @@ void main() {
     expect(resumed.first.start, 0);
     await pumpEventQueue();
   });
+
+  test('uploadPieces inline bytesBase64 caps at 23 MiB and pre-checks Base64 length before decoding', () async {
+    expect(WorkspaceBridge.maxInlineUploadPiecesBytes, 23 * 1024 * 1024);
+
+    // Oversized declaredSize returns tooLarge immediately without decoding.
+    final declaredTooLarge = await bridge.handle(LinkMethods.uploadPieces, {
+      'project': '/p',
+      'name': 'big.bin',
+      'size': WorkspaceBridge.maxInlineUploadPiecesBytes + 1,
+      'bytesBase64': 'not-even-valid-base64!!!',
+    });
+    expect(declaredTooLarge, {
+      'tooLarge': true,
+      'size': WorkspaceBridge.maxInlineUploadPiecesBytes + 1,
+    });
+
+    // Oversized Base64 string (> 23 MiB encoded chars) returns tooLarge
+    // BEFORE attempting Base64 decode (no FormatException thrown).
+    const maxChars =
+        ((WorkspaceBridge.maxInlineUploadPiecesBytes + 2) ~/ 3) * 4;
+    final hugeInvalidBase64 = '!' * (maxChars + 4);
+    final encodedTooLarge = await bridge.handle(LinkMethods.uploadPieces, {
+      'project': '/p',
+      'name': 'huge.bin',
+      'bytesBase64': hugeInvalidBase64,
+    });
+    expect(encodedTooLarge, isA<Map<String, Object?>>());
+    expect((encodedTooLarge! as Map)['tooLarge'], isTrue);
+    expect(
+      (encodedTooLarge as Map)['size'],
+      greaterThan(WorkspaceBridge.maxInlineUploadPiecesBytes),
+    );
+  });
 }
 
 class _GateLinkConnection implements LinkConnection {

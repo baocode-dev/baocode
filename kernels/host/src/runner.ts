@@ -17,6 +17,12 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import {
+  enterOwnProcessGroup,
+  killAllTrackedProcessesSync,
+  terminateAllTrackedProcesses,
+} from "../../sdk/src/process.ts";
+
 import type {
   AccountBalancer as AccountBalancerClass,
   AuxiliaryPromptParams,
@@ -778,6 +784,11 @@ async function loadPluginModule(entryPath: string): Promise<KernelDefinition> {
 }
 
 async function main(): Promise<void> {
+  // Place the plugin host runner in its own POSIX process group so BaoCode
+  // can safely reap the runner and any un-isolated plugin subprocesses as one
+  // unit without ever signaling BaoCode's own process group.
+  enterOwnProcessGroup();
+
   const args = parseArgs(process.argv.slice(2));
   const runnerDir = dirname(fileURLToPath(import.meta.url));
 
@@ -1522,6 +1533,15 @@ async function main(): Promise<void> {
         await plugin.shutdown?.();
       } catch (err) {
         writeStderr(`[kernel-host] Error during plugin.shutdown: ${String(err)}\n`);
+      }
+      // Sweep any remaining subprocess trees spawned by the plugin or ACP
+      // bridge that were not already closed by dispose/shutdown.
+      try {
+        await terminateAllTrackedProcesses(1_500);
+      } catch (err) {
+        writeStderr(
+          `[kernel-host] Error sweeping tracked subprocesses: ${String(err)}\n`,
+        );
       }
     })();
     return teardownPromise;
@@ -2408,7 +2428,17 @@ async function main(): Promise<void> {
   async function handleExitSignal(): Promise<void> {
     if (exitScheduled) return;
     exitScheduled = true;
-    await teardown();
+    const hardExitTimer = setTimeout(() => {
+      killAllTrackedProcessesSync();
+      process.exit(0);
+    }, 4_000);
+    hardExitTimer.unref?.();
+    try {
+      await teardown();
+    } finally {
+      clearTimeout(hardExitTimer);
+      killAllTrackedProcessesSync();
+    }
     process.exit(0);
   }
 
@@ -2417,6 +2447,17 @@ async function main(): Promise<void> {
   });
   process.on("SIGINT", () => {
     void handleExitSignal();
+  });
+  process.on("SIGHUP", () => {
+    void handleExitSignal();
+  });
+  process.on("beforeExit", () => {
+    if (!exitScheduled && shuttingDown) {
+      killAllTrackedProcessesSync();
+    }
+  });
+  process.on("exit", () => {
+    killAllTrackedProcessesSync();
   });
   process.on("unhandledRejection", (reason) => {
     const msg = reason instanceof Error ? reason.stack ?? reason.message : String(reason);

@@ -46,8 +46,12 @@ class ClaudeUsageMeter {
     this.tracing,
     this.makeup,
     this.underway,
+    this.maxTraceBody = UsageTraceMessage.maxBody,
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
+
+  /// Character budget for a call's streamed/assistant trace buffer.
+  final int maxTraceBody;
 
   final void Function(UsageCall call, {UsageTrace? trace}) record;
 
@@ -336,13 +340,20 @@ class ClaudeUsageMeter {
         // Its asking known for the main agent's only.
         final asked = parent == null ? _requestedAt : null;
         if (parent == null) _requestedAt = null;
-        _open[id] = _Call(id, parent, at: asked ?? now, timed: asked != null)
-          ..streamed = true
-          ..model = message['model'] as String? ?? _model
-          ..headers = asked == null ? null : now.difference(asked)
-          ..events = tracing?.call() ?? false ? StringBuffer() : null
-          ..usage.take(_map(message['usage']))
-          ..event(event);
+        _open[id] =
+            _Call(
+                id,
+                parent,
+                at: asked ?? now,
+                timed: asked != null,
+                maxEventsBody: maxTraceBody,
+              )
+              ..streamed = true
+              ..model = message['model'] as String? ?? _model
+              ..headers = asked == null ? null : now.difference(asked)
+              ..events = tracing?.call() ?? false ? StringBuffer() : null
+              ..usage.take(_map(message['usage']))
+              ..event(event);
         if (parent == null) _contextCall = _open[id];
       case 'content_block_start':
         final call = _streaming(parent)?..event(event);
@@ -426,13 +437,20 @@ class ClaudeUsageMeter {
       if (_Tokens.of(usage).total == 0) return;
       // Its agent's last one is done: this is the next.
       _closeLoose(parent);
-      call = _open[id] = _Call(id, parent, at: _clock(), timed: false)
-        ..model = body['model'] as String? ?? _model
-        ..events = tracing?.call() ?? false ? StringBuffer() : null;
+      call = _open[id] =
+          _Call(
+              id,
+              parent,
+              at: _clock(),
+              timed: false,
+              maxEventsBody: maxTraceBody,
+            )
+            ..model = body['model'] as String? ?? _model
+            ..events = tracing?.call() ?? false ? StringBuffer() : null;
     }
     if (parent == null) _contextCall = call;
     // Seen only whole: its messages (a block each) as they came.
-    if (!call.streamed) call.events?.writeln(jsonEncode(body));
+    if (!call.streamed) call.assistantBody(body);
     _takeAssistantUsage(call, usage, body['stop_reason'] as String?);
     for (final block in blocks) {
       call.tool(block['name'] as String?, block['id'] as String?);
@@ -500,7 +518,10 @@ class ClaudeUsageMeter {
             at: call.at,
             duration: call.timed ? _clock().difference(call.at) : Duration.zero,
             body: events.toString(),
+            truncated: call.eventsTruncated,
           );
+    // Release the trace buffer immediately so `_contextCall` never retains it.
+    call.events = null;
     record(
       _build(
         call,
@@ -727,7 +748,13 @@ class ClaudeUsageMeter {
 }
 
 class _Call {
-  _Call(this.id, this.parent, {required this.at, required this.timed});
+  _Call(
+    this.id,
+    this.parent, {
+    required this.at,
+    required this.timed,
+    int maxEventsBody = UsageTraceMessage.maxBody,
+  }) : maxEventsBody = maxEventsBody < 0 ? 0 : maxEventsBody;
 
   final String id;
 
@@ -737,6 +764,7 @@ class _Call {
 
   /// Whether [at] is when it was asked: else when it was first seen.
   final bool timed;
+  final int maxEventsBody;
   bool streamed = false;
   String? model;
   Duration? headers;
@@ -750,10 +778,33 @@ class _Call {
 
   /// Its answer as printed, while tracing: its events as an event stream.
   StringBuffer? events;
+  bool eventsTruncated = false;
 
-  void event(Map<String, Object?> event) => events
-    ?..write('event: ${event['type']}\n')
-    ..write('data: ${jsonEncode(event)}\n\n');
+  void _appendEventText(String text) {
+    final buffer = events;
+    if (buffer == null || eventsTruncated || text.isEmpty) return;
+    final room = maxEventsBody - buffer.length;
+    if (text.length <= room) {
+      buffer.write(text);
+    } else {
+      if (room > 0) {
+        buffer.write(text.substring(0, room));
+      }
+      buffer.write(UsageTraceMessage.truncationMarker);
+      eventsTruncated = true;
+    }
+  }
+
+  void event(Map<String, Object?> event) {
+    if (events == null || eventsTruncated) return;
+    _appendEventText('event: ${event['type']}\ndata: ${jsonEncode(event)}\n\n');
+  }
+
+  void assistantBody(Map<String, Object?> body) {
+    if (events == null || eventsTruncated) return;
+    _appendEventText('${jsonEncode(body)}\n');
+  }
+
   final Set<String> _toolIds = {};
 
   void tool(String? name, String? id) {
