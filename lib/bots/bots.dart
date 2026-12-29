@@ -1632,7 +1632,10 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
           // Not while its session tells of the turn's end.
           scheduleMicrotask(() => _restart(byId(bot.id) ?? bot));
         }
-        final last = session.itemCount - 1;
+        var last = session.itemCount - 1;
+        while (last >= 0 && session.itemAt(last) is LiveStatusItem) {
+          last--;
+        }
         final now = (
           session.itemCount,
           session.isStreaming,

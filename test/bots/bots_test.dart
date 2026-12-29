@@ -2155,7 +2155,153 @@ a note
       expect(s2.typing, bots.typing(bot));
       expect(s2.unread, 0);
     });
+
+    test('closing <bot_say> while streaming notifies Bots immediately despite '
+        'trailing LiveStatusItem', () async {
+      final transport = _StreamingBotTransport();
+      late final KernelDescriptor streamingKernel;
+      streamingKernel = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (context) => ClaudeCodeKernel(
+          streamingKernel,
+          context,
+          start: (_) async => transport,
+        ),
+      );
+      final workspace = Workspace(kernels: [streamingKernel]);
+      final bots = Bots(workspace: workspace, folders: MemoryBotFolders());
+      await bots.start();
+      addTearDown(() {
+        bots.dispose();
+        workspace.dispose();
+      });
+
+      final bot = bots.save(name: 'Mina', identity: '', abilities: {});
+      final session = bots.threadFor(bot).session;
+      bots.seen(bot);
+      session.send(const ComposerMessage(text: 'hi'), fromUser: true);
+      await Future<void>.delayed(Duration.zero);
+
+      transport.emitTextDelta('<bot_say>Hello');
+      await Future<void>.delayed(Duration.zero);
+      expect(session.isStreaming, isTrue);
+      expect(session.itemAt(session.itemCount - 1), isA<LiveStatusItem>());
+      expect(bots.summary(bot).unread, 0);
+
+      var notified = 0;
+      bots.addListener(() => notified++);
+
+      // Close the tag while still streaming (LiveStatusItem stays at the tail).
+      transport.emitTextDelta(' world</bot_say>');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(session.isStreaming, isTrue);
+      expect(session.itemAt(session.itemCount - 1), isA<LiveStatusItem>());
+      expect(notified, greaterThan(0));
+      final s = bots.summary(bot);
+      expect(s.lastLine, 'Hello world');
+      expect(s.unread, 1);
+      expect(bots.lastLine(bot), 'Hello world');
+      expect(bots.unread(bot), 1);
+
+      // Second closing tag in the same streaming block also notifies immediately.
+      notified = 0;
+      transport.emitTextDelta('<bot_say>Second note</bot_say>');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(session.isStreaming, isTrue);
+      expect(notified, greaterThan(0));
+      expect(bots.summary(bot).lastLine, 'Second note');
+      expect(bots.summary(bot).unread, 2);
+
+      transport.finishTurn();
+      await Future<void>.delayed(Duration.zero);
+    });
   });
+}
+
+class _StreamingBotTransport implements ClaudeCodeTransport {
+  final _messages = StreamController<Map<String, Object?>>.broadcast();
+  final _exited = Completer<void>();
+  bool _closed = false;
+  bool _started = false;
+
+  @override
+  Stream<Map<String, Object?>> get messages => _messages.stream;
+
+  @override
+  void write(Map<String, Object?> message) {
+    if (_closed) return;
+    if (message['type'] == 'control_request') {
+      _messages.add({
+        'type': 'control_response',
+        'response': {
+          'subtype': 'success',
+          'request_id': message['request_id'],
+          'response': <String, Object?>{},
+        },
+      });
+      return;
+    }
+    if (message['type'] == 'user' && !_started) {
+      _started = true;
+      _messages.add({
+        'type': 'system',
+        'subtype': 'init',
+        'session_id': 'bot-stream-session',
+        'cwd': '/',
+        'tools': const <String>[],
+        'model': 'mock',
+      });
+      _messages.add({
+        'type': 'stream_event',
+        'event': {
+          'type': 'content_block_start',
+          'index': 0,
+          'content_block': {'type': 'text', 'text': ''},
+        },
+      });
+    }
+  }
+
+  void emitTextDelta(String text) {
+    _messages.add({
+      'type': 'stream_event',
+      'event': {
+        'type': 'content_block_delta',
+        'index': 0,
+        'delta': {'type': 'text_delta', 'text': text},
+      },
+    });
+  }
+
+  void finishTurn() {
+    _messages.add({
+      'type': 'stream_event',
+      'event': {'type': 'content_block_stop', 'index': 0},
+    });
+    _messages.add({
+      'type': 'result',
+      'subtype': 'success',
+      'session_id': 'bot-stream-session',
+      'is_error': false,
+    });
+  }
+
+  @override
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _messages.add(ClaudeExit.message(0, ''));
+    unawaited(_messages.close());
+    if (!_exited.isCompleted) _exited.complete();
+  }
+
+  @override
+  Future<void> get exited => _exited.future;
 }
 
 Duration seconds(int n) => Duration(seconds: n);
