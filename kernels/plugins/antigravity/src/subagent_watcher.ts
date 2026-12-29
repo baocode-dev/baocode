@@ -116,6 +116,74 @@ export function decodeTranscriptArg(value: unknown): unknown {
   return value;
 }
 
+const TRUNCATED_ARG_SUFFIX = /\n<truncated \d+ bytes>$/;
+
+/**
+ * Decodes a truncated JSON string prefix (without its closing quote, after
+ * stripping `\n<truncated N bytes>`). Drops any incomplete trailing escape
+ * sequence so `JSON.parse` yields the exact decoded prefix of the original
+ * string.
+ */
+function decodeTruncatedJsonStringPrefix(rawPrefix: string): string | null {
+  if (!rawPrefix.startsWith('"')) return null;
+  let body = rawPrefix.slice(1);
+  const partialUnicode = /\\u[0-9a-fA-F]{0,3}$/.exec(body);
+  if (partialUnicode) {
+    let bs = 0;
+    for (let i = partialUnicode.index - 1; i >= 0 && body[i] === "\\"; i--) {
+      bs++;
+    }
+    if (bs % 2 === 0) {
+      body = body.slice(0, partialUnicode.index);
+    }
+  }
+  let trailingBs = 0;
+  for (let i = body.length - 1; i >= 0 && body[i] === "\\"; i--) {
+    trailingBs++;
+  }
+  if (trailingBs % 2 === 1) {
+    body = body.slice(0, -1);
+  }
+  try {
+    const parsed: unknown = JSON.parse(`"${body}"`);
+    return typeof parsed === "string" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compares an untruncated ACP tool argument against a transcript tool argument
+ * that may have been truncated with `\n<truncated N bytes>` in compact
+ * `transcript.jsonl`.
+ */
+export function transcriptArgMatches(
+  expected: string,
+  actual: unknown,
+): boolean {
+  const exp = expected.trim();
+  if (!exp) return true;
+  if (typeof actual !== "string") {
+    const act = String(actual ?? "").trim();
+    return !act || exp === act;
+  }
+  if (!TRUNCATED_ARG_SUFFIX.test(actual)) {
+    const act = actual.trim();
+    return !act || exp === act;
+  }
+  const rawPrefix = actual.replace(TRUNCATED_ARG_SUFFIX, "");
+  const decodedPrefix = decodeTruncatedJsonStringPrefix(rawPrefix);
+  const candidates =
+    decodedPrefix !== null ? [decodedPrefix, rawPrefix] : [rawPrefix];
+  for (const prefix of candidates) {
+    if (!prefix) continue;
+    if (expected.startsWith(prefix)) return true;
+    const trimmedPrefix = prefix.trimStart();
+    if (trimmedPrefix.length > 0 && exp.startsWith(trimmedPrefix)) return true;
+  }
+  return false;
+}
+
 /** Strips leading `Created At:` / `Completed At:` headers from transcript content. */
 export function stripTranscriptTimestamps(raw: string): string {
   const lines = splitLines(raw);

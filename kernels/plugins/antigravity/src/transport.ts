@@ -71,6 +71,7 @@ import {
   stepOutputFilePath,
   stripTranscriptTimestamps,
   subagentTranscriptFilePath,
+  transcriptArgMatches,
   type BgCommandTask,
   type MainTranscriptEntry,
   type SubagentTaskState,
@@ -3520,45 +3521,44 @@ export class AgyTransport implements KernelSession {
       case "search_web": {
         const expected = String(
           call.acp.input.query ?? call.acp.input.Query ?? "",
-        ).trim();
-        const actual =
-          searchWebQueryFromContent(entry.cleanContent) ??
-          String(entry.args.query ?? entry.args.Query ?? "").trim();
-        return expected && actual ? expected === actual : true;
+        );
+        const fromContent = searchWebQueryFromContent(entry.cleanContent);
+        if (fromContent !== null) {
+          return transcriptArgMatches(expected, fromContent);
+        }
+        return transcriptArgMatches(
+          expected,
+          entry.args.query ?? entry.args.Query ?? "",
+        );
       }
       case "run_command": {
         const expected = String(
           call.acp.input.CommandLine ?? call.acp.input.command ?? "",
-        ).trim();
-        const actual = String(
+        );
+        return transcriptArgMatches(
+          expected,
           entry.args.CommandLine ?? entry.args.command ?? "",
-        ).trim();
-        return expected && actual ? expected === actual : true;
+        );
       }
       case "manage_task": {
-        const action = String(call.acp.input.Action ?? "").trim();
-        const entryAction = String(entry.args.Action ?? "").trim();
-        if (action && entryAction && action !== entryAction) return false;
-        const taskId = String(call.acp.input.TaskId ?? "").trim();
-        const entryTaskId = String(entry.args.TaskId ?? "").trim();
-        if (taskId && entryTaskId && taskId !== entryTaskId) return false;
+        const action = String(call.acp.input.Action ?? "");
+        if (!transcriptArgMatches(action, entry.args.Action ?? "")) return false;
+        const taskId = String(call.acp.input.TaskId ?? "");
+        if (!transcriptArgMatches(taskId, entry.args.TaskId ?? "")) return false;
         return true;
       }
       case "manage_subagents": {
-        const action = String(call.acp.input.Action ?? "").trim();
-        const entryAction = String(entry.args.Action ?? "").trim();
-        return !action || !entryAction || action === entryAction;
+        const action = String(call.acp.input.Action ?? "");
+        return transcriptArgMatches(action, entry.args.Action ?? "");
       }
       case "invoke_subagent":
       case "start_subagent": {
-        const role = String(call.acp.input.Role ?? "").trim();
-        const entryRole = String(entry.args.Role ?? "").trim();
-        return !role || !entryRole || role === entryRole;
+        const role = String(call.acp.input.Role ?? "");
+        return transcriptArgMatches(role, entry.args.Role ?? "");
       }
       case "define_subagent": {
-        const name = String(call.acp.input.Name ?? "").trim();
-        const entryName = String(entry.args.Name ?? "").trim();
-        return !name || !entryName || name === entryName;
+        const name = String(call.acp.input.Name ?? "");
+        return transcriptArgMatches(name, entry.args.Name ?? "");
       }
       default:
         return true;
