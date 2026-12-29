@@ -7702,6 +7702,46 @@ class AppLocalizationsEn extends AppLocalizations {
       'Every conversation is POSTed to it, Claude Code through the local proxy. Empty, the one in grey (from the Base URL) is used. A model of another endpoint type still goes by the Base URL.';
 
   @override
+  String get modelsProxy => 'Proxy';
+
+  @override
+  String get modelsProxyGlobal => 'Follow Global';
+
+  @override
+  String get modelsProxyGlobalDescription =>
+      'Uses the proxy configured in Settings → Network.';
+
+  @override
+  String get modelsProxyDirect => 'Direct';
+
+  @override
+  String get modelsProxyDirectDescription =>
+      'Connects directly, bypassing the global and environment proxy.';
+
+  @override
+  String get modelsProxyManual => 'Manual';
+
+  @override
+  String get modelsProxyManualDescription =>
+      'Routes only this upstream\'s requests through a custom HTTP proxy.';
+
+  @override
+  String get modelsProxyUrl => 'Proxy Address';
+
+  @override
+  String get modelsProxyUrlDescription =>
+      'An HTTP proxy, such as http://127.0.0.1:7890. SOCKS isn\'t supported.';
+
+  @override
+  String get modelsProxyUrlMissing =>
+      'Enter an HTTP proxy address. Until then, the global proxy is used.';
+
+  @override
+  String modelsProxyCustomDetail(String url) {
+    return 'Proxy $url';
+  }
+
+  @override
   String get modelsApiKey => 'API Key';
 
   @override

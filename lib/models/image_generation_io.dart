@@ -44,7 +44,7 @@ class ImageGenerator {
     String? session,
     void Function(ProviderAccount account)? onAccount,
   }) async {
-    final route = await NetworkProxy.instance.resolve();
+    final route = provider.resolveProxy(await NetworkProxy.instance.resolve());
     final client = HttpClient(context: await upstreamSecurityContext())
       ..connectionTimeout = const Duration(seconds: 30)
       ..findProxy = route.findProxy;

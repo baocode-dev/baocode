@@ -12416,6 +12416,72 @@ abstract class AppLocalizations {
   /// **'Every conversation is POSTed to it, Claude Code through the local proxy. Empty, the one in grey (from the Base URL) is used. A model of another endpoint type still goes by the Base URL.'**
   String get modelsEndpointUrlAnthropicDescription;
 
+  /// No description provided for @modelsProxy.
+  ///
+  /// In en, this message translates to:
+  /// **'Proxy'**
+  String get modelsProxy;
+
+  /// No description provided for @modelsProxyGlobal.
+  ///
+  /// In en, this message translates to:
+  /// **'Follow Global'**
+  String get modelsProxyGlobal;
+
+  /// No description provided for @modelsProxyGlobalDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Uses the proxy configured in Settings → Network.'**
+  String get modelsProxyGlobalDescription;
+
+  /// No description provided for @modelsProxyDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct'**
+  String get modelsProxyDirect;
+
+  /// No description provided for @modelsProxyDirectDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Connects directly, bypassing the global and environment proxy.'**
+  String get modelsProxyDirectDescription;
+
+  /// No description provided for @modelsProxyManual.
+  ///
+  /// In en, this message translates to:
+  /// **'Manual'**
+  String get modelsProxyManual;
+
+  /// No description provided for @modelsProxyManualDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Routes only this upstream\'s requests through a custom HTTP proxy.'**
+  String get modelsProxyManualDescription;
+
+  /// No description provided for @modelsProxyUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Proxy Address'**
+  String get modelsProxyUrl;
+
+  /// No description provided for @modelsProxyUrlDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'An HTTP proxy, such as http://127.0.0.1:7890. SOCKS isn\'t supported.'**
+  String get modelsProxyUrlDescription;
+
+  /// No description provided for @modelsProxyUrlMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an HTTP proxy address. Until then, the global proxy is used.'**
+  String get modelsProxyUrlMissing;
+
+  /// No description provided for @modelsProxyCustomDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Proxy {url}'**
+  String modelsProxyCustomDetail(String url);
+
   /// No description provided for @modelsApiKey.
   ///
   /// In en, this message translates to:

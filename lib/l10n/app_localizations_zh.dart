@@ -7231,6 +7231,42 @@ class AppLocalizationsZh extends AppLocalizations {
       '每次对话 POST 到这个完整地址，Claude Code 改经本地代理转发。留空用灰字所示、由 Base URL 拼出的地址。单独设了其他端点类型的模型仍按 Base URL。';
 
   @override
+  String get modelsProxy => '代理';
+
+  @override
+  String get modelsProxyGlobal => '跟随全局';
+
+  @override
+  String get modelsProxyGlobalDescription => '使用「设置 → 网络」中的全局代理设置。';
+
+  @override
+  String get modelsProxyDirect => '直连';
+
+  @override
+  String get modelsProxyDirectDescription => '直接连接上游，忽略全局与环境变量代理。';
+
+  @override
+  String get modelsProxyManual => '手动指定';
+
+  @override
+  String get modelsProxyManualDescription => '仅此上游的请求走指定的 HTTP 代理。';
+
+  @override
+  String get modelsProxyUrl => '代理地址';
+
+  @override
+  String get modelsProxyUrlDescription =>
+      'HTTP 代理，例如 http://127.0.0.1:7890。不支持 SOCKS。';
+
+  @override
+  String get modelsProxyUrlMissing => '请填写 HTTP 代理地址；填写前仍跟随全局代理。';
+
+  @override
+  String modelsProxyCustomDetail(String url) {
+    return '代理 $url';
+  }
+
+  @override
   String get modelsApiKey => 'API Key';
 
   @override

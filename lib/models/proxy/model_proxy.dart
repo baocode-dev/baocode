@@ -154,9 +154,11 @@ class ModelProxy {
     ].join();
   }
 
+  static const _globalClientKey = '\x00global';
+
   Future<HttpServer>? _server;
   WatchedServerSocket? _sockets;
-  HttpClient? _client;
+  final Map<String, HttpClient> _clients = {};
 
   /// Where [providerId]'s requests go, the proxy started if not yet.
   Future<ProxyEndpoint> endpoint(String providerId) async {
@@ -177,20 +179,21 @@ class ModelProxy {
     return server;
   }
 
-  Future<HttpClient> _upstream() async {
-    if (_client case final client?) return client;
-    return _client = HttpClient(context: await upstreamSecurityContext())
+  Future<HttpClient> _upstreamFor(ModelProvider provider) async {
+    final cacheKey = provider.proxyCacheKey ?? _globalClientKey;
+    if (_clients[cacheKey] case final client?) return client;
+    final context = await upstreamSecurityContext();
+    return _clients[cacheKey] ??= HttpClient(context: context)
       ..connectionTimeout = connectionTimeout
       ..idleTimeout = const Duration(seconds: 30)
-      ..findProxy = _findProxy ?? (_) => 'DIRECT';
+      ..findProxy = provider.proxyFinder(_findProxy ?? (_) => 'DIRECT');
   }
 
-  /// Drops idle pooled connections so subsequent requests open fresh sockets
-  /// (e.g. after switching network or system proxy). In-flight streams finish
-  /// undisturbed.
+  /// Drops idle pooled connections for the global proxy so subsequent requests
+  /// open fresh sockets (e.g. after switching network or system proxy).
+  /// In-flight streams finish undisturbed.
   void resetConnections() {
-    final old = _client;
-    _client = null;
+    final old = _clients.remove(_globalClientKey);
     old?.close();
   }
 
@@ -200,8 +203,10 @@ class ModelProxy {
     await server?.close(force: true);
     await _sockets?.close();
     _sockets = null;
-    _client?.close(force: true);
-    _client = null;
+    for (final client in _clients.values) {
+      client.close(force: true);
+    }
+    _clients.clear();
   }
 
   // --- A request -----------------------------------------------------------
@@ -770,7 +775,7 @@ class ModelProxy {
       if (url == null) {
         return _fail(response, 400, '${provider.name} has no valid base URL');
       }
-      final client = await _upstream();
+      final client = await _upstreamFor(provider);
       final key = await _awaitWhileClient(_key(provider.id));
       final (payload, encoded) = await _encodeJson(outgoing);
       final answer = upstream = await _sendUpstream(
@@ -1088,7 +1093,7 @@ class ModelProxy {
       request.uri.query,
     ].where((query) => query.isNotEmpty).join('&');
     final url = query.isEmpty ? path : path.replace(query: query);
-    final client = await _upstream();
+    final client = await _upstreamFor(provider);
     final key = await _awaitWhileClient(_key(provider.id));
     final opencode = isOpenCode(provider);
     final requested = parseSuffix('${body['model'] ?? ''}');
@@ -1281,7 +1286,7 @@ class ModelProxy {
       session: session,
       model: modelId,
     );
-    final client = await _upstream();
+    final client = await _upstreamFor(provider);
     final tried = <String>{};
     var stripped = false;
     String? lastError;
@@ -1483,7 +1488,7 @@ class ModelProxy {
       model: modelId,
     );
     await _awaitWhileClient(accounts.loadVersion());
-    final client = await _upstream();
+    final client = await _upstreamFor(provider);
     final tried = <String>{};
     String? lastError;
     var lastStatus = 429;
@@ -1716,7 +1721,7 @@ class ModelProxy {
       effort: effort.isEmpty ? null : effort,
       store: _signatures,
     );
-    final client = await _upstream();
+    final client = await _upstreamFor(provider);
     final key = await _awaitWhileClient(_key(provider.id));
     final expectsSse =
         url.path.endsWith(':streamGenerateContent') &&

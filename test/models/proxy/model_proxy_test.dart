@@ -1990,4 +1990,128 @@ void main() {
       );
     });
   });
+
+  group('per-upstream HTTP proxy routing', () {
+    Future<(HttpServer, List<String>)> startFakeHttpProxy(String tag) async {
+      final hits = <String>[];
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        hits.add('${request.method} ${request.uri}');
+        await utf8.decodeStream(request);
+        request.response
+          ..statusCode = 200
+          ..headers.contentType = ContentType.json
+          ..write(
+            jsonEncode({
+              'id': 'msg_$tag',
+              'type': 'message',
+              'role': 'assistant',
+              'model': 'm',
+              'content': [
+                {'type': 'text', 'text': 'via $tag'},
+              ],
+              'stop_reason': 'end_turn',
+              'usage': {'input_tokens': 1, 'output_tokens': 1},
+            }),
+          );
+        await request.response.close();
+      });
+      return (server, hits);
+    }
+
+    test('routes each upstream through its own proxy or direct pool', () async {
+      final (proxyA, hitsA) = await startFakeHttpProxy('proxyA');
+      final (proxyB, hitsB) = await startFakeHttpProxy('proxyB');
+      final (proxyGlobal, hitsGlobal) = await startFakeHttpProxy('global');
+      final directUpstream = await FakeUpstream.start();
+      directUpstream.reply = (_) => (
+        200,
+        [
+          jsonEncode({
+            'id': 'msg_direct',
+            'type': 'message',
+            'role': 'assistant',
+            'model': 'm',
+            'content': [
+              {'type': 'text', 'text': 'via direct'},
+            ],
+            'stop_reason': 'end_turn',
+            'usage': {'input_tokens': 1, 'output_tokens': 1},
+          }),
+        ],
+      );
+      final providers = {
+        'pa': ModelProvider(
+          id: 'pa',
+          name: 'Proxy A',
+          protocol: ProviderProtocol.anthropic,
+          baseUrl: 'http://shared.invalid',
+          proxy: 'http://127.0.0.1:${proxyA.port}',
+        ),
+        'pb': ModelProvider(
+          id: 'pb',
+          name: 'Proxy B',
+          protocol: ProviderProtocol.anthropic,
+          baseUrl: 'http://shared.invalid',
+          proxy: 'http://127.0.0.1:${proxyB.port}',
+        ),
+        'pg': const ModelProvider(
+          id: 'pg',
+          name: 'Global',
+          protocol: ProviderProtocol.anthropic,
+          baseUrl: 'http://shared.invalid',
+        ),
+        'pd': ModelProvider(
+          id: 'pd',
+          name: 'Direct',
+          protocol: ProviderProtocol.anthropic,
+          baseUrl:
+              'http://127.0.0.1:${directUpstream.base.split(':')[2].split('/')[0]}',
+          proxy: ModelProvider.directProxy,
+        ),
+      };
+      final routed = ModelProxy(
+        provider: (id) => providers[id],
+        key: (_) async => 'k',
+        findProxy: (_) => 'PROXY 127.0.0.1:${proxyGlobal.port}',
+        token: 'tok',
+      );
+      addTearDown(() async {
+        await routed.close();
+        await proxyA.close(force: true);
+        await proxyB.close(force: true);
+        await proxyGlobal.close(force: true);
+        await directUpstream.close();
+      });
+
+      Future<String> ask(String id) async {
+        final endpoint = await routed.endpoint(id);
+        final ans = await post(
+          Uri.parse('${endpoint.baseUrl}/v1/messages'),
+          {
+            'model': 'm',
+            'stream': false,
+            'messages': [
+              {'role': 'user', 'content': 'hi'},
+            ],
+          },
+          headers: {'x-api-key': 'tok'},
+        );
+        expect(ans.status, 200, reason: '$id: ${ans.text}');
+        return (((jsonDecode(ans.text) as Map)['content'] as List).single
+                as Map)['text']
+            as String;
+      }
+
+      expect(await ask('pa'), 'via proxyA');
+      expect(await ask('pb'), 'via proxyB');
+      expect(await ask('pg'), 'via global');
+      expect(await ask('pd'), 'via direct');
+
+      expect(hitsA, ['POST http://shared.invalid/v1/messages']);
+      expect(hitsB, ['POST http://shared.invalid/v1/messages']);
+      expect(hitsGlobal, ['POST http://shared.invalid/v1/messages']);
+      expect(directUpstream.requests, hasLength(1));
+    });
+  });
 }

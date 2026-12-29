@@ -207,6 +207,21 @@ void main() {
     await tester.pump();
   }
 
+  Future<void> scrollTo(
+    WidgetTester tester,
+    Finder finder, [
+    double delta = 200,
+  ]) => tester.scrollUntilVisible(
+    finder,
+    delta,
+    scrollable: find
+        .descendant(
+          of: find.byType(SettingsColumn),
+          matching: find.byType(Scrollable),
+        )
+        .first,
+  );
+
   Future<void> type(WidgetTester tester, String field, String text) async {
     final input = find.descendant(
       of: find.bySemanticsLabel(field),
@@ -864,6 +879,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // A model removed on its upstream's page: the roles on it unset.
+    await scrollTo(tester, find.byType(IdeBackButton), -200);
     await tester.tap(find.byType(IdeBackButton));
     await tester.pumpAndSettle();
     await tester.tap(find.text('DeepSeek').last);
@@ -941,7 +957,7 @@ void main() {
     );
     expect(find.text('Anthropic'), findsOneWidget);
     // Its auth set for it, under Advanced.
-    await tester.ensureVisible(find.text('Advanced'));
+    await scrollTo(tester, find.text('Advanced'));
     await tester.tap(find.text('Advanced'));
     await tester.pumpAndSettle();
     expect(find.text('Authentication'), findsOneWidget);
@@ -1066,9 +1082,11 @@ void main() {
     for (final name in ['Gateway', 'ChatGPT']) {
       await tester.tap(find.text(name).last);
       await tester.pumpAndSettle();
+      await scrollTo(tester, find.text('Advanced'));
       await tester.tap(find.text('Advanced'));
       await tester.pumpAndSettle();
       expect(find.bySemanticsLabel('Fast Mode'), findsNothing);
+      await scrollTo(tester, find.byType(IdeBackButton), -200);
       await tester.tap(find.byType(IdeBackButton).last);
       await tester.pumpAndSettle();
     }
@@ -1082,6 +1100,7 @@ void main() {
     await pump(tester);
     await tester.tap(find.text('Gateway'));
     await tester.pumpAndSettle();
+    await scrollTo(tester, find.text('Advanced'));
     await tester.tap(find.text('Advanced'));
     await tester.pumpAndSettle();
     expect(find.text('Custom Headers'), findsOneWidget);
@@ -1215,8 +1234,10 @@ void main() {
       lessThan(tester.getTopLeft(find.text('Connection')).dy),
     );
     // Not duplicated under Advanced.
+    await scrollTo(tester, find.text('Advanced'));
     await tester.tap(find.text('Advanced'));
     await tester.pumpAndSettle();
+    await scrollTo(tester, find.text('Duplicate Upstream'), -200);
     expect(find.text('Duplicate Upstream'), findsOneWidget);
     expect(find.text('Delete Upstream'), findsOneWidget);
     await tester.tap(find.text('Duplicate Upstream'));
@@ -2036,5 +2057,133 @@ void main() {
       ]);
       expect(top(tester, 'gamma'), lessThan(top(tester, 'alpha')));
     }, variant: TargetPlatformVariant({TargetPlatform.macOS}));
+  });
+
+  group('per-upstream proxy settings', () {
+    testWidgets('defaults to Follow Global and switches between Direct and '
+        'Manual with validation', (tester) async {
+      await providers.save(
+        const ModelProvider(
+          id: 'an',
+          name: 'Anthropic',
+          baseUrl: 'https://api.anthropic.com',
+          models: [ProviderModel(id: 'claude-sonnet-4')],
+        ),
+      );
+      await pump(tester);
+      // Unset proxy adds no noise to the list row.
+      expect(find.textContaining('Direct'), findsNothing);
+      expect(find.textContaining('Proxy http://'), findsNothing);
+
+      await tester.tap(find.text('Anthropic'));
+      await tester.pumpAndSettle();
+      expect(find.text('Proxy'), findsOneWidget);
+      expect(find.text('Follow Global'), findsOneWidget);
+      expect(find.text('Proxy Address'), findsNothing);
+
+      Future<void> pickMode(String label) async {
+        await tester.tap(find.text('Follow Global').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label).last);
+        await tester.pumpAndSettle();
+      }
+
+      // Direct saves immediately and shows in the list row.
+      await pickMode('Direct');
+      expect(providers.provider('an')!.proxy, ModelProvider.directProxy);
+      expect(find.text('Proxy Address'), findsNothing);
+      await tester.tap(find.byType(IdeBackButton));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Direct'), findsOneWidget);
+
+      // Reopen and switch to Manual.
+      await tester.tap(find.text('Anthropic'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Direct').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Manual').last);
+      await tester.pumpAndSettle();
+      expect(providers.provider('an')!.proxy, isNull);
+      expect(find.text('Proxy Address'), findsOneWidget);
+      expect(
+        find.text(
+          'Enter an HTTP proxy address. Until then, the global proxy is used.',
+        ),
+        findsOneWidget,
+      );
+
+      final field = find.bySemanticsLabel('Proxy Address');
+      // Reject SOCKS URL without overwriting settings.
+      await tester.enterText(field, 'socks5://127.0.0.1:1080');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(providers.provider('an')!.proxy, isNull);
+      expect(find.textContaining('Not an HTTP proxy address'), findsOneWidget);
+
+      // Normalize valid host:port to http://host:port.
+      await tester.enterText(field, '127.0.0.1:7891');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(providers.provider('an')!.proxy, 'http://127.0.0.1:7891');
+
+      // Password is omitted in list row summary.
+      await tester.enterText(field, 'http://user:secret@127.0.0.1:7892');
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(
+        providers.provider('an')!.proxy,
+        'http://user:secret@127.0.0.1:7892',
+      );
+      await tester.tap(find.byType(IdeBackButton));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Proxy http://user@127.0.0.1:7892'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('secret'), findsNothing);
+    });
+
+    testWidgets('switching from Manual to Direct ignores dirty field dispose', (
+      tester,
+    ) async {
+      await providers.save(
+        const ModelProvider(
+          id: 'an',
+          name: 'Anthropic',
+          baseUrl: 'https://api.anthropic.com',
+          proxy: 'http://127.0.0.1:7891',
+        ),
+      );
+      await pump(tester);
+      await tester.tap(find.text('Anthropic'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.bySemanticsLabel('Proxy Address'),
+        'http://127.0.0.1:9999',
+      );
+      await tester.pump();
+      await tester.tap(find.text('Manual').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Direct').last);
+      await tester.pumpAndSettle();
+      expect(providers.provider('an')!.proxy, ModelProvider.directProxy);
+    });
+
+    testWidgets('magpie upstream hides Proxy row', (tester) async {
+      await providers.save(Magpie.provider('magpie'));
+      final magpie = MagpieFollow(
+        providers: providers,
+        probe: () async =>
+            const MagpieStatus(installed: true, version: '0.13.0'),
+        list: (_, _) async => const [],
+        claudeSettings: () async => null,
+      );
+      await pump(tester, magpie: magpie);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('magpie'));
+      await tester.pumpAndSettle();
+      expect(find.text('Proxy'), findsNothing);
+    });
   });
 }

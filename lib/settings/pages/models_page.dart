@@ -33,6 +33,7 @@ import '../../models/model_provider.dart';
 import '../../models/model_providers.dart';
 import '../../models/model_runtime.dart';
 import '../../models/upstream.dart';
+import '../../network/proxy_settings.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/theme_optical_widgets.dart';
@@ -557,6 +558,10 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                     else
                       provider.host,
                     l10n.modelsModelCount(provider.enabledModels.length),
+                    if (provider.isDirectProxy)
+                      l10n.modelsProxyDirect
+                    else if (provider.proxyServer case final server?)
+                      l10n.modelsProxyCustomDetail(server.display),
                   ].join(' · '),
                   status: !provider.enabled
                       ? _Status.off
@@ -1018,6 +1023,11 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
   /// The custom URLs shown: open from the first when one is set.
   late bool _urlsOpen =
       _provider.modelsUrl != null || _provider.endpointUrl != null;
+
+  /// Whether Manual proxy was picked (even before a valid URL is saved).
+  late bool _editingCustomProxy =
+      _provider.proxyMode == ProviderProxyMode.manual;
+  String? _proxyInvalid;
 
   /// What the key was read as, once it is.
   String? _key;
@@ -1945,6 +1955,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         ),
         ..._customUrls(context),
       ],
+      ..._proxyRows(context),
       SettingsRow(
         label: l10n.modelsTest,
         below: [
@@ -2012,6 +2023,107 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         onPressed: syncing ? null : () => unawaited(_magpie.sync()),
       ),
     );
+  }
+
+  void _setProxyMode(ProviderProxyMode mode) {
+    setState(() {
+      _proxyInvalid = null;
+      _editingCustomProxy = mode == ProviderProxyMode.manual;
+    });
+    switch (mode) {
+      case ProviderProxyMode.global:
+        unawaited(_save(_providerNow.copyWith(proxy: () => null)));
+      case ProviderProxyMode.direct:
+        unawaited(
+          _save(_providerNow.copyWith(proxy: () => ModelProvider.directProxy)),
+        );
+      case ProviderProxyMode.manual:
+        if (_providerNow.isDirectProxy) {
+          unawaited(_save(_providerNow.copyWith(proxy: () => null)));
+        }
+    }
+  }
+
+  void _commitProxy(String text) {
+    // Ignore delayed dispose commits after switching away from Manual mode.
+    if (!_editingCustomProxy) return;
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) {
+      if (mounted) setState(() => _proxyInvalid = null);
+      unawaited(_save(_providerNow.copyWith(proxy: () => null)));
+      return;
+    }
+    final server = ProxyServer.parse(trimmed);
+    if (server == null) {
+      if (mounted) setState(() => _proxyInvalid = trimmed);
+      return;
+    }
+    if (mounted) setState(() => _proxyInvalid = null);
+    unawaited(_save(_providerNow.copyWith(proxy: () => server.url)));
+  }
+
+  String _proxyModeName(BuildContext context, ProviderProxyMode mode) {
+    final l10n = context.l10n;
+    return switch (mode) {
+      ProviderProxyMode.global => l10n.modelsProxyGlobal,
+      ProviderProxyMode.direct => l10n.modelsProxyDirect,
+      ProviderProxyMode.manual => l10n.modelsProxyManual,
+    };
+  }
+
+  List<Widget> _proxyRows(BuildContext context) {
+    final l10n = context.l10n;
+    final provider = _provider;
+    final mode =
+        _editingCustomProxy && provider.proxyMode != ProviderProxyMode.direct
+        ? ProviderProxyMode.manual
+        : provider.proxyMode;
+    final modeName = _proxyModeName(context, mode);
+    final invalid =
+        _proxyInvalid ??
+        (provider.proxy != null &&
+                !provider.isDirectProxy &&
+                provider.proxyServer == null
+            ? provider.proxy
+            : null);
+    return [
+      SettingsRow(
+        label: l10n.modelsProxy,
+        description: switch (mode) {
+          ProviderProxyMode.global => l10n.modelsProxyGlobalDescription,
+          ProviderProxyMode.direct => l10n.modelsProxyDirectDescription,
+          ProviderProxyMode.manual => l10n.modelsProxyManualDescription,
+        },
+        trailing: SettingsDropdown(
+          current: modeName,
+          semanticLabel: l10n.modelsChoiceLabel(l10n.modelsProxy, modeName),
+          entries: () => [
+            for (final value in ProviderProxyMode.values)
+              IdeMenuAction(
+                _proxyModeName(context, value),
+                checked: value == mode,
+                onSelected: () => _setProxyMode(value),
+              ),
+          ],
+        ),
+      ),
+      if (mode == ProviderProxyMode.manual)
+        SettingsRow(
+          label: l10n.modelsProxyUrl,
+          description: invalid != null
+              ? l10n.networkProxyUrlInvalid(invalid)
+              : provider.proxyServer == null
+              ? l10n.modelsProxyUrlMissing
+              : l10n.modelsProxyUrlDescription,
+          trailing: _Field(
+            key: ValueKey('proxy-${provider.id}'),
+            value: provider.isDirectProxy ? '' : (provider.proxy ?? ''),
+            label: l10n.modelsProxyUrl,
+            placeholder: 'http://127.0.0.1:7890',
+            onCommit: _commitProxy,
+          ),
+        ),
+    ];
   }
 
   /// Where its models are listed and its conversations go, given in full,

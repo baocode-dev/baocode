@@ -14,6 +14,7 @@ import 'package:baocode/models/model_runtime.dart';
 import 'package:baocode/models/secret_store.dart';
 import 'package:baocode/models/secret_store_io.dart';
 import 'package:baocode/models/upstream.dart';
+import 'package:baocode/network/proxy_settings.dart';
 import 'package:baocode/settings/pages/models_page.dart'
     show formatEnvironment, formatHeaders, parseEnvironment, parseHeaders;
 import 'package:flutter_test/flutter_test.dart';
@@ -2425,6 +2426,90 @@ void main() {
       ]) {
         expect(ClaudeEntrypoint.of(null, {name: '1'}), isEmpty, reason: name);
       }
+    });
+  });
+
+  group('ModelProvider.proxy', () {
+    final global = ProxyRoute.manual(const ProxyServer('127.0.0.1', 7890));
+
+    test('serializes, parses, and resolves global, direct, and manual', () {
+      const base = ModelProvider(
+        id: 'an',
+        name: 'Anthropic',
+        baseUrl: 'https://api.anthropic.com',
+        models: [ProviderModel(id: 'claude-sonnet-4')],
+      );
+      expect(base.proxy, isNull);
+      expect(base.proxyMode, ProviderProxyMode.global);
+      expect(base.proxyRouteOverride, isNull);
+      expect(base.proxyCacheKey, isNull);
+      expect(base.resolveProxy(global), global);
+      expect(base.throughProxy, isFalse);
+      expect(base.toJson().containsKey('proxy'), isFalse);
+
+      final direct = ModelProvider.fromJson({
+        ...base.toJson(),
+        'proxy': ' DIRECT ',
+      })!;
+      expect(direct.proxy, ModelProvider.directProxy);
+      expect(direct.isDirectProxy, isTrue);
+      expect(direct.proxyMode, ProviderProxyMode.direct);
+      expect(direct.proxyCacheKey, ModelProvider.directProxy);
+      expect(
+        direct.resolveProxy(global).findProxy(Uri.parse('https://a.example')),
+        'DIRECT',
+      );
+      expect(direct.resolveProxy(global).source, ProxySource.off);
+      expect(direct.throughProxy, isTrue);
+      expect(direct.launchFingerprint, isNot(base.launchFingerprint));
+      expect(direct.speakingFor('claude-sonnet-4').proxy, 'direct');
+
+      final manual = ModelProvider.fromJson({
+        ...base.toJson(),
+        'proxy': 'http://user:secret@127.0.0.1:7891',
+      })!;
+      expect(manual.proxyMode, ProviderProxyMode.manual);
+      expect(manual.proxyServer?.display, 'http://user@127.0.0.1:7891');
+      expect(
+        manual.resolveProxy(global).findProxy(Uri.parse('https://a.example')),
+        'PROXY user:secret@127.0.0.1:7891',
+      );
+      expect(manual.proxyCacheKey, 'PROXY user:secret@127.0.0.1:7891');
+      expect(manual.throughProxy, isTrue);
+      expect(manual.launchFingerprint, isNot(base.launchFingerprint));
+      expect(manual.launchFingerprint, isNot(direct.launchFingerprint));
+
+      // Invalid hand-edited values fall back to global without crashing.
+      final invalid = ModelProvider.fromJson({
+        ...base.toJson(),
+        'proxy': 'socks5://127.0.0.1:1080',
+      })!;
+      expect(invalid.proxyMode, ProviderProxyMode.manual);
+      expect(invalid.proxyServer, isNull);
+      expect(invalid.proxyRouteOverride, isNull);
+      expect(invalid.proxyCacheKey, isNull);
+      expect(invalid.resolveProxy(global), global);
+      expect(invalid.throughProxy, isFalse);
+
+      // Clearing via copyWith removes it from JSON again.
+      final cleared = manual.copyWith(proxy: () => '');
+      expect(cleared.proxy, isNull);
+      expect(cleared.toJson().containsKey('proxy'), isFalse);
+    });
+
+    test('duplicate preserves per-upstream proxy', () async {
+      final store = ModelProviders.memory(
+        providers: const [
+          ModelProvider(
+            id: 'a',
+            name: 'Alpha',
+            baseUrl: 'https://a.example.com',
+            proxy: 'http://127.0.0.1:7892',
+          ),
+        ],
+      );
+      final copyId = await store.duplicate('a', 'Alpha Copy');
+      expect(store.provider(copyId)?.proxy, 'http://127.0.0.1:7892');
     });
   });
 }

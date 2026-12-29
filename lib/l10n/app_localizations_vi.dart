@@ -7724,6 +7724,46 @@ class AppLocalizationsVi extends AppLocalizations {
       'Mọi cuộc trò chuyện đều được ĐĂNG lên đó, Claude Code thông qua proxy địa phương. Trống, màu xám (từ URL cơ sở) sẽ được sử dụng. Mô hình của loại điểm cuối khác vẫn đi theo URL cơ sở.';
 
   @override
+  String get modelsProxy => 'Proxy';
+
+  @override
+  String get modelsProxyGlobal => 'Follow Global';
+
+  @override
+  String get modelsProxyGlobalDescription =>
+      'Uses the proxy configured in Settings → Network.';
+
+  @override
+  String get modelsProxyDirect => 'Direct';
+
+  @override
+  String get modelsProxyDirectDescription =>
+      'Connects directly, bypassing the global and environment proxy.';
+
+  @override
+  String get modelsProxyManual => 'Manual';
+
+  @override
+  String get modelsProxyManualDescription =>
+      'Routes only this upstream\'s requests through a custom HTTP proxy.';
+
+  @override
+  String get modelsProxyUrl => 'Proxy Address';
+
+  @override
+  String get modelsProxyUrlDescription =>
+      'An HTTP proxy, such as http://127.0.0.1:7890. SOCKS isn\'t supported.';
+
+  @override
+  String get modelsProxyUrlMissing =>
+      'Enter an HTTP proxy address. Until then, the global proxy is used.';
+
+  @override
+  String modelsProxyCustomDetail(String url) {
+    return 'Proxy $url';
+  }
+
+  @override
   String get modelsApiKey => 'Khóa API';
 
   @override

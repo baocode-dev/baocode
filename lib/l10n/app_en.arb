@@ -5434,6 +5434,24 @@
   "modelsEndpointUrl": "Endpoint URL",
   "modelsEndpointUrlDescription": "Every conversation is POSTed to it. Empty, the one in grey (from the Base URL) is used. A model of another endpoint type still goes by the Base URL.",
   "modelsEndpointUrlAnthropicDescription": "Every conversation is POSTed to it, Claude Code through the local proxy. Empty, the one in grey (from the Base URL) is used. A model of another endpoint type still goes by the Base URL.",
+  "modelsProxy": "Proxy",
+  "modelsProxyGlobal": "Follow Global",
+  "modelsProxyGlobalDescription": "Uses the proxy configured in Settings → Network.",
+  "modelsProxyDirect": "Direct",
+  "modelsProxyDirectDescription": "Connects directly, bypassing the global and environment proxy.",
+  "modelsProxyManual": "Manual",
+  "modelsProxyManualDescription": "Routes only this upstream's requests through a custom HTTP proxy.",
+  "modelsProxyUrl": "Proxy Address",
+  "modelsProxyUrlDescription": "An HTTP proxy, such as http://127.0.0.1:7890. SOCKS isn't supported.",
+  "modelsProxyUrlMissing": "Enter an HTTP proxy address. Until then, the global proxy is used.",
+  "modelsProxyCustomDetail": "Proxy {url}",
+  "@modelsProxyCustomDetail": {
+    "placeholders": {
+      "url": {
+        "type": "String"
+      }
+    }
+  },
   "modelsApiKey": "API Key",
   "modelsApiKeyDescription": "Kept in the system's keychain, not in settings.json.",
   "modelsApiKeyShow": "Show the key",

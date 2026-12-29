@@ -5,6 +5,7 @@
 library;
 
 import '../icons/project_icon.dart';
+import '../network/proxy_settings.dart';
 import 'magpie.dart';
 
 /// How an upstream is spoken to.
@@ -621,6 +622,22 @@ class ProviderAccount {
   int get hashCode => Object.hash(id, email, plan, accountId, enabled);
 }
 
+/// How an upstream's requests are routed through a network proxy.
+enum ProviderProxyMode {
+  /// Follow Settings → Network (`http.proxyMode` / `http.proxy`).
+  global('global'),
+
+  /// Connect directly, bypassing any global or environment proxy.
+  direct('direct'),
+
+  /// Route this upstream through a dedicated HTTP proxy URL.
+  manual('manual');
+
+  const ProviderProxyMode(this.id);
+
+  final String id;
+}
+
 /// Which of an upstream's accounts a request goes to.
 enum AccountBalance {
   /// A conversation to the next account each, kept on it after (its cache
@@ -651,6 +668,7 @@ class ModelProvider {
     this.baseUrl = '',
     this.modelsUrl,
     this.endpointUrl,
+    this.proxy,
     this.auth = ProviderAuth.auto,
     this.enabled = true,
     this.models = const [],
@@ -681,6 +699,10 @@ class ModelProvider {
   /// API is.
   final String? modelsUrl;
 
+  /// Value of [proxy] that forces direct connections, bypassing any global
+  /// or environment proxy.
+  static const directProxy = 'direct';
+
   /// Where a conversation goes, in full (`…/chat/completions`,
   /// `…/responses`, `…/v1/messages`), when not where [baseUrl] says. Its
   /// own protocol's only: a model of another goes by [baseUrl], unless it
@@ -688,6 +710,12 @@ class ModelProvider {
   /// through the proxy, which alone can send Claude Code's requests there
   /// ([throughProxy]).
   final String? endpointUrl;
+
+  /// Optional per-upstream proxy override: `null` follows Settings → Network,
+  /// [directProxy] connects directly, and an HTTP proxy URL
+  /// (`http://[user:pass@]host[:port]` or `host:port`) routes this upstream
+  /// through that proxy instead.
+  final String? proxy;
 
   final ProviderAuth auth;
 
@@ -924,15 +952,59 @@ class ModelProvider {
   /// The other upstreams its roles pick models of (`@<id>/<model>`).
   Set<String> get otherUpstreams => roles.upstreamsBesides(id);
 
+  /// Whether this upstream bypasses the global proxy completely.
+  bool get isDirectProxy => proxy == directProxy;
+
+  /// The parsed custom HTTP proxy server, or `null` when unset, direct, or
+  /// invalid.
+  ProxyServer? get proxyServer => switch (proxy) {
+    final value? when value != directProxy => ProxyServer.parse(value),
+    _ => null,
+  };
+
+  /// Selected proxy mode for this upstream.
+  ProviderProxyMode get proxyMode => switch (proxy) {
+    null => ProviderProxyMode.global,
+    directProxy => ProviderProxyMode.direct,
+    _ => ProviderProxyMode.manual,
+  };
+
+  /// The proxy route override for this upstream, or `null` when it follows
+  /// Settings → Network (including when a hand-edited value is invalid).
+  ProxyRoute? get proxyRouteOverride => switch (proxy) {
+    directProxy => const ProxyRoute.direct(ProxySource.off),
+    final value? => switch (ProxyServer.parse(value)) {
+      final server? => ProxyRoute.manual(server),
+      null => null,
+    },
+    null => null,
+  };
+
+  /// Cache key isolating pooled HTTP clients by effective proxy override;
+  /// `null` shares the global proxy client pool.
+  String? get proxyCacheKey => switch (proxy) {
+    directProxy => directProxy,
+    final value? => ProxyServer.parse(value)?.directive,
+    null => null,
+  };
+
+  /// Effective [ProxyRoute] for this upstream, falling back to [global].
+  ProxyRoute resolveProxy(ProxyRoute global) => proxyRouteOverride ?? global;
+
+  /// Effective `HttpClient.findProxy` callback for this upstream.
+  String Function(Uri url) proxyFinder(String Function(Uri url) global) =>
+      proxyRouteOverride?.findProxy ?? global;
+
   /// Whether its sessions go through the local proxy ([ModelProxy]): it,
   /// or one of its models, is spoken to there, or its roles pick another
   /// upstream's models, which the proxy alone can send a request to.
   /// An address of Anthropic's API of its own ([endpointUrl], a model's
-  /// [endpointOf]) too: Claude Code is given a base URL, and adds
-  /// `/v1/messages`.
+  /// [endpointOf]) or a per-upstream proxy override too, so Claude Code's
+  /// own tools and shell keep the global proxy.
   bool get throughProxy =>
       protocols.any((protocol) => protocol.proxied) ||
       otherUpstreams.isNotEmpty ||
+      proxyRouteOverride != null ||
       (protocol == ProviderProtocol.anthropic && endpointUrl != null) ||
       models.any(
         (model) =>
@@ -946,6 +1018,7 @@ class ModelProvider {
     String? baseUrl,
     String? Function()? modelsUrl,
     String? Function()? endpointUrl,
+    String? Function()? proxy,
     ProviderAuth? auth,
     bool? enabled,
     List<ProviderModel>? models,
@@ -969,6 +1042,7 @@ class ModelProvider {
     baseUrl: baseUrl ?? this.baseUrl,
     modelsUrl: modelsUrl == null ? this.modelsUrl : _url(modelsUrl()),
     endpointUrl: endpointUrl == null ? this.endpointUrl : _url(endpointUrl()),
+    proxy: proxy == null ? this.proxy : _proxy(proxy()),
     auth: auth ?? this.auth,
     enabled: enabled ?? this.enabled,
     models: models ?? this.models,
@@ -1017,6 +1091,7 @@ class ModelProvider {
     'baseUrl': baseUrl,
     'modelsUrl': ?modelsUrl,
     'endpointUrl': ?endpointUrl,
+    'proxy': ?proxy,
     if (auth != ProviderAuth.auto) 'auth': auth.id,
     if (!enabled) 'enabled': false,
     'models': [for (final model in models) model.toJson()],
@@ -1052,6 +1127,7 @@ class ModelProvider {
       baseUrl: json['baseUrl'] is String ? json['baseUrl'] as String : '',
       modelsUrl: _url(json['modelsUrl']),
       endpointUrl: _url(json['endpointUrl']),
+      proxy: _proxy(json['proxy']),
       auth: ProviderAuth.parse(json['auth']),
       enabled: json['enabled'] != false,
       models: [
@@ -1095,12 +1171,21 @@ class ModelProvider {
     _ => null,
   };
 
+  /// [value] as a [proxy]: trimmed (canonical lowercase for [directProxy]),
+  /// null for none.
+  static String? _proxy(Object? value) => switch (value) {
+    final String text when text.trim().isNotEmpty =>
+      text.trim().toLowerCase() == directProxy ? directProxy : text.trim(),
+    _ => null,
+  };
+
   /// What a session started on it depends on, other than its model: a
   /// session goes on the one it started with until it restarts.
   String get launchFingerprint => [
     protocol.id,
     baseUrl.trim(),
     ?endpointUrl,
+    ?proxy,
     auth.id,
     roles.toJson().toString(),
     // Not their order: a model dragged elsewhere starts nothing anew.

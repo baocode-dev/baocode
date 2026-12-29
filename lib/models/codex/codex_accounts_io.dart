@@ -59,25 +59,34 @@ class CodexAccounts extends CodexService {
   /// Those whose refresh token no longer works: until signed in again.
   final Set<String> _signedOut = {};
 
-  HttpClient? _client;
+  static const _globalClientKey = '\x00global';
+
+  final Map<String, HttpClient> _clients = {};
 
   static String _key(String providerId, String accountId) =>
       '$providerId/$accountId';
 
-  HttpClient get _http => _client ??= HttpClient()
-    ..connectionTimeout = requestTimeout
-    ..idleTimeout = const Duration(seconds: 30)
-    ..findProxy = _findProxy ?? (_) => 'DIRECT';
+  HttpClient _httpFor(ModelProvider? provider) {
+    final cacheKey = provider?.proxyCacheKey ?? _globalClientKey;
+    return _clients[cacheKey] ??= HttpClient()
+      ..connectionTimeout = requestTimeout
+      ..idleTimeout = const Duration(seconds: 30)
+      ..findProxy =
+          provider?.proxyFinder(_findProxy ?? (_) => 'DIRECT') ??
+          _findProxy ??
+          (_) => 'DIRECT';
+  }
 
   void resetConnections() {
-    final old = _client;
-    _client = null;
+    final old = _clients.remove(_globalClientKey);
     old?.close();
   }
 
   void close() {
-    _client?.close(force: true);
-    _client = null;
+    for (final client in _clients.values) {
+      client.close(force: true);
+    }
+    _clients.clear();
   }
 
   // --- What is known ---------------------------------------------------------
@@ -278,6 +287,7 @@ class CodexAccounts extends CodexService {
     final (status, text) = await _postForm(
       endpoints.token,
       codexRefreshForm(refreshToken),
+      provider: _providers().provider(providerId),
     );
     checkCurrent();
     if (status >= 400) {
@@ -357,6 +367,7 @@ class CodexAccounts extends CodexService {
     final (status, text) = await _postForm(
       endpoints.token,
       codexCodeForm(endpoints, code: code, verifier: verifier),
+      provider: _providers().provider(providerId),
     );
     if (status >= 400) {
       throw CodexException(
@@ -849,7 +860,7 @@ class CodexAccounts extends CodexService {
             rejected: rejected,
           );
           final result = await fetchHttpText(
-            _http,
+            _httpFor(provider),
             'POST',
             url,
             timeout: timeout,
@@ -930,7 +941,7 @@ class CodexAccounts extends CodexService {
     for (var attempt = 0; ; attempt++) {
       final token = await accessToken(provider, account, rejected: rejected);
       final result = await fetchHttpText(
-        _http,
+        _httpFor(provider),
         body == null ? 'GET' : 'POST',
         url,
         timeout: requestTimeout,
@@ -951,10 +962,14 @@ class CodexAccounts extends CodexService {
     }
   }
 
-  Future<(int, String)> _postForm(Uri url, Map<String, String> form) async {
+  Future<(int, String)> _postForm(
+    Uri url,
+    Map<String, String> form, {
+    ModelProvider? provider,
+  }) async {
     try {
       final result = await fetchHttpText(
-        _http,
+        _httpFor(provider),
         'POST',
         url,
         timeout: requestTimeout,

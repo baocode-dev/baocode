@@ -63,25 +63,34 @@ class AntigravityAccounts extends CodexService {
   String _version = antigravityFallbackVersion;
   DateTime? _versionAt;
 
-  HttpClient? _client;
+  static const _globalClientKey = '\x00global';
+
+  final Map<String, HttpClient> _clients = {};
 
   static String _key(String providerId, String accountId) =>
       '$providerId/$accountId';
 
-  HttpClient get _http => _client ??= HttpClient()
-    ..connectionTimeout = requestTimeout
-    ..idleTimeout = const Duration(seconds: 30)
-    ..findProxy = _findProxy ?? (_) => 'DIRECT';
+  HttpClient _httpFor(ModelProvider? provider) {
+    final cacheKey = provider?.proxyCacheKey ?? _globalClientKey;
+    return _clients[cacheKey] ??= HttpClient()
+      ..connectionTimeout = requestTimeout
+      ..idleTimeout = const Duration(seconds: 30)
+      ..findProxy =
+          provider?.proxyFinder(_findProxy ?? (_) => 'DIRECT') ??
+          _findProxy ??
+          (_) => 'DIRECT';
+  }
 
   void resetConnections() {
-    final old = _client;
-    _client = null;
+    final old = _clients.remove(_globalClientKey);
     old?.close();
   }
 
   void close() {
-    _client?.close(force: true);
-    _client = null;
+    for (final client in _clients.values) {
+      client.close(force: true);
+    }
+    _clients.clear();
   }
 
   /// What its requests say they are.
@@ -105,7 +114,7 @@ class AntigravityAccounts extends CodexService {
     _versionAt = _now();
     try {
       final result = await fetchHttpText(
-        _http,
+        _httpFor(null),
         'GET',
         Uri.parse(endpoints.versionFeed),
         timeout: requestTimeout < const Duration(seconds: 5)
@@ -365,6 +374,7 @@ class AntigravityAccounts extends CodexService {
     final (status, text) = await _postForm(
       Uri.parse(endpoints.token),
       antigravityRefreshForm(refreshToken),
+      provider: _providers().provider(providerId),
     );
     checkCurrent();
     if (status >= 400) {
@@ -433,7 +443,7 @@ class AntigravityAccounts extends CodexService {
     ProviderAccount account,
   ) async {
     final token = await accessToken(provider, account);
-    final (project, plan) = await _setUp(token);
+    final (project, plan) = await _setUp(token, provider: provider);
     final providers = _providers();
     if (providers.provider(provider.id) case final now?) {
       if (now.account(account.id) case final known?) {
@@ -447,7 +457,11 @@ class AntigravityAccounts extends CodexService {
 
   /// What `loadCodeAssist` says of the account [token] is of: its project,
   /// plan and tiers; kept as [key]'s.
-  Future<AntigravityLoad> _load(String token, {String? key}) async {
+  Future<AntigravityLoad> _load(
+    String token, {
+    String? key,
+    ModelProvider? provider,
+  }) async {
     await loadVersion();
     final (status, text) = await _post(
       token,
@@ -455,6 +469,7 @@ class AntigravityAccounts extends CodexService {
       {
         'metadata': {'ideType': 'ANTIGRAVITY'},
       },
+      provider: provider,
     );
     if (status >= 400) {
       throw CodexException(
@@ -468,8 +483,11 @@ class AntigravityAccounts extends CodexService {
 
   /// The project and plan of the account [token] is of: `loadCodeAssist`,
   /// then `onboardUser` when it has none yet.
-  Future<(String, String?)> _setUp(String token) async {
-    final load = await _load(token);
+  Future<(String, String?)> _setUp(
+    String token, {
+    ModelProvider? provider,
+  }) async {
+    final load = await _load(token, provider: provider);
     if (load.project case final project?) return (project, load.plan);
     for (var i = 0; i < 5; i++) {
       final (status, text) = await _post(
@@ -481,6 +499,7 @@ class AntigravityAccounts extends CodexService {
               '$userAgent google-api-nodejs-client/10.3.0',
           'x-goog-api-client': 'gl-node/22.21.1',
         },
+        provider: provider,
       );
       if (status >= 400) {
         throw CodexException(
@@ -538,9 +557,11 @@ class AntigravityAccounts extends CodexService {
     String code,
     String verifier,
   ) async {
+    final current = _providers().provider(providerId);
     final (status, text) = await _postForm(
       Uri.parse(endpoints.token),
       antigravityCodeForm(endpoints, code: code, verifier: verifier),
+      provider: current,
     );
     if (status >= 400) {
       throw CodexException(
@@ -552,8 +573,8 @@ class AntigravityAccounts extends CodexService {
     if (tokens == null || refreshToken == null) {
       throw const CodexException('Sign-in gave no refresh token.');
     }
-    final email = await _whoIs(tokens.access);
-    final (project, plan) = await _setUp(tokens.access);
+    final email = await _whoIs(tokens.access, provider: current);
+    final (project, plan) = await _setUp(tokens.access, provider: current);
     final providers = _providers();
     final provider = providers.provider(providerId);
     if (provider == null) {
@@ -597,10 +618,10 @@ class AntigravityAccounts extends CodexService {
   }
 
   /// The address of the Google account [access] is of.
-  Future<String> _whoIs(String access) async {
+  Future<String> _whoIs(String access, {ModelProvider? provider}) async {
     try {
       final result = await fetchHttpText(
-        _http,
+        _httpFor(provider),
         'GET',
         Uri.parse(endpoints.userInfo),
         timeout: requestTimeout,
@@ -778,7 +799,11 @@ class AntigravityAccounts extends CodexService {
     final projectId = await project(provider, account);
     if (!_loads.containsKey(key)) {
       try {
-        await _load(await accessToken(provider, account), key: key);
+        await _load(
+          await accessToken(provider, account),
+          key: key,
+          provider: provider,
+        );
       } on Object catch (error) {
         debugPrint('Tiers of ${account.id} not asked: $error');
       }
@@ -901,7 +926,7 @@ class AntigravityAccounts extends CodexService {
             rejected: rejected,
           );
           final result = await fetchHttpText(
-            _http,
+            _httpFor(provider),
             'POST',
             endpoints.stream,
             timeout: timeout,
@@ -979,7 +1004,12 @@ class AntigravityAccounts extends CodexService {
     String? rejected;
     for (var attempt = 0; ; attempt++) {
       final token = await accessToken(provider, account, rejected: rejected);
-      final (status, text) = await _post(token, endpoints.method(method), body);
+      final (status, text) = await _post(
+        token,
+        endpoints.method(method),
+        body,
+        provider: provider,
+      );
       if (status == 401 && attempt == 0) {
         rejected = token;
         continue;
@@ -993,10 +1023,11 @@ class AntigravityAccounts extends CodexService {
     Uri url,
     Object body, {
     Map<String, String> headers = const {},
+    ModelProvider? provider,
   }) async {
     try {
       final result = await fetchHttpText(
-        _http,
+        _httpFor(provider),
         'POST',
         url,
         timeout: requestTimeout,
@@ -1017,10 +1048,14 @@ class AntigravityAccounts extends CodexService {
     }
   }
 
-  Future<(int, String)> _postForm(Uri url, Map<String, String> form) async {
+  Future<(int, String)> _postForm(
+    Uri url,
+    Map<String, String> form, {
+    ModelProvider? provider,
+  }) async {
     try {
       final result = await fetchHttpText(
-        _http,
+        _httpFor(provider),
         'POST',
         url,
         timeout: requestTimeout,

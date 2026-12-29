@@ -118,7 +118,7 @@ Future<List<RemoteModel>> listUpstreamModels(
   }
   // The proxy as it is now: the settings page's test of a key may follow
   // turning Clash on.
-  final route = await NetworkProxy.instance.resolve();
+  final route = provider.resolveProxy(await NetworkProxy.instance.resolve());
   final client = HttpClient(context: await upstreamSecurityContext())
     ..connectionTimeout = const Duration(seconds: 15)
     ..findProxy = route.findProxy;
