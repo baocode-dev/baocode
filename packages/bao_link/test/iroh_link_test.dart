@@ -447,6 +447,49 @@ void main() {
     },
   );
 
+  test('connectNegotiated wraps IrohException from ALPN handshake mismatch as LinkClosedException', () async {
+    final incompatibleId = LinkIdentity.generate();
+    final incompatibleNode = await IrohLinkNode.bind(
+      identity: incompatibleId,
+      relays: const [],
+      alpn: 'baocode/other/99',
+      accept: true,
+      portmap: false,
+    );
+    final clientNode = await IrohLinkNode.bindDual(
+      identity: LinkIdentity.generate(),
+      relays: const [],
+      accept: false,
+      portmap: false,
+    );
+    addTearDown(() async {
+      await clientNode.close();
+      await incompatibleNode.close();
+    });
+
+    final info = await incompatibleNode.info();
+    final address = LinkAddress(incompatibleId.id, addrs: loopback(info));
+
+    await expectLater(
+      clientNode.connectNegotiated(
+        address,
+        timeout: const Duration(seconds: 5),
+      ),
+      throwsA(
+        isA<LinkClosedException>().having(
+          (e) => e.reason.toLowerCase(),
+          'reason',
+          anyOf(
+            contains('120'),
+            contains('protocol'),
+            contains('handshake'),
+            contains('alpn'),
+          ),
+        ),
+      ),
+    );
+  });
+
   final relay = Platform.environment['BAOCODE_RELAY'];
   group(
     'through baocode-relay',

@@ -10352,5 +10352,26 @@
         "type": "int"
       }
     }
-  }
+  },
+  "sidebarTags": "Tags",
+  "sidebarAddTag": "Add Tag…",
+  "sidebarNewTag": "New Tag…",
+  "sidebarEditTags": "Edit Tags…",
+  "tagPickerTitle": "Tags",
+  "tagPickerEditTitle": "Edit Tag",
+  "tagPickerNameHint": "Tag name (empty for dot)",
+  "tagPickerAdd": "Add",
+  "tagPickerClear": "Clear",
+  "tagPickerEdit": "Edit",
+  "tagPickerExisting": "Tags",
+  "tagPickerColorDot": "Color dot",
+  "tagPickerColorRed": "Red",
+  "tagPickerColorOrange": "Orange",
+  "tagPickerColorYellow": "Yellow",
+  "tagPickerColorGreen": "Green",
+  "tagPickerColorCyan": "Cyan",
+  "tagPickerColorBlue": "Blue",
+  "tagPickerColorPurple": "Purple",
+  "tagPickerColorMagenta": "Magenta",
+  "tagPickerColorNeutral": "Neutral"
 }
