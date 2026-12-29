@@ -486,6 +486,54 @@ void main() {
     expect(answer.data.last['type'], 'message_stop');
   });
 
+  test('Responses maps non-stream context_length_exceeded to 400 and keeps '
+      'real upstream failures at 502', () async {
+    provider = provider.copyWith(protocol: ProviderProtocol.openaiResponses);
+    upstream.reply = (_) => (
+      200,
+      const [
+        'data: {"type":"response.failed","response":{"id":"resp_ctx","status":"failed","error":{"code":"context_length_exceeded","message":"context_length_exceeded"}}}',
+        '',
+      ],
+    );
+    final tooLong = await post(
+      await messages(),
+      {
+        'model': 'gpt-5',
+        'stream': false,
+        'messages': [
+          {'role': 'user', 'content': 'hi'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect(tooLong.status, 400);
+    expect(
+      ((jsonDecode(tooLong.text) as Map)['error'] as Map)['type'],
+      'invalid_request_error',
+    );
+
+    upstream.reply = (_) => (
+      200,
+      const [
+        'data: {"type":"response.failed","response":{"id":"resp_err","status":"failed","error":{"code":"server_error","message":"upstream boom"}}}',
+        '',
+      ],
+    );
+    final failure = await post(
+      await messages(),
+      {
+        'model': 'gpt-5',
+        'stream': false,
+        'messages': [
+          {'role': 'user', 'content': 'hi'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect(failure.status, 502);
+  });
+
   test('Responses forwards max_tokens as max_output_tokens', () async {
     provider = provider.copyWith(protocol: ProviderProtocol.openaiResponses);
     upstream.reply = (_) => (200, const []);

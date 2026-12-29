@@ -337,6 +337,17 @@ void main() {
       isFalse,
     );
     expect(
+      const ApiError(
+        'CONTEXT_LENGTH_EXCEEDED',
+        type: 'invalid_request_error',
+      ).promptTooLong,
+      isTrue,
+    );
+    expect(
+      const ApiError('context_length_exceeded', status: 502).promptTooLong,
+      isFalse,
+    );
+    expect(
       jsonEncode(
         const ModelRequest({'model': 'm'}).copyWith(betas: ['b']).betas,
       ),

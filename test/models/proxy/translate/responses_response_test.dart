@@ -431,6 +431,20 @@ void main() {
         'Your input exceeds the context window of this model.',
       );
     });
+
+    test(
+      'response.failed context_length_exceeded without invalid_request_error '
+      'maps to invalid_request_error',
+      () {
+        final out = translate([
+          'data: {"type":"response.created","response":{"id":"resp_2","model":"m"}}',
+          'data: {"type":"response.failed","response":{"id":"resp_2","status":"failed","error":{"code":"context_length_exceeded","message":"context_length_exceeded"}}}',
+        ]);
+        final payload = firstPayloadForEvent(out.last, 'error')!;
+        expect(payload.get('error.type').string, 'invalid_request_error');
+        expect(payload.get('error.message').string, 'context_length_exceeded');
+      },
+    );
   });
 
   group('function calls', () {

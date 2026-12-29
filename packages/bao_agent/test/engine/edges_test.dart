@@ -781,6 +781,7 @@ void main() {
     'model_context_window_exceeded ends the turn with an actionable error',
     () async {
       h = await Harness.start(
+        settings: {'autoCompactEnabled': false},
         script: [
           Reply(
             const [
@@ -804,4 +805,59 @@ void main() {
       );
     },
   );
+
+  test(
+    'model_context_window_exceeded auto-compacts once and retries once',
+    () async {
+      h = await Harness.start(
+        script: [
+          Reply(const [
+            {'type': 'text', 'text': 'partial'},
+          ], stopReason: 'model_context_window_exceeded'),
+          Reply.text('<summary>Compacted context.</summary>'),
+          Reply.text('recovered after compact'),
+        ],
+      );
+      await h.turn('keep going');
+      expect(h.lastResult['is_error'], isFalse);
+      expect(h.lastResult['result'], 'recovered after compact');
+      expect(h.of('system', 'compact_boundary'), hasLength(1));
+    },
+  );
+
+  test(
+    'model_context_window_exceeded does not loop after retrying once',
+    () async {
+      h = await Harness.start(
+        script: [
+          Reply(const [
+            {'type': 'text', 'text': 'partial 1'},
+          ], stopReason: 'model_context_window_exceeded'),
+          Reply.text('<summary>Compacted context.</summary>'),
+          Reply(
+            const [
+              {'type': 'text', 'text': 'partial 2'},
+            ],
+            stopReason: 'model_context_window_exceeded',
+            requestId: 'req_ctx_2',
+          ),
+        ],
+      );
+      await h.turn('keep going');
+      expect(h.lastResult['is_error'], isTrue);
+      expect(h.lastResult['stop_reason'], 'model_context_window_exceeded');
+      expect(h.of('system', 'compact_boundary'), hasLength(1));
+    },
+  );
+
+  test('real 502 error does not trigger auto-compaction', () async {
+    h = await Harness.start(
+      script: [
+        Reply.failing(const ApiError('context_length_exceeded', status: 502)),
+      ],
+    );
+    await h.turn('hello');
+    expect(h.lastResult['is_error'], isTrue);
+    expect(h.of('system', 'compact_boundary'), isEmpty);
+  });
 }
