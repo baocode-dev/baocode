@@ -1696,4 +1696,153 @@ describe("kernels/host runner", () => {
       expect(await harness.proc.exited).toBe(0);
     }
   });
+
+  test("rejects business RPCs with -32002 before initialize and allows shutdown", async () => {
+    const dir = makeTempDir("baocode-pre-init-gate-");
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { defineKernel } from "@baocode/kernel-sdk";
+
+      const calls: string[] = [];
+
+      export default defineKernel({
+        initialize(ctx) {
+          calls.push("initialize:" + ctx.dataDir);
+        },
+        async checkHealth() {
+          calls.push("checkHealth");
+          return { status: "ready" };
+        },
+        async getStatus(ctx) {
+          calls.push("getStatus:" + ctx.dataDir);
+          return { cards: [], actions: [], dataDir: ctx.dataDir, calls };
+        },
+        accounts: {
+          async list() {
+            calls.push("accounts.list");
+            return { accounts: [] };
+          },
+        },
+        warm() {
+          calls.push("warm");
+        },
+        createSession() {
+          calls.push("createSession");
+          return { send() {} };
+        },
+      });
+      `,
+    );
+
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+    });
+
+    for (const method of [
+      "plugin/status",
+      "plugin/accounts",
+      "plugin/warm",
+      "plugin/checkHealth",
+    ]) {
+      let caught: (Error & { code?: number }) | null = null;
+      try {
+        await harness.request(method);
+      } catch (err) {
+        caught = err as Error & { code?: number };
+      }
+      expect(caught, method).not.toBeNull();
+      expect(caught?.code, method).toBe(-32002);
+      expect(caught?.message, method).toContain("Server not initialized");
+    }
+
+    await harness.request("initialize", {
+      protocolVersion: 2,
+      dataDir: "/real/data-dir",
+    });
+
+    const status = (await harness.request("plugin/status")) as {
+      dataDir: string;
+      calls: string[];
+    };
+    expect(status.dataDir).toBe("/real/data-dir");
+    expect(status.calls).toEqual([
+      "initialize:/real/data-dir",
+      "getStatus:/real/data-dir",
+    ]);
+
+    await harness.request("shutdown");
+    expect(await harness.proc.exited).toBe(0);
+
+    // Shutdown must also succeed before initialize on a fresh runner.
+    const shutdownFirst = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+    });
+    const res = (await shutdownFirst.request("shutdown")) as { ok: boolean };
+    expect(res.ok).toBe(true);
+    expect(await shutdownFirst.proc.exited).toBe(0);
+  });
+
+  test("keeps runner uninitialized if plugin.initialize throws", async () => {
+    const dir = makeTempDir("baocode-init-throw-");
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { defineKernel } from "@baocode/kernel-sdk";
+
+      let attempts = 0;
+
+      export default defineKernel({
+        initialize(ctx) {
+          attempts++;
+          if (attempts === 1) throw new Error("boom");
+          if (!ctx.dataDir) throw new Error("missing dataDir");
+        },
+        async getStatus(ctx) {
+          return { cards: [], actions: [], dataDir: ctx.dataDir };
+        },
+        createSession() {
+          return { send() {} };
+        },
+      });
+      `,
+    );
+
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+    });
+
+    await expect(
+      harness.request("initialize", { protocolVersion: 2, dataDir: "" }),
+    ).rejects.toThrow("boom");
+
+    let caught: (Error & { code?: number }) | null = null;
+    try {
+      await harness.request("plugin/status");
+    } catch (err) {
+      caught = err as Error & { code?: number };
+    }
+    expect(caught?.code).toBe(-32002);
+
+    await harness.request("initialize", {
+      protocolVersion: 2,
+      dataDir: "/retry/data-dir",
+    });
+    const status = (await harness.request("plugin/status")) as {
+      dataDir: string;
+    };
+    expect(status.dataDir).toBe("/retry/data-dir");
+
+    await harness.request("shutdown");
+    expect(await harness.proc.exited).toBe(0);
+  });
 });

@@ -98,6 +98,7 @@ const RPC_INVALID_REQUEST = -32600;
 const RPC_METHOD_NOT_FOUND = -32601;
 const RPC_INVALID_PARAMS = -32602;
 const RPC_INTERNAL_ERROR = -32603;
+const RPC_SERVER_NOT_INITIALIZED = -32002;
 const RPC_REQUEST_CANCELLED = -32800;
 
 const HOST_REQUEST_TIMEOUT_MS = 30_000;
@@ -1193,6 +1194,13 @@ async function main(): Promise<void> {
   ): Promise<unknown> {
     const params = asRecord(rawParams);
 
+    if (!initialized && method !== "initialize" && method !== "shutdown") {
+      throw new RpcMethodError(
+        RPC_SERVER_NOT_INITIALIZED,
+        `Server not initialized: cannot call "${method}" before "initialize"`,
+      );
+    }
+
     switch (method) {
       case "initialize": {
         if (
@@ -1239,9 +1247,14 @@ async function main(): Promise<void> {
         let initResult: InitializeResult | undefined;
         if (!initialized) {
           initialized = true;
-          const res = await plugin.initialize?.(hostCtx);
-          if (res && typeof res === "object") {
-            initResult = res;
+          try {
+            const res = await plugin.initialize?.(hostCtx);
+            if (res && typeof res === "object") {
+              initResult = res;
+            }
+          } catch (err) {
+            initialized = false;
+            throw err;
           }
         }
 

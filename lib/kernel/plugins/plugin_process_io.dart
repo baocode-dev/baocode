@@ -232,6 +232,7 @@ class PluginProcess {
   Future<void>? _stopping;
   Timer? _idleTimer;
   int _generation = 0;
+  bool _initialized = false;
   int _negotiatedProtocolVersion = 1;
   PluginHostInfo? _activeHostInfo;
 
@@ -240,6 +241,8 @@ class PluginProcess {
   Future<void> _logWrite = Future.value();
 
   bool get isRunning =>
+      _initialized &&
+      _starting == null &&
       _channel != null &&
       _peer != null &&
       !_peer!.isClosed &&
@@ -281,6 +284,9 @@ class PluginProcess {
     if (_stopping case final stopping?) {
       await stopping;
     }
+    if (_starting case final starting?) {
+      return starting;
+    }
     if (isRunning) return;
     final starting = _starting ??= _start().whenComplete(() {
       _starting = null;
@@ -295,6 +301,18 @@ class PluginProcess {
         throw StateError('Plugin "$pluginId" was stopped while starting.');
       }
     }
+
+    final Map<String, Object?> config;
+    final Map<String, String> secrets;
+    try {
+      config = _readConfig?.call() ?? const <String, Object?>{};
+      secrets = _readSecrets == null
+          ? const <String, String>{}
+          : await _readSecrets();
+    } on Object catch (error) {
+      throw StateError('Plugin "$pluginId" failed to initialize: $error');
+    }
+    checkActive();
 
     final PluginTransportChannel channel;
     final PluginHostInfo resolvedHostInfo;
@@ -455,10 +473,6 @@ class PluginProcess {
     );
 
     try {
-      final config = _readConfig?.call() ?? const <String, Object?>{};
-      final secrets = _readSecrets == null
-          ? const <String, String>{}
-          : await _readSecrets();
       final result = await peer
           .request('initialize', {
             'protocolVersion': protocolVersion,
@@ -475,6 +489,17 @@ class PluginProcess {
           })
           .timeout(initializeTimeout);
 
+      if (_generation != gen) {
+        await _terminateChannel(
+          gen,
+          channel,
+          peer,
+          rpcLines,
+          notifySessions: false,
+        );
+        throw StateError('Plugin "$pluginId" was stopped while starting.');
+      }
+
       if (result is Map) {
         if (result['protocolVersion'] case final num ver) {
           _negotiatedProtocolVersion = ver.toInt();
@@ -484,7 +509,9 @@ class PluginProcess {
           if (parsed.isNotEmpty) _onCapabilities?.call(parsed);
         }
       }
+      _initialized = true;
     } on Object catch (error) {
+      if (_generation != gen) rethrow;
       await _terminateChannel(
         gen,
         channel,
@@ -1188,6 +1215,7 @@ class PluginProcess {
     final rpcLines = _rpcLines;
     if (channel == null || peer == null || rpcLines == null) {
       _generation++;
+      _initialized = false;
       _cancelIdleTimer();
       _live.remove(this);
       final starting = _starting;
@@ -1224,6 +1252,7 @@ class PluginProcess {
     final stderrSub = _stderrSub;
     if (_generation == gen) {
       _generation++;
+      _initialized = false;
       _channel = null;
       _peer = null;
       _rpcLines = null;
@@ -1267,6 +1296,7 @@ class PluginProcess {
     final rpcLines = _rpcLines;
     final stdoutSub = _stdoutSub;
     final stderrSub = _stderrSub;
+    _initialized = false;
     _channel = null;
     _peer = null;
     _rpcLines = null;

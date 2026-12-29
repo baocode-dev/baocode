@@ -33,6 +33,7 @@ var RPC_INVALID_REQUEST = -32600;
 var RPC_METHOD_NOT_FOUND = -32601;
 var RPC_INVALID_PARAMS = -32602;
 var RPC_INTERNAL_ERROR = -32603;
+var RPC_SERVER_NOT_INITIALIZED = -32002;
 var RPC_REQUEST_CANCELLED = -32800;
 var HOST_REQUEST_TIMEOUT_MS = 30000;
 var HOST_LOOPBACK_TIMEOUT_MS = 60000;
@@ -824,6 +825,9 @@ async function main() {
   }
   async function dispatch(method, rawParams, signal) {
     const params = asRecord(rawParams);
+    if (!initialized && method !== "initialize" && method !== "shutdown") {
+      throw new RpcMethodError(RPC_SERVER_NOT_INITIALIZED, `Server not initialized: cannot call "${method}" before "initialize"`);
+    }
     switch (method) {
       case "initialize": {
         if (params.protocolVersion !== undefined && params.protocolVersion !== 1 && params.protocolVersion !== 2) {
@@ -855,9 +859,14 @@ async function main() {
         let initResult;
         if (!initialized) {
           initialized = true;
-          const res = await plugin.initialize?.(hostCtx);
-          if (res && typeof res === "object") {
-            initResult = res;
+          try {
+            const res = await plugin.initialize?.(hostCtx);
+            if (res && typeof res === "object") {
+              initResult = res;
+            }
+          } catch (err) {
+            initialized = false;
+            throw err;
           }
         }
         const capabilities = initResult?.capabilities ?? plugin.capabilities ?? [];
