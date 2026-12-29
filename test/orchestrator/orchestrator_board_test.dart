@@ -960,5 +960,34 @@ Also cc @typo.
       expect(finalIds, isNot(contains('preexisting-1')));
       expect(finalIds, isNot(contains('concurrent-0')));
     });
+
+    test('readSessionMode / writeSessionMode persist unified mode without touching board JSONL and read legacy enabled format', () async {
+      final storage = MemoryOrchestratorBoardStorage();
+      final store = OrchestratorBoardStore(storage: storage);
+
+      expect(await store.readSessionMode('sess-mode-1'), isNull);
+
+      for (final mode in ['agent', 'ask', 'plan', orchestratorModeId]) {
+        await store.writeSessionMode('sess-mode-1', mode);
+        expect(await store.readSessionMode('sess-mode-1'), mode);
+        expect(await store.readEvents('sess-mode-1'), isEmpty);
+      }
+
+      // Backward-compatible with legacy `{ "enabled": bool }` files.
+      await storage.writeRaw(
+        'sess-legacy-on.board.mode.json',
+        jsonEncode({'version': 1, 'enabled': true}),
+      );
+      expect(await store.readSessionMode('sess-legacy-on'), orchestratorModeId);
+      await storage.writeRaw(
+        'sess-legacy-off.board.mode.json',
+        jsonEncode({'version': 1, 'enabled': false}),
+      );
+      expect(await store.readSessionMode('sess-legacy-off'), 'agent');
+
+      // Corrupted file returns null safely (falls back to legacy behavior).
+      await storage.writeRaw('sess-corrupt.board.mode.json', '{not json');
+      expect(await store.readSessionMode('sess-corrupt'), isNull);
+    });
   });
 }
