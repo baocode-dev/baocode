@@ -1011,6 +1011,57 @@ exec '$dartExecutable' '$serverKernel' --data "\$HOME/server-data" "\$@"
     );
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+  test('missing server binary on redial triggers cause=server_missing and full '
+      're-bootstrap instead of looping', () async {
+    final binaries = FakeBinaries('1-missing', {'linux-x64': serverScript()});
+    final events = <String>[];
+    final launcher = SshLauncher(
+      ssh: fakeSsh,
+      binaries: binaries,
+      start: starter(),
+      maxBackoff: const Duration(milliseconds: 200),
+      log: events.add,
+    );
+    final host = SshHost(
+      'dev',
+      connect: launcher.connect,
+      maxBackoff: const Duration(milliseconds: 200),
+    );
+    addTearDown(() async {
+      await host.close();
+      host.dispose();
+    });
+
+    final firstClient = await host.ready;
+    expect(binaries.reads, ['linux-x64']);
+    final firstId = lastSessionId();
+
+    // Simulate an ephemeral VM replacement: remove the installed server binary
+    // and kill the old session processes.
+    final installed = File(
+      p.join(home.path, '.baocode-server', '1-missing', 'baocode-server'),
+    );
+    expect(installed.existsSync(), isTrue);
+    installed.deleteSync();
+    final reconnectedNext = host.reconnected.first;
+    await Process.run('pkill', ['-f', firstId]);
+
+    final nextClient = await reconnectedNext.timeout(
+      const Duration(seconds: 20),
+    );
+    expect(identical(nextClient, firstClient), isFalse);
+    expect(host.state, SshHostState.connected);
+    expect(installed.existsSync(), isTrue);
+    expect(binaries.reads, ['linux-x64', 'linux-x64']);
+    expect(events.join('\n'), contains('cause=server_missing'));
+
+    File(p.join(home.path, 'after-reupload.txt')).writeAsStringSync('ok');
+    expect(
+      await nextClient.read(home.path, p.join(home.path, 'after-reupload.txt')),
+      'ok',
+    );
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('prompt.expired completes when ssh exits while waiting for an answer', () async {
     final promptReceived = Completer<SshPrompt>();
     final launcher = SshLauncher(

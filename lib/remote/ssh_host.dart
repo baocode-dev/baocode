@@ -303,15 +303,28 @@ class RemoteHost extends ChangeNotifier implements ProjectHost {
     _permanent = false;
     if (_connection case final connection?
         when !connection.client.peer.isClosed) {
-      return connection.retryNow().then((_) {
-        if (identical(_connection, connection) && !_closed) {
-          if (connection.takeReplacement() case final next?) {
-            _adopt(next, wasLost: true);
-            return next.client;
+      return connection.retryNow().then(
+        (_) {
+          if (identical(_connection, connection) && !_closed) {
+            if (connection.takeReplacement() case final next?) {
+              _adopt(next, wasLost: true);
+              return next.client;
+            }
           }
-        }
-        return _connection?.client ?? connection.client;
-      });
+          return _connection?.client ?? connection.client;
+        },
+        onError: (Object error, StackTrace stack) {
+          if (error is RpcClosed &&
+              !_closed &&
+              identical(_connection, connection)) {
+            _retry?.cancel();
+            _retry = null;
+            if (_connecting case final connecting?) return connecting;
+            return _connecting = _attempt(interactive: true);
+          }
+          Error.throwWithStackTrace(error, stack);
+        },
+      );
     }
     if (client case final client?) return Future.value(client);
     if (_connecting case final connecting?) return connecting;
@@ -480,6 +493,7 @@ class RemoteHost extends ChangeNotifier implements ProjectHost {
       _adopt(next, wasLost: true);
       return;
     }
+    if (_connecting != null) return;
     _error = connection.log.isEmpty ? null : connection.log;
     _set(RemoteHostState.reconnecting);
     _scheduleRetry(immediately: true);
