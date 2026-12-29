@@ -240,6 +240,8 @@ class ModelProxy {
   }
 
   /// Replaces [pluginId]'s allowlist in place; an empty set revokes the token.
+  /// Any in-flight plugin request targeting a provider removed from
+  /// [allowedProviders] is aborted immediately.
   void updatePluginProviders(String pluginId, Set<String> allowedProviders) {
     if (allowedProviders.isEmpty) {
       revokePluginToken(pluginId);
@@ -250,6 +252,15 @@ class ModelProxy {
     _pluginGrants[pluginId] = existing.copyWith(
       allowedProviders: allowedProviders,
     );
+    final active = _pluginSlots[pluginId];
+    if (active == null) return;
+    for (final slot in active.toList()) {
+      if (slot.usesDisallowedProvider(allowedProviders)) {
+        active.remove(slot);
+        slot.revoke();
+      }
+    }
+    if (active.isEmpty) _pluginSlots.remove(pluginId);
   }
 
   /// Immediately revokes [pluginId]'s scoped token and aborts all in-flight
@@ -587,6 +598,7 @@ class ModelProxy {
       }
       final pluginGrant = caller is _PluginCaller ? caller.grant : null;
       if (pluginGrant != null) {
+        slot.enableRevocation();
         trackedPluginId = pluginGrant.pluginId;
         (_pluginSlots[trackedPluginId] ??= {}).add(slot);
       }
@@ -603,6 +615,7 @@ class ModelProxy {
         );
       }
       final providerId = segments[1];
+      if (pluginGrant != null) slot.pathProviderId = providerId;
       final countTokens = segments.length == 5 && segments[4] == 'count_tokens';
       if (segments.length != 4 && !countTokens) {
         return await _fail(
@@ -620,9 +633,14 @@ class ModelProxy {
       final ref = parseModelRef('${body['model'] ?? ''}');
       final wanted = ref?.provider ?? providerId;
       if (pluginGrant != null) {
+        slot.targetProviderId = wanted;
+        final activeGrant = _pluginGrants[pluginGrant.pluginId];
+        if (activeGrant == null) {
+          return await _fail(response, 401, 'Not this proxy\'s token');
+        }
         // Uniform 403 before _provider() lookup prevents enumerating providers.
-        final pathAllowed = pluginGrant.allowedProviders.contains(providerId);
-        final targetAllowed = pluginGrant.allowedProviders.contains(wanted);
+        final pathAllowed = activeGrant.allowedProviders.contains(providerId);
+        final targetAllowed = activeGrant.allowedProviders.contains(wanted);
         if (!pathAllowed || !targetAllowed || wanted == builtinProviderId) {
           return await _fail(
             response,
@@ -1035,6 +1053,7 @@ class ModelProxy {
         session,
         sessionHeader,
         meter,
+        sessionOverride: sessionOverride,
       );
       if (opened == null) return;
       lines = opened;
@@ -1559,8 +1578,9 @@ class ModelProxy {
     String modelId,
     String? session,
     String? sessionHeader,
-    UsageMeter? meter,
-  ) async {
+    UsageMeter? meter, {
+    String? sessionOverride,
+  }) async {
     final codex = _codex;
     if (codex == null) {
       await _fail(response, 501, 'ChatGPT accounts are not available here');
@@ -1570,8 +1590,8 @@ class ModelProxy {
       outgoing,
       supportedEfforts: provider.model(modelId)?.efforts,
     );
-    final cacheKey = session != null && session.startsWith('plugin:')
-        ? promptCacheKeyOf(session)
+    final cacheKey = sessionOverride != null
+        ? promptCacheKeyOf(sessionOverride)
         : promptCacheKey(body, header: sessionHeader);
     // The user's own headers on the Codex backend too, with the same
     // session and model variables.
@@ -2523,21 +2543,40 @@ typedef _Probe = ({Map<String, Object?> search, String model});
 /// A request being answered, for what answers it: its trace, and whether
 /// Claude Code is still there.
 class _Slot {
-  _Slot(Future<void>? socketGone) {
-    unawaited(socketGone?.then((_) => left = true));
-    gone = socketGone == null
-        ? _revoked.future
-        : Future.any<void>([socketGone, _revoked.future]);
+  _Slot(this._socketGone) : gone = _socketGone {
+    unawaited(_socketGone?.then((_) => left = true));
   }
 
-  final Completer<void> _revoked = Completer<void>();
+  final Future<void>? _socketGone;
+  Completer<void>? _revoked;
 
   /// When Claude Code's connection is closed or the plugin token is revoked.
-  late final Future<void>? gone;
+  Future<void>? gone;
+
+  /// Provider IDs targeted by a plugin request (URL path and `@<id>/<model>`).
+  String? pathProviderId;
+  String? targetProviderId;
+
+  /// Lazily enables token revocation signalling for plugin callers so app
+  /// keep-alive requests avoid allocating a [Completer] and [Future.any].
+  void enableRevocation() {
+    if (_revoked != null) return;
+    final revoked = _revoked = Completer<void>();
+    final socketGone = _socketGone;
+    gone = socketGone == null
+        ? revoked.future
+        : Future.any<void>([socketGone, revoked.future]);
+  }
+
+  bool usesDisallowedProvider(Set<String> allowedProviders) =>
+      (pathProviderId != null && !allowedProviders.contains(pathProviderId)) ||
+      (targetProviderId != null &&
+          !allowedProviders.contains(targetProviderId));
 
   void revoke() {
     left = true;
-    if (!_revoked.isCompleted) _revoked.complete();
+    final revoked = _revoked;
+    if (revoked != null && !revoked.isCompleted) revoked.complete();
   }
 
   UsageTrace? trace;

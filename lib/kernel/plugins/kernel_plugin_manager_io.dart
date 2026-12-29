@@ -784,6 +784,9 @@ class IoKernelPluginManager extends KernelPluginManager {
       readLocale: _readLocale,
       readEnvironment: _environment,
       readProxyEnvironment: _proxyEnvironment,
+      onModelProxy: manifest.usesAppModels
+          ? ({required bool prompt}) async => null
+          : null,
     );
     try {
       await probe.ensureStarted();
@@ -1349,18 +1352,28 @@ class IoKernelPluginManager extends KernelPluginManager {
 
   void _syncModelProxyGrantsWithProviders() {
     if (_disposed) return;
+    final existingIds = {
+      for (final provider in ModelProviders.current.providers) provider.id,
+    };
     final enabledIds = {
       for (final provider in _eligibleModelProxyProviders()) provider.id,
     };
+    var changed = false;
     for (final MapEntry(key: pluginId, value: record)
         in _modelProxyGrants.entries.entries.toList()) {
       if (record.state != PluginModelProxyGrantState.granted) continue;
-      final remaining = record.providers.intersection(enabledIds);
+      final liveIds = record.providers.intersection(existingIds);
+      if (liveIds.length != record.providers.length) changed = true;
+      final remaining = liveIds.intersection(enabledIds);
       if (remaining.isEmpty) {
         revokePluginModelProxyToken(pluginId);
-      } else if (remaining.length != record.providers.length) {
+      } else {
         updatePluginModelProxyProviders(pluginId, remaining);
       }
+    }
+    if (changed) {
+      unawaited(_modelProxyGrants.pruneDeletedProviders(existingIds));
+      _notify();
     }
   }
 
@@ -1377,11 +1390,14 @@ class IoKernelPluginManager extends KernelPluginManager {
     if (record == null || !record.manifest.usesAppModels) return;
     final enabledIds = {for (final p in _eligibleModelProxyProviders()) p.id};
     final allowed = providers.intersection(enabledIds);
-    await _modelProxyGrants.setGranted(pluginId, allowed);
     if (allowed.isEmpty) {
       revokePluginModelProxyToken(pluginId);
-    } else if (record.enabled) {
-      updatePluginModelProxyProviders(pluginId, allowed);
+      await _modelProxyGrants.setRefused(pluginId);
+    } else {
+      await _modelProxyGrants.setGranted(pluginId, allowed);
+      if (record.enabled) {
+        updatePluginModelProxyProviders(pluginId, allowed);
+      }
     }
     _notify();
   }
@@ -1389,7 +1405,7 @@ class IoKernelPluginManager extends KernelPluginManager {
   @override
   Future<void> revokeModelProxyAccess(String pluginId) async {
     revokePluginModelProxyToken(pluginId);
-    await _modelProxyGrants.remove(pluginId);
+    await _modelProxyGrants.setRefused(pluginId);
     _notify();
   }
 
@@ -1463,16 +1479,25 @@ class IoKernelPluginManager extends KernelPluginManager {
       ],
     );
     final picked = await handler(request);
-    final eligibleIds = {for (final p in eligible) p.id};
-    final allowed = picked?.intersection(eligibleIds) ?? const <String>{};
-    if (allowed.isEmpty) {
-      await _modelProxyGrants.setRefused(record.id);
+    if (_disposed) return null;
+    final current = _find(record.id);
+    if (current == null ||
+        !current.enabled ||
+        !current.manifest.usesAppModels) {
+      return null;
+    }
+    if (picked == null || picked.isEmpty) {
+      await _modelProxyGrants.setRefused(current.id);
       _notify();
       return null;
     }
-    await _modelProxyGrants.setGranted(record.id, allowed);
+    final currentEligible = _eligibleModelProxyProviders();
+    final eligibleIds = {for (final p in currentEligible) p.id};
+    final allowed = picked.intersection(eligibleIds);
+    if (allowed.isEmpty) return null;
+    await _modelProxyGrants.setGranted(current.id, allowed);
     _notify();
-    return _buildModelProxyPayload(record, eligible, allowed);
+    return _buildModelProxyPayload(current, currentEligible, allowed);
   }
 
   Future<Map<String, Object?>?> _buildModelProxyPayload(

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/protocol.dart' show RemoteException;
+import 'package:baocode/customize/plugin_model_proxy_ui.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager_io.dart';
 import 'package:baocode/kernel/plugins/plugin_manifest.dart';
 import 'package:baocode/kernel/plugins/plugin_model_proxy_grants.dart';
@@ -287,4 +288,273 @@ void main() {
     expect(labelFallback, 'plugin:antigravity');
     expect(labelKept, 'OpenCode');
   });
+
+  test('revoke and clearing last provider persist refused, suppress '
+      'auto-prompt, and re-enabling restores access', () async {
+    await writeInstalled([makeRecord('opencode', usesAppModels: true)]);
+    final manager = IoKernelPluginManager(
+      kernelsDir: kernelsDir.path,
+      logsDir: p.join(temp.path, 'logs'),
+      dataDir: temp.path,
+    );
+    addTearDown(manager.dispose);
+    await manager.initialize();
+
+    var prompts = 0;
+    manager.modelProxyConsentHandler = (_) async {
+      prompts++;
+      return {'openai'};
+    };
+
+    expect(
+      await manager.resolveModelProxy(
+        'opencode',
+        prompt: true,
+        isRemote: false,
+      ),
+      isNotNull,
+    );
+    expect(prompts, 1);
+
+    // Explicit revoke persists `refused` and suppresses re-prompting.
+    await manager.revokeModelProxyAccess('opencode');
+    final store = PluginModelProxyGrantsStore(kernelsDir.path);
+    await store.load();
+    expect(store['opencode']?.state, PluginModelProxyGrantState.refused);
+    expect(
+      await manager.resolveModelProxy(
+        'opencode',
+        prompt: true,
+        isRemote: false,
+      ),
+      isNull,
+    );
+    expect(prompts, 1);
+
+    // Re-enabling a provider in details restores granted access.
+    await manager.setModelProxyProviders('opencode', {'openai'});
+    await store.load();
+    expect(store['opencode']?.state, PluginModelProxyGrantState.granted);
+    expect(store.allowedProvidersOf('opencode'), {'openai'});
+
+    // Turning off the last provider also persists `refused`.
+    await manager.setModelProxyProviders('opencode', const {});
+    await store.load();
+    expect(store['opencode']?.state, PluginModelProxyGrantState.refused);
+    expect(
+      await manager.resolveModelProxy(
+        'opencode',
+        prompt: true,
+        isRemote: false,
+      ),
+      isNull,
+    );
+    expect(prompts, 1);
+  });
+
+  test('consent await rechecks uninstall, disable, and deleted provider '
+      'before persisting or issuing token', () async {
+    await writeInstalled([
+      makeRecord('uninst', usesAppModels: true),
+      makeRecord('dis', usesAppModels: true),
+      makeRecord('delprov', usesAppModels: true),
+    ]);
+    final manager = IoKernelPluginManager(
+      kernelsDir: kernelsDir.path,
+      logsDir: p.join(temp.path, 'logs'),
+      dataDir: temp.path,
+    );
+    addTearDown(manager.dispose);
+    await manager.initialize();
+
+    final uninstGate = Completer<Set<String>?>();
+    manager.modelProxyConsentHandler = (_) => uninstGate.future;
+    final uninstFut = manager.resolveModelProxy(
+      'uninst',
+      prompt: true,
+      isRemote: false,
+    );
+    await manager.uninstall('uninst');
+    uninstGate.complete({'openai'});
+    expect(await uninstFut, isNull);
+
+    final disGate = Completer<Set<String>?>();
+    manager.modelProxyConsentHandler = (_) => disGate.future;
+    final disFut = manager.resolveModelProxy(
+      'dis',
+      prompt: true,
+      isRemote: false,
+    );
+    await manager.setEnabled('dis', false);
+    disGate.complete({'openai'});
+    expect(await disFut, isNull);
+
+    final delGate = Completer<Set<String>?>();
+    manager.modelProxyConsentHandler = (_) => delGate.future;
+    final delFut = manager.resolveModelProxy(
+      'delprov',
+      prompt: true,
+      isRemote: false,
+    );
+    await ModelProviders.current.remove('deepseek');
+    delGate.complete({'deepseek'});
+    expect(await delFut, isNull);
+
+    final store = PluginModelProxyGrantsStore(kernelsDir.path);
+    await store.load();
+    expect(store['uninst'], isNull);
+    expect(store['dis'], isNull);
+    expect(store['delprov'], isNull);
+  });
+
+  test('provider disable/re-enable restores runtime allowlist and deletion '
+      'prunes dead provider IDs', () async {
+    final previousOverrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = previousOverrides);
+
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+    upstream.listen((req) async {
+      await req.drain<void>();
+      req.response
+        ..statusCode = 200
+        ..headers.contentType = ContentType.json
+        ..write(
+          jsonEncode({
+            'id': 'c1',
+            'choices': [
+              {
+                'message': {'role': 'assistant', 'content': 'ok'},
+                'finish_reason': 'stop',
+              },
+            ],
+            'usage': {'prompt_tokens': 1, 'completion_tokens': 1},
+          }),
+        );
+      await req.response.close();
+    });
+
+    final base = 'http://127.0.0.1:${upstream.port}/v1';
+    ModelProviders.current = ModelProviders.memory(
+      providers: [
+        ModelProvider(
+          id: 'p1',
+          name: 'P1',
+          protocol: ProviderProtocol.openaiChat,
+          baseUrl: base,
+          models: const [ProviderModel(id: 'm1')],
+        ),
+        ModelProvider(
+          id: 'p2',
+          name: 'P2',
+          protocol: ProviderProtocol.openaiChat,
+          baseUrl: base,
+          models: const [ProviderModel(id: 'm2')],
+        ),
+      ],
+    );
+
+    await writeInstalled([
+      makeRecord('multi', usesAppModels: true),
+      makeRecord('solo', usesAppModels: true),
+    ]);
+    final manager = IoKernelPluginManager(
+      kernelsDir: kernelsDir.path,
+      logsDir: p.join(temp.path, 'logs'),
+      dataDir: temp.path,
+    );
+    addTearDown(manager.dispose);
+    await manager.initialize();
+
+    manager.modelProxyConsentHandler = (req) async =>
+        req.pluginId == 'multi' ? {'p1', 'p2'} : {'p2'};
+    final multiRes = (await manager.resolveModelProxy(
+      'multi',
+      prompt: true,
+      isRemote: false,
+    ))!;
+    expect(
+      await manager.resolveModelProxy('solo', prompt: true, isRemote: false),
+      isNotNull,
+    );
+
+    Future<int> sendTo(String providerId, String token) async {
+      final client = HttpClient();
+      try {
+        final req = await client.postUrl(
+          Uri.parse('${multiRes['baseUrl']}/p/$providerId/v1/messages'),
+        );
+        req.headers.contentType = ContentType.json;
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+        req.write(
+          jsonEncode({
+            'model': 'm2',
+            'messages': [
+              {'role': 'user', 'content': 'hi'},
+            ],
+          }),
+        );
+        final resp = await req.close();
+        await resp.drain<void>();
+        return resp.statusCode;
+      } finally {
+        client.close(force: true);
+      }
+    }
+
+    final token = multiRes['token']! as String;
+    final p2 = ModelProviders.current.providers.firstWhere((p) => p.id == 'p2');
+
+    // Disable p2: in-memory allowlist shrinks, request to p2 gets 403.
+    await ModelProviders.current.save(p2.copyWith(enabled: false));
+    expect(await sendTo('p2', token), 403);
+
+    // Re-enable p2: in-memory allowlist is restored (no longer 403).
+    await ModelProviders.current.save(p2.copyWith(enabled: true));
+    expect(await sendTo('p2', token), isNot(403));
+
+    // Delete p2: dead ID is pruned from persisted grants; solo flips to refused.
+    await ModelProviders.current.remove('p2');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    final store = PluginModelProxyGrantsStore(kernelsDir.path);
+    await store.load();
+    expect(store.allowedProvidersOf('multi'), {'p1'});
+    expect(store['solo']?.state, PluginModelProxyGrantState.refused);
+
+    // Recreating p2 with the same ID must NOT resurrect solo's grant.
+    await ModelProviders.current.save(p2);
+    var reprompted = false;
+    manager.modelProxyConsentHandler = (_) async {
+      reprompted = true;
+      return {'p2'};
+    };
+    expect(
+      await manager.resolveModelProxy('solo', prompt: true, isRemote: false),
+      isNull,
+    );
+    expect(reprompted, isFalse);
+  });
+
+  test(
+    'PluginModelProxyProviderOption maps protocol names to friendly labels',
+    () {
+      expect(
+        PluginModelProxyProviderOption.protocolLabelOf('openaiChat'),
+        'OpenAI Chat',
+      );
+      expect(
+        PluginModelProxyProviderOption.protocolLabelOf('openaiResponses'),
+        'OpenAI Responses',
+      );
+      expect(
+        PluginModelProxyProviderOption.protocolLabelOf('openai-chat'),
+        'OpenAI Chat',
+      );
+      expect(
+        PluginModelProxyProviderOption.protocolLabelOf('anthropic'),
+        'Anthropic',
+      );
+    },
+  );
 }

@@ -561,8 +561,26 @@ async function main() {
       if (raw === null || raw === undefined)
         return null;
       const proxy = asRecord(raw);
-      if (typeof proxy.baseUrl !== "string" || typeof proxy.token !== "string" || !Array.isArray(proxy.providers)) {
+      if (typeof proxy.baseUrl !== "string" || proxy.baseUrl.length === 0 || typeof proxy.token !== "string" || proxy.token.length === 0 || !Array.isArray(proxy.providers)) {
         throw new Error("Invalid host/modelProxy response");
+      }
+      for (const entry of proxy.providers) {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+          throw new Error("Invalid host/modelProxy response");
+        }
+        const item = entry;
+        if (typeof item.id !== "string" || item.id.length === 0 || typeof item.name !== "string" || typeof item.baseUrl !== "string" || item.baseUrl.length === 0 || !Array.isArray(item.models) || !item.models.every((m) => typeof m === "string")) {
+          throw new Error("Invalid host/modelProxy response");
+        }
+      }
+      if (proxy.default !== undefined && proxy.default !== null) {
+        if (typeof proxy.default !== "object" || Array.isArray(proxy.default)) {
+          throw new Error("Invalid host/modelProxy response");
+        }
+        const def = proxy.default;
+        if (typeof def.providerId !== "string" || def.providerId.length === 0 || typeof def.model !== "string" || def.model.length === 0 || typeof def.baseUrl !== "string" || def.baseUrl.length === 0) {
+          throw new Error("Invalid host/modelProxy response");
+        }
       }
       return proxy;
     },

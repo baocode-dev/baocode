@@ -1579,4 +1579,121 @@ describe("kernels/host runner", () => {
     await harness.request("shutdown");
     expect(await harness.proc.exited).toBe(0);
   });
+
+  test("modelProxy rejects malformed provider and default payloads", async () => {
+    const cases: Array<{ label: string; response: unknown }> = [
+      {
+        label: "missing provider id",
+        response: {
+          proxy: {
+            baseUrl: "http://127.0.0.1:43123",
+            token: "bcplg_test",
+            providers: [
+              {
+                name: "OpenAI",
+                baseUrl: "http://127.0.0.1:43123/p/openai",
+                models: ["gpt-5"],
+              },
+            ],
+          },
+        },
+      },
+      {
+        label: "non-array models",
+        response: {
+          proxy: {
+            baseUrl: "http://127.0.0.1:43123",
+            token: "bcplg_test",
+            providers: [
+              {
+                id: "openai",
+                name: "OpenAI",
+                baseUrl: "http://127.0.0.1:43123/p/openai",
+                models: "gpt-5",
+              },
+            ],
+          },
+        },
+      },
+      {
+        label: "non-string model entry",
+        response: {
+          proxy: {
+            baseUrl: "http://127.0.0.1:43123",
+            token: "bcplg_test",
+            providers: [
+              {
+                id: "openai",
+                name: "OpenAI",
+                baseUrl: "http://127.0.0.1:43123/p/openai",
+                models: [123],
+              },
+            ],
+          },
+        },
+      },
+      {
+        label: "malformed default",
+        response: {
+          proxy: {
+            baseUrl: "http://127.0.0.1:43123",
+            token: "bcplg_test",
+            default: { providerId: "openai" },
+            providers: [
+              {
+                id: "openai",
+                name: "OpenAI",
+                baseUrl: "http://127.0.0.1:43123/p/openai",
+                models: ["gpt-5"],
+              },
+            ],
+          },
+        },
+      },
+    ];
+
+    const dir = makeTempDir("baocode-model-proxy-validate-");
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { defineKernel } from "@baocode/kernel-sdk";
+
+      export default defineKernel({
+        async runAction(ctx) {
+          let error: string | null = null;
+          try {
+            await ctx.modelProxy?.({ prompt: false });
+          } catch (e) {
+            error = e instanceof Error ? e.message : String(e);
+          }
+          return { ok: true, data: { error } };
+        },
+        createSession() {
+          return { send() {} };
+        },
+      });
+      `,
+    );
+
+    for (const tc of cases) {
+      const harness = new RunnerHarness({
+        pluginDir: dir,
+        entry: "./index.ts",
+        sdkPath: SDK_TS,
+        acpPath: ACP_TS,
+        onHostRequest(method) {
+          if (method === "host/modelProxy") return tc.response;
+          return {};
+        },
+      });
+      await harness.request("initialize", { protocolVersion: 2 });
+      const res = (await harness.request("plugin/action", {
+        actionId: "check",
+      })) as { ok: boolean; data?: { error?: string | null } };
+      expect(res.ok, tc.label).toBe(true);
+      expect(res.data?.error, tc.label).toBe("Invalid host/modelProxy response");
+      await harness.request("shutdown");
+      expect(await harness.proc.exited).toBe(0);
+    }
+  });
 });

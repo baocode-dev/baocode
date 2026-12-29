@@ -122,6 +122,35 @@ class PluginModelProxyGrantsStore {
     await save();
   }
 
+  /// Removes provider IDs not in [existingProviderIds] from persisted grants.
+  /// Any granted plugin left with zero providers is marked `refused` so future
+  /// re-creation of a deleted provider ID cannot silently revive access.
+  /// Returns the plugin IDs whose persisted entries changed.
+  Future<Set<String>> pruneDeletedProviders(
+    Set<String> existingProviderIds,
+  ) async {
+    final changed = <String>{};
+    for (final MapEntry(key: pluginId, value: record)
+        in _grants.entries.toList()) {
+      if (record.state != PluginModelProxyGrantState.granted) continue;
+      final live = record.providers.intersection(existingProviderIds);
+      if (live.length == record.providers.length) continue;
+      changed.add(pluginId);
+      if (live.isEmpty) {
+        _grants[pluginId] = const PluginModelProxyGrantRecord(
+          state: PluginModelProxyGrantState.refused,
+        );
+      } else {
+        _grants[pluginId] = PluginModelProxyGrantRecord(
+          state: PluginModelProxyGrantState.granted,
+          providers: live,
+        );
+      }
+    }
+    if (changed.isNotEmpty) await save();
+    return changed;
+  }
+
   Future<void> save() async {
     await file.parent.create(recursive: true);
     final payload = {

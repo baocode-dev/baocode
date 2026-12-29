@@ -1290,8 +1290,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           id: p.id,
           name: p.name,
           detail: p.isPool
-              ? l10n.pluginsModelProxyAccountPool(p.protocol, p.count)
-              : '${p.protocol} · ${l10n.pluginsModelProxyModelCount(p.count)}',
+              ? l10n.pluginsModelProxyAccountPool(
+                  PluginModelProxyProviderOption.protocolLabelOf(p.protocol),
+                  p.count,
+                )
+              : '${PluginModelProxyProviderOption.protocolLabelOf(p.protocol)} · ${l10n.pluginsModelProxyModelCount(p.count)}',
           icon: p.isPool ? Codicons.account : Codicons.server,
           isAccountPool: p.isPool,
         ),

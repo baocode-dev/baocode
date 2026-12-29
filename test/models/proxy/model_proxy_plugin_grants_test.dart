@@ -35,6 +35,7 @@ void main() {
   late Map<String, Object?> lastBody;
   late List<ModelProvider> providers;
   Completer<void>? holdStream;
+  Completer<void>? holdAnthStream;
 
   setUp(() async {
     final previousOverrides = HttpOverrides.current;
@@ -44,6 +45,7 @@ void main() {
     lastUri = Uri();
     lastBody = {};
     holdStream = null;
+    holdAnthStream = null;
     ledger = _MemoryLedger();
 
     upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -85,7 +87,18 @@ void main() {
           'event: content_block_start\n'
           'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n'
           'event: content_block_delta\n'
-          'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}\n\n'
+          'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}\n\n',
+        );
+        await response.flush();
+        if (holdAnthStream != null) {
+          try {
+            await holdAnthStream!.future;
+          } on Object {
+            await response.close().catchError((_) {});
+            return;
+          }
+        }
+        response.write(
           'event: message_delta\n'
           'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}\n\n'
           'event: message_stop\n'
@@ -403,6 +416,93 @@ void main() {
     expect(holdStream!.isCompleted, isFalse);
     expect(received.toString(), isNot(contains('message_stop')));
     expect(proxy.pluginGrantOf('streaming'), isNull);
+    holdStream?.complete();
+  });
+
+  test('updatePluginProviders aborts only in-flight streams for removed '
+      'providers while keeping allowed streams open', () async {
+    holdStream = Completer<void>();
+    holdAnthStream = Completer<void>();
+    final grant = (await proxy.issuePluginToken(
+      'shrink',
+      pluginLabel: 'Shrinker',
+      allowedProviders: const {'oai', 'anth'},
+    ))!;
+    final port = await proxy.ensureServer();
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+
+    Future<HttpClientResponse> startStream(String path, String model) async {
+      final req = await client.postUrl(
+        Uri.parse('http://127.0.0.1:$port$path'),
+      );
+      req.headers.contentType = ContentType.json;
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${grant.token}');
+      req.write(
+        jsonEncode({
+          'model': model,
+          'stream': true,
+          'messages': [
+            {'role': 'user', 'content': 'stream'},
+          ],
+        }),
+      );
+      return req.close();
+    }
+
+    final oaiResp = await startStream('/p/oai/v1/messages', 'r1');
+    final anthResp = await startStream('/p/anth/v1/messages', 'claude-test');
+    expect(oaiResp.statusCode, 200);
+    expect(anthResp.statusCode, 200);
+
+    final oaiFirst = Completer<void>();
+    final oaiDone = Completer<void>();
+    final anthFirst = Completer<void>();
+    final anthDone = Completer<void>();
+    final anthReceived = StringBuffer();
+
+    final oaiSub = oaiResp.listen(
+      (_) {
+        if (!oaiFirst.isCompleted) oaiFirst.complete();
+      },
+      onError: (_) {
+        if (!oaiDone.isCompleted) oaiDone.complete();
+      },
+      onDone: () {
+        if (!oaiDone.isCompleted) oaiDone.complete();
+      },
+    );
+    final anthSub = anthResp.listen(
+      (bytes) {
+        anthReceived.write(utf8.decode(bytes, allowMalformed: true));
+        if (!anthFirst.isCompleted) anthFirst.complete();
+      },
+      onError: (_) {
+        if (!anthDone.isCompleted) anthDone.complete();
+      },
+      onDone: () {
+        if (!anthDone.isCompleted) anthDone.complete();
+      },
+    );
+
+    await Future.wait([
+      oaiFirst.future.timeout(const Duration(seconds: 5)),
+      anthFirst.future.timeout(const Duration(seconds: 5)),
+    ]);
+
+    // Remove only 'oai'; 'anth' stays allowed.
+    proxy.updatePluginProviders('shrink', const {'anth'});
+    await oaiDone.future.timeout(const Duration(seconds: 5));
+    expect(holdStream!.isCompleted, isFalse);
+    expect(anthDone.isCompleted, isFalse);
+
+    // Release 'anth' and confirm it completes normally.
+    holdAnthStream!.complete();
+    await anthDone.future.timeout(const Duration(seconds: 5));
+    expect(anthReceived.toString(), contains('message_stop'));
+
+    await oaiSub.cancel();
+    await anthSub.cancel();
     holdStream?.complete();
   });
 }

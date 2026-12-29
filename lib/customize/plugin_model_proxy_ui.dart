@@ -40,26 +40,37 @@ class PluginModelProxyProviderOption {
   /// Whether this provider uses a pooled account login (Codex / Antigravity).
   final bool isAccountPool;
 
+  /// Friendly protocol display label for a [ProviderProtocol] enum value.
+  static String protocolLabel(ProviderProtocol protocol) => switch (protocol) {
+    ProviderProtocol.anthropic => 'Anthropic',
+    ProviderProtocol.openaiChat => 'OpenAI Chat',
+    ProviderProtocol.openaiResponses => 'OpenAI Responses',
+    ProviderProtocol.gemini => 'Gemini',
+    ProviderProtocol.codex => 'Codex',
+    ProviderProtocol.antigravity => 'Antigravity',
+  };
+
+  /// Friendly protocol display label for a protocol enum name or serialized id.
+  static String protocolLabelOf(String protocol) {
+    final parsed = ProviderProtocol.values
+        .where((p) => p.name == protocol || p.id == protocol)
+        .firstOrNull;
+    return parsed != null ? protocolLabel(parsed) : protocol;
+  }
+
   /// Builds a display descriptor from a configured [ModelProvider] using [l10n].
   static PluginModelProxyProviderOption fromProvider(
     AppLocalizations l10n,
     ModelProvider provider,
   ) {
     final isPool = provider.protocol.usesAccounts;
-    final protocolLabel = switch (provider.protocol) {
-      ProviderProtocol.anthropic => 'Anthropic',
-      ProviderProtocol.openaiChat => 'OpenAI Chat',
-      ProviderProtocol.openaiResponses => 'OpenAI Responses',
-      ProviderProtocol.gemini => 'Gemini',
-      ProviderProtocol.codex => 'Codex',
-      ProviderProtocol.antigravity => 'Antigravity',
-    };
+    final label = protocolLabel(provider.protocol);
     final detail = isPool
         ? l10n.pluginsModelProxyAccountPool(
-            protocolLabel,
+            label,
             provider.accounts.where((a) => a.enabled).length,
           )
-        : '$protocolLabel · ${l10n.pluginsModelProxyModelCount(provider.models.where((m) => m.enabled).length)}';
+        : '$label · ${l10n.pluginsModelProxyModelCount(provider.models.where((m) => m.enabled).length)}';
     return PluginModelProxyProviderOption(
       id: provider.id,
       name: provider.name,
