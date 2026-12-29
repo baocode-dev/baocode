@@ -2064,7 +2064,12 @@ class ModelProxy {
         {'code': final String code} when code.trim().isNotEmpty => code.trim(),
         _ => 'The upstream failed to answer',
       };
-      return (error['type'] == 'invalid_request_error' ? 400 : 502, message);
+      final status =
+          error['type'] == 'invalid_request_error' ||
+              error['code'] == 'context_length_exceeded'
+          ? 400
+          : 502;
+      return (status, message);
     }
     return null;
   }

@@ -301,7 +301,9 @@ class ResponsesResponseTranslator {
     if (message.isEmpty) message = root.get('message').string.trim();
     if (message.isEmpty) message = code;
     if (message.isEmpty) message = type;
-    if (code == 'cyber_policy' || type == 'invalid_request') {
+    if (code == 'cyber_policy' ||
+        code == 'context_length_exceeded' ||
+        type == 'invalid_request') {
       type = 'invalid_request_error';
     }
     return sseEvent('error', {
