@@ -1553,7 +1553,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     required bool inheritOrchestrator,
   }) {
     if (!inheritOrchestrator) {
-      return !thread.session.isOrchestratorMode;
+      if (thread.session.isOrchestratorMode) return false;
+      final expectedMode = switch (_settings[KernelChoiceKind.mode.name]) {
+        null || orchestratorModeId => 'agent',
+        final mode => mode,
+      };
+      final actual = thread.session.activeModeId;
+      return actual == null || actual == expectedMode;
     }
     final hasDraft =
         (thread.session.draft.content?.isNotEmpty ?? false) ||

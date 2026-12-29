@@ -180,8 +180,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         ?.trim();
     if (initialModeSetting != null && initialModeSetting.isNotEmpty) {
       _preferredSessionMode = initialModeSetting;
-      _initialOrchestratorMode = initialModeSetting == orchestratorModeId;
-      if (initialModeSetting != orchestratorModeId) {
+      if (initialModeSetting == orchestratorModeId) {
+        _initialOrchestratorMode = true;
+      } else if (initialModeSetting != 'agent') {
+        _initialOrchestratorMode = false;
+        _pendingModeToApply = initialModeSetting;
+      } else {
         _pendingModeToApply = initialModeSetting;
       }
     }
@@ -191,6 +195,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       orchestrator.restoreEnabled(true);
     } else if (_initialOrchestratorMode == false) {
       _orchestrator?.restoreEnabled(false);
+      _applyPendingModeIfReady();
+    } else if (_pendingModeToApply != null) {
       _applyPendingModeIfReady();
     }
     final restoreId =
@@ -212,6 +218,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   String? _preferredSessionMode;
   String? _pendingModeToApply;
   bool _modePickedThisRun = false;
+  bool _exitingOrchestrator = false;
   bool _exitBeforeRestore = false;
 
   /// Whether its messages sent while the agent works show where they
@@ -292,7 +299,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     _syncOrchestratorBinding();
     if (event is KernelInfoChanged) {
       if (isOrchestratorMode) {
-        _ensureAgentKernelMode();
+        if (!_exitingOrchestrator) {
+          _ensureAgentKernelMode();
+        }
       } else {
         _applyPendingModeIfReady();
       }
@@ -684,7 +693,17 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         _preferredSessionMode = option.id;
         _pendingModeToApply = null;
         if (isOrchestratorMode) {
-          source.select(option.id);
+          // Guard against synchronous broadcast re-entrancy (`sync: true` in
+          // production AgentKernel): select the target mode on the kernel
+          // before exiting Orchestrator so listeners never see an intermediate
+          // `agent` state, while suppressing `_ensureAgentKernelMode()` during
+          // the synchronous `KernelInfoChanged` callback.
+          _exitingOrchestrator = true;
+          try {
+            source.select(option.id);
+          } finally {
+            _exitingOrchestrator = false;
+          }
           exitOrchestratorMode(nextMode: option.id);
           return;
         }
@@ -1014,8 +1033,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     _boundOrchestratorSessionId = targetSessionId;
     if (_exitBeforeRestore) {
       runtime.exit(nextMode: _exitBeforeRestoreMode);
-    } else if (_initialOrchestratorMode == true) {
-      runtime.restoreEnabled(true);
+    } else if (_initialOrchestratorMode case final initial?) {
+      runtime.restoreEnabled(initial);
     }
     await runtime.loadFromDisk(targetSessionId);
     if (_disposed) return;

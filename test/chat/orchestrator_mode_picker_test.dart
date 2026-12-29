@@ -67,16 +67,17 @@ class _FakeModeKernel implements AgentKernel, SelectsMode, SelectsModel {
     String initialMode = 'agent',
     String initialModel = 'neon-high',
     List<KernelOption>? modeOptions,
+    bool syncEvents = false,
   }) : _selectedMode = initialMode,
        _selectedModel = initialModel,
-       _customModeOptions = modeOptions;
+       _customModeOptions = modeOptions,
+       _events = StreamController<KernelEvent>.broadcast(sync: syncEvents);
 
   @override
   final KernelDescriptor descriptor;
   String? sid;
 
-  final StreamController<KernelEvent> _events =
-      StreamController<KernelEvent>.broadcast();
+  final StreamController<KernelEvent> _events;
   final List<KernelTurn> sentTurns = [];
   int _seq = 0;
   String _selectedMode;
@@ -823,21 +824,23 @@ void main() {
       expect(restored.session.activeModeId, 'plan');
     });
 
-    test('legacy boards without mode file keep closed=false and open=true compatibility', () async {
+    test('legacy boards without mode file keep open=true only for agent/null and preserve explicit ask/plan', () async {
       final boardStorage = MemoryOrchestratorBoardStorage();
       final seedStore = OrchestratorBoardStore(storage: boardStorage);
 
-      // Legacy open board (no writeModeEnabled).
-      await seedStore.appendEvent(
-        'legacy-open',
-        (seq) => OrchestratorEvent(
-          seq: seq,
-          ts: DateTime(2026, 12, 20),
-          type: OrchestratorEventType.title,
-          title: 'Legacy Open',
-        ),
-      );
-      // Legacy closed board (no writeModeEnabled).
+      // Legacy open boards (no `.board.mode.json`).
+      for (final sid in ['legacy-open', 'legacy-plan', 'legacy-ask']) {
+        await seedStore.appendEvent(
+          sid,
+          (seq) => OrchestratorEvent(
+            seq: seq,
+            ts: DateTime(2026, 12, 20),
+            type: OrchestratorEventType.title,
+            title: 'Legacy $sid',
+          ),
+        );
+      }
+      // Legacy closed board (no `.board.mode.json`).
       await seedStore.appendEvent(
         'legacy-closed',
         (seq) => OrchestratorEvent(
@@ -849,8 +852,19 @@ void main() {
         ),
       );
 
-      // Simulate real v2.0.18 upgrade state: prefs kept `mode: 'agent'` and no
-      // `.board.mode.json` exists yet.
+      Future<void> waitForBoardLoaded(ChatSession session) async {
+        final deadline = DateTime.now().add(const Duration(seconds: 2));
+        while (DateTime.now().isBefore(deadline)) {
+          final rt = session.orchestratorOrNull;
+          if (rt != null && rt.events.isNotEmpty) return;
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        fail(
+          'Timed out waiting for legacy board restore on ${session.sessionId}',
+        );
+      }
+
+      // Simulate real v2.0.18 upgrade states without `.board.mode.json`.
       final openEnv = _createEnv(
         sid: 'legacy-open',
         boardStorage: boardStorage,
@@ -873,13 +887,50 @@ void main() {
           cwd: '/workspace/orch-v3',
         ),
       );
+      final planEnv = _createEnv(
+        sid: 'legacy-plan',
+        boardStorage: boardStorage,
+        settings: const {'mode': 'plan'},
+        resume: SessionRecord(
+          id: 'legacy-plan',
+          title: 'Legacy Plan',
+          updatedAt: DateTime(2026, 12, 20),
+          cwd: '/workspace/orch-v3',
+        ),
+      );
+      final askEnv = _createEnv(
+        sid: 'legacy-ask',
+        boardStorage: boardStorage,
+        settings: const {'mode': 'ask'},
+        resume: SessionRecord(
+          id: 'legacy-ask',
+          title: 'Legacy Ask',
+          updatedAt: DateTime(2026, 12, 20),
+          cwd: '/workspace/orch-v3',
+        ),
+      );
       addTearDown(openEnv.session.dispose);
       addTearDown(closedEnv.session.dispose);
+      addTearDown(planEnv.session.dispose);
+      addTearDown(askEnv.session.dispose);
 
-      await Future<void>.delayed(Duration.zero);
-      await Future<void>.delayed(Duration.zero);
+      await Future.wait([
+        waitForBoardLoaded(openEnv.session),
+        waitForBoardLoaded(closedEnv.session),
+        waitForBoardLoaded(planEnv.session),
+        waitForBoardLoaded(askEnv.session),
+      ]);
+
       expect(openEnv.session.isOrchestratorMode, isTrue);
+      expect(openEnv.kernel.currentModeId, 'agent');
       expect(closedEnv.session.isOrchestratorMode, isFalse);
+      expect(closedEnv.kernel.currentModeId, 'agent');
+      expect(planEnv.session.isOrchestratorMode, isFalse);
+      expect(planEnv.session.activeModeId, 'plan');
+      expect(planEnv.kernel.currentModeId, 'plan');
+      expect(askEnv.session.isOrchestratorMode, isFalse);
+      expect(askEnv.session.activeModeId, 'ask');
+      expect(askEnv.kernel.currentModeId, 'ask');
     });
 
     test('keeps orchestrator mode across model switches and unlocked kernel switches', () async {
@@ -1502,11 +1553,6 @@ void main() {
 
       // 3) Switching from Orchestrator -> Plan clears global default (`null`);
       //    subsequent create() must NOT reuse the untouched Orchestrator thread.
-      orchMain.session.modes!.onSelected(
-        orchMain.session.modes!.options.firstWhere((o) => o.id == 'plan'),
-      );
-      // Wait — test specifically with a fresh untouched Orchestrator thread
-      // while global default has been cleared to null.
       final orchUntouched = ws.create(project: project);
       orchUntouched.session.enterOrchestratorMode();
       await Future<void>.delayed(Duration.zero);
@@ -1526,6 +1572,15 @@ void main() {
       expect(afterCleared.session.isOrchestratorMode, isFalse);
       expect(afterCleared.session.activeModeId, 'agent');
 
+      // Non-Orchestrator startAgent also skips untouched plan/ask threads when sanitized expectation is `agent`.
+      orchMain.session.modes!.onSelected(
+        orchMain.session.modes!.options.firstWhere((o) => o.id == 'plan'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      final subAfterPlan = ws.startAgent(project);
+      expect(identical(subAfterPlan, orchMain), isFalse);
+      expect(subAfterPlan.session.activeModeId, 'agent');
+
       // 4) newIdeChat skips untouched draft-empty tab whose mode differs from global default.
       final ideTab1 = ws.newIdeChat(tmpDir);
       expect(ideTab1.session.isOrchestratorMode, isFalse);
@@ -1534,6 +1589,120 @@ void main() {
       final ideTab2 = ws.newIdeChat(tmpDir);
       expect(identical(ideTab2, ideTab1), isFalse);
       expect(ideTab2.session.isOrchestratorMode, isTrue);
+    });
+
+    test('sync broadcast KernelInfoChanged does not bounce Orchestrator -> Plan/Ask back to agent', () async {
+      final tmpDir = Directory.systemTemp
+          .createTempSync('orch-sync-exit')
+          .resolveSymbolicLinksSync();
+      addTearDown(() {
+        if (Directory(tmpDir).existsSync()) {
+          Directory(tmpDir).deleteSync(recursive: true);
+        }
+      });
+
+      final prefs = MemoryPreferenceStore();
+      final kernelsBySid = <String, _FakeModeKernel>{};
+      final catalog = _FakeSessionCatalog([
+        SessionRecord(
+          id: 'sync-plan-sid',
+          title: '同步切 Plan',
+          updatedAt: DateTime(2026, 12, 29, 12, 0),
+          cwd: tmpDir,
+        ),
+        SessionRecord(
+          id: 'sync-ask-sid',
+          title: '同步切 Ask',
+          updatedAt: DateTime(2026, 12, 29, 12, 1),
+          cwd: tmpDir,
+        ),
+      ]);
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        catalog: catalog,
+        create: (ctx) {
+          final sid = ctx.resume?.id ?? 'sync-new-sid';
+          final kernel = _FakeModeKernel(
+            descriptor,
+            sid: sid,
+            initialMode: ctx.settings[KernelChoiceKind.mode.name] ?? 'agent',
+            syncEvents: true, // Matches production AgentKernel.
+          );
+          kernelsBySid[sid] = kernel;
+          return kernel;
+        },
+      );
+      final project = Project('app', tmpDir);
+      final ws = Workspace(
+        kernels: [descriptor],
+        projects: [project],
+        preferences: prefs,
+      );
+      addTearDown(ws.dispose);
+      await ws.load();
+      await ws.refresh();
+
+      // Orchestrator -> Plan: kernel, activeModeId, prefs, and .board.mode.json must all agree on `plan`.
+      final planThread = ws.threads.firstWhere((t) => t.id == 'sync-plan-sid');
+      planThread.session.enterOrchestratorMode();
+      await planThread.session.orchestrator.flushPendingWrites();
+      planThread.session.modes!.onSelected(
+        planThread.session.modes!.options.firstWhere((o) => o.id == 'plan'),
+      );
+      await planThread.session.orchestrator.flushPendingWrites();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(planThread.session.isOrchestratorMode, isFalse);
+      expect(kernelsBySid['sync-plan-sid']!.currentModeId, 'plan');
+      expect(planThread.session.activeModeId, 'plan');
+      expect(
+        ((prefs.preferences['agents'] as Map)['sync-plan-sid']
+            as Map)[KernelChoiceKind.mode.name],
+        'plan',
+      );
+      expect(
+        await planThread.session.orchestrator.boardStore.readSessionMode(
+          'sync-plan-sid',
+        ),
+        'plan',
+      );
+      expect(
+        (prefs.preferences['settings'] as Map?)?[KernelChoiceKind.mode.name],
+        isNull,
+      );
+
+      // Orchestrator -> Ask: kernel, activeModeId, prefs, global default, and .board.mode.json must all agree on `ask`.
+      final askThread = ws.threads.firstWhere((t) => t.id == 'sync-ask-sid');
+      askThread.session.enterOrchestratorMode();
+      await askThread.session.orchestrator.flushPendingWrites();
+      askThread.session.modes!.onSelected(
+        askThread.session.modes!.options.firstWhere((o) => o.id == 'ask'),
+      );
+      await askThread.session.orchestrator.flushPendingWrites();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(askThread.session.isOrchestratorMode, isFalse);
+      expect(kernelsBySid['sync-ask-sid']!.currentModeId, 'ask');
+      expect(askThread.session.activeModeId, 'ask');
+      expect(
+        ((prefs.preferences['agents'] as Map)['sync-ask-sid']
+            as Map)[KernelChoiceKind.mode.name],
+        'ask',
+      );
+      expect(
+        (prefs.preferences['settings'] as Map?)?[KernelChoiceKind.mode.name],
+        'ask',
+      );
+      expect(
+        await askThread.session.orchestrator.boardStore.readSessionMode(
+          'sync-ask-sid',
+        ),
+        'ask',
+      );
     });
   });
 }
