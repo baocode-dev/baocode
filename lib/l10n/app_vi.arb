@@ -4443,5 +4443,20 @@
   "pluginsModelProxyFootnote": "Chỉ các nhà cung cấp được bật mới hiển thị với plugin này; nhà cung cấp mới mặc định bị từ chối. Mức dùng được ghi riêng theo plugin tại Cài đặt → Mức dùng.",
   "pluginsModelProxyEmpty": "Chưa có nhà cung cấp mô hình nào được bật",
   "pluginsModelProxyModelCount": "{count} mô hình",
-  "pluginsModelProxyAccountPool": "Nhóm tài khoản {protocol} · {count} tài khoản"
+  "pluginsModelProxyAccountPool": "Nhóm tài khoản {protocol} · {count} tài khoản",
+  "cmdShowTodoTree": "Hiện cây Todo",
+  "todoTreeTitle": "Cây Todo",
+  "todoTreeGroupByFile": "Nhóm theo tệp",
+  "todoTreeGroupByTag": "Nhóm theo thẻ",
+  "todoTreeConfigureTags": "Cấu hình thẻ",
+  "todoTreeTagsLabel": "Thẻ (ngăn cách bằng dấu phẩy)",
+  "todoTreeApplyTags": "Áp dụng thẻ",
+  "todoTreeResetTags": "Khôi phục thẻ mặc định",
+  "todoTreeFilterPlaceholder": "Lọc mục todo...",
+  "todoTreeClearFilter": "Xóa bộ lọc",
+  "todoTreeEmpty": "Không tìm thấy chú thích TODO nào.",
+  "todoTreeNoMatches": "Không có chú thích TODO phù hợp.",
+  "todoTreeLimitHit": "Đã đạt giới hạn kết quả",
+  "todoTreeSummaryFiles": "{items} mục trong {files} tệp",
+  "todoTreeSummaryTags": "{items} mục thuộc {tags} thẻ"
 }

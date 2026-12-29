@@ -25,6 +25,7 @@ import '../services/references.dart';
 import '../services/scm_service.dart';
 import '../services/search_view.dart';
 import '../services/terminal_view.dart';
+import '../services/todo_tree.dart';
 import 'contributions.dart';
 import 'services.dart';
 import 'storage.dart';
@@ -45,6 +46,7 @@ class WorkspaceBinding {
   DebugViewService get _debug => _services.get();
   AutoSaveService get _autoSave => _services.get();
   SearchViewService get _search => _services.get();
+  TodoTreeService? get _todoTree => _services.find<TodoTreeService>();
 
   /// The workspace attached, until it is detached.
   IdeWorkspace? get workspace => _workspace;
@@ -86,6 +88,7 @@ class WorkspaceBinding {
     // those running stay where they are. The chat's start where it says.
     _terminals.root = workspace.roots.firstOrNull ?? workspace.root;
     _debug.attach(workspace);
+    _todoTree?.workspaceChanged();
   }
 
   void detach() {
@@ -114,6 +117,7 @@ class WorkspaceBinding {
       _terminals.root = workspace.roots.firstOrNull ?? workspace.root;
     }
     _scm.rootsChanged();
+    _todoTree?.workspaceChanged();
   }
 
   /// An edit typed in the editor, which the workspace's own listeners
@@ -122,6 +126,7 @@ class WorkspaceBinding {
     _language.documentChanged();
     _autoSave.schedule();
     _search.documentsChanged();
+    _todoTree?.documentsChanged();
   }
 
   /// Follows the active editor: remembers it for Quick Open and reveals it
@@ -133,6 +138,7 @@ class WorkspaceBinding {
     _language.documentChanged();
     _history.documentsChanged();
     _search.documentsChanged();
+    _todoTree?.documentsChanged();
     _autoSave.documentsChanged();
     final active = workspace.active;
     if (workspace.takeReveal() case final range? when active != null) {

@@ -4452,5 +4452,20 @@
   "pluginsModelProxyFootnote": "仅开启的服务商对插件可见，新增服务商默认不授权；用量在「设置 → 用量」按插件独立记录。",
   "pluginsModelProxyEmpty": "暂无已启用的模型服务商",
   "pluginsModelProxyModelCount": "{count} 个模型",
-  "pluginsModelProxyAccountPool": "{protocol} 账号池 · {count} 个账号"
+  "pluginsModelProxyAccountPool": "{protocol} 账号池 · {count} 个账号",
+  "cmdShowTodoTree": "显示待办树",
+  "todoTreeTitle": "待办树",
+  "todoTreeGroupByFile": "按文件分组",
+  "todoTreeGroupByTag": "按标签分组",
+  "todoTreeConfigureTags": "配置标签",
+  "todoTreeTagsLabel": "标签（逗号分隔）",
+  "todoTreeApplyTags": "应用标签",
+  "todoTreeResetTags": "恢复默认标签",
+  "todoTreeFilterPlaceholder": "筛选待办...",
+  "todoTreeClearFilter": "清除筛选",
+  "todoTreeEmpty": "未找到 TODO 注释。",
+  "todoTreeNoMatches": "没有匹配的 TODO 注释。",
+  "todoTreeLimitHit": "已达到结果上限",
+  "todoTreeSummaryFiles": "{files} 个文件中共 {items} 项",
+  "todoTreeSummaryTags": "{tags} 个标签中共 {items} 项"
 }
