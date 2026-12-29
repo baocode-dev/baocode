@@ -29,7 +29,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { Writable } from 'node:stream';
+import { Transform, Writable } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createGunzip } from 'node:zlib';
@@ -154,6 +154,13 @@ export async function inspectGzipFile(filePath) {
   const hash = createHash('sha256');
   let compressedBytes = 0;
   let unpackedBytes = 0;
+  const hasher = new Transform({
+    transform(chunk, _encoding, callback) {
+      compressedBytes += chunk.length;
+      hash.update(chunk);
+      callback(null, chunk);
+    },
+  });
   const gunzip = createGunzip();
   const sink = new Writable({
     write(chunk, _encoding, callback) {
@@ -163,13 +170,8 @@ export async function inspectGzipFile(filePath) {
   });
 
   const reader = createReadStream(filePath);
-  reader.on('data', (chunk) => {
-    compressedBytes += chunk.length;
-    hash.update(chunk);
-  });
-
   try {
-    await pipeline(reader, gunzip, sink);
+    await pipeline(reader, hasher, gunzip, sink);
   } catch (err) {
     throw new Error(`Invalid gzip stream in ${filePath}: ${err.message}`);
   }
@@ -291,7 +293,7 @@ export function parseUpstreamIndexHtml(html) {
   }
 
   const cleanedModelOf = stripJsLineComments(modelOfBlock[1]);
-  const languageMap = {};
+  const languageMap = Object.create(null);
   const entryRe = /(?:"([A-Za-z0-9_-]+)"|([A-Za-z0-9_-]+))\s*:\s*(?:(\d+)|MODELS\.findIndex\(\s*m\s*=>\s*m\.file\s*===\s*"([^"]+)"\s*\))/g;
   let strippedCheck = cleanedModelOf;
   while ((match = entryRe.exec(cleanedModelOf)) !== null) {
@@ -324,7 +326,7 @@ export function parseUpstreamIndexHtml(html) {
   }
 
   const codesMatch = html.match(/const\s+CODES\s*=\s*\{([^}]*)\};/);
-  const codeAliases = {};
+  const codeAliases = Object.create(null);
   if (codesMatch) {
     const pairRe = /(?:"([A-Za-z0-9_-]+)"|([A-Za-z0-9_-]+))\s*:\s*"([^"]+)"/g;
     let codeMatch;
@@ -372,7 +374,7 @@ export function parseUpstreamIndexHtml(html) {
   };
 }
 
-export function formatSourceNotice({ upstreamRepo, upstreamCommit, publishedAt }) {
+export function formatSourceNotice({ upstreamRepo, upstreamCommit }) {
   const repo = assertHttpsUrl(upstreamRepo, { trailingSlash: false, label: 'upstreamRepo' });
   const commit = assertSafeCommit(upstreamCommit);
   return [
@@ -380,7 +382,6 @@ export function formatSourceNotice({ upstreamRepo, upstreamCommit, publishedAt }
     `Upstream repository: ${repo}`,
     `Upstream commit: ${commit}`,
     `Corresponding source: ${repo}/tree/${commit}`,
-    `Published at: ${publishedAt}`,
     '',
     'License: GNU General Public License v3.0 or later (see LICENSE), with the',
     'additional permission under GPLv3 section 7 for digital distribution platforms',
@@ -448,14 +449,17 @@ export async function buildTinyasrManifest({
     }
   }
 
+  const parsedModelFiles = new Set(parsed.models.map((m) => m.file));
   for (const reqFile of requiredModelFiles) {
     const safe = ensureGzName(reqFile);
     if (!gzFilesOnDisk.has(safe)) {
       throw new Error(`Missing required model file "${safe}" in ${modelsDir}`);
     }
+    if (!parsedModelFiles.has(safe)) {
+      throw new Error(`Required model file "${safe}" is missing from web/index.html MODELS`);
+    }
   }
 
-  const parsedModelFiles = new Set(parsed.models.map((m) => m.file));
   for (const model of parsed.models) {
     if (!gzFilesOnDisk.has(model.file)) {
       throw new Error(`Model "${model.file}" listed in web/index.html is missing from ${modelsDir}`);
@@ -520,7 +524,6 @@ export async function buildTinyasrManifest({
   const sourceNotice = formatSourceNotice({
     upstreamRepo: resolvedRepo,
     upstreamCommit: resolvedCommit,
-    publishedAt: resolvedPublishedAt,
   });
 
   const licenseEntries = [];
@@ -542,7 +545,6 @@ export async function buildTinyasrManifest({
     version: resolvedVersion,
     upstreamRepo: resolvedRepo,
     upstreamCommit: resolvedCommit,
-    publishedAt: resolvedPublishedAt,
     baseUrl,
     license: {
       spdx: 'GPL-3.0-or-later',

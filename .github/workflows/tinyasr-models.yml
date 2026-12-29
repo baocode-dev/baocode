@@ -89,6 +89,10 @@ jobs:
               exit 1
             fi
           fi
+          if [[ ! "$ref" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] || [[ "$ref" == *".."* ]]; then
+            echo "::error::Invalid upstream_ref '$ref'"
+            exit 1
+          fi
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "Upstream ref: $ref"
       - name: Sparse-checkout dkaraush/tinyasr
@@ -99,7 +103,7 @@ jobs:
           git -C upstream remote add origin "$UPSTREAM_REPO"
           git -C upstream sparse-checkout init --no-cone
           git -C upstream sparse-checkout set '/models/*.gz' '/LICENSE' '/LICENSE-EXCEPTION.md' '/web/index.html'
-          git -C upstream fetch --depth=1 --filter=blob:none origin "$UPSTREAM_REF"
+          git -C upstream fetch --depth=1 --filter=blob:none origin -- "$UPSTREAM_REF"
           git -C upstream checkout --detach FETCH_HEAD
           echo "Resolved commit: $(git -C upstream rev-parse HEAD)"
       - name: Build manifest (dry-run, no copy)
@@ -163,7 +167,7 @@ jobs:
           git -C upstream remote add origin "$UPSTREAM_REPO"
           git -C upstream sparse-checkout init --no-cone
           git -C upstream sparse-checkout set '/models/*.gz' '/LICENSE' '/LICENSE-EXCEPTION.md' '/web/index.html'
-          git -C upstream fetch --depth=1 --filter=blob:none origin "$UPSTREAM_COMMIT"
+          git -C upstream fetch --depth=1 --filter=blob:none origin -- "$UPSTREAM_COMMIT"
           git -C upstream checkout --detach FETCH_HEAD
           actual=$(git -C upstream rev-parse HEAD)
           [ "$actual" = "$UPSTREAM_COMMIT" ] || { echo "::error::commit mismatch: $actual != $UPSTREAM_COMMIT"; exit 1; }
@@ -176,6 +180,26 @@ jobs:
             --version "$VERSION" \
             --base-url "$CDN_BASE_URL" \
             --published-at "$PUBLISHED_AT"
+      - name: Reject overwrite of conflicting immutable manifest
+        run: |
+          url="$CDN_BASE_URL/$VERSION/manifest.json"
+          remote_file=$(mktemp)
+          trap 'rm -f "$remote_file"' EXIT
+          code=$(curl -sS -o "$remote_file" -w '%{http_code}' -H 'Accept-Encoding: identity' "$url")
+          if [ "$code" = "200" ]; then
+            local_sha=$(jq -r '.manifestSha256' dist/latest.json)
+            remote_sha=$(sha256sum "$remote_file" | awk '{print $1}')
+            if [ "$remote_sha" != "$local_sha" ]; then
+              echo "::error::Immutable $url already exists with different sha256 ($remote_sha != $local_sha); refusing to overwrite"
+              exit 1
+            fi
+            echo "Existing immutable $url matches local sha256 ($local_sha)"
+          elif [ "$code" = "404" ]; then
+            echo "No existing $url (404); proceeding with initial upload"
+          else
+            echo "::error::Unexpected HTTP $code checking existing $url"
+            exit 1
+          fi
       - name: Upload immutable versioned assets
         run: |
           dir="dist/$VERSION"
@@ -189,7 +213,7 @@ jobs:
           done
           aws s3 cp "$dir/manifest.json" "s3://$R2_BUCKET/models/tinyasr/$VERSION/manifest.json" \
             --cache-control "$immutable" --content-type application/json
-      - name: Verify immutable assets are served
+      - name: Verify immutable assets and remote manifest sha256
         run: |
           dir="dist/$VERSION"
           for file in "$dir"/*; do
@@ -200,6 +224,10 @@ jobs:
             echo "$url: $served bytes (expected $expected)"
             [ "$served" = "$expected" ] || { echo "::error::$url size mismatch ($served != $expected)"; exit 1; }
           done
+          expected_sha=$(jq -r '.manifestSha256' dist/latest.json)
+          manifest_url="$CDN_BASE_URL/$VERSION/manifest.json"
+          curl -fsS -H 'Accept-Encoding: identity' "$manifest_url" | sha256sum | awk -v expected="$expected_sha" '$1 == expected { ok=1 } END { exit !ok }'
+          echo "Verified remote $manifest_url sha256 == $expected_sha"
       - name: Upload latest.json last and verify
         run: |
           aws s3 cp dist/latest.json "s3://$R2_BUCKET/models/tinyasr/latest.json" \
@@ -213,6 +241,6 @@ jobs:
           [ "$got_ver" = "$expected_ver" ] || { echo "::error::latest.json version mismatch ($got_ver != $expected_ver)"; exit 1; }
           [ "$got_sha" = "$expected_sha" ] || { echo "::error::latest.json manifestSha256 mismatch ($got_sha != $expected_sha)"; exit 1; }
           manifest_url=$(printf '%s' "$fetched" | jq -r '.manifestUrl')
-          curl -fsS -H 'Accept-Encoding: identity' "$manifest_url" | sha256sum | awk -v expected="$expected_sha" '$1 == expected { ok=1 } END { exit !ok }'
+          [ "$manifest_url" = "$CDN_BASE_URL/$expected_ver/manifest.json" ] || { echo "::error::latest.json manifestUrl mismatch ($manifest_url)"; exit 1; }
           echo "## TinyASR models \`$VERSION\` (\`${UPSTREAM_COMMIT::12}\`)" >> "$GITHUB_STEP_SUMMARY"
           echo "Published [$latest_url]($latest_url) -> [$manifest_url]($manifest_url)" >> "$GITHUB_STEP_SUMMARY"

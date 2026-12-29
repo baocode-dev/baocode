@@ -129,16 +129,24 @@ describe('parseUpstreamIndexHtml', () => {
       name: 'English, Russian, Ukrainian',
       langs: ['en', 'ru', 'uk'],
     });
-    assert.deepEqual(parsed.languageMap, {
-      en: 'en-ru-uk.tzf.gz',
-      ru: 'en-ru-uk.tzf.gz',
-      uk: 'en-ru-uk.tzf.gz',
-      zh: 'zh.tzf.gz',
-    });
-    assert.deepEqual(parsed.codeAliases, {
-      nn: 'no-Nynorsk',
-      kmr: 'ku-Kurmanji',
-    });
+    assert.equal(Object.getPrototypeOf(parsed.languageMap), null);
+    assert.deepEqual(
+      { ...parsed.languageMap },
+      {
+        en: 'en-ru-uk.tzf.gz',
+        ru: 'en-ru-uk.tzf.gz',
+        uk: 'en-ru-uk.tzf.gz',
+        zh: 'zh.tzf.gz',
+      },
+    );
+    assert.equal(Object.getPrototypeOf(parsed.codeAliases), null);
+    assert.deepEqual(
+      { ...parsed.codeAliases },
+      {
+        nn: 'no-Nynorsk',
+        kmr: 'ku-Kurmanji',
+      },
+    );
     assert.deepEqual(parsed.lidThresholds, [
       [1, 0.85],
       [2, 0.75],
@@ -169,7 +177,7 @@ describe('buildTinyasrManifest', () => {
     assert.equal(res.version, '8bdecc4d2bdd');
     assert.equal(res.manifest.schemaVersion, 1);
     assert.equal(res.manifest.upstreamCommit, VALID_COMMIT);
-    assert.equal(res.manifest.publishedAt, FIXED_TIME);
+    assert.equal('publishedAt' in res.manifest, false);
     assert.equal(res.manifest.baseUrl, 'https://dl.baocode.dev/models/tinyasr/8bdecc4d2bdd/');
 
     // Core files
@@ -218,6 +226,29 @@ describe('buildTinyasrManifest', () => {
     });
   });
 
+  it('produces byte-identical immutable manifest.json and SOURCE.txt across different publishedAt times', async () => {
+    const { root } = makeFixture();
+    const first = await buildTinyasrManifest({
+      upstreamDir: root,
+      commit: VALID_COMMIT,
+      publishedAt: '2026-12-29T00:00:00.000Z',
+    });
+    const second = await buildTinyasrManifest({
+      upstreamDir: root,
+      commit: VALID_COMMIT,
+      publishedAt: '2027-01-15T18:30:45.000Z',
+    });
+
+    assert.equal(first.manifestJson, second.manifestJson);
+    assert.equal(first.sourceNotice, second.sourceNotice);
+    assert.equal(first.latest.manifestSha256, second.latest.manifestSha256);
+    assert.equal('publishedAt' in first.manifest, false);
+    assert.equal(first.sourceNotice.includes('Published at:'), false);
+    assert.notEqual(first.latest.publishedAt, second.latest.publishedAt);
+    assert.equal(first.latest.publishedAt, '2026-12-29T00:00:00.000Z');
+    assert.equal(second.latest.publishedAt, '2027-01-15T18:30:45.000Z');
+  });
+
   it('fails fast when a required core or default model file is missing', async () => {
     const missingCore = makeFixture({
       files: {
@@ -249,6 +280,17 @@ describe('buildTinyasrManifest', () => {
     await assert.rejects(
       () => buildTinyasrManifest({ upstreamDir: missingZh.root, commit: VALID_COMMIT }),
       /Missing required model file "zh\.tzf\.gz"/,
+    );
+
+    const zhNotInModels = makeFixture({
+      indexHtml: SAMPLE_INDEX_HTML.replace(
+        /\s*\{\s*file:\s*"zh\.tzf"[\s\S]*?\},/,
+        '',
+      ).replace(/\s*zh:[\s\S]*?\};/, ' };'),
+    });
+    await assert.rejects(
+      () => buildTinyasrManifest({ upstreamDir: zhNotInModels.root, commit: VALID_COMMIT }),
+      /Required model file "zh\.tzf\.gz" is missing from web\/index\.html MODELS/,
     );
   });
 
