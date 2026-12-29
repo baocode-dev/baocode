@@ -1058,14 +1058,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
   }
 
-  /// Starts signing in to [server]: the page to open for the user, if any.
-  Future<Uri?> authenticateMcpServer(McpServer server) async =>
-      switch (_kernel) {
-        final ManagesMcpServers kernel => kernel.authenticateMcpServer(
-          server.name,
-        ),
-        _ => null,
-      };
+  /// Starts signing in to the MCP server called [name]: the page to open
+  /// for the user, if any.
+  Future<Uri?> authenticateMcpServer(String name) async => switch (_kernel) {
+    final ManagesMcpServers kernel => kernel.authenticateMcpServer(name),
+    _ => null,
+  };
 
   @override
   bool get canEditMessages => _kernel is RewindsConversation;

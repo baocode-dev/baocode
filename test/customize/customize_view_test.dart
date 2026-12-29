@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,6 +30,7 @@ import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/theme_optical_widgets.dart';
 import 'package:baocode/theme/workbench_theme.dart';
+import 'package:baocode/workspace/editor_launcher.dart' show openExternal;
 import 'package:baocode/workspace/workspace.dart';
 import 'package:baocode/workspace/workspace_page_header.dart'
     show WorkspaceSearchHeader;
@@ -158,6 +161,49 @@ String _editorText(WidgetTester tester) => _editor(tester).document.text;
 /// A markdown customization's preview's editor (bao_markdown's).
 MarkdownEditor _markdown(WidgetTester tester) =>
     tester.widget<MarkdownEditor>(_inView(find.byType(MarkdownEditor)));
+
+Customization _mcpServer(String name, {bool? enabled}) => Customization(
+  kind: CustomizationKind.mcps,
+  scope: CustomizationScope.user,
+  name: name,
+  description: 'npx $name',
+  path: '/home/.claude.json',
+  editable: false,
+  detail: '{}',
+  enabled: enabled,
+  server: {
+    'command': 'npx',
+    'args': [name],
+  },
+);
+
+Future<void> _pumpMcpDetail(
+  WidgetTester tester,
+  _MemoryStore store,
+  String name, {
+  Future<Uri?> Function(String name)? onSignInMcp,
+}) async {
+  tester.view.physicalSize = const Size(1200, 1000);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: CustomizeView(
+          store: store,
+          projects: const [],
+          onClose: () {},
+          kind: CustomizationKind.mcps,
+          showTitleBar: false,
+          onSignInMcp: onSignInMcp,
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(_inView(find.text(name)));
+  await tester.pumpAndSettle();
+}
 
 void main() {
   testWidgets('Customize lists the skills, in place of the chat', (
@@ -443,6 +489,163 @@ void main() {
     await tester.pumpAndSettle();
     expect(_inView(find.text('Disabled')), findsOneWidget);
   }, variant: _mac);
+
+  testWidgets('an MCP server needing sign-in signs in inline and is probed '
+      'again', (tester) async {
+    final opened = <String>[];
+    CustomizeView.openLink = (url) async {
+      opened.add(url);
+      return true;
+    };
+    addTearDown(() => CustomizeView.openLink = openExternal);
+    final store = _MemoryStore()..servers = [_mcpServer('linear')];
+    var authed = false;
+    var probes = 0;
+    CustomizeView.mcpProber = (config, {cwd}) async {
+      probes++;
+      return authed
+          ? const McpProbeResult(McpProbeStatus.connected, server: 'linear 1.0')
+          : const McpProbeResult(
+              McpProbeStatus.needsAuth,
+              message: 'HTTP 401 Unauthorized',
+            );
+    };
+    addTearDown(() => CustomizeView.mcpProber = platformMcpProber);
+    final pending = Completer<Uri?>();
+    final signIns = <String>[];
+    await _pumpMcpDetail(
+      tester,
+      store,
+      'linear',
+      onSignInMcp: (name) {
+        signIns.add(name);
+        return pending.future;
+      },
+    );
+    expect(_inView(find.text('Needs sign-in')), findsOneWidget);
+    expect(
+      _inView(
+        find.text('This server needs you to sign in before it can connect.'),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(_inView(find.text('Sign in')));
+    await tester.pump();
+    expect(signIns, ['linear']);
+    expect(_inView(find.text('Signing in…')), findsOneWidget);
+    // No second attempt while it is under way.
+    await tester.tap(_inView(find.text('Signing in…')));
+    await tester.pump();
+    expect(signIns, ['linear']);
+
+    authed = true;
+    pending.complete(Uri.parse('https://example.com/oauth'));
+    await tester.pumpAndSettle();
+    expect(opened, ['https://example.com/oauth']);
+    expect(probes, 2);
+    expect(_inView(find.text('Connected')), findsOneWidget);
+    expect(_inView(find.text('Needs sign-in')), findsNothing);
+    expect(_inView(find.text('Sign in')), findsNothing);
+  });
+
+  testWidgets('sign-in failures are shown, and one can be tried again', (
+    tester,
+  ) async {
+    var opens = true;
+    CustomizeView.openLink = (url) async => opens;
+    addTearDown(() => CustomizeView.openLink = openExternal);
+    final store = _MemoryStore()..servers = [_mcpServer('linear')];
+    var authStatus = McpProbeStatus.needsAuth;
+    var probes = 0;
+    CustomizeView.mcpProber = (config, {cwd}) async {
+      probes++;
+      return authStatus == McpProbeStatus.connected
+          ? const McpProbeResult(McpProbeStatus.connected, server: 'linear 1.0')
+          : const McpProbeResult(
+              McpProbeStatus.needsAuth,
+              message: 'HTTP 401 Unauthorized',
+            );
+    };
+    addTearDown(() => CustomizeView.mcpProber = platformMcpProber);
+    var mode = 'fail';
+    await _pumpMcpDetail(
+      tester,
+      store,
+      'linear',
+      onSignInMcp: (name) async => switch (mode) {
+        'fail' => throw StateError('boom'),
+        'none' => null,
+        _ => Uri.parse('https://example.com/oauth'),
+      },
+    );
+    Future<void> attempt() async {
+      await tester.tap(_inView(find.text('Sign in')));
+      await tester.pumpAndSettle();
+    }
+
+    await attempt();
+    expect(
+      _inView(find.text('Sign-in failed: Bad state: boom')),
+      findsOneWidget,
+    );
+    expect(_inView(find.text('Sign in')), findsOneWidget);
+
+    mode = 'none';
+    await attempt();
+    expect(_inView(find.text("Couldn't start sign-in.")), findsOneWidget);
+
+    mode = 'ok';
+    opens = false;
+    await attempt();
+    expect(_inView(find.text("Couldn't open the browser.")), findsOneWidget);
+    // Failed sign-in attempts do not trigger redundant re-probes.
+    expect(probes, 1);
+
+    // Once a later probe succeeds, any earlier sign-in error is cleared.
+    authStatus = McpProbeStatus.connected;
+    await tester.tap(_inView(find.text('Test connection')));
+    await tester.pumpAndSettle();
+    expect(_inView(find.text('Connected')), findsOneWidget);
+
+    authStatus = McpProbeStatus.needsAuth;
+    await tester.tap(_inView(find.text('Test connection')));
+    await tester.pumpAndSettle();
+    expect(_inView(find.text('Needs sign-in')), findsOneWidget);
+    expect(_inView(find.text("Couldn't open the browser.")), findsNothing);
+  });
+
+  testWidgets('only a server needing sign-in offers the inline button', (
+    tester,
+  ) async {
+    final store = _MemoryStore()
+      ..servers = [_mcpServer('ok'), _mcpServer('broken')];
+    CustomizeView.mcpProber = (config, {cwd}) async {
+      final name = (config['args'] as List).single as String;
+      return name == 'ok'
+          ? const McpProbeResult(
+              McpProbeStatus.connected,
+              server: 'ok-server 1.0',
+            )
+          : const McpProbeResult(McpProbeStatus.failed, exitCode: 1);
+    };
+    addTearDown(() => CustomizeView.mcpProber = platformMcpProber);
+    await _pumpMcpDetail(
+      tester,
+      store,
+      'ok',
+      onSignInMcp: (name) async => Uri.parse('https://example.com/$name'),
+    );
+    expect(_inView(find.text('Connected')), findsOneWidget);
+    expect(_inView(find.text('Sign in')), findsNothing);
+    expect(_inView(find.text('Needs sign-in')), findsNothing);
+
+    await tester.tap(_inView(find.bySemanticsLabel('Back')));
+    await tester.pumpAndSettle();
+    await tester.tap(_inView(find.text('broken')));
+    await tester.pumpAndSettle();
+    expect(_inView(find.text('Failed')), findsOneWidget);
+    expect(_inView(find.text('Sign in')), findsNothing);
+  });
 
   testWidgets('switches: a skill, an MCP server and one of its tools, kept '
       'as they are turned', (tester) async {

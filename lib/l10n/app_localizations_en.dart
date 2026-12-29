@@ -3665,7 +3665,21 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get mcpSignInHint =>
-      'Sign in from a chat\'s MCP servers panel, or with /mcp.';
+      'This server needs you to sign in before it can connect.';
+
+  @override
+  String get mcpSigningIn => 'Signing in…';
+
+  @override
+  String mcpSignInFailed(String error) {
+    return 'Sign-in failed: $error';
+  }
+
+  @override
+  String get mcpSignInUnavailable => 'Couldn\'t start sign-in.';
+
+  @override
+  String get mcpSignInOpenFailed => 'Couldn\'t open the browser.';
 
   @override
   String get mcpProbeNote =>

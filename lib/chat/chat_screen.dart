@@ -641,7 +641,7 @@ class _ChatScreenState extends State<ChatScreen>
   /// Signs in to [server] in the browser, then reports where it stands.
   Future<void> _signInMcpServer(McpServer server) async {
     try {
-      final url = await _session.authenticateMcpServer(server);
+      final url = await _session.authenticateMcpServer(server.name);
       if (url != null) await openExternal(url.toString());
     } on Object {
       // The panel's status says why; ask for it below.

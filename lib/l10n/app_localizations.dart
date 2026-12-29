@@ -6292,11 +6292,35 @@ abstract class AppLocalizations {
   /// **'It wrote nothing.'**
   String get mcpNoLog;
 
-  /// No description provided for @mcpSignInHint.
+  /// Shown under an MCP server that answered HTTP 401/403, beside the inline Sign in button.
   ///
   /// In en, this message translates to:
-  /// **'Sign in from a chat\'s MCP servers panel, or with /mcp.'**
+  /// **'This server needs you to sign in before it can connect.'**
   String get mcpSignInHint;
+
+  /// No description provided for @mcpSigningIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Signing in…'**
+  String get mcpSigningIn;
+
+  /// No description provided for @mcpSignInFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign-in failed: {error}'**
+  String mcpSignInFailed(String error);
+
+  /// No description provided for @mcpSignInUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t start sign-in.'**
+  String get mcpSignInUnavailable;
+
+  /// No description provided for @mcpSignInOpenFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t open the browser.'**
+  String get mcpSignInOpenFailed;
 
   /// No description provided for @mcpProbeNote.
   ///

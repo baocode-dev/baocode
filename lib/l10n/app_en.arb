@@ -2362,7 +2362,21 @@
   },
   "mcpLog": "Output (stderr)",
   "mcpNoLog": "It wrote nothing.",
-  "mcpSignInHint": "Sign in from a chat's MCP servers panel, or with /mcp.",
+  "mcpSignInHint": "This server needs you to sign in before it can connect.",
+  "@mcpSignInHint": {
+    "description": "Shown under an MCP server that answered HTTP 401/403, beside the inline Sign in button."
+  },
+  "mcpSigningIn": "Signing in…",
+  "mcpSignInFailed": "Sign-in failed: {error}",
+  "@mcpSignInFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "mcpSignInUnavailable": "Couldn't start sign-in.",
+  "mcpSignInOpenFailed": "Couldn't open the browser.",
   "mcpProbeNote": "Started and greeted with MCP's initialize, as `claude mcp list` checks it.",
   "queuedMessages": "{count, plural, =1{1 queued} other{{count} queued}} · sent when the agent is done",
   "@queuedMessages": {

@@ -111,6 +111,7 @@ class CustomizeView extends StatefulWidget {
     this.leading,
     this.titleBarInset = 12,
     this.onOpenFile,
+    this.onSignInMcp,
     this.host,
     this.showTitleBar = true,
     this.island,
@@ -151,6 +152,10 @@ class CustomizeView extends StatefulWidget {
   /// Opens a file in the IDE; none when null.
   final ValueChanged<String>? onOpenFile;
 
+  /// Signs in to an MCP server needing it, as the `/mcp` panel does: the
+  /// page to open, if any. None: no inline sign-in.
+  final Future<Uri?> Function(String name)? onSignInMcp;
+
   /// Whether its own title bar shows (a Close button and the like); false
   /// where it is a settings page, under the dialog's own.
   final bool showTitleBar;
@@ -164,6 +169,11 @@ class CustomizeView extends StatefulWidget {
   /// replaceable under test. None: no status shown.
   @visibleForTesting
   static McpProber? mcpProber = platformMcpProber;
+
+  /// Opens an MCP server's sign-in page in the browser; replaceable under
+  /// test.
+  @visibleForTesting
+  static Future<bool> Function(String target) openLink = openExternal;
 
   @override
   State<CustomizeView> createState() => CustomizeViewState();
@@ -391,6 +401,12 @@ class CustomizeViewState extends State<CustomizeView> {
   final Map<String, int> _probing = {};
   int _probeCount = 0;
 
+  /// Servers whose sign-in is under way, by [_probeKey].
+  final Set<String> _signingIn = {};
+
+  /// Why signing in to each failed, by [_probeKey], until tried again.
+  final Map<String, String> _signInErrors = {};
+
   String _probeKey(Customization item) =>
       jsonEncode([item.scope.name, item.name, item.server, _projectPath]);
 
@@ -430,13 +446,48 @@ class CustomizeViewState extends State<CustomizeView> {
       result = McpProbeResult(McpProbeStatus.failed, message: '$error');
     }
     if (!mounted || _probing[key] != count) return;
-    setState(() => _probes[key] = result);
+    setState(() {
+      _probes[key] = result;
+      if (result.status != McpProbeStatus.needsAuth) {
+        _signInErrors.remove(key);
+      }
+    });
   }
 
   void _probeAll(Iterable<Customization> items) {
     for (final item in items) {
       unawaited(_probe(item));
     }
+  }
+
+  /// Signs in to [item]'s server as `/mcp` does, then asks it again.
+  Future<void> _signIn(Customization item) async {
+    final signIn = widget.onSignInMcp;
+    if (signIn == null) return;
+    final key = _probeKey(item);
+    if (_signingIn.contains(key)) return;
+    final l10n = context.l10n;
+    setState(() {
+      _signingIn.add(key);
+      _signInErrors.remove(key);
+    });
+    String? error;
+    try {
+      final page = await signIn(item.name);
+      if (page == null) {
+        error = l10n.mcpSignInUnavailable;
+      } else if (!await CustomizeView.openLink(page.toString())) {
+        error = l10n.mcpSignInOpenFailed;
+      }
+    } on Object catch (e) {
+      error = l10n.mcpSignInFailed('$e');
+    }
+    if (!mounted) return;
+    setState(() {
+      _signingIn.remove(key);
+      if (error != null) _signInErrors[key] = error;
+    });
+    if (error == null) await _probe(item);
   }
 
   // --- Switches -----------------------------------------------------------
@@ -702,6 +753,11 @@ class CustomizeViewState extends State<CustomizeView> {
                       onTest: _probeable(open)
                           ? () => unawaited(_probe(open))
                           : null,
+                      onSignIn: widget.onSignInMcp == null || !_probeable(open)
+                          ? null
+                          : () => unawaited(_signIn(open)),
+                      signingIn: _signingIn.contains(_probeKey(open)),
+                      signInError: _signInErrors[_probeKey(open)],
                       serverEnabled: open.kind == CustomizationKind.mcps
                           ? _switches.serverEnabled(open.name)
                           : true,
@@ -1244,6 +1300,9 @@ class _CustomizationDetail extends StatefulWidget {
     this.headerToggle,
     this.status,
     this.onTest,
+    this.onSignIn,
+    this.signingIn = false,
+    this.signInError,
   });
 
   final Customization item;
@@ -1255,6 +1314,9 @@ class _CustomizationDetail extends StatefulWidget {
   final Widget? headerToggle;
   final McpProbeResult? status;
   final VoidCallback? onTest;
+  final VoidCallback? onSignIn;
+  final bool signingIn;
+  final String? signInError;
   final bool serverEnabled;
   final ExtensionSwitches switches;
   final void Function(String tool, bool enabled) onToggleTool;
@@ -1678,9 +1740,41 @@ class _CustomizationDetailState extends State<_CustomizationDetail> {
               if (status.status == McpProbeStatus.needsAuth)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-                  child: Text(
-                    l10n.mcpSignInHint,
-                    style: SettingsText.description,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              l10n.mcpSignInHint,
+                              style: SettingsText.description,
+                            ),
+                          ),
+                          if (widget.onSignIn case final onSignIn?) ...[
+                            const SizedBox(width: 12),
+                            PluginPillButton(
+                              label: widget.signingIn
+                                  ? l10n.mcpSigningIn
+                                  : l10n.mcpSignIn,
+                              primary: true,
+                              compact: true,
+                              spinning: widget.signingIn,
+                              onTap: widget.signingIn ? null : onSignIn,
+                            ),
+                          ],
+                        ],
+                      ),
+                      if (widget.signInError case final error?) ...[
+                        const SizedBox(height: 6),
+                        Text(
+                          error,
+                          style: SettingsText.description.copyWith(
+                            color: themeColors['errorForeground'],
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
             ],

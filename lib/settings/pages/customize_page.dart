@@ -31,6 +31,14 @@ class CustomizeSettingsPage extends StatelessWidget {
   /// [CustomizationKind.plugins].
   final String? pluginId;
 
+  /// Signs in to the MCP server [name] on the local conversation shown, as
+  /// the `/mcp` panel does: the page to open, if any.
+  Future<Uri?> _authenticateMcpServer(String name) async {
+    final thread = workspace?.current;
+    if (thread == null || thread.project.host != null) return null;
+    return thread.session.authenticateMcpServer(name);
+  }
+
   @override
   Widget build(BuildContext context) {
     final store = customizations ?? CustomizationStore();
@@ -43,6 +51,7 @@ class CustomizeSettingsPage extends StatelessWidget {
       kind: kind,
       pluginId: pluginId,
       onClose: () {},
+      onSignInMcp: workspace == null ? null : _authenticateMcpServer,
     );
   }
 }

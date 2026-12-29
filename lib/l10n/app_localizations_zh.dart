@@ -3559,7 +3559,21 @@ class AppLocalizationsZh extends AppLocalizations {
   String get mcpNoLog => '没有任何输出。';
 
   @override
-  String get mcpSignInHint => '在对话的 MCP 服务器面板或用 /mcp 登录。';
+  String get mcpSignInHint => '此服务器需要登录后才能连接。';
+
+  @override
+  String get mcpSigningIn => '正在登录…';
+
+  @override
+  String mcpSignInFailed(String error) {
+    return '登录失败：$error';
+  }
+
+  @override
+  String get mcpSignInUnavailable => '无法启动登录。';
+
+  @override
+  String get mcpSignInOpenFailed => '无法打开浏览器。';
 
   @override
   String get mcpProbeNote =>

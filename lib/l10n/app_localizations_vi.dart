@@ -3704,7 +3704,21 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get mcpSignInHint =>
-      'Đăng nhập từ bảng máy chủ MCP của cuộc trò chuyện hoặc bằng /mcp.';
+      'Máy chủ này cần bạn đăng nhập trước khi kết nối.';
+
+  @override
+  String get mcpSigningIn => 'Đang đăng nhập…';
+
+  @override
+  String mcpSignInFailed(String error) {
+    return 'Đăng nhập thất bại: $error';
+  }
+
+  @override
+  String get mcpSignInUnavailable => 'Không thể bắt đầu đăng nhập.';
+
+  @override
+  String get mcpSignInOpenFailed => 'Không thể mở trình duyệt.';
 
   @override
   String get mcpProbeNote =>

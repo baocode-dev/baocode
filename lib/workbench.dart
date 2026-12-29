@@ -5469,6 +5469,14 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     );
   }
 
+  /// Signs in to the MCP server [name] on the local conversation shown, as
+  /// the `/mcp` panel does: the page to open, if any.
+  Future<Uri?> _authenticateMcpServer(String name) async {
+    final thread = _agentThread ?? _workspace.current;
+    if (thread == null || thread.project.host != null) return null;
+    return thread.session.authenticateMcpServer(name);
+  }
+
   /// Customize, in place of the conversations, under the window's title bar.
   Widget _buildCustomize(CustomizationStore store, {required bool showToggle}) {
     // The machine the sidebar is on: a remote host's agents read its own.
@@ -5493,6 +5501,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       leading: null,
       titleBarInset: 12.0,
       onOpenFile: (path) => _openIdeFiles([path], local: host == null),
+      onSignInMcp: host == null ? _authenticateMcpServer : null,
       island: AppColors.conversationSurface,
     );
   }
