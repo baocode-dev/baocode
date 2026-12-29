@@ -15,6 +15,8 @@ import '../models/model_provider.dart' show parseModelRef;
 import '../orchestrator/orchestrator_runtime.dart';
 import '../platform/native_path.dart';
 import '../remote/remote_location.dart';
+import '../scheduler/builtin_scheduler.dart';
+import '../scheduler/schedule_reminder.dart';
 import '../swarm/swarm_model.dart';
 import 'auto_keep_changes_setting.dart';
 import 'chat_feed.dart';
@@ -279,6 +281,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   }
 
   void _connect(KernelDescriptor descriptor) {
+    _toldSchedulerTarget = null;
     _kernel = descriptor.create(
       _kernelContextFor(modeId: _preferredSessionMode),
     );
@@ -1895,6 +1898,31 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return notes;
   }
 
+  /// The kernel/plugin target last told about BaoCode's built-in scheduler
+  /// CLI (see [_schedulerNotes]).
+  String? _toldSchedulerTarget;
+
+  String get _schedulerTargetKey {
+    final selected = switch (_kernel) {
+      final SelectsModel kernel => kernel.model.selected,
+      _ => null,
+    };
+    final pluginId = parsePluginModelRef(selected)?.pluginId;
+    return pluginId == null ? kernel.id : '${kernel.id}:$pluginId';
+  }
+
+  /// What the agent is told of BaoCode's built-in `baocode-schedule` CLI:
+  /// once per local kernel/plugin target while the scheduler is running.
+  /// Remote (SSH/WSL) sessions do not reach desktop loopback and are skipped.
+  List<String> _schedulerNotes() {
+    if (!BuiltinScheduler.isAvailable) return const [];
+    if (RemoteLocation.isRemote(kernelContext.cwd ?? '')) return const [];
+    final target = _schedulerTargetKey;
+    if (_toldSchedulerTarget == target) return const [];
+    _toldSchedulerTarget = target;
+    return const [ScheduleReminder.note];
+  }
+
   /// What the agent is told of [editor], the file open beside the chat now:
   /// nothing where it was told so already, nor of no file before any.
   List<String> _editorNotes(OpenEditor? editor) {
@@ -2011,6 +2039,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         ..._placeNotes(from),
         if (editor != null) ..._editorNotes(editor()),
         if (from != null) ..._suggestionNotes(),
+        ..._schedulerNotes(),
         ...trailingNotes,
       ],
     );

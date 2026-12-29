@@ -16580,6 +16580,79 @@ class AppLocalizationsEn extends AppLocalizations {
   String get tagPickerColorNeutral => 'Neutral';
 
   @override
+  String get cmdShowTodoTree => 'Show Todo Tree';
+
+  @override
+  String get todoTreeTitle => 'Todo Tree';
+
+  @override
+  String get todoTreeGroupByFile => 'Group by File';
+
+  @override
+  String get todoTreeGroupByTag => 'Group by Tag';
+
+  @override
+  String get todoTreeConfigureTags => 'Configure Tags';
+
+  @override
+  String get todoTreeTagsLabel => 'Tags (comma-separated)';
+
+  @override
+  String get todoTreeApplyTags => 'Apply Tags';
+
+  @override
+  String get todoTreeResetTags => 'Reset to Default Tags';
+
+  @override
+  String get todoTreeFilterPlaceholder => 'Filter todos...';
+
+  @override
+  String get todoTreeClearFilter => 'Clear Filter';
+
+  @override
+  String get todoTreeEmpty => 'No TODO comments found.';
+
+  @override
+  String get todoTreeNoMatches => 'No matching TODO comments.';
+
+  @override
+  String get todoTreeLimitHit => 'Result limit reached';
+
+  @override
+  String todoTreeSummaryFiles(int items, int files) {
+    String _temp0 = intl.Intl.pluralLogic(
+      items,
+      locale: localeName,
+      other: '$items items',
+      one: '1 item',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      files,
+      locale: localeName,
+      other: '$files files',
+      one: '1 file',
+    );
+    return '$_temp0 in $_temp1';
+  }
+
+  @override
+  String todoTreeSummaryTags(int items, int tags) {
+    String _temp0 = intl.Intl.pluralLogic(
+      items,
+      locale: localeName,
+      other: '$items items',
+      one: '1 item',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      tags,
+      locale: localeName,
+      other: '$tags tags',
+      one: '1 tag',
+    );
+    return '$_temp0 across $_temp1';
+  }
+
+  @override
   String voiceModelDownloading(String model) {
     return 'Downloading $model…';
   }

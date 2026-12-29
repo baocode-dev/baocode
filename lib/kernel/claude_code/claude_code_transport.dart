@@ -51,6 +51,7 @@ class ClaudeLaunch {
   const ClaudeLaunch({
     required this.cwd,
     this.resume,
+    this.sessionId,
     this.model,
     this.permissionMode,
     this.effort,
@@ -160,6 +161,10 @@ class ClaudeLaunch {
 
   /// The session id to continue.
   final String? resume;
+
+  /// Pre-allocated session UUID for a brand-new conversation (`--session-id`),
+  /// ignored when [resume] is set.
+  final String? sessionId;
   final String? model;
 
   /// The models it may be switched to (`set_model`) without Claude Code
@@ -259,6 +264,7 @@ class ClaudeLaunch {
   /// [promptPath], or with [instructions].
   ClaudeLaunch copyWith({
     String? cwd,
+    String? sessionId,
     Map<String, String>? env,
     String? skillsDirectory,
     List<String>? extraSkillsDirectories,
@@ -268,6 +274,7 @@ class ClaudeLaunch {
   }) => ClaudeLaunch(
     cwd: cwd ?? this.cwd,
     resume: resume,
+    sessionId: sessionId ?? this.sessionId,
     model: model,
     permissionMode: permissionMode,
     effort: effort,
@@ -425,7 +432,13 @@ class ClaudeLaunch {
       '--autocompact',
       '${tokens > maxAutocompact ? maxAutocompact : tokens}',
     ],
-    if (resume case final id?) ...['--resume', id],
+    if (resume case final id?) ...[
+      '--resume',
+      id,
+    ] else if (sessionId case final id? when id.isNotEmpty) ...[
+      '--session-id',
+      id,
+    ],
     for (final directory in directories) ...['--add-dir', directory],
     for (final dir in _skillAddDirs) ...['--add-dir', dir],
     if (!withSettings)

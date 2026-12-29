@@ -132,6 +132,13 @@ class DataDirectory {
   /// executable is configured or found.
   String get bunDir => p.join(path, 'tools', 'bun');
 
+  /// BaoCode-managed CLI shims prepended to child process `PATH` (e.g.
+  /// `baocode-schedule`, `rg`).
+  String get binDir => p.join(path, 'bin');
+
+  /// Persistent task schedules managed by BaoCode's built-in CLI scheduler.
+  String get schedulesFile => p.join(path, 'schedules.json');
+
   /// Root directory holding BaoCode-managed skills injected per session via
   /// `--add-dir` / `extraSkillDirs` (keeping `~/.claude/skills/` untouched).
   /// Layout: `<bundledSkillsDir>/.claude/skills/<name>/SKILL.md`.
@@ -188,6 +195,7 @@ class DataDirectory {
     'browser',
     'images',
     'models',
+    'schedules.json',
     // Where the providers' keys are kept where the system has no keychain
     // of its own (Windows' DPAPI files, Linux's fallback; see
     // secret_store_io.dart). Moving the folder without it left the

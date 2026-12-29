@@ -93,6 +93,11 @@ class ActivityBarPart extends StatelessWidget {
             (scm.count > 0 ? ' - ${l10n.wbPendingChanges(scm.count)}' : ''),
         badge: scm.count,
       ),
+      item(
+        IdeSideView.todoTree,
+        Codicons.checklist,
+        keys.titleWithKeybinding(l10n.todoTreeTitle, 'workbench.view.todoTree'),
+      ),
       if (debugEntryShown)
         item(
           IdeSideView.debug,

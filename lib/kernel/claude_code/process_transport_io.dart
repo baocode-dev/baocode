@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_agent/bao_agent.dart' show Shell;
+import 'package:bao_agent/bao_agent.dart' show Shell, newUuid;
 import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
@@ -13,6 +13,7 @@ import '../../network/tls.dart';
 import '../../platform/app_paths.dart';
 import '../../platform/data_dir.dart';
 import '../../platform/child_process_registry.dart';
+import '../../scheduler/builtin_scheduler.dart';
 import 'claude_code_transport.dart';
 import 'claude_environment.dart';
 import 'claude_onboarding.dart';
@@ -141,6 +142,34 @@ class ProcessTransport implements ClaudeCodeTransport {
     _onboarding.clear();
   }
 
+  /// Pre-allocates a valid UUID for a brand-new local Claude Code CLI session
+  /// when BaoCode's built-in scheduler is running so `--session-id` and
+  /// `BAOCODE_SESSION_ID` are bound identically from Turn 1.
+  @visibleForTesting
+  static ({ClaudeLaunch launch, String? sessionId}) prepareScheduleLaunch(
+    ClaudeLaunch launch, {
+    bool? schedulerAvailable,
+    String Function() generateUuid = newUuid,
+  }) {
+    final resumed = launch.resume?.trim();
+    if (resumed != null && resumed.isNotEmpty) {
+      return (launch: launch, sessionId: resumed);
+    }
+    final explicit = launch.sessionId?.trim();
+    if (explicit != null && explicit.isNotEmpty) {
+      return (launch: launch, sessionId: explicit);
+    }
+    final enabled = schedulerAvailable ?? BuiltinScheduler.isAvailable;
+    if (!enabled) {
+      return (launch: launch, sessionId: null);
+    }
+    final allocated = generateUuid();
+    return (
+      launch: launch.copyWith(sessionId: allocated),
+      sessionId: allocated,
+    );
+  }
+
   static Future<ClaudeCodeTransport> start(ClaudeLaunch launch) async {
     // Left over from a run that ended without stopping them: gone first, so
     // two processes never go on with one session.
@@ -168,11 +197,14 @@ class ProcessTransport implements ClaudeCodeTransport {
         ? null
         : await ClaudeSettingsFile.writePrompt(told.systemPrompt);
     final bundledDir = DataDirectory.current.existingBundledSkillsDir;
-    final started = told.copyWith(
-      settingsPath: settingsFile,
-      promptPath: promptFile,
-      extraSkillsDirectories: [...told.extraSkillsDirectories, ?bundledDir],
+    final prepared = prepareScheduleLaunch(
+      told.copyWith(
+        settingsPath: settingsFile,
+        promptPath: promptFile,
+        extraSkillsDirectories: [...told.extraSkillsDirectories, ?bundledDir],
+      ),
     );
+    final started = prepared.launch;
     Future<void> deleteFiles() async {
       if (settingsFile != null) await ClaudeSettingsFile.delete(settingsFile);
       if (promptFile != null) await ClaudeSettingsFile.delete(promptFile);
@@ -183,25 +215,32 @@ class ProcessTransport implements ClaudeCodeTransport {
     // The machine's own certificates, as the app's requests trust them:
     // Node bundles Mozilla's roots alone.
     final certificates = await nodeCertificatesEnvironment(cli.environment);
+    final environment = <String, String>{
+      if ((cli.environment['API_TIMEOUT_MS'] ?? '').isEmpty)
+        'API_TIMEOUT_MS': '360000',
+      ...cli.environment,
+      ...proxy,
+      ...certificates,
+      ...bash,
+      // A provider's session: none of the user's own model setup.
+      if (launch.env != null)
+        for (final name in ClaudeModelVariables.inherited) name: '',
+      ...ClaudeLaunch.environmentFor(cli.environment),
+      ...ClaudeEntrypoint.of(launch.env, cli.environment),
+      ...ClaudeEnvironment.stateDirectory(cli.environment),
+    };
+    environment.addAll(
+      BuiltinScheduler.environmentOverlay(
+        baseEnvironment: environment,
+        sessionId: prepared.sessionId,
+      ),
+    );
     try {
       final process = await Process.start(
         cli.executable,
         started.arguments,
         workingDirectory: launch.cwd,
-        environment: {
-          if ((cli.environment['API_TIMEOUT_MS'] ?? '').isEmpty)
-            'API_TIMEOUT_MS': '360000',
-          ...cli.environment,
-          ...proxy,
-          ...certificates,
-          ...bash,
-          // A provider's session: none of the user's own model setup.
-          if (launch.env != null)
-            for (final name in ClaudeModelVariables.inherited) name: '',
-          ...ClaudeLaunch.environmentFor(cli.environment),
-          ...ClaudeEntrypoint.of(launch.env, cli.environment),
-          ...ClaudeEnvironment.stateDirectory(cli.environment),
-        },
+        environment: environment,
         // The login shell's environment is the whole of it; on Windows it
         // is the app's own, and the child needs the parent's beside it for
         // what `cmd.exe` itself runs on (COMSPEC, PATHEXT, …).

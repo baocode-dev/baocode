@@ -16599,6 +16599,55 @@ class AppLocalizationsVi extends AppLocalizations {
   String get tagPickerColorNeutral => 'Trung tính';
 
   @override
+  String get cmdShowTodoTree => 'Hiện cây Todo';
+
+  @override
+  String get todoTreeTitle => 'Cây Todo';
+
+  @override
+  String get todoTreeGroupByFile => 'Nhóm theo tệp';
+
+  @override
+  String get todoTreeGroupByTag => 'Nhóm theo thẻ';
+
+  @override
+  String get todoTreeConfigureTags => 'Cấu hình thẻ';
+
+  @override
+  String get todoTreeTagsLabel => 'Thẻ (ngăn cách bằng dấu phẩy)';
+
+  @override
+  String get todoTreeApplyTags => 'Áp dụng thẻ';
+
+  @override
+  String get todoTreeResetTags => 'Khôi phục thẻ mặc định';
+
+  @override
+  String get todoTreeFilterPlaceholder => 'Lọc mục todo...';
+
+  @override
+  String get todoTreeClearFilter => 'Xóa bộ lọc';
+
+  @override
+  String get todoTreeEmpty => 'Không tìm thấy chú thích TODO nào.';
+
+  @override
+  String get todoTreeNoMatches => 'Không có chú thích TODO phù hợp.';
+
+  @override
+  String get todoTreeLimitHit => 'Đã đạt giới hạn kết quả';
+
+  @override
+  String todoTreeSummaryFiles(int items, int files) {
+    return '$items mục trong $files tệp';
+  }
+
+  @override
+  String todoTreeSummaryTags(int items, int tags) {
+    return '$items mục thuộc $tags thẻ';
+  }
+
+  @override
   String voiceModelDownloading(String model) {
     return 'Đang tải $model…';
   }

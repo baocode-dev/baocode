@@ -26904,6 +26904,96 @@ abstract class AppLocalizations {
   /// **'Neutral'**
   String get tagPickerColorNeutral;
 
+  /// No description provided for @cmdShowTodoTree.
+  ///
+  /// In en, this message translates to:
+  /// **'Show Todo Tree'**
+  String get cmdShowTodoTree;
+
+  /// No description provided for @todoTreeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Todo Tree'**
+  String get todoTreeTitle;
+
+  /// No description provided for @todoTreeGroupByFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Group by File'**
+  String get todoTreeGroupByFile;
+
+  /// No description provided for @todoTreeGroupByTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Group by Tag'**
+  String get todoTreeGroupByTag;
+
+  /// No description provided for @todoTreeConfigureTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure Tags'**
+  String get todoTreeConfigureTags;
+
+  /// No description provided for @todoTreeTagsLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Tags (comma-separated)'**
+  String get todoTreeTagsLabel;
+
+  /// No description provided for @todoTreeApplyTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Apply Tags'**
+  String get todoTreeApplyTags;
+
+  /// No description provided for @todoTreeResetTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset to Default Tags'**
+  String get todoTreeResetTags;
+
+  /// No description provided for @todoTreeFilterPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter todos...'**
+  String get todoTreeFilterPlaceholder;
+
+  /// No description provided for @todoTreeClearFilter.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear Filter'**
+  String get todoTreeClearFilter;
+
+  /// No description provided for @todoTreeEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No TODO comments found.'**
+  String get todoTreeEmpty;
+
+  /// No description provided for @todoTreeNoMatches.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching TODO comments.'**
+  String get todoTreeNoMatches;
+
+  /// No description provided for @todoTreeLimitHit.
+  ///
+  /// In en, this message translates to:
+  /// **'Result limit reached'**
+  String get todoTreeLimitHit;
+
+  /// No description provided for @todoTreeSummaryFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'{items, plural, =1{1 item} other{{items} items}} in {files, plural, =1{1 file} other{{files} files}}'**
+  String todoTreeSummaryFiles(int items, int files);
+
+  /// No description provided for @todoTreeSummaryTags.
+  ///
+  /// In en, this message translates to:
+  /// **'{items, plural, =1{1 item} other{{items} items}} across {tags, plural, =1{1 tag} other{{tags} tags}}'**
+  String todoTreeSummaryTags(int items, int tags);
+
   /// No description provided for @voiceModelDownloading.
   ///
   /// In en, this message translates to:

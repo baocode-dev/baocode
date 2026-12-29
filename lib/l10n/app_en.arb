@@ -10374,6 +10374,41 @@
   "tagPickerColorPurple": "Purple",
   "tagPickerColorMagenta": "Magenta",
   "tagPickerColorNeutral": "Neutral",
+  "cmdShowTodoTree": "Show Todo Tree",
+  "todoTreeTitle": "Todo Tree",
+  "todoTreeGroupByFile": "Group by File",
+  "todoTreeGroupByTag": "Group by Tag",
+  "todoTreeConfigureTags": "Configure Tags",
+  "todoTreeTagsLabel": "Tags (comma-separated)",
+  "todoTreeApplyTags": "Apply Tags",
+  "todoTreeResetTags": "Reset to Default Tags",
+  "todoTreeFilterPlaceholder": "Filter todos...",
+  "todoTreeClearFilter": "Clear Filter",
+  "todoTreeEmpty": "No TODO comments found.",
+  "todoTreeNoMatches": "No matching TODO comments.",
+  "todoTreeLimitHit": "Result limit reached",
+  "todoTreeSummaryFiles": "{items, plural, =1{1 item} other{{items} items}} in {files, plural, =1{1 file} other{{files} files}}",
+  "@todoTreeSummaryFiles": {
+    "placeholders": {
+      "items": {
+        "type": "int"
+      },
+      "files": {
+        "type": "int"
+      }
+    }
+  },
+  "todoTreeSummaryTags": "{items, plural, =1{1 item} other{{items} items}} across {tags, plural, =1{1 tag} other{{tags} tags}}",
+  "@todoTreeSummaryTags": {
+    "placeholders": {
+      "items": {
+        "type": "int"
+      },
+      "tags": {
+        "type": "int"
+      }
+    }
+  },
   "voiceModelDownloading": "Downloading {model}…",
   "@voiceModelDownloading": {
     "placeholders": {

@@ -12,6 +12,7 @@ import 'package:path/path.dart' as p;
 import '../../network/network_proxy_io.dart';
 import '../../platform/child_process_registry.dart';
 import '../../platform/data_dir.dart' show DataDirectory;
+import '../../scheduler/builtin_scheduler.dart';
 import '../../update/version.dart' show appVersionString;
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../agent_kernel.dart';
@@ -373,7 +374,11 @@ class PluginProcess {
       checkActive();
       resolvedProxyEnv = await _safeReadEnv(_readProxyEnvironment, const {});
       checkActive();
-      final env = {...baseEnv, ...resolvedProxyEnv};
+      final mergedEnv = {...baseEnv, ...resolvedProxyEnv};
+      final env = {
+        ...mergedEnv,
+        ...BuiltinScheduler.environmentOverlay(baseEnvironment: mergedEnv),
+      };
 
       final args = buildRunnerArgs(
         runtime,
