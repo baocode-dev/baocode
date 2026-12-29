@@ -13,6 +13,7 @@ import '../../network/tls.dart';
 import '../../platform/app_paths.dart';
 import '../../platform/data_dir.dart';
 import '../../platform/child_process_registry.dart';
+import '../../scheduler/builtin_scheduler.dart';
 import 'claude_code_transport.dart';
 import 'claude_environment.dart';
 import 'claude_onboarding.dart';
@@ -183,25 +184,32 @@ class ProcessTransport implements ClaudeCodeTransport {
     // The machine's own certificates, as the app's requests trust them:
     // Node bundles Mozilla's roots alone.
     final certificates = await nodeCertificatesEnvironment(cli.environment);
+    final environment = <String, String>{
+      if ((cli.environment['API_TIMEOUT_MS'] ?? '').isEmpty)
+        'API_TIMEOUT_MS': '360000',
+      ...cli.environment,
+      ...proxy,
+      ...certificates,
+      ...bash,
+      // A provider's session: none of the user's own model setup.
+      if (launch.env != null)
+        for (final name in ClaudeModelVariables.inherited) name: '',
+      ...ClaudeLaunch.environmentFor(cli.environment),
+      ...ClaudeEntrypoint.of(launch.env, cli.environment),
+      ...ClaudeEnvironment.stateDirectory(cli.environment),
+    };
+    environment.addAll(
+      BuiltinScheduler.environmentOverlay(
+        baseEnvironment: environment,
+        sessionId: launch.resume,
+      ),
+    );
     try {
       final process = await Process.start(
         cli.executable,
         started.arguments,
         workingDirectory: launch.cwd,
-        environment: {
-          if ((cli.environment['API_TIMEOUT_MS'] ?? '').isEmpty)
-            'API_TIMEOUT_MS': '360000',
-          ...cli.environment,
-          ...proxy,
-          ...certificates,
-          ...bash,
-          // A provider's session: none of the user's own model setup.
-          if (launch.env != null)
-            for (final name in ClaudeModelVariables.inherited) name: '',
-          ...ClaudeLaunch.environmentFor(cli.environment),
-          ...ClaudeEntrypoint.of(launch.env, cli.environment),
-          ...ClaudeEnvironment.stateDirectory(cli.environment),
-        },
+        environment: environment,
         // The login shell's environment is the whole of it; on Windows it
         // is the app's own, and the child needs the parent's beside it for
         // what `cmd.exe` itself runs on (COMSPEC, PATHEXT, …).

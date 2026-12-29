@@ -1561,7 +1561,8 @@ function createAcpKernel(opts) {
     let activeReplayUserId = null;
     let replayUserText = "";
     let activitySet = false;
-    let currentEnv = buildMergedEnv(host, opts);
+    const sessionEnv = ctx.sessionId ? { BAOCODE_SESSION_ID: ctx.sessionId } : undefined;
+    let currentEnv = buildMergedEnv(host, opts, sessionEnv);
     const initialPatch = {
       health: { status: "idle" }
     };
@@ -2181,7 +2182,10 @@ function createAcpKernel(opts) {
         const spec = await resolveLaunch(host, workspaceRoot, desiredSettings, "session");
         assertActive();
         clientProxyKey = JSON.stringify(host.proxyEnv ?? {});
-        currentEnv = buildMergedEnv(host, opts, spec.env);
+        currentEnv = buildMergedEnv(host, opts, {
+          ...spec.env,
+          ...sessionEnv
+        });
         intentionalClose = false;
         serverModel = null;
         serverMode = null;
