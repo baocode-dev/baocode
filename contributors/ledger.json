@@ -5,15 +5,15 @@
     "leookun",
     "kun6687"
   ],
-  "updatedAt": "2026-12-29T09:07:47.208Z",
+  "updatedAt": "2026-12-29T09:26:27.019Z",
   "summary": {
     "totalContributors": 99,
-    "totalContributions": 344,
-    "totalPrs": 172,
-    "totalMergedPrs": 172,
+    "totalContributions": 345,
+    "totalPrs": 173,
+    "totalMergedPrs": 173,
     "totalIssues": 172,
     "totalRootCauseIssues": 49,
-    "totalPoints": 12696.9,
+    "totalPoints": 12776.1,
     "tiers": {
       "S": 10,
       "A": 13,
@@ -72,6 +72,59 @@
           "tier": "major",
           "polish": "clean",
           "summary": "标题栏拖拽分屏/交换并处理macOS拖拽事件，5份测试完整；Swift状态机略重。"
+        }
+      ]
+    },
+    {
+      "login": "zkldwxz",
+      "tier": "S",
+      "totalPoints": 723.3,
+      "prPoints": 675.3,
+      "issuePoints": 48,
+      "prCount": 11,
+      "mergedPrCount": 11,
+      "supersededPrCount": 0,
+      "issueCount": 4,
+      "rootCauseIssueCount": 4,
+      "avgQuality": 80.7,
+      "avgDesign": 16.2,
+      "cleanMergeRate": 0.636,
+      "specialties": [
+        "l10n",
+        "chat",
+        "workbench"
+      ],
+      "lastActiveAt": "2026-12-29T09:25:46Z",
+      "highlights": [
+        {
+          "id": "pr#1790",
+          "number": 1790,
+          "title": "feat(models): support session Fast toggle for Magpie Messages",
+          "points": 85,
+          "quality": 85,
+          "tier": "standard",
+          "polish": "clean",
+          "summary": "为宣告priority层级的Magpie模型开放Fast开关，抽象清晰含4个测试文件"
+        },
+        {
+          "id": "pr#1832",
+          "number": 1832,
+          "title": "fix(chat,editor): fall back to Monarch syntax highlighting when TextMate grammar is missing",
+          "points": 80,
+          "quality": 80,
+          "tier": "standard",
+          "polish": "clean",
+          "summary": "当 TextMate 语法缺失或 worker 不可用时平滑回退到 Monarch 语法高亮（覆盖 Kotlin 等语言），并补齐单测。"
+        },
+        {
+          "id": "pr#1899",
+          "number": 1899,
+          "title": "feat(models): support custom per-model maxOutputTokens",
+          "points": 79.2,
+          "quality": 88,
+          "tier": "standard",
+          "polish": "minor",
+          "summary": "完整落地 #1664 自定义模型 maxOutputTokens，打通 CLI 环境变量、空闲重启、全协议 proxy 封顶与 thinking budget 联动及三语 l10n，经少量合并冲突与 Map 拷贝打磨后合入。"
         }
       ]
     },
@@ -178,59 +231,6 @@
           "tier": "standard",
           "polish": "clean",
           "summary": "自动模式支持自定义日/夜间首选主题，复用VS Code标准键名且零返工"
-        }
-      ]
-    },
-    {
-      "login": "zkldwxz",
-      "tier": "S",
-      "totalPoints": 644.1,
-      "prPoints": 596.1,
-      "issuePoints": 48,
-      "prCount": 10,
-      "mergedPrCount": 10,
-      "supersededPrCount": 0,
-      "issueCount": 4,
-      "rootCauseIssueCount": 4,
-      "avgQuality": 80,
-      "avgDesign": 16.1,
-      "cleanMergeRate": 0.7,
-      "specialties": [
-        "chat",
-        "workbench",
-        "l10n"
-      ],
-      "lastActiveAt": "2026-12-29T08:42:45Z",
-      "highlights": [
-        {
-          "id": "pr#1790",
-          "number": 1790,
-          "title": "feat(models): support session Fast toggle for Magpie Messages",
-          "points": 85,
-          "quality": 85,
-          "tier": "standard",
-          "polish": "clean",
-          "summary": "为宣告priority层级的Magpie模型开放Fast开关，抽象清晰含4个测试文件"
-        },
-        {
-          "id": "pr#1832",
-          "number": 1832,
-          "title": "fix(chat,editor): fall back to Monarch syntax highlighting when TextMate grammar is missing",
-          "points": 80,
-          "quality": 80,
-          "tier": "standard",
-          "polish": "clean",
-          "summary": "当 TextMate 语法缺失或 worker 不可用时平滑回退到 Monarch 语法高亮（覆盖 Kotlin 等语言），并补齐单测。"
-        },
-        {
-          "id": "pr#1815",
-          "number": 1815,
-          "title": "feat(chat): filter archived sub-conversations and add strip fold and menu",
-          "points": 75.6,
-          "quality": 84,
-          "tier": "standard",
-          "polish": "minor",
-          "summary": "按 #1791 约定范围干净实现子对话已归档过滤、优先级排序、紧凑折叠头及复用现有归档/撤销删除的右键菜单，测试与三语文案完整；维护者补充了行右键删除项隔离与已有序零分配快路径微调。"
         }
       ]
     },
@@ -2752,6 +2752,60 @@
     }
   ],
   "contributions": [
+    {
+      "id": "pr#1899",
+      "kind": "pr",
+      "number": 1899,
+      "author": "zkldwxz",
+      "title": "feat(models): support custom per-model maxOutputTokens",
+      "state": "merged",
+      "mergedAt": "2026-12-29T09:25:46Z",
+      "mergeSha": "0984d5d41143",
+      "filesChanged": 19,
+      "additions": 760,
+      "deletions": 10,
+      "testFilesCount": 5,
+      "files": [
+        "lib/kernel/claude_code/claude_code_kernel.dart",
+        "lib/l10n/app_en.arb",
+        "lib/l10n/app_localizations.dart",
+        "lib/l10n/app_localizations_en.dart",
+        "lib/l10n/app_localizations_vi.dart",
+        "lib/l10n/app_localizations_zh.dart",
+        "lib/l10n/app_vi.arb",
+        "lib/l10n/app_zh.arb",
+        "lib/models/launch_environment.dart",
+        "lib/models/model_provider.dart",
+        "lib/models/proxy/model_proxy.dart",
+        "lib/settings/pages/model_dialogs.dart",
+        "lib/settings/pages/models_page.dart",
+        "packages/bao_agent/lib/src/engine/agent_loop.dart",
+        "packages/bao_agent/test/engine/request_test.dart",
+        "test/models/kernel_models_test.dart",
+        "test/models/models_test.dart",
+        "test/models/proxy/model_proxy_test.dart",
+        "test/settings/models_page_test.dart"
+      ],
+      "linkedIssues": [
+        1664
+      ],
+      "rubric": {
+        "impact": 17,
+        "design": 17,
+        "craft": 18,
+        "verification": 18,
+        "scope": 18
+      },
+      "tier": "standard",
+      "polish": "minor",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "完整落地 #1664 自定义模型 maxOutputTokens，打通 CLI 环境变量、空闲重启、全协议 proxy 封顶与 thinking budget 联动及三语 l10n，经少量合并冲突与 Map 拷贝打磨后合入。",
+      "quality": 88,
+      "multiplier": 1,
+      "polishFactor": 0.9,
+      "points": 79.2
+    },
     {
       "id": "pr#1897",
       "kind": "pr",

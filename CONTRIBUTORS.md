@@ -4,16 +4,16 @@
 
 Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-dev/baocode) are scored by **Value × Taste × Craftsmanship** — never by LOC or raw PR count. See [`docs/contributor-scoring.md`](docs/contributor-scoring.md) for the full rubric and anti-gaming rules.
 
-> **Snapshot (2026-12-29)**: **99** community contributors · **172** credited PRs · **172** accepted issues (**49** root-cause) · **12696.9** total points · Tiers: S=10, A=13, B=20, C=56
+> **Snapshot (2026-12-29)**: **99** community contributors · **173** credited PRs · **172** accepted issues (**49** root-cause) · **12776.1** total points · Tiers: S=10, A=13, B=20, C=56
 
 ## Community Leaderboard
 
 | Rank | Contributor | Tier | Points | PRs | Issues | Avg Q | Avg Design | Clean | Specialties | Top Highlight |
 | ---: | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- | :--- |
 | 1 | [@bestK](https://github.com/bestK) | **A** | **4047.5** | 58 | 1 | 77.5 | 15.7 | 53% | `l10n`, `editor`, `remote` | [#1656](https://github.com/baocode-dev/baocode/pull/1656) feat(browser): identify profiles with zero perm… |
-| 2 | [@timerring](https://github.com/timerring) | **S** | **706.9** | 9 | 5 | 78.4 | 16.1 | 67% | `l10n`, `remote`, `stash` | [#1799](https://github.com/baocode-dev/baocode/pull/1799) fix(ide): preserve local files when SSH downloa… |
-| 3 | [@calonye](https://github.com/calonye) | **A** | **690** | 8 | 2 | 73.8 | 14.6 | 50% | `chat`, `editor`, `l10n` | [#1476](https://github.com/baocode-dev/baocode/pull/1476) fix(usage): disambiguate duplicate row keys tha… |
-| 4 | [@zkldwxz](https://github.com/zkldwxz) | **S** | **644.1** | 10 | 4 | 80 | 16.1 | 70% | `chat`, `workbench`, `l10n` | [#1790](https://github.com/baocode-dev/baocode/pull/1790) feat(models): support session Fast toggle for M… |
+| 2 | [@zkldwxz](https://github.com/zkldwxz) | **S** | **723.3** | 11 | 4 | 80.7 | 16.2 | 64% | `l10n`, `chat`, `workbench` | [#1790](https://github.com/baocode-dev/baocode/pull/1790) feat(models): support session Fast toggle for M… |
+| 3 | [@timerring](https://github.com/timerring) | **S** | **706.9** | 9 | 5 | 78.4 | 16.1 | 67% | `l10n`, `remote`, `stash` | [#1799](https://github.com/baocode-dev/baocode/pull/1799) fix(ide): preserve local files when SSH downloa… |
+| 4 | [@calonye](https://github.com/calonye) | **A** | **690** | 8 | 2 | 73.8 | 14.6 | 50% | `chat`, `editor`, `l10n` | [#1476](https://github.com/baocode-dev/baocode/pull/1476) fix(usage): disambiguate duplicate row keys tha… |
 | 5 | [@Hr-byte-art](https://github.com/Hr-byte-art) | **S** | **606** | 7 | 3 | 81.7 | 16.4 | 43% | `l10n`, `workbench`, `settings` | [#441](https://github.com/baocode-dev/baocode/pull/441) fix(models): A provider's key read once, a fail… |
 | 6 | [@miyling](https://github.com/miyling) | **S** | **505.2** | 5 | 1 | 80.4 | 16.2 | 80% | `kernels`, `remote` | [#1700](https://github.com/baocode-dev/baocode/pull/1700) fix(antigravity): fix hydrateStore failure latc… |
 | 7 | [@DedSecer](https://github.com/DedSecer) | **S** | **461.9** | 6 | 6 | 79.3 | 16.8 | 50% | `editor`, `l10n`, `workbench` | [#806](https://github.com/baocode-dev/baocode/pull/806) fix(macos): ignore notifications from closed Fl… |
