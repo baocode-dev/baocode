@@ -340,7 +340,13 @@ export function resolveCodexAuthConfig(host: KernelHostContext): CodexAuthConfig
   const apiKey = rawKey.length > 0 ? rawKey : undefined;
   const rawBase = typeof host.config.apiBaseUrl === "string" ? host.config.apiBaseUrl.trim() : "";
   const validated = validateApiBaseUrl(rawBase || undefined);
-  const isolatedHomeDir = join(host.pluginDataDir || ".", "apikey-home");
+  const pluginDataDir = host.pluginDataDir?.trim() || "";
+  const dataDir = host.dataDir?.trim() || "";
+  const isolatedHomeDir = pluginDataDir
+    ? join(pluginDataDir, "apikey-home")
+    : dataDir
+      ? join(dataDir, "kernels", "data", "codex", "apikey-home")
+      : "";
   const hashInput = [
     authMode,
     validated.url,
@@ -453,7 +459,11 @@ export class CodexSessionStateStore {
   private readonly filePath: string;
 
   constructor(pluginDataDir: string) {
-    this.filePath = join(pluginDataDir, "session-state.json");
+    const trimmed = pluginDataDir?.trim();
+    if (!trimmed) {
+      throw new Error("CodexSessionStateStore requires a non-empty pluginDataDir.");
+    }
+    this.filePath = join(trimmed, "session-state.json");
   }
 
   private read(): PersistedSessionStateFile & { threadAuthFingerprints: Record<string, string> } {

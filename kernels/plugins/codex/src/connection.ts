@@ -152,12 +152,23 @@ export function safeResolveCodexAuthConfig(host: KernelHostContext): CodexAuthCo
 
 export function managedBinaryPath(
   host: KernelHostContext,
-  root = join(host.pluginDataDir, "codex-cli"),
+  root?: string,
 ): string {
-  const native = join(root, "bin", process.platform === "win32" ? "codex.exe" : BINARY);
+  const resolvedRoot =
+    root?.trim() ||
+    (host.pluginDataDir?.trim() ? join(host.pluginDataDir.trim(), "codex-cli") : "");
+  if (!resolvedRoot) {
+    throw new Error("Codex managed CLI path requires a non-empty pluginDataDir.");
+  }
+  const native = join(resolvedRoot, "bin", process.platform === "win32" ? "codex.exe" : BINARY);
   const st = statSync(native, { throwIfNoEntry: false });
   if (st?.isFile() && st.size > 0) return native;
-  return join(root, "node_modules", ".bin", process.platform === "win32" ? "codex.cmd" : BINARY);
+  return join(
+    resolvedRoot,
+    "node_modules",
+    ".bin",
+    process.platform === "win32" ? "codex.cmd" : BINARY,
+  );
 }
 
 function isUsableManagedExecutable(
@@ -228,8 +239,9 @@ function isUsableManagedExecutable(
 }
 
 function resolveManagedBinary(host: KernelHostContext): string | null {
-  if (!host.pluginDataDir) return null;
-  const root = join(host.pluginDataDir, "codex-cli");
+  const pluginDataDir = host.pluginDataDir?.trim();
+  if (!pluginDataDir) return null;
+  const root = join(pluginDataDir, "codex-cli");
   const candidates = [
     join(root, "bin", process.platform === "win32" ? "codex.exe" : BINARY),
     join(root, "node_modules", ".bin", process.platform === "win32" ? "codex.cmd" : BINARY),
@@ -541,6 +553,11 @@ export function prepareCodexLaunchAuth(
     if (hasConflictingProviderExtraArgs(extraArgs)) {
       throw new Error(
         "Extra arguments conflict with API Key / Custom Gateway provider settings (model_provider, model_providers.baocode_custom, forced_login_method, or cli_auth_credentials_store).",
+      );
+    }
+    if (!auth.isolatedHomeDir) {
+      throw new Error(
+        "Codex plugin is not initialized yet: missing pluginDataDir and dataDir for isolated API key home.",
       );
     }
     const overrides = buildApiKeyProviderOverrides(auth);
@@ -976,8 +993,9 @@ export function parseCodexAuthFile(authFile: string): ParsedCodexAuthFile | null
 }
 
 export function readActiveCodexHomeSync(pluginDataDir: string | undefined): string | undefined {
-  if (!pluginDataDir) return undefined;
-  const indexPath = join(pluginDataDir, "accounts.json");
+  const trimmed = pluginDataDir?.trim();
+  if (!trimmed) return undefined;
+  const indexPath = join(trimmed, "accounts.json");
   if (!existsSync(indexPath)) return undefined;
   try {
     const raw = JSON.parse(readFileSync(indexPath, "utf8")) as Record<string, unknown>;
@@ -986,7 +1004,7 @@ export function readActiveCodexHomeSync(pluginDataDir: string | undefined): stri
         ? raw.activeAccountId
         : null;
     if (!activeId) return undefined;
-    const dir = join(pluginDataDir, "accounts", activeId, "codex-home");
+    const dir = join(trimmed, "accounts", activeId, "codex-home");
     return existsSync(dir) ? dir : undefined;
   } catch {
     return undefined;
@@ -999,7 +1017,7 @@ export function resolveEffectiveCodexHome(
 ): string | undefined {
   const auth = safeResolveCodexAuthConfig(ctx);
   if (auth.authMode === "apiKey") {
-    return auth.isolatedHomeDir;
+    return auth.isolatedHomeDir || undefined;
   }
   if (codexHome) return codexHome;
   const active = readActiveCodexHomeSync(ctx.pluginDataDir);

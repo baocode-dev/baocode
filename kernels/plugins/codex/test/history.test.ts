@@ -632,4 +632,53 @@ describe("renderHistoryTurn full 19 ThreadItem variants and moderation safety", 
     expect(byId.get("xr1")).toMatchObject({ t: "text", text: "All changes look clean", final: true });
     expect(byId.get("cc1")).toMatchObject({ t: "notice", kind: "compaction" });
   });
+
+  test("renderHistoryTurn suppresses duplicate synthetic text for async question AgentMessage", () => {
+    const rows: Row[] = [];
+    renderHistoryTurn(
+      {
+        id: "turn-async-dup",
+        status: "completed",
+        items: [
+          {
+            type: "agentMessage",
+            id: "call_q1",
+            text: "What task should I take over?",
+            phase: "final_answer",
+            delivery: "async",
+            questions: [{ title: "What task should I take over?", options: null }],
+          },
+          {
+            type: "agentMessage",
+            id: "msg_final",
+            text: "What task should I take over?",
+            phase: "final_answer",
+          },
+        ],
+      },
+      rows,
+    );
+    expect(rows).toEqual([
+      {
+        id: "call_q1",
+        item: {
+          t: "tool",
+          kind: "question",
+          tool: "request_user_input_async",
+          target: "What task should I take over?",
+          detail: "async",
+          results: ["What task should I take over?"],
+          status: "succeeded",
+        },
+      },
+      {
+        id: "msg_final",
+        item: {
+          t: "text",
+          text: "What task should I take over?",
+          final: true,
+        },
+      },
+    ]);
+  });
 });

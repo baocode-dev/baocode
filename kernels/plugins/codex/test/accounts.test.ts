@@ -34,7 +34,7 @@ import {
   resolveCodexHomeForAccount,
   syncCodexCredentials,
 } from "../src/accounts.ts";
-import { codexClientRegistry } from "../src/shared_contracts.ts";
+import { CodexSessionStateStore, codexClientRegistry } from "../src/shared_contracts.ts";
 import { writeFakeExecutable } from "./harness.ts";
 
 const tempDirs: string[] = [];
@@ -1277,5 +1277,96 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(okRemove.ok).toBe(true);
     expect(store.find(a.id)).toBeUndefined();
     expect(existsSync(store.slotDir(a.id))).toBe(false);
+  });
+
+  test("rejects empty dataDir/pluginDataDir during pre-initialize race without poisoning singleton store", async () => {
+    const reportedAccounts: PluginAccountsSnapshot[] = [];
+    const ctx: KernelHostContext = {
+      protocolVersion: 2,
+      appVersion: "2.0.19",
+      platform: process.platform,
+      arch: process.arch,
+      dataDir: "",
+      pluginDataDir: "",
+      locale: "en",
+      config: {},
+      secrets: {},
+      proxyEnv: {},
+      env: {},
+      hostInfo: { isRemote: false, platform: process.platform, arch: process.arch },
+      log() {},
+      async openUrl() {
+        return false;
+      },
+      async beforeEdit() {},
+      async afterEdit() {},
+      onConfigUpdated() {
+        return () => {};
+      },
+      reportActionProgress() {},
+      reportQuotaUpdated() {},
+      reportStatusUpdated() {},
+      reportAccountsUpdated(snap) {
+        reportedAccounts.push(snap);
+      },
+      reportModelsUpdated() {},
+      async promptInput() {
+        return null;
+      },
+      async downloadAsset() {
+        throw new Error("unused");
+      },
+      async forwardLoopback() {
+        throw new Error("unused");
+      },
+      async closeLoopback() {},
+      async readLocalCredentials() {
+        return null;
+      },
+      async mcpCall() {
+        return null;
+      },
+      storeNote() {},
+      async readStoreChain() {
+        return { chain: [] };
+      },
+      async getSecret() {
+        return null;
+      },
+      async setSecret() {},
+      async deleteSecret() {},
+    };
+
+    // Pre-initialize race (both dataDir and pluginDataDir empty or whitespace) must throw
+    // without creating relative/tmpdir files or publishing empty account snapshots.
+    expect(() => codexAccountStoreFor(ctx)).toThrow("not initialized");
+    await expect(codexAccountsHandler.list(ctx)).rejects.toThrow("not initialized");
+    await expect(
+      codexAccountsHandler.selectAccount!(ctx, { sessionId: "s-pre", strategy: "manual" }),
+    ).rejects.toThrow("not initialized");
+    expect(() => new CodexSessionStateStore("")).toThrow("non-empty pluginDataDir");
+    expect(() => new CodexSessionStateStore("   ")).toThrow("non-empty pluginDataDir");
+    expect(reportedAccounts).toHaveLength(0);
+
+    // Once runner's initialize mutates the SAME ctx object in place with real paths,
+    // subsequent calls must succeed cleanly with zero poisoned cached state.
+    const realRoot = makeTempDir("baocode-codex-post-init-");
+    const realPluginDir = path.join(realRoot, "plugin-data");
+    mkdirSync(realPluginDir, { recursive: true });
+    ctx.dataDir = realRoot;
+    ctx.pluginDataDir = realPluginDir;
+
+    const store = codexAccountStoreFor(ctx);
+    const stage = makeTempDir("baocode-codex-post-init-stage-");
+    writeCodexAuth(stage, "recovered@example.com", "plus");
+    store.upsertFromCodexHome(stage, {
+      email: "recovered@example.com",
+      plan: "plus",
+      makeActive: true,
+    });
+
+    const snapshot = await codexAccountsHandler.list(ctx);
+    expect(snapshot.accounts).toHaveLength(1);
+    expect(snapshot.accounts[0]?.email).toBe(maskEmail("recovered@example.com"));
   });
 });

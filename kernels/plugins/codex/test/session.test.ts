@@ -1772,6 +1772,82 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
     await skipPromise;
     expect(f.events.filter((e) => e.type === "interactionRequested")).toHaveLength(3);
     expect(f.events.filter((e) => e.type === "turnEnded" && e.turnId === "t-skip")).toHaveLength(1);
+
+    // Synthetic async question AgentMessages must not emit duplicate assistant text bubbles
+    // alongside the interactive question card and the model's normal final_answer.
+    const completedTexts = f.events.filter(
+      (e): e is Extract<KernelEvent, { type: "itemCompleted" }> =>
+        e.type === "itemCompleted" && e.item?.t === "text",
+    );
+    expect(completedTexts.map((e) => e.id)).not.toContain("aq-1");
+    expect(completedTexts.map((e) => e.id)).not.toContain("aq-2");
+    expect(completedTexts.map((e) => e.id)).toContain("m-2");
+    expect(completedTexts.map((e) => e.id)).toContain("m-3");
+  });
+
+  test("async question AgentMessage removes pre-started placeholder while keeping final_answer and send_message_to_user_async", async () => {
+    const f = await createCustomFixture(`
+      if (method === "turn/start") {
+        const turnId = "srv-dup-" + (++turnSeq);
+        ok({ turn: { id: turnId } });
+        event("turn/started", { turn: { id: turnId } });
+        // 1. Async notice without questions (send_message_to_user_async) must render as text.
+        event("item/completed", {
+          turnId,
+          item: {
+            id: "async-notice",
+            type: "agentMessage",
+            text: "Heads up: still working",
+            delivery: "async",
+          },
+        });
+        // 2. Async question with prior item/started must be removed and shown only via question card.
+        event("item/started", {
+          turnId,
+          item: { id: "call-q1", type: "agentMessage" },
+        });
+        event("item/completed", {
+          turnId,
+          item: {
+            id: "call-q1",
+            type: "agentMessage",
+            text: "What task should I take over?",
+            phase: "final_answer",
+            delivery: "async",
+            questions: [{ title: "What task should I take over?", options: null }],
+          },
+        });
+        // 3. Normal final_answer from the model must render once.
+        event("item/completed", {
+          turnId,
+          item: {
+            id: "msg-final",
+            type: "agentMessage",
+            text: "What task should I take over?",
+            phase: "final_answer",
+          },
+        });
+        event("turn/completed", { turn: { id: turnId, status: "completed" } });
+        continue;
+      }
+    `);
+
+    const p = f.session.send({ id: "t-dup", text: "ask me" }, f.emit);
+    await until(() =>
+      f.events.some((e) => e.type === "interactionRequested" && e.request.type === "question"),
+    );
+    const req = f.events.find(
+      (e): e is Extract<KernelEvent, { type: "interactionRequested" }> =>
+        e.type === "interactionRequested",
+    )!;
+    await f.session.answer!(req.request.id, { type: "question", picks: [], skipped: true });
+    await p;
+
+    const textIds = f.events
+      .filter((e): e is Extract<KernelEvent, { type: "itemCompleted" }> => e.type === "itemCompleted" && e.item?.t === "text")
+      .map((e) => e.id);
+    expect(textIds).toEqual(["async-notice", "msg-final"]);
+    expect(f.events.some((e) => e.type === "itemRemoved" && e.id === "call-q1")).toBe(true);
   });
 
   test("default_mode_request_user_input respects explicit disable in config.toml and extraArgs", async () => {

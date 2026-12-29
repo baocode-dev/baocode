@@ -55,6 +55,7 @@ import {
   CodexInteractions,
   matchInFlightMcpElicitationCall,
   matchInFlightMcpItemCall,
+  normalizeAsyncQuestions,
   type ActiveMcpTurnContext,
   type InFlightMcpCall,
   type McpElicitationMatchContext,
@@ -642,9 +643,8 @@ class CodexSession implements KernelSession {
   }
 
   private getSessionStateStore(): CodexSessionStateStore | null {
-    return this.ctx.host.pluginDataDir
-      ? new CodexSessionStateStore(this.ctx.host.pluginDataDir)
-      : null;
+    const dir = this.ctx.host.pluginDataDir?.trim();
+    return dir ? new CodexSessionStateStore(dir) : null;
   }
 
   private get sessionStateKey(): string {
@@ -1492,7 +1492,7 @@ class CodexSession implements KernelSession {
 
   private getAccountStore(): CodexAccountStore | null {
     if (this.isApiKeyMode()) return null;
-    return this.ctx.host.pluginDataDir ? codexAccountStoreFor(this.ctx.host) : null;
+    return this.ctx.host.pluginDataDir?.trim() ? codexAccountStoreFor(this.ctx.host) : null;
   }
 
   private hasConversationHistory(): boolean {
@@ -6015,11 +6015,21 @@ class CodexSession implements KernelSession {
         this.recordShownItemId(id);
         this.getOrCreateReasoningBuffer(id);
         return;
-      case "agentMessage":
+      case "agentMessage": {
         this.recordShownItemId(id);
+        const noQuestions = (this.ctx.workspace as { noQuestions?: boolean } | undefined)
+          ?.noQuestions;
+        if (
+          item.delivery === "async" &&
+          noQuestions !== true &&
+          normalizeAsyncQuestions(item.questions).length > 0
+        ) {
+          return;
+        }
         this.textLength.set(id, 0);
         this.currentEmit.assistantStart(id);
         return;
+      }
       case "commandExecution":
         this.recordShownItemId(id);
         this.turnHadToolExecution = true;
@@ -6082,7 +6092,7 @@ class CodexSession implements KernelSession {
       }
       case "agentMessage": {
         this.recordShownItemId(id);
-        this.textLength.delete(id);
+        const hadStartedText = this.textLength.delete(id);
         const extracted = extractAgentMessageDisplay(item);
         if (extracted && (extracted.mode === "hide" || extracted.mode === "block")) {
           this.currentEmit.itemRemoved(id);
@@ -6091,6 +6101,31 @@ class CodexSession implements KernelSession {
         }
         const text = typeof item.text === "string" ? item.text : extracted?.text;
         const phase = nonEmptyCodexString(item.phase);
+        const noQuestions = (this.ctx.workspace as { noQuestions?: boolean } | undefined)?.noQuestions;
+        if (
+          item.delivery === "async" &&
+          noQuestions !== true &&
+          normalizeAsyncQuestions(item.questions).length > 0
+        ) {
+          // Codex CLI synthesizes an AgentMessage from request_user_input_async titles while the
+          // model still emits a normal final_answer; suppress the duplicate text bubble and let
+          // the interactive question card present the questions.
+          if (hadStartedText) this.currentEmit.itemRemoved(id);
+          this.turnHadToolExecution = true;
+          const dedupeKey = `${this.connectionGeneration}:${this.threadId ?? ""}:${this.serverTurnId ?? ""}:${id}`;
+          if (!this.seenAsyncQuestionKeys.has(dedupeKey)) {
+            this.seenAsyncQuestionKeys.add(dedupeKey);
+            if (this.seenAsyncQuestionKeys.size > 512) {
+              this.seenAsyncQuestionKeys.delete(this.seenAsyncQuestionKeys.values().next().value!);
+            }
+            this.asyncQuestionQueue.push({
+              dedupeKey,
+              itemId: id,
+              questions: item.questions as unknown[],
+            });
+          }
+          return;
+        }
         if (text) {
           this.turnHadText = true;
           if (!isIgnoredGoalMessagePhase(phase)) {
@@ -6101,27 +6136,6 @@ class CodexSession implements KernelSession {
           at: Date.now(),
           ...(phase === "final_answer" ? { final: true } : {}),
         });
-        // Enqueue Codex 0.180.0 async question batches to run inside this outer turn (FIFO, deduped).
-        const noQuestions = (this.ctx.workspace as { noQuestions?: boolean } | undefined)?.noQuestions;
-        if (
-          item.delivery === "async" &&
-          Array.isArray(item.questions) &&
-          item.questions.length > 0 &&
-          noQuestions !== true
-        ) {
-          const dedupeKey = `${this.connectionGeneration}:${this.threadId ?? ""}:${this.serverTurnId ?? ""}:${id}`;
-          if (!this.seenAsyncQuestionKeys.has(dedupeKey)) {
-            this.seenAsyncQuestionKeys.add(dedupeKey);
-            if (this.seenAsyncQuestionKeys.size > 512) {
-              this.seenAsyncQuestionKeys.delete(this.seenAsyncQuestionKeys.values().next().value!);
-            }
-            this.asyncQuestionQueue.push({
-              dedupeKey,
-              itemId: id,
-              questions: item.questions,
-            });
-          }
-        }
         return;
       }
       case "commandExecution": {
@@ -6541,12 +6555,13 @@ export default defineKernel({
     unsubGlobalConfig = null;
     unsubGlobalAccounts?.();
     unsubGlobalAccounts = null;
+    invalidateStatusInspection(ctx);
     if (typeof ctx.onConfigUpdated === "function") {
       unsubGlobalConfig = ctx.onConfigUpdated(() => {
         invalidateStatusInspection(ctx);
       });
     }
-    if (ctx.pluginDataDir) {
+    if (ctx.pluginDataDir?.trim()) {
       unsubGlobalAccounts = codexAccountStoreFor(ctx).onAccountChanged(() => {
         invalidateStatusInspection(ctx);
       });
@@ -6564,9 +6579,10 @@ export default defineKernel({
     ctx: KernelHostContext,
     params: { sessionId: string; remoteSessionId?: string },
   ): Promise<void> {
-    deleteRuleFingerprint(ctx.pluginDataDir, params.remoteSessionId);
-    if (ctx.pluginDataDir) {
-      new CodexSessionStateStore(ctx.pluginDataDir).forgetSession(
+    const dir = ctx.pluginDataDir?.trim();
+    deleteRuleFingerprint(dir, params.remoteSessionId);
+    if (dir) {
+      new CodexSessionStateStore(dir).forgetSession(
         params.sessionId,
         params.remoteSessionId,
       );

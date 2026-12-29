@@ -1745,7 +1745,14 @@ function clearSlotBackoff(storeRoot: string, accountId?: string): void {
 }
 
 export function codexAccountStoreFor(ctx: KernelHostContext): CodexAccountStore {
-  const root = ctx.pluginDataDir || path.join(ctx.dataDir || tmpdir(), "kernels", "data", "codex");
+  const pluginDataDir = ctx.pluginDataDir?.trim();
+  const dataDir = ctx.dataDir?.trim();
+  if (!pluginDataDir && !dataDir) {
+    throw new Error(
+      "Codex plugin is not initialized yet: missing pluginDataDir and dataDir.",
+    );
+  }
+  const root = pluginDataDir || path.join(dataDir!, "kernels", "data", "codex");
   let store = stores.get(root);
   if (!store) {
     store = new CodexAccountStore(root);
@@ -1760,7 +1767,7 @@ export function resolveCodexHomeForAccount(
   opts?: { model?: string; nowMs?: number; allowInactive?: boolean },
 ): string | undefined {
   if (resolveAuthConfigSafe(ctx).authMode === "apiKey") return undefined;
-  if (!ctx.pluginDataDir) return undefined;
+  if (!ctx.pluginDataDir?.trim()) return undefined;
   return codexAccountStoreFor(ctx).resolveCodexHome(accountId, opts);
 }
 

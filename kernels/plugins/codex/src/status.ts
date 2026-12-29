@@ -143,6 +143,7 @@ interface Status {
 }
 
 interface PendingInspection {
+  pluginDataDir: string;
   config: object | undefined;
   env: object | undefined;
   secrets: object | undefined;
@@ -157,31 +158,43 @@ const inspectionsByDir = new Map<string, PendingInspection>();
 const inspectionsByCtx = new WeakMap<KernelHostContext, PendingInspection>();
 
 function getLatestVersion(ctx: KernelHostContext): string | undefined {
-  if (ctx.pluginDataDir) return latestVersionsByDir.get(ctx.pluginDataDir) ?? latestVersions.get(ctx);
+  const dir = ctx.pluginDataDir?.trim();
+  if (dir) return latestVersionsByDir.get(dir);
   return latestVersions.get(ctx);
 }
 
 function setLatestVersion(ctx: KernelHostContext, version: string): void {
-  latestVersions.set(ctx, version);
-  if (ctx.pluginDataDir) latestVersionsByDir.set(ctx.pluginDataDir, version);
+  const dir = ctx.pluginDataDir?.trim();
+  if (dir) {
+    latestVersionsByDir.set(dir, version);
+  } else {
+    latestVersions.set(ctx, version);
+  }
 }
 
 function clearLatestVersion(ctx: KernelHostContext): void {
   latestVersions.delete(ctx);
-  if (ctx.pluginDataDir) latestVersionsByDir.delete(ctx.pluginDataDir);
+  const dir = ctx.pluginDataDir?.trim();
+  if (dir) latestVersionsByDir.delete(dir);
 }
 
 function getPendingInspection(ctx: KernelHostContext): PendingInspection | undefined {
-  return ctx.pluginDataDir ? inspectionsByDir.get(ctx.pluginDataDir) : inspectionsByCtx.get(ctx);
+  const dir = ctx.pluginDataDir?.trim();
+  return dir ? inspectionsByDir.get(dir) : inspectionsByCtx.get(ctx);
 }
 
 function setPendingInspection(ctx: KernelHostContext, entry: PendingInspection): void {
-  if (ctx.pluginDataDir) inspectionsByDir.set(ctx.pluginDataDir, entry);
-  inspectionsByCtx.set(ctx, entry);
+  const dir = ctx.pluginDataDir?.trim();
+  if (dir) {
+    inspectionsByDir.set(dir, entry);
+  } else {
+    inspectionsByCtx.set(ctx, entry);
+  }
 }
 
 export function invalidateStatusInspection(ctx: KernelHostContext): void {
-  if (ctx.pluginDataDir) inspectionsByDir.delete(ctx.pluginDataDir);
+  const dir = ctx.pluginDataDir?.trim();
+  if (dir) inspectionsByDir.delete(dir);
   inspectionsByCtx.delete(ctx);
 }
 
@@ -702,9 +715,11 @@ async function inspect(ctx: KernelHostContext, signal: AbortSignal): Promise<Sta
 // Share only the in-flight call, never cached credentials or account data.
 function readStatus(ctx: KernelHostContext): Promise<Status> {
   const auth = resolveAuthConfigSafe(ctx);
+  const pluginDataDir = ctx.pluginDataDir?.trim() ?? "";
   const pending = getPendingInspection(ctx);
   if (
     pending &&
+    pending.pluginDataDir === pluginDataDir &&
     pending.config === ctx.config &&
     pending.env === ctx.env &&
     pending.secrets === ctx.secrets &&
@@ -721,6 +736,7 @@ function readStatus(ctx: KernelHostContext): Promise<Status> {
       const currentAuth = resolveAuthConfigSafe(ctx);
       if (
         getPendingInspection(ctx)?.task !== task ||
+        pluginDataDir !== (ctx.pluginDataDir?.trim() ?? "") ||
         config !== ctx.config ||
         env !== ctx.env ||
         secrets !== ctx.secrets ||
@@ -733,7 +749,7 @@ function readStatus(ctx: KernelHostContext): Promise<Status> {
     .finally(() => {
       if (getPendingInspection(ctx)?.task === task) invalidateStatusInspection(ctx);
     });
-  setPendingInspection(ctx, { config, env, secrets, authFingerprint, task });
+  setPendingInspection(ctx, { pluginDataDir, config, env, secrets, authFingerprint, task });
   return task;
 }
 
@@ -919,10 +935,14 @@ async function signOut(ctx: KernelHostContext, signal: AbortSignal): Promise<voi
 }
 
 async function npm(ctx: KernelHostContext, args: string[], signal: AbortSignal): Promise<string> {
+  const pluginDataDir = ctx.pluginDataDir?.trim();
+  if (!pluginDataDir) {
+    throw new Error("Codex plugin is not initialized yet: missing pluginDataDir.");
+  }
   const executable = findExecutable("npm", { env: ctx.env });
   if (!executable) throw new Error("npm not found");
   signal.throwIfAborted();
-  mkdirSync(ctx.pluginDataDir, { recursive: true });
+  mkdirSync(pluginDataDir, { recursive: true });
   // Run inside isolated pluginDataDir so project .npmrc cannot hijack the package,
   // while preserving the user's own global ~/.npmrc and proxy/mirror settings.
   const spawnSpec = resolveSpawnCommand(
@@ -931,7 +951,7 @@ async function npm(ctx: KernelHostContext, args: string[], signal: AbortSignal):
     { env: ctx.env },
   );
   const proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
-    cwd: ctx.pluginDataDir,
+    cwd: pluginDataDir,
     env: ctx.env,
     stdin: "ignore",
     stdout: "pipe",
@@ -970,9 +990,13 @@ async function npm(ctx: KernelHostContext, args: string[], signal: AbortSignal):
 }
 
 async function install(ctx: KernelHostContext, actionId: string, signal: AbortSignal): Promise<void> {
-  const target = join(ctx.pluginDataDir, "codex-cli");
-  mkdirSync(ctx.pluginDataDir, { recursive: true });
-  const work = mkdtempSync(join(ctx.pluginDataDir, ".codex-install-"));
+  const pluginDataDir = ctx.pluginDataDir?.trim();
+  if (!pluginDataDir) {
+    throw new Error("Codex plugin is not initialized yet: missing pluginDataDir.");
+  }
+  const target = join(pluginDataDir, "codex-cli");
+  mkdirSync(pluginDataDir, { recursive: true });
+  const work = mkdtempSync(join(pluginDataDir, ".codex-install-"));
   const next = join(work, "next");
   const backup = join(work, "previous");
   let keepBackup = false;

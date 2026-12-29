@@ -1258,4 +1258,30 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(out).not.toContain(customSecret);
     expect(out).not.toContain(encodeURIComponent(customSecret));
   });
+
+  test("apiKey mode refuses empty dataDir/pluginDataDir instead of creating relative apikey-home", () => {
+    const ctx = {
+      protocolVersion: 2,
+      appVersion: "2.0.19",
+      platform: process.platform,
+      arch: process.arch,
+      dataDir: "",
+      pluginDataDir: "",
+      locale: "en",
+      config: { authMode: "apiKey", apiBaseUrl: "https://gw.example.com/v1" },
+      secrets: { apiKey: "sk-pre-init-secret" },
+      proxyEnv: {},
+      env: {},
+      hostInfo: { isRemote: false, platform: process.platform, arch: process.arch },
+    } as unknown as KernelHostContext;
+
+    expect(() => prepareCodexLaunchAuth(ctx)).toThrow("not initialized");
+
+    // Once initialize mutates the same host context with real paths, apiKey launch succeeds.
+    const realPluginDir = makeTempDir("baocode-apikey-post-init-");
+    ctx.pluginDataDir = realPluginDir;
+    const launch = prepareCodexLaunchAuth(ctx);
+    expect(launch.codexHome).toBe(join(realPluginDir, "apikey-home"));
+    expect(existsSync(join(realPluginDir, "apikey-home"))).toBe(true);
+  });
 });

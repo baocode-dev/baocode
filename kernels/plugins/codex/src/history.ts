@@ -815,7 +815,28 @@ export function renderHistoryTurn(turn: HistoryTurn, rows: Row[]): TurnRef | und
           });
           break;
         }
-        if (display.text) {
+        const rawQuestions = listOf(item.questions);
+        const questionTitles: string[] = [];
+        const summaryLines = rawQuestions
+          .map((q) => {
+            const rec = asRecord(q);
+            const title = nonEmptyText(rec?.title);
+            if (!title) return undefined;
+            questionTitles.push(title);
+            const opts = listOf(rec?.options)
+              .map((o) => nonEmptyText(o))
+              .filter((s): s is string => Boolean(s));
+            return opts.length ? `${title} (${opts.join(" / ")})` : title;
+          })
+          .filter((s): s is string => Boolean(s));
+        const normalizedDisplay = (display.text ?? "").trim();
+        const isSyntheticAsyncQuestionText =
+          item.delivery === "async" &&
+          summaryLines.length > 0 &&
+          (normalizedDisplay === questionTitles.join("\n") ||
+            normalizedDisplay === questionTitles.join("\n\n") ||
+            normalizedDisplay === summaryLines.join("\n"));
+        if (display.text && !isSyntheticAsyncQuestionText) {
           rows.push({
             id,
             item: {
@@ -825,33 +846,19 @@ export function renderHistoryTurn(turn: HistoryTurn, rows: Row[]): TurnRef | und
             },
           });
         }
-        const rawQuestions = listOf(item.questions);
-        if (rawQuestions.length > 0) {
-          const summaryLines = rawQuestions
-            .map((q) => {
-              const rec = asRecord(q);
-              const title = nonEmptyText(rec?.title);
-              if (!title) return undefined;
-              const opts = listOf(rec?.options)
-                .map((o) => nonEmptyText(o))
-                .filter((s): s is string => Boolean(s));
-              return opts.length ? `${title} (${opts.join(" / ")})` : title;
-            })
-            .filter((s): s is string => Boolean(s));
-          if (summaryLines.length > 0) {
-            rows.push({
-              id: display.text ? `${id}:questions` : id,
-              item: {
-                t: "tool",
-                kind: "question",
-                tool: "request_user_input_async",
-                target: summaryLines[0]!,
-                ...(item.delivery === "async" ? { detail: "async" } : {}),
-                results: summaryLines,
-                status: "succeeded",
-              },
-            });
-          }
+        if (summaryLines.length > 0) {
+          rows.push({
+            id: display.text && !isSyntheticAsyncQuestionText ? `${id}:questions` : id,
+            item: {
+              t: "tool",
+              kind: "question",
+              tool: "request_user_input_async",
+              target: summaryLines[0]!,
+              ...(item.delivery === "async" ? { detail: "async" } : {}),
+              results: summaryLines,
+              status: "succeeded",
+            },
+          });
         }
         break;
       }

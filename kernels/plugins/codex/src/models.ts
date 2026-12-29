@@ -383,9 +383,10 @@ function lastModelsCachePathForParts(
   explicitHome: string | undefined,
   explicitAccount: string | undefined,
 ): string | undefined {
-  if (!pluginDataDir) return undefined;
+  const trimmedDir = pluginDataDir?.trim();
+  if (!trimmedDir) return undefined;
   if (authMode === "apiKey") {
-    return join(pluginDataDir, `last-models-apikey-${authFingerprint}.json`);
+    return join(trimmedDir, `last-models-apikey-${authFingerprint}.json`);
   }
   let scopeKey: string | undefined;
   if (explicitHome) {
@@ -395,9 +396,9 @@ function lastModelsCachePathForParts(
   } else if (codexHome) {
     scopeKey = `home:${resolve(codexHome)}`;
   }
-  if (!scopeKey) return join(pluginDataDir, LAST_MODELS_FILE);
+  if (!scopeKey) return join(trimmedDir, LAST_MODELS_FILE);
   const digest = createHash("sha256").update(scopeKey).digest("hex").slice(0, 12);
-  return join(pluginDataDir, `last-models-${digest}.json`);
+  return join(trimmedDir, `last-models-${digest}.json`);
 }
 
 function lastModelsCachePath(
