@@ -234,6 +234,20 @@ void main() {
     final tabs = view.panel.tabsOf(view.session);
     expect(tabs.section, SidePanelSection.files);
     expect(tabs.active?.path, path);
+    expect(view.panel.listShown, isTrue);
+
+    // Manually hiding the file list is respected by Ctrl+P.
+    view.panel.toggleList();
+    await tester.pumpAndSettle();
+    expect(view.panel.listShown, isFalse);
+    await press(tester, LogicalKeyboardKey.keyP, control: true);
+    await tester.pumpAndSettle();
+    tester
+        .widget<SearchPalette>(palette)
+        .onOpenFile('/tmp/baocode-palette/lib/other.dart');
+    await press(tester, LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(view.panel.listShown, isFalse);
   });
 
   testWidgets('Ctrl+K Ctrl+T picks the color theme over the chat, as the '

@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:baocode/ide/file_service.dart';
 import 'package:baocode/ide/ide_command_center.dart';
+import 'package:baocode/ide/ide_quick_open.dart';
 import 'package:baocode/keybindings/keybinding_service.dart';
+import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/search/conversation_search.dart';
 import 'package:baocode/search/search_palette.dart';
@@ -159,4 +162,102 @@ void main() {
       reason: 'the sidebar slides out of the window',
     );
   }, variant: _mac);
+
+  testWidgets('non-empty query shows Files before Agents and async '
+      'In Conversations without stealing Enter selection', (tester) async {
+    final workspace = Workspace.mock();
+    final thread = workspace.threads.firstWhere(
+      (t) => t.title == 'Flaky integration test on CI',
+    );
+    final files = IdeFileIndex(
+      IdeFileService('/p'),
+      '/p',
+      lister: (_, _) async => IdeFileListing(['/p/lib/flaky_test.dart']),
+    );
+    addTearDown(files.dispose);
+    await files.refresh();
+    final search = _FakeSearch(
+      thread.id ?? '#${identityHashCode(thread)}',
+      'Let us fix the flaky test helper.',
+    );
+    String? openedFile;
+    AgentThread? openedAgent;
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: SearchPalette(
+            agents: workspace.threads,
+            conversations: search,
+            files: files,
+            actions: const [],
+            settings: const [],
+            onPick: (run) => run(),
+            onOpenAgent: (t) => openedAgent = t,
+            onOpenFile: (path) => openedFile = path,
+            onRunAction: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await _type(tester, 'flaky');
+
+    final filesY = tester.getTopLeft(_inPalette(find.text('Files')).last).dy;
+    final agentsY = tester.getTopLeft(_inPalette(find.text('Agents')).last).dy;
+    final messagesY = tester
+        .getTopLeft(_inPalette(find.text('In Conversations')))
+        .dy;
+    expect(filesY, lessThan(agentsY));
+    expect(agentsY, lessThan(messagesY));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(openedFile, '/p/lib/flaky_test.dart');
+    expect(openedAgent, isNull);
+  });
+
+  testWidgets('SearchFilter.agents excludes Files group', (tester) async {
+    final workspace = Workspace.mock();
+    final thread = workspace.threads.firstWhere(
+      (t) => t.title == 'Flaky integration test on CI',
+    );
+    final files = IdeFileIndex(
+      IdeFileService('/p'),
+      '/p',
+      lister: (_, _) async => IdeFileListing(['/p/lib/flaky_test.dart']),
+    );
+    addTearDown(files.dispose);
+    await files.refresh();
+    final search = _FakeSearch(
+      thread.id ?? '#${identityHashCode(thread)}',
+      'Let us fix the flaky test helper.',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: SearchPalette(
+            agents: workspace.threads,
+            conversations: search,
+            files: files,
+            actions: const [],
+            settings: const [],
+            filter: SearchFilter.agents,
+            onPick: (run) => run(),
+            onOpenAgent: (_) {},
+            onOpenFile: (_) {},
+            onRunAction: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await _type(tester, 'flaky');
+    expect(_inPalette(find.text('Agents')), findsWidgets);
+    expect(_inPalette(find.text('In Conversations')), findsOneWidget);
+    expect(_rich('flaky_test.dart'), findsNothing);
+  });
 }

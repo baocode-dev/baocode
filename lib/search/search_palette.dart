@@ -351,15 +351,15 @@ class _SearchPaletteState extends State<SearchPalette> {
       ];
     }
     return [
-      if (_shows(SearchFilter.agents)) ...[
-        (label: l10n.paletteFilterAgents, entries: _agentMatches(query, l10n)),
-        (label: l10n.paletteMessages, entries: _hitEntries(l10n)),
-      ],
       if (_shows(SearchFilter.files) && widget.files != null)
         (
           label: l10n.paletteFilterFiles,
           entries: _fileEntries(query, all ? _fewFiles : _many),
         ),
+      if (_shows(SearchFilter.agents)) ...[
+        (label: l10n.paletteFilterAgents, entries: _agentMatches(query, l10n)),
+        (label: l10n.paletteMessages, entries: _hitEntries(l10n)),
+      ],
       if (_shows(SearchFilter.actions))
         (
           label: l10n.paletteFilterActions,

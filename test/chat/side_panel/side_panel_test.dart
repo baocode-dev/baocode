@@ -3692,6 +3692,28 @@ void main() {
     panel.showSection(first, SidePanelSection.changes);
     expect(panel.listShown, isTrue);
   });
+
+  test('open with listAway false clears stale listAway when hidden, '
+      'and keeps list away when panel is already shown', () {
+    final session = Object();
+    final panel = AgentSidePanel();
+    addTearDown(panel.dispose);
+
+    panel.open(session, const FileOpenRequest('/p/a.dart'), listAway: true);
+    expect(panel.shown, isTrue);
+    expect(panel.listShown, isFalse);
+
+    // Still shown (e.g. Go to Definition inside a link preview): stays away.
+    panel.open(session, const FileOpenRequest('/p/b.dart'));
+    expect(panel.listShown, isFalse);
+
+    // Closing the panel and opening with listAway: false clears stale flag.
+    panel.hide();
+    expect(panel.shown, isFalse);
+    panel.open(session, const FileOpenRequest('/p/c.dart'));
+    expect(panel.shown, isTrue);
+    expect(panel.listShown, isTrue);
+  });
 }
 
 /// A conversation the kernel has given its id.
