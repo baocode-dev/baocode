@@ -24,6 +24,7 @@ import '../theme/thickness_border.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/workspace.dart';
 import 'sidebar.dart' show SidebarIconButton, StatusIndicator, relativeTime;
+import 'thread_tag_view.dart';
 
 /// How long an idle thread completed in this run gets the live-completion boost.
 const sidebarAttentionRecentWindow = Duration(hours: 2);
@@ -279,10 +280,8 @@ SidebarAttentionSnapshot collectSidebarAttention(
   }
 
   passive.sort(_compareEntries);
-  final baseEntries = [
-    ...active,
-    ...passive.take(sidebarAttentionMaxRecent),
-  ]..sort(_compareEntries);
+  final baseEntries = [...active, ...passive.take(sidebarAttentionMaxRecent)]
+    ..sort(_compareEntries);
 
   // Aggregate project groups strictly from the capped attention list so only
   // projects present in the total attention list appear as filter chips,
@@ -1269,6 +1268,7 @@ class _AttentionRowState extends State<_AttentionRow> {
     final reasonColor = _reasonColor();
     final diff = thread.diff;
     final leading = _leadingIndicator();
+    final tags = widget.workspace.tagsOf(thread);
     final emphasized = entry.isActive || entry.pinned;
     final showInlinePin = entry.pinned && entry.isActive;
     final canPin =
@@ -1302,6 +1302,7 @@ class _AttentionRowState extends State<_AttentionRow> {
                 child: Row(
                   children: [
                     if (leading != null) ...[leading, const SizedBox(width: 6)],
+                    if (tags.isNotEmpty) ThreadTagStrip(tags: tags),
                     Expanded(
                       child: Text(
                         thread.localizedTitle(l10n),

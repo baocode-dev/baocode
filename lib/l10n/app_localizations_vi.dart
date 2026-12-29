@@ -16536,6 +16536,69 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
+  String get sidebarTags => 'Thẻ';
+
+  @override
+  String get sidebarAddTag => 'Thêm thẻ…';
+
+  @override
+  String get sidebarNewTag => 'Thẻ mới…';
+
+  @override
+  String get sidebarEditTags => 'Chỉnh sửa thẻ…';
+
+  @override
+  String get tagPickerTitle => 'Thẻ';
+
+  @override
+  String get tagPickerEditTitle => 'Sửa thẻ';
+
+  @override
+  String get tagPickerNameHint => 'Tên thẻ (để trống cho chấm màu)';
+
+  @override
+  String get tagPickerAdd => 'Thêm';
+
+  @override
+  String get tagPickerClear => 'Xóa hết';
+
+  @override
+  String get tagPickerEdit => 'Sửa';
+
+  @override
+  String get tagPickerExisting => 'Thẻ hiện có';
+
+  @override
+  String get tagPickerColorDot => 'Chấm màu';
+
+  @override
+  String get tagPickerColorRed => 'Đỏ';
+
+  @override
+  String get tagPickerColorOrange => 'Cam';
+
+  @override
+  String get tagPickerColorYellow => 'Vàng';
+
+  @override
+  String get tagPickerColorGreen => 'Xanh lá';
+
+  @override
+  String get tagPickerColorCyan => 'Lục lam';
+
+  @override
+  String get tagPickerColorBlue => 'Xanh dương';
+
+  @override
+  String get tagPickerColorPurple => 'Tím';
+
+  @override
+  String get tagPickerColorMagenta => 'Hồng đậm';
+
+  @override
+  String get tagPickerColorNeutral => 'Trung tính';
+
+  @override
   String get cmdShowTodoTree => 'Hiện cây Todo';
 
   @override

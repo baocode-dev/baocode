@@ -16517,6 +16517,69 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get sidebarTags => 'Tags';
+
+  @override
+  String get sidebarAddTag => 'Add Tag…';
+
+  @override
+  String get sidebarNewTag => 'New Tag…';
+
+  @override
+  String get sidebarEditTags => 'Edit Tags…';
+
+  @override
+  String get tagPickerTitle => 'Tags';
+
+  @override
+  String get tagPickerEditTitle => 'Edit Tag';
+
+  @override
+  String get tagPickerNameHint => 'Tag name (empty for dot)';
+
+  @override
+  String get tagPickerAdd => 'Add';
+
+  @override
+  String get tagPickerClear => 'Clear';
+
+  @override
+  String get tagPickerEdit => 'Edit';
+
+  @override
+  String get tagPickerExisting => 'Tags';
+
+  @override
+  String get tagPickerColorDot => 'Color dot';
+
+  @override
+  String get tagPickerColorRed => 'Red';
+
+  @override
+  String get tagPickerColorOrange => 'Orange';
+
+  @override
+  String get tagPickerColorYellow => 'Yellow';
+
+  @override
+  String get tagPickerColorGreen => 'Green';
+
+  @override
+  String get tagPickerColorCyan => 'Cyan';
+
+  @override
+  String get tagPickerColorBlue => 'Blue';
+
+  @override
+  String get tagPickerColorPurple => 'Purple';
+
+  @override
+  String get tagPickerColorMagenta => 'Magenta';
+
+  @override
+  String get tagPickerColorNeutral => 'Neutral';
+
+  @override
   String get cmdShowTodoTree => 'Show Todo Tree';
 
   @override

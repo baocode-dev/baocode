@@ -96,6 +96,67 @@ void run() {
       expect(controller.anyExpanded, isTrue);
       expect(controller.rows.whereType<TodoTreeItemRow>(), hasLength(3));
     });
+
+    test('full scan matches un-starred multiline block comments and docstrings and filters pseudo-match code lines', () async {
+      await writeFile('lib/block.dart', '''
+/*
+  TODO: inside un-starred block
+  todo: lowercase inside block
+*/
+void main() {
+  TODO = 1;
+  final note = 2;
+  // Note that prose should not match.
+}
+''');
+      await writeFile('scripts/doc.py', '''
+"""
+FIXME: inside python docstring
+"""
+BUG = "not a comment"
+''');
+      await writeFile('lib/fake.dart', '''
+void noop() {
+  TODO = 42;
+  note:
+  return;
+}
+''');
+
+      final controller = TodoTreeController(
+        engine: ideSearchText,
+        read: (path) => File(path).readAsString(),
+      );
+      addTearDown(controller.dispose);
+
+      controller.setVisible(true);
+      controller.setScope(temp.path);
+      await _waitUntil(() => controller.hasScanned && !controller.scanning);
+
+      expect(controller.totalCount, 3);
+      expect(controller.fileCount, 2);
+
+      final blockItems =
+          controller.itemsByFile[p.join(temp.path, 'lib/block.dart')];
+      expect(blockItems, isNotNull);
+      expect(blockItems!.map((i) => (i.tag, i.line, i.text)).toList(), [
+        ('TODO', 1, 'inside un-starred block'),
+        ('TODO', 2, 'lowercase inside block'),
+      ]);
+
+      final pyItems =
+          controller.itemsByFile[p.join(temp.path, 'scripts/doc.py')];
+      expect(pyItems, isNotNull);
+      expect(pyItems!.map((i) => (i.tag, i.line, i.text)).toList(), [
+        ('FIXME', 1, 'inside python docstring'),
+      ]);
+
+      // Pseudo-match code file has zero verified matches.
+      expect(
+        controller.itemsByFile.containsKey(p.join(temp.path, 'lib/fake.dart')),
+        isFalse,
+      );
+    });
   });
 
   group('TodoTreeController lifecycle, cancellation, and live refresh', () {

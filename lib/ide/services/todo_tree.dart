@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:bao_editor/monaco/flutter/document_snapshot.dart';
 import 'package:flutter/widgets.dart';
 
 import '../file_service.dart' show IdeHostFiles;
@@ -68,7 +69,7 @@ class TodoTreeService
     tags: config.todoTags,
   );
 
-  Set<String> _trackedOpenPaths = const {};
+  final Map<String, DocumentSnapshot> _trackedOpenSnapshots = {};
   TodoGroupMode _keptGroupMode = TodoGroupMode.byFile;
 
   bool get visible =>
@@ -120,19 +121,38 @@ class TodoTreeService
 
   /// Called when the workspace or its multi-root folders change.
   void workspaceChanged() {
+    _trackedOpenSnapshots.clear();
     final ws = workspace;
     controller.setScope(ws.root, ws.roots);
     _syncVisibility();
   }
 
   /// Called when open documents are edited, saved, opened, or closed.
+  ///
+  /// Only paths whose [DocumentSnapshot] changed (or that were just opened or
+  /// closed) are queued for incremental re-parsing, avoiding re-scanning
+  /// untouched open buffers on every keystroke.
   void documentsChanged() {
-    final open = {
+    final current = <String, DocumentSnapshot>{
       for (final doc in workspace.documents)
-        if (doc.isFile) doc.path,
+        if (doc.isFile) doc.path: doc.model.snapshot,
     };
-    controller.refreshFiles({...open, ..._trackedOpenPaths});
-    _trackedOpenPaths = open;
+    final changed = <String>[];
+    for (final MapEntry(:key, :value) in current.entries) {
+      final previous = _trackedOpenSnapshots[key];
+      if (previous == null || !identical(previous, value)) {
+        changed.add(key);
+      }
+    }
+    for (final path in _trackedOpenSnapshots.keys) {
+      if (!current.containsKey(path)) changed.add(path);
+    }
+    _trackedOpenSnapshots
+      ..clear()
+      ..addAll(current);
+    if (changed.isNotEmpty) {
+      controller.refreshFiles(changed);
+    }
   }
 
   /// Refreshes the Todo Tree now.

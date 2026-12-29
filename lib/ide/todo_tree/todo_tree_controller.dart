@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -372,57 +373,133 @@ class TodoTreeController extends ChangeNotifier {
     final query = IdeTextQuery(
       _matcher.searchPattern,
       isRegExp: true,
-      isCaseSensitive: false,
+      isCaseSensitive: true,
       excludes: defaultTodoExcludes,
       useExcludesAndIgnoreFiles: true,
       maxResults: maxResults,
     );
 
-    final nextItems = <String, List<TodoItem>>{};
+    final reader = read;
+    final pendingQueue = Queue<IdeFileMatches>();
+    var activeReads = 0;
+    var streamDone = false;
     var totalMatched = 0;
+    const maxConcurrentReads = 8;
+
+    void maybeFinish() {
+      if (_disposed || generation != _generation) return;
+      if (!streamDone || activeReads > 0 || pendingQueue.isNotEmpty) return;
+      if (_scanning) {
+        _scanning = false;
+        _rowsCache = null;
+        _scheduleWatchSetup();
+        _changed();
+      }
+    }
+
+    void recordParsed(String path, List<TodoItem> parsed) {
+      if (parsed.isEmpty) return;
+      final left = maxResults - totalMatched;
+      if (left <= 0) {
+        _limitHit = true;
+        return;
+      }
+      final kept = parsed.length > left ? parsed.sublist(0, left) : parsed;
+      if (parsed.length > left) _limitHit = true;
+      _itemsByFile[path] = kept;
+      totalMatched += kept.length;
+      _rowsCache = null;
+      _changed();
+    }
+
+    Future<void> pumpQueue() async {
+      while (activeReads < maxConcurrentReads &&
+          pendingQueue.isNotEmpty &&
+          !_disposed &&
+          generation == _generation) {
+        final entry = pendingQueue.removeFirst();
+        if (totalMatched >= maxResults) {
+          _limitHit = true;
+          pendingQueue.clear();
+          break;
+        }
+        activeReads++;
+        unawaited(() async {
+          try {
+            final text = await reader!(entry.path);
+            if (_disposed || generation != _generation) return;
+            final left = maxResults - totalMatched;
+            if (left <= 0) {
+              _limitHit = true;
+              return;
+            }
+            final matches = _matcher.matchText(text, maxMatches: left + 1);
+            final parsed = [
+              for (final m in matches)
+                TodoItem(
+                  path: entry.path,
+                  line: m.line,
+                  tagStart: m.tagStart,
+                  tagEnd: m.tagEnd,
+                  tag: m.tag,
+                  text: m.text,
+                  lineText: m.lineText,
+                ),
+            ];
+            recordParsed(entry.path, parsed);
+          } on IdeFileNotFoundException {
+            // File disappeared before verification read.
+          } on IdeBinaryFileException {
+            // Binary file skipped.
+          } catch (_) {
+            if (_disposed || generation != _generation) return;
+            recordParsed(
+              entry.path,
+              _parseSearchMatches(entry.path, entry.matches),
+            );
+          } finally {
+            activeReads--;
+            if (!_disposed && generation == _generation) {
+              if (pendingQueue.isNotEmpty) {
+                unawaited(pumpQueue());
+              } else {
+                maybeFinish();
+              }
+            }
+          }
+        }());
+      }
+      maybeFinish();
+    }
 
     _scanSub = engine(_root, query).listen(
       (event) {
         if (_disposed || generation != _generation) return;
         switch (event) {
           case IdeFileMatches(:final path, :final matches):
-            final parsed = _parseSearchMatches(path, matches);
-            if (parsed.isEmpty) return;
-            final left = maxResults - totalMatched;
-            if (left <= 0) {
-              _limitHit = true;
-              return;
+            if (reader != null) {
+              pendingQueue.add(IdeFileMatches(path, matches));
+              unawaited(pumpQueue());
+            } else {
+              recordParsed(path, _parseSearchMatches(path, matches));
             }
-            final kept = parsed.length > left
-                ? parsed.sublist(0, left)
-                : parsed;
-            if (parsed.length > left) _limitHit = true;
-            nextItems[path] = kept;
-            _itemsByFile[path] = kept;
-            totalMatched += kept.length;
-            _rowsCache = null;
-            _changed();
           case IdeTextSearchComplete(:final limitHit):
             _limitHit = _limitHit || limitHit;
-            _scanning = false;
-            _rowsCache = null;
-            _scheduleWatchSetup();
-            _changed();
+            streamDone = true;
+            maybeFinish();
         }
       },
       onError: (Object error) {
         if (_disposed || generation != _generation) return;
+        pendingQueue.clear();
         _error = '$error';
         _scanning = false;
         _changed();
       },
       onDone: () {
         if (_disposed || generation != _generation) return;
-        if (_scanning) {
-          _scanning = false;
-          _scheduleWatchSetup();
-          _changed();
-        }
+        streamDone = true;
+        maybeFinish();
       },
     );
   }
@@ -491,7 +568,7 @@ class TodoTreeController extends ChangeNotifier {
       List<TodoItem> updated;
       try {
         final text = await read(path);
-        final matches = _matcher.matchText(text);
+        final matches = _matcher.matchText(text, maxMatches: maxResults);
         updated = [
           for (final m in matches)
             TodoItem(

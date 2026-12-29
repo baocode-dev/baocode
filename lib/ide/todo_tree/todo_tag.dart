@@ -239,18 +239,27 @@ class TodoCommentMatcher {
     // Longest tags first so e.g. `FIXME` or `TODO_NEXT` matches before `TODO`.
     _orderedTags = [...tags]..sort((a, b) => b.length.compareTo(a.length));
     _orderedLower = [for (final t in _orderedTags) t.toLowerCase()];
-    final escaped = _orderedTags.map(RegExp.escape).join('|');
-    // Fast pre-filter regex for IdeTextSearch (runs in worker isolates / remote
-    // search). Exact comment/string/case checks are enforced in [matchLine].
+    final escapedUpper = _orderedTags.map(RegExp.escape).join('|');
+    final escapedAnyCase = _orderedTags.map(_caseInsensitiveAscii).join('|');
+    // Fast pre-filter regex for IdeTextSearch (isCaseSensitive: true). Matches
+    // either comment-prefixed tags or indented continuation lines (for
+    // un-starred multiline `/* ... */`, `<!-- ... -->`, and Python docstrings)
+    // while avoiding noisy lowercase prose/code identifiers. Exact block-comment
+    // context and string/URL filtering are enforced by [matchText]/[matchLine].
+    final tagClause =
+        '(?:(?:$escapedUpper)(?![A-Za-z0-9_])|(?:$escapedAnyCase)(?![A-Za-z0-9_])\\s*(?:\\([^)\\r\\n]{0,48}\\)\\s*)?[:：])';
     searchPattern =
-        '(?:\\/\\/+|\\/\\*+|<!--+|#+|--+|;+|%+|"""|\'\'\'|^\\s*\\*+)\\s*(?:$escaped)(?![A-Za-z0-9_])';
-    quickRegExp = RegExp('(?:$escaped)(?![A-Za-z0-9_])', caseSensitive: false);
+        '(?:(?:\\/\\/+|\\/\\*+|<!--+|#+|--+|;+|%+|"""|\'\'\'|^\\s*\\*+)\\s*|^\\s*)$tagClause';
+    quickRegExp = RegExp(
+      '(?:$escapedUpper)(?![A-Za-z0-9_])',
+      caseSensitive: false,
+    );
   }
 
   /// Configured tags in display order (uppercase).
   final List<String> tags;
 
-  /// Regex source suitable for `IdeTextQuery(..., isRegExp: true, isCaseSensitive: false)`.
+  /// Regex source suitable for `IdeTextQuery(..., isRegExp: true, isCaseSensitive: true)`.
   late final String searchPattern;
 
   /// Whole-document fast check to bail out immediately on files without tags.
@@ -702,4 +711,19 @@ class TodoCommentMatcher {
       (unit >= 0x41 && unit <= 0x5A) || // A-Z
       (unit >= 0x61 && unit <= 0x7A) || // a-z
       unit == 0x5F; // _
+
+  static String _caseInsensitiveAscii(String tag) {
+    final buffer = StringBuffer();
+    for (var i = 0; i < tag.length; i++) {
+      final ch = tag[i];
+      final upper = ch.toUpperCase();
+      final lower = ch.toLowerCase();
+      if (upper != lower) {
+        buffer.write('[$upper$lower]');
+      } else {
+        buffer.write(RegExp.escape(ch));
+      }
+    }
+    return buffer.toString();
+  }
 }

@@ -243,5 +243,71 @@ void main() {
       expect(service.controller.tags, ['TODO', 'REVIEW']);
       expect(scans, 2);
     });
+
+    test('scans un-starred multiline comments in empty-window open files and skips untouched open documents on documentsChanged', () async {
+      final files = TreeFiles({
+        inRoot('a.dart'): '/*\n  TODO: open block\n*/\n',
+        inRoot('b.dart'): '// FIXME: untouched\n',
+      });
+      final workspace = IdeWorkspace('', hasFolder: false, files: files);
+      final host = FakeWorkbenchHost();
+      final layout = LayoutService(host: host, layout: () => workspace.layout)
+        ..attach(workspace.layout);
+      final config = ConfigurationService(settings: () => null);
+      final storage = WorkbenchStorage();
+      final service = TodoTreeService(
+        host: host,
+        layout: layout,
+        config: config,
+        workspace: () => workspace,
+        textSearch: () => ideSearchText,
+        storage: storage,
+      );
+      addTearDown(() {
+        service.dispose();
+        layout.dispose();
+        workspace.dispose();
+      });
+
+      await workspace.open(inRoot('a.dart'));
+      await workspace.open(inRoot('b.dart'));
+
+      // Empty-window scan finds un-starred block comment in open document.
+      layout.showView(IdeSideView.todoTree);
+      service.refresh();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(service.controller.totalCount, 2);
+      expect(
+        service.controller.itemsByFile[inRoot('a.dart')]?.single.text,
+        'open block',
+      );
+
+      // Prime tracked snapshots, then edit only a.dart.
+      service.documentsChanged();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+
+      var notifications = 0;
+      service.controller.addListener(() => notifications++);
+
+      // Calling documentsChanged with no snapshot changes does nothing.
+      service.documentsChanged();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(notifications, 0);
+
+      // Editing only a.dart refreshes a.dart without disturbing b.dart.
+      workspace.edit(inRoot('a.dart'), '/*\n  TODO: edited block\n*/\n');
+      service.documentsChanged();
+      await Future<void>.delayed(const Duration(milliseconds: 350));
+      expect(notifications, greaterThan(0));
+      expect(
+        service.controller.itemsByFile[inRoot('a.dart')]?.single.text,
+        'edited block',
+      );
+      expect(
+        service.controller.itemsByFile[inRoot('b.dart')]?.single.text,
+        'untouched',
+      );
+    });
   });
 }

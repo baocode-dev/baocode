@@ -26778,6 +26778,132 @@ abstract class AppLocalizations {
   /// **'{protocol} account pool · {count, plural, =1{1 account} other{{count} accounts}}'**
   String pluginsModelProxyAccountPool(String protocol, int count);
 
+  /// No description provided for @sidebarTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Tags'**
+  String get sidebarTags;
+
+  /// No description provided for @sidebarAddTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Add Tag…'**
+  String get sidebarAddTag;
+
+  /// No description provided for @sidebarNewTag.
+  ///
+  /// In en, this message translates to:
+  /// **'New Tag…'**
+  String get sidebarNewTag;
+
+  /// No description provided for @sidebarEditTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit Tags…'**
+  String get sidebarEditTags;
+
+  /// No description provided for @tagPickerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Tags'**
+  String get tagPickerTitle;
+
+  /// No description provided for @tagPickerEditTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit Tag'**
+  String get tagPickerEditTitle;
+
+  /// No description provided for @tagPickerNameHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Tag name (empty for dot)'**
+  String get tagPickerNameHint;
+
+  /// No description provided for @tagPickerAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add'**
+  String get tagPickerAdd;
+
+  /// No description provided for @tagPickerClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get tagPickerClear;
+
+  /// No description provided for @tagPickerEdit.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit'**
+  String get tagPickerEdit;
+
+  /// No description provided for @tagPickerExisting.
+  ///
+  /// In en, this message translates to:
+  /// **'Tags'**
+  String get tagPickerExisting;
+
+  /// No description provided for @tagPickerColorDot.
+  ///
+  /// In en, this message translates to:
+  /// **'Color dot'**
+  String get tagPickerColorDot;
+
+  /// No description provided for @tagPickerColorRed.
+  ///
+  /// In en, this message translates to:
+  /// **'Red'**
+  String get tagPickerColorRed;
+
+  /// No description provided for @tagPickerColorOrange.
+  ///
+  /// In en, this message translates to:
+  /// **'Orange'**
+  String get tagPickerColorOrange;
+
+  /// No description provided for @tagPickerColorYellow.
+  ///
+  /// In en, this message translates to:
+  /// **'Yellow'**
+  String get tagPickerColorYellow;
+
+  /// No description provided for @tagPickerColorGreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Green'**
+  String get tagPickerColorGreen;
+
+  /// No description provided for @tagPickerColorCyan.
+  ///
+  /// In en, this message translates to:
+  /// **'Cyan'**
+  String get tagPickerColorCyan;
+
+  /// No description provided for @tagPickerColorBlue.
+  ///
+  /// In en, this message translates to:
+  /// **'Blue'**
+  String get tagPickerColorBlue;
+
+  /// No description provided for @tagPickerColorPurple.
+  ///
+  /// In en, this message translates to:
+  /// **'Purple'**
+  String get tagPickerColorPurple;
+
+  /// No description provided for @tagPickerColorMagenta.
+  ///
+  /// In en, this message translates to:
+  /// **'Magenta'**
+  String get tagPickerColorMagenta;
+
+  /// No description provided for @tagPickerColorNeutral.
+  ///
+  /// In en, this message translates to:
+  /// **'Neutral'**
+  String get tagPickerColorNeutral;
+
   /// No description provided for @cmdShowTodoTree.
   ///
   /// In en, this message translates to:
