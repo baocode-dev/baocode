@@ -210,6 +210,7 @@ class LayoutService extends ChangeNotifier
         IdeSideView.explorer => 'outline',
         IdeSideView.search => 'workbench.view.search',
         IdeSideView.sourceControl => 'workbench.scm',
+        IdeSideView.todoTree => 'workbench.view.todoTree',
         IdeSideView.debug => 'workbench.debug.viewlet',
         IdeSideView.extensions => 'workbench.views.extensions.installed',
       };
@@ -258,6 +259,7 @@ extension on IdeSideView {
     IdeSideView.explorer => 'workbench.view.explorer',
     IdeSideView.search => 'workbench.view.search',
     IdeSideView.sourceControl => 'workbench.view.scm',
+    IdeSideView.todoTree => 'workbench.view.todoTree',
     IdeSideView.debug => 'workbench.view.debug',
     IdeSideView.extensions => 'workbench.view.extensions',
   };

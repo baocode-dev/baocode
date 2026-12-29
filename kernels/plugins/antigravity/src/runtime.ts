@@ -175,6 +175,45 @@ export interface AgyAcpConnectionHandlers {
 }
 
 /**
+ * Scrubs BaoCode scheduler tokens, API keys, and Authorization Bearer headers
+ * before surfacing Antigravity process stderr or launch diagnostics.
+ */
+export function redactAgyDiagnostics(
+  raw: string,
+  extraSecrets?: readonly (string | undefined | null)[],
+): string {
+  let scrubbed = raw;
+  if (extraSecrets && extraSecrets.length > 0) {
+    const candidates = new Set<string>();
+    for (const item of extraSecrets) {
+      if (typeof item !== "string") continue;
+      const trimmed = item.trim();
+      if (trimmed.length < 3) continue;
+      candidates.add(trimmed);
+      try {
+        const encoded = encodeURIComponent(trimmed);
+        if (encoded && encoded !== trimmed) candidates.add(encoded);
+      } catch {
+        // Ignore encoding error.
+      }
+    }
+    const ordered = [...candidates].sort((a, b) => b.length - a.length);
+    for (const secret of ordered) {
+      if (scrubbed.includes(secret)) {
+        scrubbed = scrubbed.split(secret).join("[REDACTED]");
+      }
+    }
+  }
+  return scrubbed
+    .replace(/(Authorization:\s*(?:Bearer|Basic)\s+)[^\s"',]+/gi, "$1[REDACTED]")
+    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/g, "$1 [REDACTED]")
+    .replace(
+      /(\b(?:BAOCODE_SCHEDULE_TOKEN|GEMINI_API_KEY|BAOCODE_MCP_TOKEN_[A-Za-z0-9_]+)["']?\s*[:=]\s*["']?)[^\s"',;}{]+/gi,
+      "$1[REDACTED]",
+    );
+}
+
+/**
  * Broadcast NDJSON stdio transport wrapping one `antigravity acp` subprocess.
  * Matches Dart's `AcpProcessTransport` so {@link AgyRuntimeManager.warm} can
  * initialize a spare process, detach its temporary {@link AgyAcpConnection},
@@ -192,6 +231,7 @@ export class AgyProcessTransport {
   >();
   private readonly doneListeners = new Set<() => void>();
   private readonly stderrRing: string[] = [];
+  private readonly redact?: (line: string) => string;
   private exitCode: number | null = null;
   private stdoutClosed = false;
   private closing = false;
@@ -205,9 +245,10 @@ export class AgyProcessTransport {
 
   constructor(
     proc: ReturnType<typeof Bun.spawn>,
-    opts?: { onExit?: (code: number) => void },
+    opts?: { onExit?: (code: number) => void; redact?: (line: string) => string },
   ) {
     this.proc = proc;
+    this.redact = opts?.redact;
     if (!proc.stdin || typeof proc.stdin === "number") {
       throw new Error("Failed to open piped stdin for Antigravity process");
     }
@@ -318,8 +359,9 @@ export class AgyProcessTransport {
   }
 
   private pushStderr(line: string): void {
-    const clean = line.endsWith("\r") ? line.slice(0, -1) : line;
-    if (!clean) return;
+    const raw = line.endsWith("\r") ? line.slice(0, -1) : line;
+    if (!raw) return;
+    const clean = this.redact ? this.redact(raw) : raw;
     this.stderrRing.push(clean);
     if (this.stderrRing.length > 30) {
       this.stderrRing.shift();
@@ -1689,7 +1731,10 @@ export class AgyRuntimeManager {
 
   // --- Process lifecycle & warm spare ----------------------------------------
 
-  async start(cwd: string): Promise<AgyProcessTransport> {
+  async start(
+    cwd: string,
+    opts?: { sessionId?: string },
+  ): Promise<AgyProcessTransport> {
     if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
       throw new AgyUnavailable(`The folder ${cwd} is gone`);
     }
@@ -1704,15 +1749,21 @@ export class AgyRuntimeManager {
       env = await this.runEnvironment();
     }
     this.evictIfNeeded();
-    const spare = this.takeSpare();
-    if (spare) {
-      spare.idle = false;
-      spare.touch();
-      if (this.autoWarm) this.warm();
-      return spare;
+    const sessionId = opts?.sessionId?.trim();
+    if (!sessionId) {
+      const spare = this.takeSpare();
+      if (spare) {
+        spare.idle = false;
+        spare.touch();
+        if (this.autoWarm) this.warm();
+        return spare;
+      }
     }
-    const transport = await this.launch(cwd, { env, sync: false });
-    if (this.autoWarm) this.warm();
+    const launchEnv = sessionId
+      ? { ...env, BAOCODE_SESSION_ID: sessionId }
+      : env;
+    const transport = await this.launch(cwd, { env: launchEnv, sync: false });
+    if (!sessionId && this.autoWarm) this.warm();
     return transport;
   }
 
@@ -1819,6 +1870,11 @@ export class AgyRuntimeManager {
       await mkdir(geminiDir, { recursive: true });
       await this.syncProviderSettings(geminiDir);
       const processEnv = opts?.processEnvironment ?? resolvedEnv;
+      const diagnosticSecrets = [
+        processEnv.BAOCODE_SCHEDULE_TOKEN,
+        this.ctx.env?.BAOCODE_SCHEDULE_TOKEN,
+        this.apiKey,
+      ];
       if (!this.isApiKeyMode && usesFileTokenStorage(processEnv, this.isWindows)) {
         ensurePrimaryFileToken(geminiDir, this.isWindows);
       }
@@ -1841,11 +1897,15 @@ export class AgyRuntimeManager {
         );
       } catch (error) {
         throw new AgyUnavailable("Antigravity could not start", {
-          detail: `${executable}\n${error instanceof Error ? error.message : String(error)}`,
+          detail: redactAgyDiagnostics(
+            `${executable}\n${error instanceof Error ? error.message : String(error)}`,
+            diagnosticSecrets,
+          ),
           cause: error,
         });
       }
       const transport = new AgyProcessTransport(proc, {
+        redact: (line) => redactAgyDiagnostics(line, diagnosticSecrets),
         onExit: () => {
           this.live.delete(transport);
           const exitedVersion = this.liveVersions.get(transport) ?? null;

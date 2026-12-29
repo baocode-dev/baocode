@@ -79,6 +79,8 @@ import 'lsp_ui/language_widgets.dart';
 import 'lsp_ui/semantic_tokens.dart';
 import 'lsp_ui/lsp_convert.dart';
 import 'lsp_ui/workspace_edit.dart';
+import 'todo_tree/todo_editor_highlights.dart';
+import 'todo_tree/todo_tag.dart';
 
 /// How the editor takes a key with the app's keybindings: the [command] it
 /// runs, else [other], the workbench's answer (a command it runs,
@@ -118,6 +120,7 @@ class IdeEditor extends StatefulWidget {
     this.onShowCommands,
     this.formatOnSave = false,
     this.gitBlame = true,
+    this.todoTags = defaultTodoTags,
     this.onShowCommit,
     this.onShowHistory,
     this.onCompare,
@@ -161,6 +164,9 @@ class IdeEditor extends StatefulWidget {
   /// Shows who last changed each line with a caret, when, and why, after
   /// its end (`git.blame.editorDecoration.enabled`), in a repository.
   final bool gitBlame;
+
+  /// Comment tags highlighted inline in the editor (`todoTree.tags`).
+  final List<String> todoTags;
 
   /// Shows a commit in the Git log: Annotate's pressed.
   final ValueChanged<String>? onShowCommit;
@@ -285,6 +291,9 @@ class IdeEditorState extends State<IdeEditor> {
   /// The Git blame shown after the lines with a caret.
   late final IdeGitBlameController _blame = IdeGitBlameController()
     ..addListener(_rebuildSoon);
+
+  /// Cached inline decorations for Todo comment tags in the active document.
+  final TodoEditorHighlightCache _todoHighlights = TodoEditorHighlightCache();
 
   /// The carets last moved without an edit ([IdeGitBlameController.update]).
   bool _caretsNavigated = false;
@@ -3042,6 +3051,7 @@ class IdeEditorState extends State<IdeEditor> {
       ...?agent?.decorations,
       ...?_language?.decorations,
       ..._snippetDecorations(_nativeController!, colors),
+      ..._todoDecorations(colors),
       ..._findDecorations,
       ..._blameDecorations(colors),
       ..._debugDecorations(),
@@ -3074,6 +3084,17 @@ class IdeEditorState extends State<IdeEditor> {
     contentCursor: _language?.link == null ? null : SystemMouseCursors.click,
     style: _editorStyle(colors),
   );
+
+  /// Inline comment tag highlights (TODO, FIXME, …) for the active document.
+  List<EditorDecoration> _todoDecorations(WorkbenchColors colors) {
+    final controller = _nativeController;
+    if (controller == null) return const [];
+    return _todoHighlights.decorationsFor(
+      controller.document.snapshot,
+      tags: widget.todoTags,
+      isDark: colors.dark,
+    );
+  }
 
   /// [_blame]'s lines, each after its end (`GitBlameEditorDecoration`).
   List<EditorDecoration> _blameDecorations(WorkbenchColors colors) {

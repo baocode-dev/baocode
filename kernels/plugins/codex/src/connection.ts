@@ -66,6 +66,7 @@ export function collectHostSecrets(ctx: KernelHostContext | undefined): string[]
     add(ctx.env[BAOCODE_API_KEY_ENV]);
     add(ctx.env.OPENAI_API_KEY);
     add(ctx.env.CODEX_API_KEY);
+    add(ctx.env.BAOCODE_SCHEDULE_TOKEN);
   }
   return [...out];
 }
@@ -110,7 +111,7 @@ export function redactDiagnostics(
       "$1[REDACTED]",
     )
     .replace(
-      /(\b(?:BAOCODE_CODEX_API_KEY|OPENAI_API_KEY|CODEX_API_KEY|BAOCODE_MCP_TOKEN_[A-Za-z0-9_]+)["']?\s*[:=]\s*["']?)[^\s"',;}{]+/gi,
+      /(\b(?:BAOCODE_CODEX_API_KEY|BAOCODE_SCHEDULE_TOKEN|OPENAI_API_KEY|CODEX_API_KEY|BAOCODE_MCP_TOKEN_[A-Za-z0-9_]+)["']?\s*[:=]\s*["']?)[^\s"',;}{]+/gi,
       "$1[REDACTED]",
     )
     .replace(

@@ -354,6 +354,11 @@ final Map<String, CommandInfo> commandCatalog = {
       category: 'View',
     ),
     const CommandInfo(
+      'workbench.view.todoTree',
+      'Show Todo Tree',
+      category: 'View',
+    ),
+    const CommandInfo(
       'workbench.view.extensions',
       'Show Extensions',
       category: 'View',

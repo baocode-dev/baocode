@@ -1567,9 +1567,14 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
     let activeReplayUserId: string | null = null;
     let replayUserText = "";
     let activitySet = false;
+    const boundSessionId =
+      ctx.sessionId?.trim() || ctx.resume?.id?.trim() || undefined;
+    const sessionEnv: Record<string, string | undefined> | undefined =
+      boundSessionId ? { BAOCODE_SESSION_ID: boundSessionId } : undefined;
     let currentEnv: Record<string, string | undefined> = buildMergedEnv(
       host,
       opts,
+      sessionEnv,
     );
 
     // Push initial default options/commands/health
@@ -2378,7 +2383,10 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
         );
         assertActive();
         clientProxyKey = JSON.stringify(host.proxyEnv ?? {});
-        currentEnv = buildMergedEnv(host, opts, spec.env);
+        currentEnv = buildMergedEnv(host, opts, {
+          ...spec.env,
+          ...sessionEnv,
+        });
         intentionalClose = false;
         serverModel = null;
         serverMode = null;
