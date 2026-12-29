@@ -515,6 +515,11 @@ class ModelProxy {
       } else if (ref != null) {
         body['model'] = ref.model;
       }
+      // What the model asks for as its most output tokens: asked over it,
+      // the request comes down to it, for whatever protocol is spoken.
+      // A count of tokens is left as it came (its `max_tokens` has no
+      // part in what it answers).
+      if (!countTokens) capMaxTokens(body, found.model(modelName));
       // A web search tool's own request: answered here when the model
       // does not run the tool itself, not as a call to it.
       final search = countTokens ? null : onlyWebSearchTool(body);
@@ -2294,6 +2299,34 @@ class _LineSink implements Sink<String> {
 /// A web search tool's request whose model is not known to run the tool
 /// itself or not: its tool, and the model.
 typedef _Probe = ({Map<String, Object?> search, String model});
+
+/// Caps [body]'s `max_tokens` at what [model] asks for as its most output
+/// tokens (a positive [maxOutputTokens]), as the model the session is on
+/// says: null (or no such model) leaves the request as it came. A request
+/// that asked for none is left to the model's own default; a smaller ask
+/// stays; a bigger one comes down to the cap. The thinking budget of one
+/// already sent comes under the new cap, for the API to refuse otherwise.
+void capMaxTokens(
+  Map<String, Object?> body,
+  ProviderModel? model, {
+  int? maxOutputTokens,
+}) {
+  final cap = maxOutputTokens ?? model?.maxOutputTokens;
+  if (cap == null || cap <= 0) return;
+  if (body['max_tokens'] case final num asked when asked > cap) {
+    body['max_tokens'] = cap;
+    if (body['thinking']
+        case {'type': 'enabled', 'budget_tokens': final num budget}
+        when budget >= cap) {
+      // Under the new cap, as the API wants it (a budget of at least
+      // 1024, and below the cap): a model that will not think within
+      // what it may answer is refused none.
+      body['thinking'] = cap > 1024
+          ? {'type': 'enabled', 'budget_tokens': cap - 1}
+          : {'type': 'disabled'};
+    }
+  }
+}
 
 /// A request being answered, for what answers it: its trace, and whether
 /// Claude Code is still there.

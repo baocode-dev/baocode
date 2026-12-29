@@ -7542,6 +7542,20 @@ class AppLocalizationsZh extends AppLocalizations {
   String get modelsContextInvalid => '请输入 token 数，如 200K。';
 
   @override
+  String get modelsMaxOutputTokens => '最大输出 Token';
+
+  @override
+  String get modelsMaxOutputTokensHint => 'token 数，如 64K；留空使用默认';
+
+  @override
+  String get modelsMaxOutputInvalid => '请输入 token 数，如 64K。';
+
+  @override
+  String modelsMaxOutputBadge(String tokens) {
+    return '输出 $tokens';
+  }
+
+  @override
   String get modelsEffortOptions => '推理强度档位';
 
   @override

@@ -141,6 +141,18 @@ void main() {
     );
     expect(told.body['output_config'], {'effort': 'low'});
     expect(told.betas, isEmpty);
+    await h.dispose();
+
+    // Respects CLAUDE_CODE_MAX_OUTPUT_TOKENS and omits thinking when the cap
+    // leaves no room for a valid thinking budget (budget < max_tokens).
+    final capped = await asked(
+      'some-provider-model',
+      settings: {'alwaysThinkingEnabled': true},
+      environment: {'CLAUDE_CODE_MAX_OUTPUT_TOKENS': '1024'},
+      firstParty: false,
+    );
+    expect(capped.body['max_tokens'], 1024);
+    expect(capped.body['thinking'], isNull);
   });
 
   test('what the provider refuses is left out, the rest kept', () async {

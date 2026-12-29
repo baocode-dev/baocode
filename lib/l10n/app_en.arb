@@ -5629,6 +5629,17 @@
   "modelsContextWindow": "Default Context",
   "modelsContextWindowHint": "Tokens, e.g. 128K; 200K when empty",
   "modelsContextInvalid": "A number of tokens, e.g. 200K.",
+  "modelsMaxOutputTokens": "Max Output Tokens",
+  "modelsMaxOutputTokensHint": "Tokens, e.g. 64K; default when empty",
+  "modelsMaxOutputInvalid": "A number of tokens, e.g. 64K.",
+  "modelsMaxOutputBadge": "Out {tokens}",
+  "@modelsMaxOutputBadge": {
+    "placeholders": {
+      "tokens": {
+        "type": "String"
+      }
+    }
+  },
   "modelsEffortOptions": "Thinking Efforts",
   "modelsEffortOptionsDescription": "Offered in the model picker; Medium is picked unless another is.",
   "modelsEffortAddHint": "e.g. minimal",

@@ -838,6 +838,11 @@ class ClaudeCodeKernel
   /// at start, so another is taken up by a restart (see [_applyWindow]).
   int? _launchedWindow;
 
+  /// The most output tokens the process was started with, as the model
+  /// asked for them (null for the model's own default): the CLI takes it
+  /// only at start, so another is taken up by a restart (see [_applyWindow]).
+  int? _launchedMaxOutputTokens;
+
   /// The SDK MCP tool names offered to [_cwd] when the process was started:
   /// agents cache `tools/list` at launch, so drift restarts while idle.
   Set<String>? _launchedSdkTools;
@@ -957,9 +962,15 @@ class ClaudeCodeKernel
   }
 
   /// What a process started now is on: the provider, the model as it is
-  /// asked for, the effort, and the context window. A model of a provider
-  /// gone falls back to the CLI's.
-  ({String provider, String? model, String? effort, int? window})
+  /// asked for, the effort, the context window, and any output cap. A model
+  /// of a provider gone falls back to the CLI's.
+  ({
+    String provider,
+    String? model,
+    String? effort,
+    int? window,
+    int? maxOutput,
+  })
   get _launchTarget {
     if (_plugin case (:final record, :final modelId)) {
       return (
@@ -967,6 +978,7 @@ class ClaudeCodeKernel
         model: modelId == pluginDefaultModelId ? null : modelId,
         effort: _pluginEffortFor(record.id, modelId),
         window: _pluginAutocompactFor(record.id, modelId),
+        maxOutput: null,
       );
     }
     final custom = _custom;
@@ -988,6 +1000,7 @@ class ClaudeCodeKernel
       },
       effort: effort,
       window: _autocompact,
+      maxOutput: _maxOutputTokens,
     );
   }
 
@@ -1016,7 +1029,7 @@ class ClaudeCodeKernel
       final custom = _custom;
       final plugin = _plugin;
       final target = _launchTarget;
-      final (:model, :effort, provider: _, window: _) = target;
+      final (:model, :effort, provider: _, window: _, maxOutput: _) = target;
       // Through the proxy, the effort goes with the model's name; to
       // Anthropic's API, as Claude Code's own, if it is one of its.
       final direct =
@@ -1064,6 +1077,7 @@ class ClaudeCodeKernel
       _launchedModel = custom != null ? _model : null;
       _modelRefused = false;
       _launchedWindow = _autocompact;
+      _launchedMaxOutputTokens = target.maxOutput;
       // Counted again by the CLI it starts: until then, the window it has.
       _contextReported = false;
       _appliedSwitches = ExtensionSwitches.current();
@@ -1574,7 +1588,11 @@ class ClaudeCodeKernel
     final otherSdkTools =
         _launchedSdkTools != null &&
         !setEquals(ClaudeSdkTools.offeredToolNamesFor(_cwd), _launchedSdkTools);
-    if (!otherModel && !otherSdkTools && _autocompact == _launchedWindow) {
+    final otherMaxOutput = _maxOutputTokens != _launchedMaxOutputTokens;
+    if (!otherModel &&
+        !otherSdkTools &&
+        !otherMaxOutput &&
+        _autocompact == _launchedWindow) {
       return;
     }
     _teardown();
@@ -5529,6 +5547,10 @@ class ClaudeCodeKernel
       null => _window,
     };
   }
+
+  /// The most output tokens the session asks within: a provider's model's,
+  /// as its user set it, else null for the model's own default.
+  int? get _maxOutputTokens => _custom?.$2.maxOutputTokens;
 
   /// Turns the thinking of a provider's model not behind the proxy to
   /// [effort], as Claude Code's own settings: `none` turns it off.

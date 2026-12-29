@@ -8025,6 +8025,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get modelsContextInvalid => 'A number of tokens, e.g. 200K.';
 
   @override
+  String get modelsMaxOutputTokens => 'Max Output Tokens';
+
+  @override
+  String get modelsMaxOutputTokensHint =>
+      'Tokens, e.g. 64K; default when empty';
+
+  @override
+  String get modelsMaxOutputInvalid => 'A number of tokens, e.g. 64K.';
+
+  @override
+  String modelsMaxOutputBadge(String tokens) {
+    return 'Out $tokens';
+  }
+
+  @override
   String get modelsEffortOptions => 'Thinking Efforts';
 
   @override

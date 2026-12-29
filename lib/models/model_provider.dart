@@ -157,6 +157,7 @@ class ProviderModel {
     required this.id,
     this.label,
     this.contextWindow,
+    this.maxOutputTokens,
     this.efforts,
     this.contexts,
     this.images = true,
@@ -207,6 +208,11 @@ class ProviderModel {
   /// The context a session fills before compacting, unless another is
   /// picked; [defaultContext] when null.
   final int? contextWindow;
+
+  /// The most tokens a request of it answers with, unless the model's own
+  /// default says otherwise: null to leave the default to the model (its
+  /// upstream, or the API).
+  final int? maxOutputTokens;
 
   /// The efforts offered in the picker; [defaultEfforts] when null.
   final List<String>? efforts;
@@ -292,6 +298,7 @@ class ProviderModel {
     String? id,
     String? Function()? label,
     int? Function()? contextWindow,
+    int? Function()? maxOutputTokens,
     List<String>? Function()? efforts,
     List<int>? Function()? contexts,
     bool? images,
@@ -306,6 +313,9 @@ class ProviderModel {
     id: id ?? this.id,
     label: label == null ? this.label : label(),
     contextWindow: contextWindow == null ? this.contextWindow : contextWindow(),
+    maxOutputTokens: maxOutputTokens == null
+        ? this.maxOutputTokens
+        : maxOutputTokens(),
     efforts: efforts == null ? this.efforts : efforts(),
     contexts: contexts == null ? this.contexts : contexts(),
     images: images ?? this.images,
@@ -324,6 +334,7 @@ class ProviderModel {
     'id': id,
     if (label case final label? when label.trim().isNotEmpty) 'label': label,
     'contextWindow': ?contextWindow,
+    'maxOutputTokens': ?maxOutputTokens,
     'efforts': ?efforts,
     'contexts': ?contexts,
     if (!images) 'images': false,
@@ -344,6 +355,10 @@ class ProviderModel {
       id: id.trim(),
       label: json['label'] is String ? json['label'] as String : null,
       contextWindow: switch (json['contextWindow']) {
+        final int tokens when tokens > 0 => tokens,
+        _ => null,
+      },
+      maxOutputTokens: switch (json['maxOutputTokens']) {
         final int tokens when tokens > 0 => tokens,
         _ => null,
       },
@@ -380,6 +395,7 @@ class ProviderModel {
       other.id == id &&
       other.label == label &&
       other.contextWindow == contextWindow &&
+      other.maxOutputTokens == maxOutputTokens &&
       _sameList(other.efforts, efforts) &&
       _sameList(other.contexts, contexts) &&
       other.images == images &&
@@ -396,6 +412,7 @@ class ProviderModel {
     id,
     label,
     contextWindow,
+    maxOutputTokens,
     efforts == null ? null : Object.hashAll(efforts!),
     contexts == null ? null : Object.hashAll(contexts!),
     images,
