@@ -1865,4 +1865,172 @@ void main() {
       await tester.pumpAndSettle();
     },
   );
+
+  testWidgets(
+    'shows a single progress bar with Cancel when install action runs and cli card has progress',
+    (tester) async {
+      final installGate = Completer<PluginActionResult>();
+      final manager = _FakeKernelPluginManager(
+        installed: [
+          _record(
+            id: 'antigravity',
+            label: 'Antigravity',
+            capabilities: const {
+              KernelCapability.statusPanel,
+              KernelCapability.actions,
+            },
+          ),
+        ],
+      );
+      manager.statuses['antigravity'] = const PluginStatusPanel(
+        setupStage: PluginSetupStage.ready,
+        cards: [
+          PluginStatusCard(
+            id: 'cli',
+            title: LocalizedText.plain('Antigravity CLI'),
+            progress: PluginStatusProgress(
+              value: 0.4,
+              label: LocalizedText.plain('Card installing…'),
+            ),
+            actions: [
+              PluginActionSpec(
+                id: 'install',
+                label: LocalizedText.plain('Install CLI'),
+                style: PluginActionStyle.primary,
+              ),
+            ],
+          ),
+        ],
+      );
+      manager.onRunAction = (id, actionId, cancel) => installGate.future;
+
+      await pumpPane(tester, manager: manager, selectedPluginId: 'antigravity');
+      await tester.tap(find.widgetWithText(IdeButton, 'Install CLI'));
+      await tester.pump();
+      manager.emitActionProgress(
+        'antigravity',
+        'install',
+        const PluginActionProgress(
+          actionId: 'install',
+          progress: 0.65,
+          message: LocalizedText.plain('Downloading… 65%'),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.text('Downloading… 65%'), findsOneWidget);
+      expect(find.text('Card installing…'), findsNothing);
+      expect(find.widgetWithText(IdeButton, 'Cancel'), findsOneWidget);
+
+      installGate.complete(
+        const PluginActionResult(
+          ok: true,
+          message: LocalizedText.plain('Done'),
+        ),
+      );
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'renders card progress bar when no action is running (background auto-install)',
+    (tester) async {
+      final manager = _FakeKernelPluginManager(
+        installed: [
+          _record(
+            id: 'antigravity',
+            label: 'Antigravity',
+            capabilities: const {
+              KernelCapability.statusPanel,
+              KernelCapability.actions,
+            },
+          ),
+        ],
+      );
+      manager.statuses['antigravity'] = const PluginStatusPanel(
+        setupStage: PluginSetupStage.installing,
+        cards: [
+          PluginStatusCard(
+            id: 'cli',
+            title: LocalizedText.plain('Antigravity CLI'),
+            progress: PluginStatusProgress(
+              value: 0.35,
+              label: LocalizedText.plain('Auto-installing…'),
+            ),
+          ),
+        ],
+      );
+
+      await pumpPane(tester, manager: manager, selectedPluginId: 'antigravity');
+
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.text('Auto-installing…'), findsOneWidget);
+      expect(find.widgetWithText(IdeButton, 'Cancel'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'shows a single progress bar with Cancel when signIn action runs and account card has progress',
+    (tester) async {
+      final signInGate = Completer<PluginActionResult>();
+      final manager = _FakeKernelPluginManager(
+        installed: [
+          _record(
+            id: 'antigravity',
+            label: 'Antigravity',
+            capabilities: const {
+              KernelCapability.statusPanel,
+              KernelCapability.actions,
+            },
+          ),
+        ],
+      );
+      manager.statuses['antigravity'] = const PluginStatusPanel(
+        setupStage: PluginSetupStage.ready,
+        cards: [
+          PluginStatusCard(
+            id: 'account',
+            title: LocalizedText.plain('Google Account'),
+            progress: PluginStatusProgress(
+              value: null,
+              label: LocalizedText.plain('Waiting for the browser…'),
+            ),
+            actions: [
+              PluginActionSpec(
+                id: 'signIn',
+                label: LocalizedText.plain('Sign In'),
+                style: PluginActionStyle.primary,
+              ),
+            ],
+          ),
+        ],
+      );
+      manager.onRunAction = (id, actionId, cancel) => signInGate.future;
+
+      await pumpPane(tester, manager: manager, selectedPluginId: 'antigravity');
+      await tester.tap(find.widgetWithText(IdeButton, 'Sign In'));
+      await tester.pump();
+      manager.emitActionProgress(
+        'antigravity',
+        'signIn',
+        const PluginActionProgress(
+          actionId: 'signIn',
+          message: LocalizedText.plain('Opening browser…'),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.text('Opening browser…'), findsOneWidget);
+      expect(find.text('Waiting for the browser…'), findsNothing);
+      expect(find.widgetWithText(IdeButton, 'Cancel'), findsOneWidget);
+
+      signInGate.complete(
+        const PluginActionResult(ok: true, message: LocalizedText.plain('OK')),
+      );
+      await tester.pump();
+      expect(find.widgetWithText(IdeButton, 'Cancel'), findsNothing);
+    },
+  );
 }
