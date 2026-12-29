@@ -1017,7 +1017,8 @@ final class BlobTransferSession {
 
     final requestedMode = _optionalInt(json, 'posixMode');
     final canExec = policy.allowExecutableFor(pool);
-    final requestsExec = requestedMode != null && (requestedMode & 0x111) != 0;
+    // 0o111: owner/group/other execute bits.
+    final requestsExec = requestedMode != null && (requestedMode & 0x49) != 0;
     if (requestsExec && !canExec) {
       throw BlobInvalidArgumentException(
         'Executable mode is not permitted for pool ${pool.name}',

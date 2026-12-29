@@ -109,6 +109,7 @@ void main() {
     final host = LinkHost(
       workspace: Workspace.mock(),
       platform: FakeLinkPlatform(),
+      wakeCheckInterval: Duration.zero,
     );
     addTearDown(host.dispose);
     await host.load();
@@ -144,7 +145,11 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final platform = FakeLinkPlatform();
-    final host = LinkHost(workspace: Workspace.mock(), platform: platform);
+    final host = LinkHost(
+      workspace: Workspace.mock(),
+      platform: platform,
+      wakeCheckInterval: Duration.zero,
+    );
     addTearDown(host.dispose);
     await host.load();
     await tester.pumpWidget(
@@ -224,7 +229,11 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final platform = FakeLinkPlatform();
-    final host = LinkHost(workspace: Workspace.mock(), platform: platform);
+    final host = LinkHost(
+      workspace: Workspace.mock(),
+      platform: platform,
+      wakeCheckInterval: Duration.zero,
+    );
     addTearDown(host.dispose);
     await host.load();
     await tester.pumpWidget(
@@ -283,7 +292,11 @@ void main() {
           {'key': 'AAAA', 'name': 'Old iPhone', 'system': 'iOS 18'},
         ],
       };
-    final host = LinkHost(workspace: Workspace.mock(), platform: platform);
+    final host = LinkHost(
+      workspace: Workspace.mock(),
+      platform: platform,
+      wakeCheckInterval: Duration.zero,
+    );
     addTearDown(host.dispose);
     await host.load();
     await tester.pumpWidget(
@@ -314,7 +327,11 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final platform = FakeLinkPlatform();
-    final host = LinkHost(workspace: Workspace.mock(), platform: platform);
+    final host = LinkHost(
+      workspace: Workspace.mock(),
+      platform: platform,
+      wakeCheckInterval: Duration.zero,
+    );
     addTearDown(host.dispose);
     await host.load();
     await host.setEnabled(true);
@@ -408,7 +425,11 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final platform = FakeLinkPlatform();
-    final host = LinkHost(workspace: Workspace.mock(), platform: platform);
+    final host = LinkHost(
+      workspace: Workspace.mock(),
+      platform: platform,
+      wakeCheckInterval: Duration.zero,
+    );
     addTearDown(host.dispose);
     await host.load();
     await host.setEnabled(true);
@@ -513,6 +534,7 @@ void main() {
       workspace: Workspace.mock(),
       platform: platform,
       screenHost: screenService,
+      wakeCheckInterval: Duration.zero,
     );
     addTearDown(() {
       host.dispose();
@@ -572,6 +594,7 @@ void main() {
         workspace: Workspace.mock(),
         platform: FakeLinkPlatform(),
         screenHost: screenService,
+        wakeCheckInterval: Duration.zero,
       );
       addTearDown(() {
         host.dispose();
