@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:baocode/chat/chat_models.dart';
@@ -6,6 +7,7 @@ import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/plugin_catalog.dart';
+import 'package:baocode/kernel/plugins/plugin_channel.dart';
 import 'package:baocode/kernel/plugins/plugin_event_codec.dart';
 import 'package:baocode/kernel/plugins/plugin_kernel.dart';
 import 'package:baocode/kernel/plugins/plugin_process.dart';
@@ -474,5 +476,163 @@ export default {
       expect(runtimeResolved, isFalse);
       expect(process.isRunning, isFalse);
     });
+
+    test('concurrent ensureStarted/request wait for slow readSecrets and initialize before sending business RPCs', () async {
+      final secretsGate = Completer<Map<String, String>>();
+      final initSeen = Completer<void>();
+      final initRelease = Completer<void>();
+      final exitCompleter = Completer<int>();
+      final stdoutCtrl = StreamController<String>();
+      final stderrCtrl = StreamController<String>();
+      final receivedMethods = <String>[];
+      String? initSecretToken;
+      var closed = false;
+
+      final channel = _FakePluginChannel(
+        stdoutLines: stdoutCtrl.stream,
+        stderrLines: stderrCtrl.stream,
+        exitCode: exitCompleter.future,
+        onWriteLine: (line) {
+          final msg = jsonDecode(line) as Map<String, Object?>;
+          final method = msg['method'] as String?;
+          final id = msg['id'];
+          if (method == null) return;
+          receivedMethods.add(method);
+          if (method == 'initialize') {
+            final params = msg['params']! as Map<String, Object?>;
+            final secrets = params['secrets']! as Map<String, Object?>;
+            initSecretToken = secrets['token'] as String?;
+            if (!initSeen.isCompleted) initSeen.complete();
+            unawaited(
+              initRelease.future.then((_) {
+                if (!stdoutCtrl.isClosed) {
+                  stdoutCtrl.add(
+                    jsonEncode({
+                      'jsonrpc': '2.0',
+                      'id': id,
+                      'result': {
+                        'protocolVersion': 2,
+                        'capabilities': ['statusPanel', 'accounts'],
+                      },
+                    }),
+                  );
+                }
+              }),
+            );
+            return;
+          }
+          if (method == 'shutdown') {
+            if (!stdoutCtrl.isClosed) {
+              stdoutCtrl.add(
+                jsonEncode({
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'ok': true},
+                }),
+              );
+            }
+            return;
+          }
+          // Every business RPC must arrive strictly after initialize completed.
+          expect(initRelease.isCompleted, isTrue);
+          if (!stdoutCtrl.isClosed) {
+            stdoutCtrl.add(
+              jsonEncode({
+                'jsonrpc': '2.0',
+                'id': id,
+                'result': {'method': method, 'ok': true},
+              }),
+            );
+          }
+        },
+        onClose: () async {
+          if (closed) return;
+          closed = true;
+          await stdoutCtrl.close();
+          await stderrCtrl.close();
+          if (!exitCompleter.isCompleted) exitCompleter.complete(0);
+        },
+      );
+
+      final process = PluginProcess(
+        pluginId: 'init-race-fixture',
+        pluginDir: temp.path,
+        entryPath: 'index.js',
+        channelFactory: (_) async => channel,
+        readSecrets: () => secretsGate.future,
+        pluginDataDir: p.join(temp.path, 'init-race-data'),
+        logsDir: p.join(temp.path, 'logs'),
+        dataDir: temp.path,
+        processRegistry: registry,
+      );
+      addTearDown(process.stop);
+
+      // Fire concurrent cold-start calls while readSecrets is still pending.
+      final fStart = process.ensureStarted();
+      final fStatus = process.request('plugin/status', {'refresh': false});
+      final fAccounts = process.request('plugin/accounts', {'refresh': false});
+      final fWarm = process.warm();
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(process.isRunning, isFalse);
+      expect(receivedMethods, isEmpty);
+
+      // Release readSecrets; initialize is now in flight but still blocked.
+      secretsGate.complete({'token': 'secret-abc'});
+      await initSeen.future;
+      expect(process.isRunning, isFalse);
+      expect(receivedMethods, ['initialize']);
+
+      // Fire another concurrent RPC while initialize is still awaiting reply.
+      final fMidInit = process.request('plugin/quota', {'refresh': false});
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(process.isRunning, isFalse);
+      expect(receivedMethods, ['initialize']);
+
+      // Release initialize; all waiting calls must now proceed and succeed.
+      initRelease.complete();
+      await Future.wait([fStart, fStatus, fAccounts, fWarm, fMidInit]);
+
+      expect(process.isRunning, isTrue);
+      expect(initSecretToken, 'secret-abc');
+      expect(receivedMethods.first, 'initialize');
+      expect(
+        receivedMethods.skip(1),
+        unorderedEquals([
+          'plugin/status',
+          'plugin/accounts',
+          'plugin/warm',
+          'plugin/quota',
+        ]),
+      );
+    });
   });
+}
+
+class _FakePluginChannel implements PluginTransportChannel {
+  _FakePluginChannel({
+    required this.stdoutLines,
+    required this.stderrLines,
+    required this.exitCode,
+    required this.onWriteLine,
+    required this.onClose,
+  });
+
+  @override
+  final Stream<String> stdoutLines;
+
+  @override
+  final Stream<String> stderrLines;
+
+  @override
+  final Future<int> exitCode;
+
+  final void Function(String line) onWriteLine;
+  final Future<void> Function() onClose;
+
+  @override
+  void writeLine(String line) => onWriteLine(line);
+
+  @override
+  Future<void> close() => onClose();
 }

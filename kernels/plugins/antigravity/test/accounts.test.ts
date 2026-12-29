@@ -1320,4 +1320,122 @@ process.stdin.on("data", (chunk) => {
       readGeminiDirTokenIdentity(home)!.fingerprint,
     );
   });
+
+  test("ensureRuntime rejects empty dataDir without poisoning subsequent initialize", async () => {
+    const dir = makeTempDir();
+    const realDataDir = path.join(dir, "real-data");
+    mkdirSync(realDataDir, { recursive: true });
+    const seenDataDirs: string[] = [];
+
+    const kernel = createAntigravityKernel({
+      createRuntime: (ctx) => {
+        seenDataDirs.push(ctx.dataDir);
+        return {
+          brainDir: path.join(ctx.dataDir, "antigravity", "brain"),
+          home: path.join(ctx.dataDir, "antigravity", "home"),
+          root: path.join(ctx.dataDir, "antigravity"),
+          isApiKeyMode: false,
+          handleAuthConfigChanged() {},
+          version: async () => "1.6.2",
+          latestVersion: async () => "1.6.2",
+          install: async () => ({
+            version: "1.6.2",
+            executable: "/fake/agy",
+            source: "managed" as const,
+          }),
+          start: async () => {
+            throw new Error("unused");
+          },
+          warm() {},
+          dropSpare() {},
+          models: async () => [],
+          cachedModels: [],
+          signedInAccount: null,
+          quota: async () => ({ groups: [], fetchedAt: Date.now() }),
+          cachedQuota: null,
+          signIn: async () => {},
+          signOut: async () => {},
+          deleteSession: async () => {},
+          syncCredentials: async () => ({
+            changed: false,
+            switched: false,
+            account: null,
+          }),
+          stopAll: async () => {},
+          exportLocalCredentials: async () => null,
+          getStatus: async () => ({ cards: [], actions: [] }),
+          getAccounts: async () => ({ accounts: [] }),
+          addAccount: async () => ({ accounts: { accounts: [] }, account: null }),
+          activateAccount: async () => ({ accounts: [] }),
+          removeAccount: async () => ({
+            accounts: { accounts: [] },
+            removedLabel: "",
+          }),
+          setAccountEnabled: async () => ({ accounts: [] }),
+          renameAccount: async () => ({ accounts: [] }),
+          reorderAccounts: async () => ({ accounts: [] }),
+          setBalanceStrategy: async () => ({ accounts: [] }),
+          refreshAccountQuota: async () => ({ accounts: [] }),
+          selectAccount: async () => ({ accountId: null }),
+          prepareSessionAccount: async () => ({
+            switched: false,
+            fromAccount: null,
+            toAccount: null,
+          }),
+          ensureTurnAccount: async () => ({
+            switched: false,
+            fromAccount: null,
+            toAccount: null,
+          }),
+          failoverAccount: async () => ({
+            switched: false,
+            fromAccountId: null,
+            fromAccount: null,
+            toAccountId: null,
+            toAccount: null,
+            toFingerprint: null,
+          }),
+        } as unknown as AgyRuntimeManager;
+      },
+    });
+
+    const emptyHost = makeFakeHost("").ctx;
+    emptyHost.dataDir = "   ";
+    await expect(kernel.getStatus!(emptyHost)).rejects.toThrow("dataDir");
+    expect(seenDataDirs).toEqual([]);
+
+    const realHost = makeFakeHost(realDataDir).ctx;
+    await kernel.initialize?.(realHost);
+    const status = await kernel.getStatus!(realHost);
+    expect(status.cards).toEqual([]);
+    expect(seenDataDirs).toEqual([realDataDir]);
+    await kernel.shutdown?.();
+  });
+
+  test("refreshAccountQuota returns cleanly without resolving executable when there are no accounts", async () => {
+    const dir = makeTempDir();
+    const dataDir = path.join(dir, "data");
+    const userHome = path.join(dir, "user-home");
+    mkdirSync(dataDir, { recursive: true });
+    mkdirSync(userHome, { recursive: true });
+    const root = path.join(dataDir, "antigravity");
+
+    const { ctx } = makeFakeHost(dataDir);
+    ctx.env = { HOME: userHome, PATH: "" };
+
+    const rt = new AgyRuntimeManager(ctx, {
+      root,
+      platform: "linux",
+      arch: "x64",
+      autoWarm: false,
+      adoptLegacy: false,
+      systemCandidates: () => [],
+      probeCredential: async () => null,
+      readLocalCliCredential: async () => null,
+    });
+
+    const snapshot = await rt.refreshAccountQuota();
+    expect(snapshot.accounts).toEqual([]);
+    await rt.stopAll();
+  });
 });

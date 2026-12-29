@@ -98,6 +98,7 @@ const RPC_INVALID_REQUEST = -32600;
 const RPC_METHOD_NOT_FOUND = -32601;
 const RPC_INVALID_PARAMS = -32602;
 const RPC_INTERNAL_ERROR = -32603;
+const RPC_SERVER_NOT_INITIALIZED = -32002;
 const RPC_REQUEST_CANCELLED = -32800;
 
 const HOST_REQUEST_TIMEOUT_MS = 30_000;
@@ -579,6 +580,25 @@ async function main(): Promise<void> {
   let shuttingDown = false;
   let teardownPromise: Promise<void> | null = null;
   let initialized = false;
+  let initPromise: Promise<InitializeResult | undefined> | null = null;
+  let cachedInitResult: InitializeResult | undefined;
+
+  function buildInitializeResponse(
+    initResult: InitializeResult | undefined,
+  ): Record<string, unknown> {
+    const capabilities =
+      initResult?.capabilities ?? plugin.capabilities ?? [];
+    const response: Record<string, unknown> = {
+      protocolVersion: PROTOCOL_VERSION,
+      capabilities,
+      hasCatalog: Boolean(plugin.catalog),
+      hasAccounts: Boolean(plugin.accounts),
+    };
+    if (initResult?.descriptorOverrides) {
+      response.descriptorOverrides = initResult.descriptorOverrides;
+    }
+    return response;
+  }
 
   function requestHost(
     method: string,
@@ -1193,6 +1213,13 @@ async function main(): Promise<void> {
   ): Promise<unknown> {
     const params = asRecord(rawParams);
 
+    if (!initialized && method !== "initialize" && method !== "shutdown") {
+      throw new RpcMethodError(
+        RPC_SERVER_NOT_INITIALIZED,
+        `Server not initialized: cannot call "${method}" before "initialize"`,
+      );
+    }
+
     switch (method) {
       case "initialize": {
         if (
@@ -1204,6 +1231,13 @@ async function main(): Promise<void> {
             RPC_INVALID_PARAMS,
             `Unsupported protocolVersion: ${String(params.protocolVersion)}`,
           );
+        }
+        if (initPromise) {
+          const initResult = await initPromise;
+          return buildInitializeResponse(initResult);
+        }
+        if (initialized) {
+          return buildInitializeResponse(cachedInitResult);
         }
         hostCtx.protocolVersion =
           typeof params.protocolVersion === "number"
@@ -1236,27 +1270,25 @@ async function main(): Promise<void> {
           hostCtx.arch,
         );
 
-        let initResult: InitializeResult | undefined;
-        if (!initialized) {
-          initialized = true;
+        const pending = (async (): Promise<InitializeResult | undefined> => {
           const res = await plugin.initialize?.(hostCtx);
-          if (res && typeof res === "object") {
-            initResult = res;
+          const initResult =
+            res && typeof res === "object"
+              ? (res as InitializeResult)
+              : undefined;
+          cachedInitResult = initResult;
+          initialized = true;
+          return initResult;
+        })();
+        initPromise = pending;
+        try {
+          const initResult = await pending;
+          return buildInitializeResponse(initResult);
+        } finally {
+          if (initPromise === pending) {
+            initPromise = null;
           }
         }
-
-        const capabilities =
-          initResult?.capabilities ?? plugin.capabilities ?? [];
-        const response: Record<string, unknown> = {
-          protocolVersion: PROTOCOL_VERSION,
-          capabilities,
-          hasCatalog: Boolean(plugin.catalog),
-          hasAccounts: Boolean(plugin.accounts),
-        };
-        if (initResult?.descriptorOverrides) {
-          response.descriptorOverrides = initResult.descriptorOverrides;
-        }
-        return response;
       }
 
       case "shutdown": {

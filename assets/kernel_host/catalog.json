@@ -65,7 +65,7 @@
   {
     "id": "antigravity",
     "name": "@baocode/kernel-antigravity",
-    "version": "0.1.6",
+    "version": "0.1.7",
     "label": "Antigravity",
     "description": {
       "en": "Google's official Antigravity CLI coding agent over ACP with managed updates, quota tracking, swarm, and remote support",

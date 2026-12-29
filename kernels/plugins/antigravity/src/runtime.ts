@@ -3223,17 +3223,23 @@ export class AgyRuntimeManager {
   ): Promise<PluginAccountsSnapshot> {
     await this.ensureAccountsMigrated();
     this.accountStore.syncActiveToVault(this.home);
+    const targets = accountId
+      ? [this.accountStore.find(accountId)].filter(
+          (a): a is StoredAgyAccount => a !== undefined,
+        )
+      : this.accountStore.accounts.filter((a) => a.enabled);
+    if (targets.length === 0) {
+      const snapshot = this.accountStore.toSnapshot();
+      this.emitAccounts();
+      this.emitStatus();
+      return snapshot;
+    }
     const defaultEnv = await this.runEnvironment();
     const isolatedEnv = await this.runEnvironment({
       forceFileTokenStorage: this.options.forceFileTokenStorage ?? true,
     });
     const executable = await this.resolveExecutable(defaultEnv);
     const runner = this.options.runQuota ?? runAgyQuota;
-    const targets = accountId
-      ? [this.accountStore.find(accountId)].filter(
-          (a): a is StoredAgyAccount => a !== undefined,
-        )
-      : this.accountStore.accounts.filter((a) => a.enabled);
 
     for (const slot of targets) {
       if (signal?.aborted) break;

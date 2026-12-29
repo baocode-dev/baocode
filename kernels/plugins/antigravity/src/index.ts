@@ -179,6 +179,11 @@ export function createAntigravityKernel(
 
   const ensureRuntime = (ctx: KernelHostContext): AntigravityRuntimeLike => {
     if (runtime) return runtime;
+    if (!options.runtimeOptions?.root && !ctx.dataDir?.trim()) {
+      throw new Error(
+        "Antigravity plugin is not initialized yet (missing dataDir).",
+      );
+    }
     const factory =
       options.createRuntime ??
       ((hostCtx, opts) => new AgyRuntimeManager(hostCtx, opts));
