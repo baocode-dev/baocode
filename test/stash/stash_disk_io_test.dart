@@ -105,6 +105,73 @@ void main() {
     },
   );
 
+  test('discardAssets rejects traversal paths and removes files, directories, '
+      'symlinks, and missing entries safely', () async {
+    final disk = FileStashDisk(root.path, (_) => const Stream.empty());
+    final outside = Directory.systemTemp.createTempSync('stash_outside');
+    addTearDown(() => outside.deleteSync(recursive: true));
+    final outsideFile = File(p.join(outside.path, 'keep.txt'))
+      ..writeAsStringSync('keep');
+    final traversal = p.relative(outsideFile.path, from: root.path);
+
+    final assetDir = Directory(p.join(root.path, '1'))..createSync();
+    final file = File(p.join(assetDir.path, 'file.txt'))
+      ..writeAsStringSync('x');
+    final nested = Directory(p.join(assetDir.path, 'sub'))..createSync();
+    File(p.join(nested.path, 'inner.txt')).writeAsStringSync('y');
+    Link? link;
+    try {
+      link = Link(p.join(assetDir.path, 'link'))..createSync(outsideFile.path);
+    } on FileSystemException {
+      // Symlink creation may require elevated privileges on Windows.
+    }
+
+    await disk.discardAssets([
+      traversal,
+      outsideFile.path,
+      '',
+      '.',
+      '1/file.txt',
+      '1/sub',
+      '1/link',
+      '1/missing.txt',
+    ]);
+
+    expect(outsideFile.existsSync(), isTrue);
+    expect(outsideFile.readAsStringSync(), 'keep');
+    expect(file.existsSync(), isFalse);
+    expect(nested.existsSync(), isFalse);
+    if (link != null) {
+      expect(
+        FileSystemEntity.typeSync(link.path, followLinks: false),
+        FileSystemEntityType.notFound,
+      );
+    }
+    expect(assetDir.existsSync(), isTrue);
+  });
+
+  test('a failed merge removes a target asset folder only when created by it '
+      'and left empty', () async {
+    final disk = FileStashDisk(root.path, (_) => const Stream.empty());
+    await disk.write(1, 'first');
+    await disk.write(2, 'second ![](2/x.png)');
+    await disk.writeAsset(2, 'x.png', Uint8List.fromList([2]));
+    final store = StashStore(disk);
+    addTearDown(store.dispose);
+    await store.load();
+
+    final blocker = Directory(p.join(root.path, '.stash.json.tmp'));
+    await blocker.create();
+    await expectLater(store.merge([1, 2]), throwsA(isA<FileSystemException>()));
+    expect(Directory(p.join(root.path, '1')).existsSync(), isFalse);
+
+    // A pre-existing empty target folder stays after rollback.
+    await Directory(p.join(root.path, '1')).create();
+    await expectLater(store.merge([1, 2]), throwsA(isA<FileSystemException>()));
+    expect(Directory(p.join(root.path, '1')).existsSync(), isTrue);
+    expect(await disk.readAsset('1/x.png'), isNull);
+  });
+
   group('changes', () {
     late StreamController<FileSystemEvent> events;
     late FileStashDisk disk;

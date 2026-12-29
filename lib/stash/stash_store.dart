@@ -397,7 +397,6 @@ class StashStore extends ChangeNotifier {
     // Keep the originals in place until both the text and its redirects
     // are on disk. A retry then starts with the same files and names.
     final copies = <String, String>{};
-    String? restore;
     try {
       for (final note in others) {
         await disk.copyAssets(note.id, kept.id, copies);
@@ -417,11 +416,18 @@ class StashStore extends ChangeNotifier {
         final original = await disk.read(kept.id);
         if (original == null) throw StateError('Could not read ${kept.id}.md');
         await disk.write(kept.id, kept.encode());
-        restore = original;
-        await disk.writeMeta(meta);
+        try {
+          await disk.writeMeta(meta);
+        } on Object {
+          try {
+            await disk.write(kept.id, original);
+          } on Object {
+            // Preserve the original failure and still discard copied assets.
+          }
+          rethrow;
+        }
       });
     } on Object {
-      if (restore case final text?) await disk.write(kept.id, text);
       await disk.discardAssets(copies.values);
       rethrow;
     }
@@ -434,7 +440,11 @@ class StashStore extends ChangeNotifier {
     }
     notifyListeners();
     for (final note in others) {
-      await disk.delete(note.id);
+      try {
+        await disk.delete(note.id);
+      } on Exception {
+        // The redirect is already saved; keep cleaning up the remaining sources.
+      }
     }
     return kept;
   }
