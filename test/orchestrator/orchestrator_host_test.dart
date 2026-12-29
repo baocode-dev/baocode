@@ -225,6 +225,16 @@ class _FakeKernel
     );
   }
 
+  void emitRetry(String text) {
+    _events.add(
+      ItemUpserted(++_seq, 'retry-$_seq', NoticeItem(NoticeKind.retry, text)),
+    );
+  }
+
+  void emitItem(String id, ChatItem item) {
+    _events.add(ItemUpserted(++_seq, id, item));
+  }
+
   void emitInteraction(InteractionRequest request) {
     _events.add(InteractionRequested(++_seq, request));
   }
@@ -518,6 +528,75 @@ void main() {
         runtime.snapshot.memberByNameOrSession('后端')!.status,
         OrchestratorLiveStatus.waiting,
       );
+    });
+
+    test('probeMember surfaces NoticeKind.retry first line while streaming '
+        'with empty tool activity', () async {
+      setupWorkspace();
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(
+        project,
+        hideFromSidebar: true,
+        parentSessionId: 'coord-retry',
+      );
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '重试员',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Retry probe',
+      );
+      host.attachWorkerThread('重试员', wThread);
+
+      wThread.session.send(const ComposerMessage(text: 'go'));
+      wKernel.emitRetry(
+        'Request failed (529): Overloaded; retrying in 2s (attempt 1 of 10)\n'
+        'detail line ignored',
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      final probe = host.probeMember('重试员', wKernel.sessionId);
+      expect(probe.isStreaming, isTrue);
+      expect(probe.stepsCount, 0);
+      expect(
+        probe.currentActivity,
+        'Request failed (529): Overloaded; retrying in 2s (attempt 1 of 10)',
+      );
+      expect(probe.failure, isNull);
+
+      // A trailing LiveStatusItem does not hide the active retry notice.
+      wKernel.emitItem('live-status', const LiveStatusItem('Retrying...'));
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        host.probeMember('重试员', wKernel.sessionId).currentActivity,
+        'Request failed (529): Overloaded; retrying in 2s (attempt 1 of 10)',
+      );
+
+      // Once a newer non-status item (e.g. ThinkingItem) appears after retry,
+      // the stale retry notice must no longer be surfaced as currentActivity.
+      wKernel.emitItem(
+        'think-1',
+        const ThinkingItem(text: 'Analyzing', tokens: 12),
+      );
+      await Future<void>.delayed(Duration.zero);
+      final afterThinking = host.probeMember('重试员', wKernel.sessionId);
+      expect(afterThinking.isStreaming, isTrue);
+      expect(afterThinking.currentActivity, isEmpty);
+      expect(afterThinking.failure, isNull);
+
+      // A retry notice left behind after the turn finishes (isStreaming=false)
+      // must not surface as currentActivity either.
+      wKernel.emitRetry(
+        'Request failed (529): Overloaded; retrying in 4s (attempt 2 of 10)',
+      );
+      wKernel.finishLastTurn();
+      await Future<void>.delayed(Duration.zero);
+      final afterDone = host.probeMember('重试员', wKernel.sessionId);
+      expect(afterDone.isStreaming, isFalse);
+      expect(afterDone.currentActivity, isEmpty);
     });
 
     test(

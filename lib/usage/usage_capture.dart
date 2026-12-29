@@ -63,12 +63,32 @@ class UsageScope {
       (workerId == null || workerId!.isEmpty) &&
       (workerName == null || workerName!.isEmpty);
 
-  String toHeaderValue() => jsonEncode({
-    if (parentSessionId case final psid? when psid.trim().isNotEmpty)
-      'psid': psid.trim(),
-    if (workerId case final wk? when wk.trim().isNotEmpty) 'wk': wk.trim(),
-    if (workerName case final wn? when wn.trim().isNotEmpty) 'wn': wn.trim(),
-  });
+  String toHeaderValue() => _escapeNonAsciiJson(
+    jsonEncode({
+      if (parentSessionId case final psid? when psid.trim().isNotEmpty)
+        'psid': psid.trim(),
+      if (workerId case final wk? when wk.trim().isNotEmpty) 'wk': wk.trim(),
+      if (workerName case final wn? when wn.trim().isNotEmpty) 'wn': wn.trim(),
+    }),
+  );
+
+  /// Escapes control characters and non-ASCII UTF-16 code units as `\uXXXX`
+  /// so the value stays strictly within printable ASCII (`0x20..0x7E`) for
+  /// `dart:io` HTTP headers while remaining standard RFC 8259 JSON.
+  static String _escapeNonAsciiJson(String json) {
+    final out = StringBuffer();
+    for (var i = 0; i < json.length; i++) {
+      final code = json.codeUnitAt(i);
+      if (code < 0x20 || code >= 0x7F) {
+        out
+          ..write(r'\u')
+          ..write(code.toRadixString(16).padLeft(4, '0'));
+      } else {
+        out.writeCharCode(code);
+      }
+    }
+    return out.toString();
+  }
 
   static UsageScope? parseHeaderValue(String? raw) {
     if (raw == null || raw.trim().isEmpty) return null;

@@ -235,12 +235,32 @@ void main() {
   });
 
   test('a server not there: retryable', () async {
-    final error = await client(base: 'http://127.0.0.1:1', maxRetries: 0)
-        .stream(request)
+    final retries = <RetryInfo>[];
+    final error = await client(base: 'http://127.0.0.1:1', maxRetries: 1)
+        .stream(request, onRetry: retries.add)
         .drain<void>()
         .then<ApiError?>((_) => null, onError: (Object e) => e as ApiError);
     expect(error!.retryable, isTrue);
     expect(error.message, contains('Could not reach'));
+    expect(retries, hasLength(1));
+  });
+
+  test('non-ASCII custom header fails fast without retrying', () async {
+    final retries = <RetryInfo>[];
+    final error =
+        await client(
+              headers: const {'x-baocode-usage-scope': '{"wn":"调研员-GPT-M2"}'},
+              maxRetries: 10,
+            )
+            .stream(request, onRetry: retries.add)
+            .drain<void>()
+            .then<ApiError?>((_) => null, onError: (Object e) => e as ApiError);
+    expect(error, isNotNull);
+    expect(error!.retryable, isFalse);
+    expect(error.type, 'invalid_request_error');
+    expect(error.message, contains('Invalid request for'));
+    expect(retries, isEmpty);
+    expect(api.headers, isEmpty);
   });
 
   test('stopped while waiting to retry', () async {

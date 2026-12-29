@@ -2,6 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:baocode/kernel/claude_code/claude_code_kernel.dart'
+    show withUsageScopeHeaders;
+import 'package:baocode/models/launch_environment.dart'
+    show ClaudeModelVariables;
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/proxy/model_proxy.dart';
 import 'package:baocode/models/proxy/watched_socket.dart';
@@ -503,4 +507,92 @@ void main() {
     ledger.flush();
     expect(storage.lines, isEmpty);
   });
+
+  test(
+    'carries non-ASCII UsageScope through ModelProxy without leaking '
+    'internal headers upstream, and skips injection for direct upstreams',
+    () async {
+      upstream.reply = () => (
+        200,
+        [
+          'event: message_start',
+          'data: {"type":"message_start","message":{"model":"claude-x","usage":{"input_tokens":15,"output_tokens":1}}}',
+          '',
+          'event: message_delta',
+          'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}',
+          '',
+          'event: message_stop',
+          'data: {"type":"message_stop"}',
+        ],
+      );
+      final proxyUrl = await url('relay');
+      final proxyBase = proxyUrl.toString().replaceFirst('/v1/messages', '');
+      final proxiedEnv = withUsageScopeHeaders(
+        {
+          ClaudeModelVariables.baseUrl: proxyBase,
+          ClaudeModelVariables.customHeadersVariable: 'X-Team: core',
+        },
+        providerId: 'relay',
+        parentSessionId: 'coord-zh\r\nX-Bad: 1',
+        sessionId: session,
+        workerName: '调研员-GPT-M2',
+      );
+      final injectedHeaders = <String, String>{};
+      for (final line
+          in proxiedEnv[ClaudeModelVariables.customHeadersVariable]!.split(
+            '\n',
+          )) {
+        final colon = line.indexOf(':');
+        injectedHeaders[line.substring(0, colon).trim()] = line
+            .substring(colon + 1)
+            .trim();
+      }
+      expect(injectedHeaders[UsageHeaders.parentSession], 'coord-zhX-Bad: 1');
+      expect(
+        RegExp(r'^[\x20-\x7E]+$')
+            .hasMatch(injectedHeaders[UsageHeaders.usageScope]!),
+        isTrue,
+      );
+
+      final status = await _post(proxyUrl, request(model: 'claude-x'), {
+        'x-api-key': 'tok',
+        ...injectedHeaders,
+      });
+      expect(status, 200);
+      final seen = upstream.headers.single;
+      expect(seen.containsKey(UsageHeaders.usageScope), isFalse);
+      expect(seen.containsKey(UsageHeaders.parentSession), isFalse);
+
+      ledger.flush();
+      final call = (await ledger.ofSession(session)).single;
+      expect(call.parentSessionId, 'coord-zhX-Bad: 1');
+      expect(call.workerId, session);
+      expect(call.workerName, '调研员-GPT-M2');
+
+      // Direct non-proxy upstream never receives internal attribution headers.
+      final directEnv = {
+        ClaudeModelVariables.baseUrl: 'https://api.example.com',
+        ClaudeModelVariables.customHeadersVariable: 'X-Team: core',
+      };
+      final afterDirect = withUsageScopeHeaders(
+        directEnv,
+        providerId: 'relay',
+        parentSessionId: 'coord-zh',
+        sessionId: session,
+        workerName: '调研员-GPT-M2',
+      );
+      expect(
+        afterDirect[ClaudeModelVariables.customHeadersVariable],
+        'X-Team: core',
+      );
+      expect(
+        afterDirect[ClaudeModelVariables.customHeadersVariable],
+        isNot(contains(UsageHeaders.parentSession)),
+      );
+      expect(
+        afterDirect[ClaudeModelVariables.customHeadersVariable],
+        isNot(contains(UsageHeaders.usageScope)),
+      );
+    },
+  );
 }

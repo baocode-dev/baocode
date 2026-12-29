@@ -230,8 +230,13 @@ void main() {
           'x-api-key': 'nope',
           'User-Agent': 'opencode/1.17.12',
           'Host': 'nope',
+          'x-crlf': 'a\r\nX-Injected: evil',
         }),
-        {'x-session-id': 's', 'User-Agent': 'opencode/1.17.12'},
+        {
+          'x-session-id': 's',
+          'User-Agent': 'opencode/1.17.12',
+          'x-crlf': 'aX-Injected: evil',
+        },
       );
       // The Codex CLI's own, set by the app for each account and
       // conversation: kept from a Codex upstream only.

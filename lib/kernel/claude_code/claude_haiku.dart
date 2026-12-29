@@ -155,11 +155,13 @@ Future<String> askClaudeHaiku(
 Map<String, String> withUsageSession(Map<String, String> env, String session) {
   const name = ClaudeModelVariables.customHeadersVariable;
   final own = env[name]?.trim() ?? '';
+  final clean = session.replaceAll(RegExp(r'[\r\n]+'), '').trim();
+  if (clean.isEmpty) return env;
   return {
     ...env,
     name: [
       if (own.isNotEmpty) own,
-      '${UsageHeaders.session}: $session',
+      '${UsageHeaders.session}: $clean',
     ].join('\n'),
   };
 }

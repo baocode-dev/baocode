@@ -1051,23 +1051,14 @@ class ClaudeCodeKernel
           : null;
       final isResumed = _sessionId != null && _sessionId!.isNotEmpty;
       _resumedLaunch = isResumed;
-      if (env != null &&
-          (effectiveParentSessionId != null || effectiveWorkerName != null)) {
-        final existingHeaders =
-            env[ClaudeModelVariables.customHeadersVariable]?.trim() ?? '';
-        final headerLines = <String>[
-          if (effectiveParentSessionId != null)
-            '${UsageHeaders.parentSession}: $effectiveParentSessionId',
-          if (effectiveParentSessionId != null || effectiveWorkerName != null)
-            '${UsageHeaders.usageScope}: ${UsageScope(parentSessionId: effectiveParentSessionId, workerId: effectiveParentSessionId != null && _sessionId != null && _sessionId != effectiveParentSessionId ? _sessionId : null, workerName: effectiveWorkerName).toHeaderValue()}',
-        ];
-        final joined = headerLines.join('\n');
-        env = {
-          ...env,
-          ClaudeModelVariables.customHeadersVariable: existingHeaders.isEmpty
-              ? joined
-              : '$existingHeaders\n$joined',
-        };
+      if (env != null && custom != null) {
+        env = withUsageScopeHeaders(
+          env,
+          providerId: custom.$1.id,
+          parentSessionId: effectiveParentSessionId,
+          sessionId: _sessionId,
+          workerName: effectiveWorkerName,
+        );
       }
       _launchedProvider = target.provider;
       _launchedModel = custom != null ? _model : null;
@@ -6501,4 +6492,42 @@ class _ModelSetting implements ModelSetting {
 
   @override
   void select(String model, String id) => _select(model, id);
+}
+
+/// Returns [env] with BaoCode's internal orchestrator attribution headers
+/// (`x-baocode-parent-session`, `x-baocode-usage-scope`) appended only when
+/// requests go through the local model proxy for [providerId], never when
+/// talking directly to an external upstream.
+Map<String, String> withUsageScopeHeaders(
+  Map<String, String> env, {
+  required String providerId,
+  String? parentSessionId,
+  String? sessionId,
+  String? workerName,
+}) {
+  if (!isModelProxyUrl(env[ClaudeModelVariables.baseUrl], providerId)) {
+    return env;
+  }
+  String? clean(String? raw) {
+    final trimmed = raw?.replaceAll(RegExp(r'[\r\n]+'), '').trim();
+    return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
+  }
+
+  final psid = clean(parentSessionId);
+  final sid = clean(sessionId);
+  final wn = clean(workerName);
+  if (psid == null && wn == null) return env;
+  final existingHeaders =
+      env[ClaudeModelVariables.customHeadersVariable]?.trim() ?? '';
+  final headerLines = <String>[
+    if (psid != null) '${UsageHeaders.parentSession}: $psid',
+    '${UsageHeaders.usageScope}: ${UsageScope(parentSessionId: psid, workerId: psid != null && sid != null && sid != psid ? sid : null, workerName: wn).toHeaderValue()}',
+  ];
+  final joined = headerLines.join('\n');
+  return {
+    ...env,
+    ClaudeModelVariables.customHeadersVariable: existingHeaders.isEmpty
+        ? joined
+        : '$existingHeaders\n$joined',
+  };
 }
