@@ -280,8 +280,7 @@ abstract final class PluginEventCodec {
 
   static UserMessageItem _decodeUserMessage(Map<Object?, Object?> map) {
     final rawText = _text(map, 'text');
-    final explicitFrom =
-        _optional(map, 'fromAgent') ?? _optional(map, 'agent');
+    final explicitFrom = _optional(map, 'fromAgent') ?? _optional(map, 'agent');
     final explicitSession =
         _optional(map, 'fromSession') ?? _optional(map, 'agentSession');
     final parsed = explicitFrom == null
@@ -605,6 +604,7 @@ abstract final class PluginEventCodec {
             stoppable: map['stoppable'] != false,
             summary: _optional(map, 'summary'),
             outputFile: _optional(map, 'outputFile'),
+            model: _optional(map, 'model'),
           ),
   ];
 

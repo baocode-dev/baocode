@@ -1,0 +1,160 @@
+import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/panels/activity_strip.dart';
+import 'package:baocode/ide/ide_hover.dart';
+import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/l10n/app_localizations.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  Future<void> pumpStrip(
+    WidgetTester tester,
+    List<KernelTask> tasks, {
+    double width = 600,
+    String? Function(KernelTask task)? detailOf,
+  }) => tester.pumpWidget(
+    MaterialApp(
+      locale: const Locale('en'),
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.bottomCenter,
+          child: SizedBox(
+            width: width,
+            child: ActivityStrip(
+              tasks: tasks,
+              changes: const [],
+              onKeep: () {},
+              detailOf: detailOf,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  KernelTask task({
+    String id = 't1',
+    required String description,
+    KernelTaskKind kind = KernelTaskKind.agent,
+    String? model,
+  }) => KernelTask(
+    id: id,
+    description: description,
+    kind: kind,
+    status: CommandStatus.running,
+    startedAt: DateTime(2026, 1, 1, 12),
+    model: model,
+  );
+
+  testWidgets('a task row shows its model beside the description, faint and '
+      'truncated, the full id on hover', (tester) async {
+    await pumpStrip(tester, [
+      task(description: 'Read a.txt', model: 'claude-sonnet-5-5'),
+    ]);
+    final model = find.text('· claude-sonnet-5-5');
+    expect(model, findsOneWidget);
+    final hover = tester.widget<IdeHover>(
+      find.ancestor(of: model, matching: find.byType(IdeHover)),
+    );
+    expect(hover.message, 'claude-sonnet-5-5');
+    final label = tester.widget<Text>(model);
+    expect(label.maxLines, 1);
+    expect(label.overflow, TextOverflow.ellipsis);
+  });
+
+  testWidgets('a task without a model shows no model text, and never the '
+      'session model', (tester) async {
+    await pumpStrip(tester, [task(description: 'Read a.txt')]);
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Text && (widget.data?.startsWith('· ') ?? false),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is IdeHover && widget.message != null,
+      ),
+      findsNothing,
+    );
+  });
+
+  testWidgets('a long model id truncates and never overflows in a narrow '
+      'pane, with or without detail', (tester) async {
+    const long = 'claude-subagent-model-that-is-really-quite-long';
+    for (final detail in [null, 'Reading game.js']) {
+      await pumpStrip(
+        tester,
+        [task(description: 'Compare the games', model: long)],
+        width: 360,
+        detailOf: detail == null ? null : (_) => detail,
+      );
+      expect(tester.takeException(), isNull, reason: 'detail=$detail');
+      expect(find.text('· $long'), findsOneWidget);
+      final size = tester.getSize(find.text('· $long'));
+      final pane = tester.getSize(find.byType(ActivityStrip));
+      expect(size.width, lessThanOrEqualTo(pane.width));
+    }
+  });
+
+  testWidgets('a short model takes only its own width, leaving the rest '
+      'of the row to the description', (tester) async {
+    await pumpStrip(tester, [
+      task(
+        description: 'A description long enough to want the space',
+        model: 'haiku',
+      ),
+    ]);
+    final model = find.text('· haiku');
+    expect(model, findsOneWidget);
+    // The description keeps the space the model does not take: its text
+    // is shown whole (not ellipsized away) because the model row shrinks
+    // to its content (mainAxisSize.min).
+    final description = find.text(
+      'A description long enough to want the space',
+    );
+    expect(description, findsOneWidget);
+    final box = tester.getRect(model);
+    final desc = tester.getRect(description);
+    expect(box.left, greaterThanOrEqualTo(desc.right));
+  });
+
+  testWidgets('a blank model renders nothing, even alongside detail', (
+    tester,
+  ) async {
+    await pumpStrip(tester, [
+      task(description: 'Read a.txt', model: '   '),
+    ], detailOf: (_) => 'Reading');
+    expect(find.text('· Reading'), findsOneWidget);
+    expect(find.text('· '), findsNothing);
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is IdeHover && widget.message != null,
+      ),
+      findsNothing,
+    );
+  });
+
+  testWidgets('model and detail have a 6px gap between them', (tester) async {
+    await pumpStrip(tester, [
+      task(description: 'Read a.txt', model: 'haiku'),
+    ], detailOf: (_) => 'Reading');
+    final modelRect = tester.getRect(find.text('· haiku'));
+    final detailRect = tester.getRect(find.text('· Reading'));
+    expect(detailRect.left - modelRect.right, closeTo(6, 0.5));
+  });
+
+  testWidgets('a command task row shows no model either', (tester) async {
+    await pumpStrip(tester, [
+      task(description: 'Run the tests', kind: KernelTaskKind.command),
+    ]);
+    expect(
+      find.byWidgetPredicate(
+        (widget) => widget is Text && (widget.data?.startsWith('· ') ?? false),
+      ),
+      findsNothing,
+    );
+  });
+}
