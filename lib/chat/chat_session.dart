@@ -1834,7 +1834,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       now: now,
       notes: [
         ...notes,
-        if (!isAgentMessage) ...?sessionReferenceNotes?.call(message.text),
+        if (fromUser && !isAgentMessage)
+          ...?sessionReferenceNotes?.call(message.text),
         ?_imageFilesNote(message.images),
         ..._placeNotes(from),
         if (editor != null) ..._editorNotes(editor()),
