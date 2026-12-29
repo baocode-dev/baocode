@@ -499,23 +499,22 @@ class ModelProxy {
       // API): spoken to there, its effort after its name as ever.
       final requested = parseSuffix(ref?.model ?? '${body['model'] ?? ''}');
       final provider = found.speakingFor(requested.modelName.trim());
-      if (ref != null) {
-        // Agent definitions send effort separately; the picker uses a suffix.
-        // Only one the model offers, as the picker would.
-        final efforts =
-            found.model(requested.modelName.trim())?.effortLevels ??
-            ProviderModel.defaultEfforts;
-        body['model'] = switch ((body['thinking'], body['output_config'])) {
-          ({'type': 'disabled'}, _) => ref.model,
-          (_, {'effort': final String effort})
-              when provider.protocol.proxied &&
-                  !requested.hasSuffix &&
-                  efforts.contains(effort) =>
-            '${ref.model}($effort)',
-          _ => ref.model,
-        };
-      }
       final modelName = requested.modelName.trim();
+      const allowBodyThinking = false;
+      if (provider.protocol.proxied && !requested.hasSuffix) {
+        final efforts =
+            found.model(modelName)?.effortLevels ??
+            ProviderModel.defaultEfforts;
+        final resolved = resolveBodyEffort(
+          body,
+          efforts,
+          acceptThinkingBudget: allowBodyThinking,
+        );
+        final baseModel = ref?.model ?? modelName;
+        body['model'] = resolved.isEmpty ? baseModel : '$baseModel($resolved)';
+      } else if (ref != null) {
+        body['model'] = ref.model;
+      }
       // A web search tool's own request: answered here when the model
       // does not run the tool itself, not as a call to it.
       final search = countTokens ? null : onlyWebSearchTool(body);
@@ -578,6 +577,7 @@ class ModelProxy {
         meter: meter,
         search: search,
         probe: probe,
+        allowBodyThinking: allowBodyThinking,
       );
     } on FormatException catch (error) {
       meter?.fail('The request is not JSON: ${error.message}');
@@ -661,6 +661,74 @@ class ModelProxy {
     );
   }
 
+  /// Resolves an explicit thinking effort from a suffix-less request body,
+  /// constrained to [allowedEfforts]. When [acceptThinkingBudget] is false
+  /// (the main proxy token, keeping Claude Code's default `thinking` budget
+  /// from turning into `reasoning_effort` on non-reasoning models), only an
+  /// explicit `output_config.effort` is honored.
+  @visibleForTesting
+  static String resolveBodyEffort(
+    Map<String, Object?> body,
+    List<String> allowedEfforts, {
+    required bool acceptThinkingBudget,
+  }) {
+    if (allowedEfforts.isEmpty) return '';
+    final thinking = body['thinking'];
+    final thinkingType = thinking is Map ? thinking['type'] : null;
+    if (thinkingType == 'disabled') return '';
+
+    final outputConfig = body['output_config'];
+    final explicitEffort = outputConfig is Map ? outputConfig['effort'] : null;
+    if (explicitEffort is String &&
+        explicitEffort != ThinkingLevel.none &&
+        allowedEfforts.contains(explicitEffort)) {
+      return explicitEffort;
+    }
+
+    if (!acceptThinkingBudget) return '';
+    final String? candidate;
+    if (thinkingType == 'enabled' && thinking is Map) {
+      final rawBudget = thinking['budget_tokens'];
+      final budget = rawBudget is int
+          ? rawBudget
+          : (rawBudget is num ? rawBudget.toInt() : null);
+      candidate = budget == null ? null : convertBudgetToLevel(budget);
+    } else if (thinkingType == 'adaptive' || thinkingType == 'auto') {
+      candidate = ThinkingLevel.xhigh;
+    } else {
+      candidate = null;
+    }
+    if (candidate == null ||
+        candidate.isEmpty ||
+        candidate == ThinkingLevel.none) {
+      return '';
+    }
+    if (allowedEfforts.contains(candidate)) return candidate;
+    const ladder = [
+      ThinkingLevel.minimal,
+      ThinkingLevel.low,
+      ThinkingLevel.medium,
+      ThinkingLevel.high,
+      ThinkingLevel.xhigh,
+    ];
+    final target = ladder.indexOf(candidate);
+    if (target < 0) return '';
+    String? best;
+    var bestDist = 1 << 30;
+    for (final level in allowedEfforts) {
+      if (level == ThinkingLevel.none) continue;
+      final idx = ladder.indexOf(level);
+      if (idx < 0) continue;
+      final dist = (idx - target).abs();
+      if (dist < bestDist ||
+          (dist == bestDist && idx < ladder.indexOf(best!))) {
+        best = level;
+        bestDist = dist;
+      }
+    }
+    return best ?? '';
+  }
+
   Future<void> _forward(
     ModelProvider provider,
     Map<String, Object?> body,
@@ -669,6 +737,7 @@ class ModelProxy {
     UsageMeter? meter,
     Map<String, Object?>? search,
     _Probe? probe,
+    bool allowBodyThinking = false,
   }) async {
     // Claude Code's session id, for the custom headers' variables
     // ({{CLAUDE_SESSION_ID}}): the same its `metadata.user_id` carries.
@@ -679,11 +748,19 @@ class ModelProxy {
     final fast = suffix.endsWith(fastModelSuffix);
     // The effort picked goes with the model's name: none, or `none`, and
     // reasoning is not asked for.
-    final effort =
+    final rawEffort =
         (fast
                 ? suffix.substring(0, suffix.length - fastModelSuffix.length)
                 : suffix)
             .trim();
+    final effort = requested.hasSuffix
+        ? rawEffort
+        : resolveBodyEffort(
+            body,
+            provider.model(modelId)?.effortLevels ??
+                ProviderModel.defaultEfforts,
+            acceptThinkingBudget: allowBodyThinking,
+          );
     final thinking = effort.isNotEmpty && effort != ThinkingLevel.none;
     final stream = body['stream'] == true;
     if (provider.protocol == ProviderProtocol.antigravity) {
