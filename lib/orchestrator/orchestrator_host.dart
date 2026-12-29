@@ -342,6 +342,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     this.modelProviders,
     this.stallDelay = const Duration(seconds: 4),
     this.liveThrottleDuration = const Duration(milliseconds: 120),
+    this.doneReapDelay = const Duration(minutes: 5),
+    this.reapInterval = const Duration(seconds: 30),
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
@@ -358,6 +360,19 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   /// Coalescing window for non-structural streaming activity/step-count
   /// updates emitted while a worker is streaming (injectable in tests).
   final Duration liveThrottleDuration;
+
+  /// How long a worker whose task is done keeps its CLI process after its
+  /// last turn ended: then its session is closed, its process with it (and
+  /// the MCP servers it spawned), since it will not be woken unless the
+  /// coordinator mentions it again — which revives it cold from the board.
+  /// Workers that have not posted `[done]` are never reaped: parked between
+  /// turns they are still `waiting` to the board, and closing them would
+  /// turn them `stopped`, which `@all` broadcasts skip. (Injectable in
+  /// tests.)
+  final Duration doneReapDelay;
+
+  /// How often idle workers are checked for reaping (injectable in tests).
+  final Duration reapInterval;
   final DateTime Function() _clock;
 
   static const int maxStallAlertsPerHead = 3;
@@ -611,6 +626,14 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   // Live worker thread bindings (non-authoritative; status is always probed).
   final Map<String, AgentThread> _workerThreads = {};
   final Map<String, VoidCallback> _workerListeners = {};
+
+  /// Idle reaping: since when each bound worker's session has had nothing
+  /// to do, counted on turn edges ([_onWorkerSessionChanged] clears it the
+  /// moment a turn starts and starts it when one ends) so a short turn
+  /// between two checks still puts the idle clock back to zero. Read by
+  /// [reapIdleWorkers] to count [doneReapDelay] from.
+  final Map<String, DateTime> _workerIdleSince = {};
+  Timer? _reapTimer;
   final Map<String, Set<String>> _seenErrorIds = {};
   final Map<String, Set<String>> _notifiedWorkerErrorIds = {};
   final Map<String, Set<int>> _notifiedWorkerErrorTurnEndSeqs = {};
@@ -911,6 +934,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
 
     _workerThreads[memberName] = thread;
+    _workerIdleSince.remove(memberName);
     final session = thread.session;
     _seenErrorIds[memberName] = <String>{};
     _notifiedWorkerErrorIds[memberName] = <String>{};
@@ -948,6 +972,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   void attachRuntime(OrchestratorRuntime runtime) {
     _runtime = runtime;
     _disposed = false;
+    _reapTimer ??= Timer.periodic(reapInterval, (_) => reapIdleWorkers());
     if (_coordinatorThread() case final coord? when coord.isOpen) {
       _ensureCoordinatorListener(coord);
     }
@@ -960,6 +985,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _stallTimer = null;
     _liveNotifyTimer?.cancel();
     _liveNotifyTimer = null;
+    _reapTimer?.cancel();
+    _reapTimer = null;
+    final reapedThreads = [..._workerThreads.values];
     for (final MapEntry(key: name, value: thread) in _workerThreads.entries) {
       final listener = _workerListeners.remove(name);
       if (thread.isOpen) {
@@ -974,6 +1002,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
     _workerThreads.clear();
     _workerListeners.clear();
+    _workerIdleSince.clear();
     _seenErrorIds.clear();
     _notifiedWorkerErrorIds.clear();
     _notifiedWorkerErrorTurnEndSeqs.clear();
@@ -999,6 +1028,15 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _resumingCoordinator = false;
     _suppressedCoordinatorErrorId = null;
     _runtime = null;
+    // The board is gone from the app: nothing can deliver to its workers any
+    // more, so their CLI processes go too — where the worker is free to be
+    // closed; one the user has open (a pane, a window, an IDE chat) stays
+    // for them, its process ending when the app quits. Their conversations
+    // live on in the board's session ids, to be revived cold when the board
+    // is opened again.
+    for (final thread in reapedThreads) {
+      workspace.closeOrchestratorWorker(thread);
+    }
   }
 
   @override
@@ -1490,6 +1528,13 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   Future<void> stopMember(OrchestratorMemberView member) async {
     final thread = _workerThreads.remove(member.name);
     final listener = _workerListeners.remove(member.name);
+    // Asked before anything is unbound: a worker the user has open (a
+    // pane, a window, an IDE chat) is not closed — a killed member never
+    // revives, so its session is simply left open for the user until the
+    // app quits, rather than yanked from under them.
+    final closable = thread != null
+        ? workspace.canCloseOrchestratorWorker(thread)
+        : false;
     _seenErrorIds.remove(member.name);
     _notifiedWorkerErrorIds.remove(member.name);
     _notifiedWorkerErrorTurnEndSeqs.remove(member.name);
@@ -1511,6 +1556,13 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
           if (!item.held) unawaited(thread.session.cancelQueued(turnId));
         }
         if (thread.session.isStreaming) thread.session.stop();
+        // A killed worker is never resumed, so its CLI process goes too
+        // when it is free to be closed; what it did stays in its kept
+        // session on the board.
+        if (closable) {
+          _workerIdleSince.remove(member.name);
+          workspace.closeOrchestratorWorker(thread);
+        }
       }
     }
     if (clearedWakes) _runtime?.notifyLiveChanged(structural: true);
@@ -1538,6 +1590,115 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       if (session.isStreaming) session.stop();
     }
     if (hadWakes) _runtime?.notifyLiveChanged(structural: true);
+  }
+
+  // --- Idle reaping -----------------------------------------------------------
+  //
+  // A worker's CLI process outlives its turns: [stop] ends the turn, never
+  // the process the session keeps for the next one. Workers the coordinator
+  // will not write to again would hold that process, and the MCP servers it
+  // spawned, for as long as the app runs. So the periodic [reapIdleWorkers]
+  // closes the sessions of workers whose task is done (or whose board is
+  // closed) after [doneReapDelay] idle: their conversations stay on the
+  // board, whose session ids revive them cold on the next wake or resume.
+  // Workers that have not posted `[done]` are never reaped: parked between
+  // turns they are `waiting` to the board, and a closed session would turn
+  // them `stopped`, which `@all` broadcasts skip.
+
+  /// Whether [thread]'s session has nothing to do: no turn under way,
+  /// nothing queued, nothing asked of the user, no history being read, not
+  /// stopped at a usage limit it goes on from once it resets.
+  bool _workerIdle(AgentThread thread) {
+    if (!thread.isOpen || thread.session.isDisposed) return false;
+    final session = thread.session;
+    if (session.loadingHistory ||
+        session.isStreaming ||
+        session.pendingInteraction != null ||
+        session.canStartPlan ||
+        session.queued.isNotEmpty ||
+        (session.usageLimitApplies && session.usageLimitResetsAt != null)) {
+      return false;
+    }
+    return true;
+  }
+
+  /// Closes the CLI processes of done workers idle past [doneReapDelay]
+  /// (on a closed board, every still-bound worker counts as done). Paused
+  /// ones stay (parked deliberately, by the user); so do workers not
+  /// `[done]`, those woken or resumed with their delivery still on the way,
+  /// and those with an error notice or a rate-limit handover in flight.
+  /// The user's own conversations are never touched: bound workers only.
+  @visibleForTesting
+  void reapIdleWorkers() {
+    final runtime = _runtime;
+    if (_disposed || runtime == null) return;
+    final snap = runtime.snapshot;
+    final now = _clock();
+    final pendingRevives = {for (final e in _pendingRevives) e.name};
+    for (final MapEntry(key: name, value: thread)
+        in _workerThreads.entries.toList()) {
+      final member = snap.memberByNameOrSession(name);
+      if (member == null ||
+          member.paused ||
+          (!member.taskDone && !snap.closed) ||
+          _revivingWorkers.contains(name) ||
+          pendingRevives.contains(name) ||
+          _deferredWorkerResumes.containsKey(name) ||
+          (_deferredWorkerWakes[name]?.isNotEmpty ?? false) ||
+          _errorNoticeInFlight.contains(name) ||
+          _rateLimitInFlight.contains(name)) {
+        _workerIdleSince.remove(name);
+        continue;
+      }
+      if (!_workerIdle(thread)) {
+        _workerIdleSince.remove(name);
+        continue;
+      }
+      // The idle mark itself is set on turn edges (a turn ending starts
+      // it, one starting clears it); a worker that has had no turn yet
+      // since it was bound has none to count from.
+      final since = _workerIdleSince[name];
+      if (since == null) continue;
+      if (now.difference(since) < doneReapDelay) continue;
+      _reapWorker(name, thread);
+    }
+  }
+
+  /// Closes [thread] and, only when that will really happen, takes its
+  /// state off the host first — asked before anything is unbound, so a
+  /// worker the user has open (a pane, a window of its own, an IDE chat)
+  /// keeps its binding, keeps serving its member, and a later wake reaches
+  /// the same session: never a second process on one session id. Its state
+  /// lives on in the board, so a later wake or resume revives a reaped
+  /// worker cold with its whole history. Returns whether it was reaped.
+  bool _reapWorker(String memberName, AgentThread thread) {
+    if (!workspace.canCloseOrchestratorWorker(thread)) {
+      _workerIdleSince.remove(memberName);
+      return false;
+    }
+    _workerIdleSince.remove(memberName);
+    final listener = _workerListeners.remove(memberName);
+    _workerThreads.remove(memberName);
+    _seenErrorIds.remove(memberName);
+    _notifiedWorkerErrorIds.remove(memberName);
+    _notifiedWorkerErrorTurnEndSeqs.remove(memberName);
+    _workerWasLoadingHistory.remove(memberName);
+    _errorNoticeInFlight.remove(memberName);
+    _errorNoticeDirty.remove(memberName);
+    _workerWasStreaming.remove(memberName);
+    _lastWorkerSummaries.remove(memberName);
+    _rateLimitInFlight.remove(memberName);
+    _triedFallbackKeys.remove(memberName);
+    _deferredWorkerWakes.remove(memberName);
+    _deferredWorkerResumes.remove(memberName);
+    if (thread.isOpen && !thread.session.isDisposed) {
+      if (listener != null) thread.session.removeListener(listener);
+      SessionTools.unwatchReports(thread);
+    }
+    final closed = workspace.closeOrchestratorWorker(thread);
+    if (closed) debugPrint('Orchestrator reaped idle worker "$memberName".');
+    _runtime?.notifyLiveChanged(structural: true);
+    return closed;
   }
 
   @override
@@ -1652,6 +1813,17 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final wasStreaming = _workerWasStreaming[memberName] ?? false;
     final isStreaming = session.isStreaming;
     _workerWasStreaming[memberName] = isStreaming;
+
+    // The idle clock runs on turn edges, not on reap-check guesses: the
+    // moment a turn starts the idle mark goes, and when one ends it starts
+    // again — so a short turn between two checks still puts the clock back
+    // to zero. (Both fire within one event-loop turn when a queued wake
+    // follows at once, leaving no window for a check in between.)
+    if (isStreaming) {
+      _workerIdleSince.remove(memberName);
+    } else if (wasStreaming) {
+      _workerIdleSince[memberName] = _clock();
+    }
 
     // Diff the worker's live probe summary against the last notified state so
     // pure streamed text deltas cause zero notifications, activity/step bursts
@@ -2430,6 +2602,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final oldListener = _workerListeners.remove(member.name);
     _lastWorkerSummaries.remove(member.name);
     if (detachedOld != null) {
+      // Asked BEFORE its listener goes: a worker the user has open (a pane,
+      // a window, an IDE chat) is not closed — the member carries on on the
+      // replacement regardless, and the old session stays for the user
+      // until the app quits.
+      final closable = workspace.canCloseOrchestratorWorker(detachedOld);
       // Unwatch `_Reports` BEFORE stopping oldThread so no duplicate failure
       // report races back to the coordinator.
       SessionTools.unwatchReports(detachedOld);
@@ -2441,6 +2618,14 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
           if (!item.held) unawaited(detachedOld.session.cancelQueued(turnId));
         }
         if (detachedOld.session.isStreaming) detachedOld.session.stop();
+        // The replacement carries the member on from a fresh session: the
+        // old CLI process goes too when it is free to be closed (its
+        // conversation is kept on disk, in case the user opens it via
+        // SessionLinks).
+        if (closable) {
+          _workerIdleSince.remove(member.name);
+          workspace.closeOrchestratorWorker(detachedOld);
+        }
       }
     }
 

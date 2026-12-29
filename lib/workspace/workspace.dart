@@ -5429,6 +5429,35 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
+  /// Whether [thread] is an orchestrator worker this moment free to be
+  /// closed whole ([closeOrchestratorWorker]): not shown in a pane, a
+  /// window of its own, or an IDE chat, where the user may be reading it.
+  /// The host asks this before it takes its own bindings off, so a worker
+  /// that will not be closed never ends up unbound with its process still
+  /// running.
+  bool canCloseOrchestratorWorker(AgentThread thread) =>
+      !_disposed &&
+      _threads.contains(thread) &&
+      isOrchestratorWorkerThread(thread) &&
+      !_hasPane(thread) &&
+      !_windowAgents.contains(thread) &&
+      !_ideChats.values.any((tabs) => tabs.contains(thread));
+
+  /// Ends an orchestrator worker [thread]'s live conversation and takes it
+  /// off the list: its CLI process is closed, and nothing of it kept in
+  /// memory. What it did stays in its kept session, the id of which the
+  /// orchestrator board holds, so a later wake or resume opens it anew. The
+  /// session catalog is left alone: the conversation itself is kept, unlike
+  /// [delete]. The orchestrator reaps idle workers with this. One shown in
+  /// a pane, a window of its own, or an IDE chat is left alone: the user
+  /// may be reading it. Returns whether it was closed: the caller must not
+  /// unbind a worker this says no to, nor count it as closed.
+  bool closeOrchestratorWorker(AgentThread thread) {
+    if (!canCloseOrchestratorWorker(thread)) return false;
+    _discard(thread);
+    return true;
+  }
+
   /// The agents with a turn under way since last seen: one that ends
   /// without the usage limit has gone on, nothing to continue then.
   final Set<AgentThread> _turnsRun = {};
