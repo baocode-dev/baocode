@@ -180,4 +180,47 @@ void main() {
       SshCore.auto,
     );
   });
+
+  test('RemoteHostSettings.showClaudeModels defaults to true, persists per '
+      'host, and omits default true on save', () {
+    final filePath = p.join(dir.path, 'remote-hosts.json');
+    expect(settings.showClaudeModels('host-a'), isTrue);
+    expect(settings.showClaudeModels('host-b'), isTrue);
+
+    var notifications = 0;
+    settings.addListener(() => notifications++);
+
+    // Setting the default true does nothing and notifies nobody.
+    settings.setShowClaudeModels('host-a', true);
+    expect(notifications, 0);
+    expect(File(filePath).existsSync(), isFalse);
+
+    // Turning off host-a persists only host-a while leaving host-b true.
+    settings.setShowClaudeModels('host-a', false);
+    expect(notifications, 1);
+    expect(settings.showClaudeModels('host-a'), isFalse);
+    expect(settings.showClaudeModels('host-b'), isTrue);
+
+    // Setting false again is a no-op.
+    settings.setShowClaudeModels('host-a', false);
+    expect(notifications, 1);
+
+    final reloaded = RemoteHostSettings(file: filePath);
+    expect(reloaded.showClaudeModels('host-a'), isFalse);
+    expect(reloaded.showClaudeModels('host-b'), isTrue);
+    expect(
+      File(filePath).readAsStringSync(),
+      contains('"showClaudeModels": false'),
+    );
+
+    // Turning host-a back on removes the entry when no other fields are set.
+    settings.setShowClaudeModels('host-a', true);
+    expect(notifications, 2);
+    expect(settings.showClaudeModels('host-a'), isTrue);
+    expect(
+      RemoteHostSettings(file: filePath).showClaudeModels('host-a'),
+      isTrue,
+    );
+    expect(File(filePath).readAsStringSync().trim(), '{}');
+  });
 }

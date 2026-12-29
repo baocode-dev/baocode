@@ -24120,12 +24120,6 @@ abstract class AppLocalizations {
   /// **'Project this computer’s user skills (~/.claude/skills) into a temporary directory for remote agents without changing files on the remote host. Remote skills with the same name take precedence.'**
   String get remoteShareUserSkillsDetail;
 
-  /// No description provided for @remoteBuiltinModelsGroup.
-  ///
-  /// In en, this message translates to:
-  /// **'Models'**
-  String get remoteBuiltinModelsGroup;
-
   /// No description provided for @remoteBuiltinModels.
   ///
   /// In en, this message translates to:
@@ -24137,6 +24131,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Offer the server’s own Claude Code models in the model picker when its core uses Claude Code CLI. Turn off to hide them and show only upstreams and plugins from Settings → Models while continuing to run on the server’s Claude Code CLI.'**
   String get remoteBuiltinModelsDetail;
+
+  /// No description provided for @remoteBuiltinModelsBuiltinCoreHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Uses the built-in core, which already hides the server’s own Claude Code models.'**
+  String get remoteBuiltinModelsBuiltinCoreHint;
 
   /// No description provided for @sidePanelPorts.
   ///

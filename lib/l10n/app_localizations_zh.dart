@@ -14040,14 +14040,14 @@ class AppLocalizationsZh extends AppLocalizations {
       '将本机的用户级 skills（~/.claude/skills）映射到远端临时目录供 SSH 内核使用，不改动远端原有配置。若远端已有同名 skill，优先保留远端版本。';
 
   @override
-  String get remoteBuiltinModelsGroup => '模型';
-
-  @override
   String get remoteBuiltinModels => '显示远端 Claude Code 模型';
 
   @override
   String get remoteBuiltinModelsDetail =>
       '服务器使用 Claude Code CLI 内核时，在模型选择器中显示服务器自带的 Claude Code 模型分组。关闭后仅保留“设置 → 模型”中的上游与插件模型，但仍继续通过服务器上的 Claude Code CLI 运行。';
+
+  @override
+  String get remoteBuiltinModelsBuiltinCoreHint => '当前使用内置内核，本就不展示服务端模型。';
 
   @override
   String get sidePanelPorts => '端口';

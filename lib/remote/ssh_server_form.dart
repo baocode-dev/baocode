@@ -11,32 +11,37 @@ import 'package:bao_remote/client.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
+import '../channel/channel_setup.dart' show ChannelSetup;
 import '../ide/ide_button.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_input.dart';
 import '../ide/ide_menu.dart';
 import '../ide/ide_modal.dart';
 import '../l10n/l10n.dart';
+import '../settings/pages/settings_widgets.dart' show SettingsSwitch;
 import '../theme/codicons.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 
 /// What the form was saved with: the host the app knows the server as (the
 /// one edited, else its address), what it says of it, its [name] (none:
-/// the host), its [password] (null: as it was), and whether to [connect].
+/// the host), its [password] (null: as it was), whether to offer the server's
+/// own Claude Code models ([showClaudeModels]), and whether to [connect].
 typedef SshServerFormResult = ({
   String host,
   SshServer server,
   String? name,
   String? password,
+  bool showClaudeModels,
   bool connect,
 });
 
 /// Shows the form: to add a server ([host] null; at [address] when typed
 /// already), or to edit [host], saved as [server] (as its text says when
 /// not saved yet) and called [name]. [hasPassword] when its password is
-/// kept; [jumps], the hosts it may jump through, by their names
-/// ([labelOf]). Null when cancelled.
+/// kept; [showClaudeModels] whether the server's own Claude Code models are
+/// offered in the picker; [jumps], the hosts it may jump through, by their
+/// names ([labelOf]). Null when cancelled.
 Future<SshServerFormResult?> showSshServerForm(
   BuildContext context, {
   String? host,
@@ -44,6 +49,8 @@ Future<SshServerFormResult?> showSshServerForm(
   SshServer? server,
   String? name,
   bool hasPassword = false,
+  bool showClaudeModels = true,
+  bool channelBuild = ChannelSetup.channelBuild,
   List<String> jumps = const [],
   String Function(String host)? labelOf,
 }) => showIdeModal<SshServerFormResult>(
@@ -56,6 +63,8 @@ Future<SshServerFormResult?> showSshServerForm(
     server: server,
     name: name,
     hasPassword: hasPassword,
+    showClaudeModels: showClaudeModels,
+    channelBuild: channelBuild,
     jumps: [
       for (final jump in jumps)
         if (jump != host) jump,
@@ -115,6 +124,8 @@ class SshServerForm extends StatefulWidget {
     this.server,
     this.name,
     this.hasPassword = false,
+    this.showClaudeModels = true,
+    this.channelBuild = ChannelSetup.channelBuild,
     this.jumps = const [],
     required this.labelOf,
   });
@@ -124,6 +135,8 @@ class SshServerForm extends StatefulWidget {
   final SshServer? server;
   final String? name;
   final bool hasPassword;
+  final bool showClaudeModels;
+  final bool channelBuild;
   final List<String> jumps;
   final String Function(String host) labelOf;
 
@@ -192,6 +205,8 @@ class _SshServerFormState extends State<SshServerForm> {
           server: widget.server,
           name: widget.name,
           hasPassword: widget.hasPassword,
+          showClaudeModels: widget.showClaudeModels,
+          channelBuild: widget.channelBuild,
           jumps: widget.jumps,
           labelOf: widget.labelOf,
           autofocusHost: !editing,
@@ -213,6 +228,8 @@ class SshServerFormFields extends StatefulWidget {
     this.server,
     this.name,
     this.hasPassword = false,
+    this.showClaudeModels = true,
+    this.channelBuild = ChannelSetup.channelBuild,
     this.jumps = const [],
     required this.labelOf,
     this.autofocusHost = false,
@@ -225,6 +242,8 @@ class SshServerFormFields extends StatefulWidget {
   final SshServer? server;
   final String? name;
   final bool hasPassword;
+  final bool showClaudeModels;
+  final bool channelBuild;
   final List<String> jumps;
   final String Function(String host) labelOf;
   final bool autofocusHost;
@@ -245,6 +264,7 @@ class SshServerFormFieldsState extends State<SshServerFormFields> {
   late SshAuth _auth;
   String? _jump;
   late SshCore _core = widget.server?.core ?? SshCore.auto;
+  late bool _showClaudeModels = widget.showClaudeModels;
 
   /// The messages of the fields, once saving was tried.
   final Map<String, String> _errors = {};
@@ -307,6 +327,7 @@ class SshServerFormFieldsState extends State<SshServerFormFields> {
     auth: _auth,
     jump: _jump,
     core: _core,
+    showClaudeModels: _showClaudeModels,
   );
 
   void _syncDirty() {
@@ -384,6 +405,7 @@ class SshServerFormFieldsState extends State<SshServerFormFields> {
       password: _auth == SshAuth.password && password.isNotEmpty
           ? password
           : null,
+      showClaudeModels: _showClaudeModels,
       connect: connect,
     );
   }
@@ -596,6 +618,24 @@ class SshServerFormFieldsState extends State<SshServerFormFields> {
             SshCore.cli => l10n.sshServerCoreCliHint,
           }, top: 0),
         ),
+        if (!widget.channelBuild && _core != SshCore.builtin) ...[
+          const SizedBox(height: 16),
+          SshServerField(
+            label: l10n.remoteBuiltinModels,
+            trailing: Padding(
+              padding: const EdgeInsets.only(left: 12),
+              child: SettingsSwitch(
+                value: _showClaudeModels,
+                semanticLabel: l10n.remoteBuiltinModels,
+                onChanged: (on) {
+                  setState(() => _showClaudeModels = on);
+                  _syncDirty();
+                },
+              ),
+            ),
+            child: SshServerHint(l10n.remoteBuiltinModelsDetail, top: 0),
+          ),
+        ],
       ],
     );
   }
@@ -658,6 +698,7 @@ typedef _FormSnapshot = ({
   SshAuth auth,
   String? jump,
   SshCore core,
+  bool showClaudeModels,
 });
 
 /// A field's label over it; [trailing] at the label's end (a choice that

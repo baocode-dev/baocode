@@ -12,6 +12,7 @@ import 'package:bao_remote/client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../channel/channel_setup.dart' show ChannelSetup;
 import '../chat/widgets/hover_builder.dart';
 import '../ide/ide_button.dart';
 import '../ide/ide_hover.dart';
@@ -21,7 +22,8 @@ import '../ide/ide_modal.dart';
 import '../ide/ide_spinning.dart';
 import '../l10n/l10n.dart';
 import '../platform/app_platform.dart';
-import '../settings/pages/settings_widgets.dart' show SettingsColors;
+import '../settings/pages/settings_widgets.dart'
+    show SettingsColors, SettingsSwitch;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/theme_optical_widgets.dart';
@@ -29,6 +31,7 @@ import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 import 'remote_files.dart';
+import 'remote_host_settings.dart';
 import 'remote_location.dart';
 import 'remote_status.dart' show sshErrorText;
 import 'ssh_host.dart';
@@ -37,13 +40,15 @@ import 'ssh_server_form.dart';
 /// Shows the unified island modal for choosing and managing remote hosts.
 Future<void> showRemoteHostDialog(
   BuildContext context,
-  RemoteHostPickRequest request,
-) => showIdeModal<void>(
+  RemoteHostPickRequest request, {
+  bool channelBuild = ChannelSetup.channelBuild,
+}) => showIdeModal<void>(
   context,
   alignment: const Alignment(0, -0.3),
   builder: (dialogContext) => RemoteHostDialog(
     request: request,
     onClose: () => Navigator.pop(dialogContext),
+    channelBuild: channelBuild,
   ),
 );
 
@@ -51,12 +56,21 @@ enum _HostFilter { all, saved, config, wsl }
 
 /// Unified Master-Detail island dialog for picking and managing remote hosts.
 class RemoteHostDialog extends StatefulWidget {
-  const RemoteHostDialog({super.key, required this.request, this.onClose});
+  const RemoteHostDialog({
+    super.key,
+    required this.request,
+    this.onClose,
+    this.channelBuild = ChannelSetup.channelBuild,
+  });
 
   final RemoteHostPickRequest request;
 
   /// Closes the dialog; defaults to `Navigator.maybePop(context)`.
   final VoidCallback? onClose;
+
+  /// Whether this is the channel build ([ChannelSetup.channelBuild]);
+  /// overridable under test.
+  final bool channelBuild;
 
   @override
   State<RemoteHostDialog> createState() => _RemoteHostDialogState();
@@ -1068,6 +1082,7 @@ class _RemoteHostDialogState extends State<RemoteHostDialog> {
             child: SshServerFormFields(
               key: _formKey,
               address: _addPrefill,
+              channelBuild: widget.channelBuild,
               jumps: _jumpChoices,
               labelOf: _labelOf,
               autofocusHost: true,
@@ -1176,6 +1191,9 @@ class _RemoteHostDialogState extends State<RemoteHostDialog> {
                   server: entry.server,
                   name: entry.label == entry.host ? null : entry.label,
                   hasPassword: hasPassword,
+                  showClaudeModels: RemoteHostSettings.instance
+                      .showClaudeModels(entry.host),
+                  channelBuild: widget.channelBuild,
                   jumps: _jumpChoices,
                   labelOf: _labelOf,
                   autofocusHost: false,
@@ -1344,6 +1362,33 @@ class _RemoteHostDialogState extends State<RemoteHostDialog> {
                       SshCore.builtin => l10n.sshServerCoreBuiltinHint,
                       SshCore.cli => l10n.sshServerCoreCliHint,
                     }, top: 0),
+                  ),
+                ],
+                if (!widget.channelBuild &&
+                    (currentCore ?? entry.server?.core) != SshCore.builtin) ...[
+                  const SizedBox(height: 16),
+                  SshServerField(
+                    label: l10n.remoteBuiltinModels,
+                    trailing: Padding(
+                      padding: const EdgeInsets.only(left: 12),
+                      child: SettingsSwitch(
+                        value: RemoteHostSettings.instance.showClaudeModels(
+                          entry.host,
+                        ),
+                        semanticLabel: l10n.remoteBuiltinModels,
+                        onChanged: (on) {
+                          RemoteHostSettings.instance.setShowClaudeModels(
+                            entry.host,
+                            on,
+                          );
+                          setState(() {});
+                        },
+                      ),
+                    ),
+                    child: SshServerHint(
+                      l10n.remoteBuiltinModelsDetail,
+                      top: 0,
+                    ),
                   ),
                 ],
                 if (entry.isConfig && widget.request.onOpenConfig != null) ...[
