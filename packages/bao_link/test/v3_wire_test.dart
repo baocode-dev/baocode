@@ -1229,6 +1229,89 @@ void main() {
       expect(zoneErrors, isEmpty);
     });
   });
+
+  group('V3ScreenMediaHeader & V3BufferedRawStream', () {
+    test('encodes and decodes 17-byte control/media headers and rejects invalid input', () {
+      final pairId = Uint8List.fromList(List<int>.generate(16, (i) => i + 1));
+      final ctrlBytes = V3ScreenMediaHeader.encode(
+        role: V3ScreenMediaHeader.roleControl,
+        pairId: pairId,
+      );
+      expect(ctrlBytes.length, 17);
+      expect(ctrlBytes[0], 0x01);
+
+      final decodedCtrl = V3ScreenMediaHeader.decode(ctrlBytes);
+      expect(decodedCtrl.role, V3ScreenMediaHeader.roleControl);
+      expect(decodedCtrl.pairId, equals(pairId));
+      expect(decodedCtrl.pairIdHex, equals('0102030405060708090a0b0c0d0e0f10'));
+
+      final mediaBytes = V3ScreenMediaHeader.encode(
+        role: V3ScreenMediaHeader.roleMedia,
+        pairId: pairId,
+      );
+      final decodedMedia = V3ScreenMediaHeader.decode(mediaBytes);
+      expect(decodedMedia.role, V3ScreenMediaHeader.roleMedia);
+      expect(decodedMedia.pairIdHex, equals(decodedCtrl.pairIdHex));
+
+      expect(
+        () => V3ScreenMediaHeader.encode(role: 0x03, pairId: pairId),
+        throwsArgumentError,
+      );
+      expect(
+        () => V3ScreenMediaHeader.encode(
+          role: V3ScreenMediaHeader.roleControl,
+          pairId: Uint8List(15),
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => V3ScreenMediaHeader.decode(Uint8List(16)),
+        throwsFormatException,
+      );
+      expect(
+        () => V3ScreenMediaHeader.decode(Uint8List.fromList([0x00, ...pairId])),
+        throwsFormatException,
+      );
+    });
+
+    test('V3BufferedRawStream handles split and coalesced 17B headers without dropping trailing chunks', () async {
+      final (clientRaw, serverRaw) = MemoryV3RawStream.pair();
+      final buffered = V3BufferedRawStream(serverRaw);
+      final pairId = Uint8List.fromList(List<int>.filled(16, 0xAB));
+      final header = V3ScreenMediaHeader.encode(
+        role: V3ScreenMediaHeader.roleControl,
+        pairId: pairId,
+      );
+      final handshake = Uint8List.fromList(utf8.encode('{"mode":"preview"}'));
+      final packet = Uint8List.fromList([0x12, 1, 0, 0, 0, 2, 0, 0, 0]);
+
+      // Write split header (first 5 bytes, then remaining 12 bytes coalesced with handshake JSON).
+      await clientRaw.write(Uint8List.sublistView(header, 0, 5));
+      await clientRaw.write(
+        Uint8List.fromList([...header.sublist(5), ...handshake]),
+      );
+      await clientRaw.write(packet);
+
+      final readHeader = await buffered.readExact(
+        V3ScreenMediaHeader.headerLength,
+        timeout: const Duration(seconds: 2),
+      );
+      expect(readHeader, equals(header));
+
+      final readHandshake = await buffered.readNextChunk(
+        timeout: const Duration(seconds: 2),
+      );
+      expect(readHandshake, equals(handshake));
+
+      final nextPacket = await buffered.incoming.first.timeout(
+        const Duration(seconds: 2),
+      );
+      expect(nextPacket, equals(packet));
+
+      buffered.reset();
+      clientRaw.reset();
+    });
+  });
 }
 
 class _DelayedOpenV3Connection implements V3Connection {

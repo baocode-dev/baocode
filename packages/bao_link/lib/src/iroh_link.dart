@@ -416,40 +416,47 @@ class IrohLinkNode implements LinkNode {
     Object? overallLastError;
     IrohConnection? accepted;
 
-    final result = await _alpnNegotiator.negotiate(address.id, (offered) async {
-      Object? lastError;
-      for (final alpn in offered) {
-        if (attemptedAlpns.contains(alpn)) continue;
-        final remaining = connectTimeout - dialWatch.elapsed;
-        if (remaining <= Duration.zero) {
-          throw overallLastError ??
-              lastError ??
-              const LinkClosedException('negotiation timed out');
+    final AlpnNegotiationResult result;
+    try {
+      result = await _alpnNegotiator.negotiate(address.id, (offered) async {
+        Object? lastError;
+        for (final alpn in offered) {
+          if (attemptedAlpns.contains(alpn)) continue;
+          final remaining = connectTimeout - dialWatch.elapsed;
+          if (remaining <= Duration.zero) {
+            throw overallLastError ??
+                lastError ??
+                const LinkClosedException('negotiation timed out');
+          }
+          attemptedAlpns.add(alpn);
+          try {
+            final conn = (use0Rtt && alpn == linkV3Alpn)
+                ? await _endpoint.connect0Rtt(
+                    irohAddr,
+                    alpn: alpn,
+                    timeout: remaining,
+                  )
+                : await _endpoint.connect(
+                    irohAddr,
+                    alpn: alpn,
+                    timeout: remaining,
+                  );
+            accepted = conn;
+            return conn.alpn.isEmpty ? alpn : conn.alpn;
+          } on Object catch (error) {
+            lastError = error;
+            overallLastError = error;
+          }
         }
-        attemptedAlpns.add(alpn);
-        try {
-          final conn = (use0Rtt && alpn == linkV3Alpn)
-              ? await _endpoint.connect0Rtt(
-                  irohAddr,
-                  alpn: alpn,
-                  timeout: remaining,
-                )
-              : await _endpoint.connect(
-                  irohAddr,
-                  alpn: alpn,
-                  timeout: remaining,
-                );
-          accepted = conn;
-          return conn.alpn.isEmpty ? alpn : conn.alpn;
-        } on Object catch (error) {
-          lastError = error;
-          overallLastError = error;
-        }
-      }
-      if (lastError != null) throw lastError;
-      if (overallLastError != null) throw overallLastError!;
-      throw const LinkClosedException('no ALPN succeeded');
-    });
+        if (lastError != null) throw lastError;
+        if (overallLastError != null) throw overallLastError!;
+        throw const LinkClosedException('no ALPN succeeded');
+      });
+    } on IrohException catch (error) {
+      throw LinkClosedException(error.message);
+    } on IrohClosedException catch (error) {
+      throw LinkClosedException(error.reason);
+    }
 
     final conn = accepted;
     if (conn == null) {

@@ -20,6 +20,7 @@ import '../platform/event_log.dart';
 import '../remote/iroh_peer_backend.dart';
 import '../remote/remote_host_broker.dart';
 import '../remote/ssh_host.dart';
+import '../update/version.dart';
 import '../workspace/workspace.dart';
 import 'link_host.dart';
 import 'link_platform_io.dart';
@@ -163,6 +164,8 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     this.maxChatMediaUploadBytes = 64 * 1024 * 1024,
     this.maxAvatarUploadBytes = 32 * 1024 * 1024,
     this.maxServerUploadBytes = 256 * 1024 * 1024,
+    this.mediaPairTimeout = const Duration(seconds: 10),
+    this.maxPendingMediaPairsPerPeer = 8,
     this.peerServerVersion = '1.0.0',
     this.peerServerBinaryProvider,
     this.deviceName = '',
@@ -242,6 +245,7 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
       onResolveInteraction: onResolveInteraction,
       staticResourceLoader: staticResourceLoader,
       fallbackRpcHandler: onLegacyWorkspaceRpc ?? _handleLegacyWorkspaceRpc,
+      onPeerAwayChanged: _onPeerAwayChanged,
       nowMs: nowMs,
     );
 
@@ -280,6 +284,7 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     _unsubscribePolicyRevoke = this.policyStore.addRevocationListener(
       _onPolicyRevoked,
     );
+    linkHost?.addListener(_onLinkHostChanged);
   }
 
   final Workspace workspace;
@@ -311,6 +316,8 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
   final int maxChatMediaUploadBytes;
   final int maxAvatarUploadBytes;
   final int maxServerUploadBytes;
+  final Duration mediaPairTimeout;
+  final int maxPendingMediaPairsPerPeer;
   final String peerServerVersion;
   final LocalServerBinaryProvider? peerServerBinaryProvider;
   final String deviceName;
@@ -332,21 +339,41 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
   final Map<String, Set<void Function()>> _blobTeardownHooks = {};
   final Map<
     String,
-    ({WorkspaceBridge bridge, LinkPeer client, MemoryLinkNetwork net})
+    ({
+      WorkspaceBridge bridge,
+      LinkPeer client,
+      StreamSubscription<LinkEvent> eventsSub,
+      MemoryLinkNetwork net,
+    })
   >
   _legacyBridges = {};
   final Map<
     String,
-    Future<({WorkspaceBridge bridge, LinkPeer client, MemoryLinkNetwork net})>
+    Future<
+      ({
+        WorkspaceBridge bridge,
+        LinkPeer client,
+        StreamSubscription<LinkEvent> eventsSub,
+        MemoryLinkNetwork net,
+      })
+    >
   >
   _pendingLegacyBridges = {};
+  final Map<String, Map<String, _PendingMediaStream>> _pendingMediaPairs = {};
+  final Map<String, LinkPath> _peerPaths = {};
+  final Map<String, StreamSubscription<LinkPath>> _peerPathSubs = {};
+  final Map<String, bool> _peerAway = {};
+  final Set<String> _pendingUnpairPeers = {};
+  final Map<String, Timer> _pendingUnpairTimers = {};
   MeshNode? _meshNode;
   StreamSubscription<MeshNodeEvent>? _meshEventsSub;
   ChannelAttentionHost? _attentionHost;
   MeshPairingSession? _currentPairingSession;
   Future<void> _savingPolicy = Future<void>.value();
   Future<void>? _policyLoadFuture;
+  bool _policyLoaded = false;
   bool _loadingPolicy = false;
+  bool _syncingPairedPolicies = false;
   bool _initialized = false;
   bool _disposed = false;
   int _forceNetworkChangeCount = 0;
@@ -390,6 +417,97 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
   @override
   Future<void> revokeMeshPeer(String peerId) => revokePeer(peerId);
 
+  @override
+  bool isPeerConnected(String peerId) {
+    final normalized = peerId.toLowerCase();
+    final session = _meshNode?.peerOf(normalized);
+    return session != null && !session.isClosed;
+  }
+
+  @override
+  LinkPath? peerPathOf(String peerId) {
+    final normalized = peerId.toLowerCase();
+    final session = _meshNode?.peerOf(normalized);
+    if (session == null || session.isClosed) return null;
+    final recorded = _peerPaths[normalized];
+    final srttMs = session.v3Peer.srttMs;
+    final srttDuration = srttMs == null
+        ? null
+        : Duration(milliseconds: srttMs.round());
+    if (recorded != null) {
+      if (recorded.rtt == null && srttDuration != null) {
+        return LinkPath(
+          recorded.kind,
+          rtt: srttDuration,
+          addr: recorded.addr,
+          relay: recorded.relay,
+        );
+      }
+      return recorded;
+    }
+    if (srttDuration != null) {
+      return LinkPath(LinkPathKind.none, rtt: srttDuration);
+    }
+    return null;
+  }
+
+  @override
+  bool isPeerInForeground(String peerId) {
+    final normalized = peerId.toLowerCase();
+    return isPeerConnected(normalized) && !(_peerAway[normalized] ?? false);
+  }
+
+  @override
+  void authorizePairedPhone(String peerId) {
+    if (_disposed) return;
+    final normalized = peerId.toLowerCase();
+    _pendingUnpairTimers.remove(normalized)?.cancel();
+    _pendingUnpairPeers.remove(normalized);
+    if (_policyLoaded) {
+      _grantPairedPhoneScopes(normalized, allowUnrevoke: true);
+      return;
+    }
+    unawaited(
+      ensurePolicyLoaded().then((_) {
+        if (!_disposed) {
+          _grantPairedPhoneScopes(normalized, allowUnrevoke: true);
+        }
+      }),
+    );
+  }
+
+  /// Resolved desktop display name, falling back to `linkHost.deviceInfo` and
+  /// the OS hostname when no explicit constructor override was provided.
+  String get effectiveDeviceName {
+    if (deviceName.isNotEmpty) return deviceName;
+    final fromHost = linkHost?.deviceInfo.name ?? '';
+    if (fromHost.isNotEmpty) return fromHost;
+    final host = Platform.localHostname;
+    return host.endsWith('.local')
+        ? host.substring(0, host.length - '.local'.length)
+        : host;
+  }
+
+  /// Resolved desktop OS description, falling back to `linkHost.deviceInfo`
+  /// and [Platform.operatingSystem] when no explicit override was provided.
+  String get effectiveOs {
+    if (os.isNotEmpty) return os;
+    final fromHost = linkHost?.deviceInfo.system ?? '';
+    if (fromHost.isNotEmpty) return fromHost;
+    return Platform.operatingSystem;
+  }
+
+  /// Resolved desktop app version string.
+  String get effectiveAppVersion =>
+      appVersion.isNotEmpty ? appVersion : appVersionString;
+
+  /// Count of currently buffered half-open v3 media screen streams.
+  @visibleForTesting
+  int get pendingMediaPairCount => _pendingMediaPairs.values.fold<int>(
+    0,
+    (sum, peerMap) => sum + peerMap.length,
+  );
+
   /// Count of `forceNetworkChange()` triggers issued (useful for diagnostics
   /// and wake-recovery tests).
   @visibleForTesting
@@ -432,34 +550,146 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
 
   Future<void> _loadPersistedPolicy() async {
     final disk = policyDiskStore;
-    if (disk == null) return;
-    final loaded = await disk.load();
-    final json = loaded.toJson();
-    final peers = json['peers'];
-    if (peers is! Map<String, Object?>) return;
-    _loadingPolicy = true;
-    try {
-      for (final entry in peers.entries) {
-        final rawPolicy = entry.value;
-        if (rawPolicy is! Map<String, Object?>) continue;
-        final policy = CapabilityPolicy.fromJson(rawPolicy);
-        if (policy.revoked) {
-          policyStore.revoke(
-            policy.peerDeviceId,
-            reason: 'persisted_revocation',
-          );
-          continue;
-        }
-        // Strictly admit only non-expiring permanent grants from disk.
-        for (final grant in policy.grants.values) {
-          if (grant.duration == CapabilityGrantDuration.permanent &&
-              grant.expiresAtMs == 0) {
-            policyStore.grant(policy.peerDeviceId, grant);
+    if (disk != null) {
+      final loaded = await disk.load();
+      final json = loaded.toJson();
+      final peers = json['peers'];
+      if (peers is Map<String, Object?>) {
+        _loadingPolicy = true;
+        try {
+          for (final entry in peers.entries) {
+            final rawPolicy = entry.value;
+            if (rawPolicy is! Map<String, Object?>) continue;
+            final policy = CapabilityPolicy.fromJson(rawPolicy);
+            if (policy.revoked) {
+              policyStore.revoke(
+                policy.peerDeviceId,
+                reason: 'persisted_revocation',
+              );
+              continue;
+            }
+            // Strictly admit only non-expiring permanent grants from disk.
+            for (final grant in policy.grants.values) {
+              if (grant.duration == CapabilityGrantDuration.permanent &&
+                  grant.expiresAtMs == 0) {
+                policyStore.grant(policy.peerDeviceId, grant);
+              }
+            }
           }
+        } finally {
+          _loadingPolicy = false;
         }
       }
+    }
+    _policyLoaded = true;
+    _syncPairedPhonePolicies();
+  }
+
+  static const List<String> _basePairedPhoneScopes = [
+    MeshScope.sessionRead,
+    MeshScope.sessionInteract,
+    MeshScope.filesProject,
+  ];
+
+  void _onLinkHostChanged() {
+    if (_disposed) return;
+    if (!_policyLoaded) {
+      unawaited(ensurePolicyLoaded());
+      return;
+    }
+    _syncPairedPhonePolicies();
+  }
+
+  void _syncPairedPhonePolicies() {
+    final host = linkHost;
+    if (_disposed || host == null || _syncingPairedPolicies) return;
+    _syncingPairedPolicies = true;
+    try {
+      final prevGlobalView = authGuard.globalScreenViewEnabled;
+      final prevGlobalControl = authGuard.globalScreenControlEnabled;
+      authGuard.globalScreenViewEnabled = host.allowScreenView;
+      authGuard.globalScreenControlEnabled = host.allowScreenControl;
+
+      for (final phone in host.phones) {
+        _grantPairedPhoneScopes(phone.id, allowUnrevoke: false);
+      }
+
+      if (prevGlobalView != authGuard.globalScreenViewEnabled ||
+          prevGlobalControl != authGuard.globalScreenControlEnabled) {
+        screenHost.notifyPolicyChanged();
+      }
     } finally {
-      _loadingPolicy = false;
+      _syncingPairedPolicies = false;
+    }
+  }
+
+  void _grantPairedPhoneScopes(String peerId, {required bool allowUnrevoke}) {
+    final host = linkHost;
+    if (_disposed || host == null) return;
+    final normalized = peerId.toLowerCase();
+    if (!isValidDeviceId(normalized)) return;
+    if (_pendingUnpairPeers.contains(normalized)) return;
+
+    final existing = policyStore.policyFor(normalized);
+    if (!allowUnrevoke && (existing?.revoked ?? false)) {
+      // Never revive a peer explicitly revoked in MeshPolicyStore.
+      return;
+    }
+
+    var changed = false;
+    bool hasPermanentGrant(CapabilityPolicy? policy, String scope) {
+      if (policy == null || policy.revoked) return false;
+      final grant = policy.grants[scope];
+      return grant != null &&
+          grant.enabled &&
+          grant.duration == CapabilityGrantDuration.permanent &&
+          grant.expiresAtMs == 0;
+    }
+
+    void ensureGrant(String scope) {
+      final current = policyStore.policyFor(normalized);
+      if (hasPermanentGrant(current, scope)) return;
+      policyStore.grant(
+        normalized,
+        CapabilityGrant(
+          scope: scope,
+          duration: CapabilityGrantDuration.permanent,
+          grantedAtMs: _nowMs(),
+        ),
+      );
+      changed = true;
+    }
+
+    void ensureRevoked(String scope) {
+      final current = policyStore.policyFor(normalized);
+      if (current == null || current.revoked) return;
+      if (!current.grants.containsKey(scope)) return;
+      policyStore.revoke(
+        normalized,
+        scope: scope,
+        reason: 'host_screen_toggle_disabled',
+      );
+      changed = true;
+    }
+
+    for (final scope in _basePairedPhoneScopes) {
+      ensureGrant(scope);
+    }
+
+    if (host.allowScreenView) {
+      ensureGrant(MeshScope.screenView);
+    } else {
+      ensureRevoked(MeshScope.screenView);
+    }
+
+    if (host.allowScreenControl) {
+      ensureGrant(MeshScope.screenControl);
+    } else {
+      ensureRevoked(MeshScope.screenControl);
+    }
+
+    if (changed) {
+      screenHost.notifyPolicyChanged();
     }
   }
 
@@ -496,9 +726,9 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
       identity: identity,
       linkNode: node,
       role: DeviceRole.desktop,
-      deviceName: deviceName,
-      os: os,
-      appVersion: appVersion,
+      deviceName: effectiveDeviceName,
+      os: effectiveOs,
+      appVersion: effectiveAppVersion,
       roster: roster,
       presenceTracker: presenceTracker,
       policyStore: policyStore,
@@ -510,6 +740,7 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
       onPeerRpc: _handleRpc,
       onPeerBlobStream: _handleUnifiedBlobStream,
       onPeerRawTunnelStream: remoteBroker.handleRawTunnelStream,
+      onPeerMediaStream: _handleMediaStream,
       onLegacyPeer: (legacy) {
         unawaited(() async {
           await ensurePolicyLoaded();
@@ -560,6 +791,9 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
         await workspaceService.detachPeer(peerId);
         await remoteBroker.detachPeer(peerId);
         _disposeLegacyBridge(peerId);
+        _clearPendingMediaPairs(peerId);
+        _stopPeerPathWatch(peerId);
+        _peerAway.remove(peerId.toLowerCase());
         _killBlobHooks(peerId);
       }
     }
@@ -583,6 +817,9 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
         await workspaceService.detachPeer(peerId);
         await remoteBroker.detachPeer(peerId);
         _disposeLegacyBridge(peerId);
+        _clearPendingMediaPairs(peerId);
+        _stopPeerPathWatch(peerId);
+        _peerAway.remove(peerId.toLowerCase());
         _killBlobHooks(peerId);
       }
     }
@@ -661,6 +898,7 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
   // --- MeshNode dispatch ------------------------------------------------------
 
   void _onMeshPeerAttached(MeshPeerSession session) {
+    final normalized = session.deviceId.toLowerCase();
     final allowedSessions = allowedSessionsForPeer?.call(session.deviceId);
     workspaceService.attachPeer(
       session.deviceId,
@@ -668,7 +906,9 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
       authGuard: authGuard,
       allowedSessions: allowedSessions,
     );
+    _startPeerPathWatch(normalized, session);
     _syncConnectedDeviceCount();
+    if (!_disposed) notifyListeners();
   }
 
   void _onMeshPeerDetached(String peerId) {
@@ -676,8 +916,52 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     unawaited(workspaceService.detachPeer(normalized));
     unawaited(remoteBroker.detachPeer(normalized));
     _disposeLegacyBridge(normalized);
+    _clearPendingMediaPairs(normalized);
+    _stopPeerPathWatch(normalized);
+    _peerAway.remove(normalized);
     _killBlobHooks(normalized);
+    linkHost?.touchPhoneLastSeen(normalized);
     _syncConnectedDeviceCount();
+    if (!_disposed) notifyListeners();
+  }
+
+  void _startPeerPathWatch(String normalized, MeshPeerSession session) {
+    _stopPeerPathWatch(normalized);
+    unawaited(
+      session.connection.linkPath().then((path) {
+        if (_disposed || !identical(_meshNode?.peerOf(normalized), session)) {
+          return;
+        }
+        if (_peerPaths[normalized] != path) {
+          _peerPaths[normalized] = path;
+          notifyListeners();
+        }
+      }),
+    );
+    _peerPathSubs[normalized] = session.connection.linkPaths.listen((path) {
+      if (_disposed || !identical(_meshNode?.peerOf(normalized), session)) {
+        return;
+      }
+      if (_peerPaths[normalized] != path) {
+        _peerPaths[normalized] = path;
+        notifyListeners();
+      }
+    }, onError: (Object _) {});
+  }
+
+  void _stopPeerPathWatch(String peerId) {
+    final normalized = peerId.toLowerCase();
+    _peerPaths.remove(normalized);
+    final sub = _peerPathSubs.remove(normalized);
+    if (sub != null) {
+      unawaited(sub.cancel());
+    }
+  }
+
+  void _onPeerAwayChanged(String peerId, bool away) {
+    final normalized = peerId.toLowerCase();
+    _peerAway[normalized] = away;
+    _legacyBridges[normalized]?.bridge.setAway(away);
   }
 
   Future<pb.SyncHelloAck> _handleSyncHello(
@@ -696,11 +980,22 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
 
   Future<Uint8List> _handleRpc(String peerId, V3RpcRequest request) async {
     await ensurePolicyLoaded();
+    final normalized = peerId.toLowerCase();
+    if (_pendingUnpairPeers.contains(normalized)) {
+      throw const V3ProtocolException(
+        pb.ErrorCode.ERROR_CODE_UNPAIRED,
+        'Not paired',
+      );
+    }
     switch (request.method) {
       case RemoteBrokerMethods.openSession:
       case RemoteBrokerMethods.closeSession:
       case RemoteBrokerMethods.sshJump:
         return remoteBroker.handleRpc(peerId, request);
+      case LinkMethods.push:
+        return _handlePushRpc(normalized, request);
+      case LinkMethods.unpair:
+        return _handleUnpairRpc(normalized, request);
       default:
         final callbacks = workspaceService.callbacksForPeer(
           peerId,
@@ -709,6 +1004,99 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
         );
         return await callbacks.onRpc(request);
     }
+  }
+
+  Future<Uint8List> _handlePushRpc(
+    String normalized,
+    V3RpcRequest request,
+  ) async {
+    if (request.isEarlyData) {
+      throw const V3ProtocolException(
+        pb.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+        'Method push is forbidden in QUIC 0-RTT early data',
+        retryable: true,
+      );
+    }
+    if (allowedSessionsForPeer?.call(normalized) != null) {
+      throw const V3ProtocolException(
+        pb.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+        'Method push is denied for session-scoped peers',
+        requiredCapability: MeshScope.sessionInteract,
+      );
+    }
+    _requireRpcScope(normalized, MeshScope.sessionInteract);
+    final params = _decodeRpcJsonMap(request.payload);
+    linkHost?.updatePhonePush(normalized, params);
+    return Uint8List.fromList(utf8.encode(jsonEncode(const {'result': null})));
+  }
+
+  Future<Uint8List> _handleUnpairRpc(
+    String normalized,
+    V3RpcRequest request,
+  ) async {
+    if (request.isEarlyData) {
+      throw const V3ProtocolException(
+        pb.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+        'Method unpair is forbidden in QUIC 0-RTT early data',
+        retryable: true,
+      );
+    }
+    if (allowedSessionsForPeer?.call(normalized) != null) {
+      throw const V3ProtocolException(
+        pb.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+        'Method unpair is denied for session-scoped peers',
+        requiredCapability: MeshScope.sessionRead,
+      );
+    }
+    _requireRpcScope(normalized, MeshScope.sessionRead);
+    _pendingUnpairPeers.add(normalized);
+    _clearPendingMediaPairs(normalized);
+    linkHost?.removePhoneFromRemoteUnpair(normalized);
+    _pendingUnpairTimers.remove(normalized)?.cancel();
+    _pendingUnpairTimers[normalized] = Timer(
+      const Duration(milliseconds: 200),
+      () {
+        _pendingUnpairTimers.remove(normalized);
+        _pendingUnpairPeers.remove(normalized);
+        if (!_disposed) {
+          unawaited(revokePeer(normalized, reason: 'peer_unpaired'));
+        }
+      },
+    );
+    return Uint8List.fromList(utf8.encode(jsonEncode(const {'result': null})));
+  }
+
+  void _requireRpcScope(String normalized, String scope) {
+    final decision = authGuard.authorize(normalized, scope, nowMs: _nowMs());
+    if (decision is PermissionRequired) {
+      throw V3ProtocolException(
+        decision.reason == 'peer_revoked'
+            ? pb.ErrorCode.ERROR_CODE_REVOKED
+            : pb.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+        decision.reason,
+        requiredCapability: scope,
+      );
+    }
+  }
+
+  static Map<String, Object?> _decodeRpcJsonMap(Uint8List payload) {
+    if (payload.isEmpty) return const {};
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(utf8.decode(payload));
+    } on FormatException catch (error) {
+      throw V3ProtocolException(
+        pb.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+        'Invalid JSON payload: ${error.message}',
+      );
+    }
+    if (decoded is! Map<String, Object?>) {
+      throw const V3ProtocolException(
+        pb.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
+        'Expected JSON object payload',
+      );
+    }
+    return decoded;
   }
 
   /// Active legacy WorkspaceBridge count (visible for concurrency regression tests).
@@ -734,14 +1122,25 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
         }
       }
     }
-    return entry.bridge.handle(method, params);
+    final result = await entry.bridge.handle(method, params);
+    if (result is LinkPieces) {
+      return V3WorkspaceService.materializeLinkPiecesForV3(result);
+    }
+    return result;
   }
 
-  Future<({WorkspaceBridge bridge, LinkPeer client, MemoryLinkNetwork net})>
+  Future<
+    ({
+      WorkspaceBridge bridge,
+      LinkPeer client,
+      StreamSubscription<LinkEvent> eventsSub,
+      MemoryLinkNetwork net,
+    })
+  >
   _createLegacyBridge(String normalized) async {
     final net = MemoryLinkNetwork();
     final serverNode = net.node('server-$normalized');
-    final clientNode = net.node('client-$normalized');
+    final clientNode = net.node(normalized);
     final serverConnFut = serverNode.incoming.first;
     final clientConn = await clientNode.connect(
       LinkAddress('server-$normalized'),
@@ -753,20 +1152,37 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     ]);
     final serverPeer = peers[0];
     final clientPeer = peers[1];
-    final bridge = WorkspaceBridge(
-      workspace: workspace,
-      peer: serverPeer,
-      device: _currentDeviceInfo,
-      filesOf: linkHost?.filesOf ?? hostFilesOf,
-      reachHost: linkHost?.reachHost ?? reachProjectHost,
-      customizations: customizations,
-      bots: bots,
-      quota: linkHost?.quota,
-      screenHost: screenHost,
-    )..start();
+    final eventsSub = clientPeer.events.listen((event) {
+      if (_disposed) return;
+      workspaceService.sendLegacyEvent(
+        normalized,
+        event.name,
+        event.data,
+        allowWhenAway: true,
+      );
+    });
+    final bridge =
+        WorkspaceBridge(
+            workspace: workspace,
+            peer: serverPeer,
+            device: _currentDeviceInfo,
+            branchOf: linkHost?.branchOfProject,
+            filesOf: linkHost?.filesOf ?? hostFilesOf,
+            reachHost: linkHost?.reachHost ?? reachProjectHost,
+            customizations: customizations,
+            bots: bots,
+            quota: linkHost?.quota,
+            screenHost: screenHost,
+            hasPushToken: linkHost == null
+                ? null
+                : () => linkHost!.hasPushTokenFor(normalized),
+          )
+          ..setAway(_peerAway[normalized] ?? false)
+          ..start();
     final revoked = policyStore.policyFor(normalized)?.revoked ?? false;
     final stillConnected = _meshNode?.peerIds.contains(normalized) ?? false;
     if (_disposed || revoked || !stillConnected) {
+      unawaited(eventsSub.cancel());
       bridge.dispose();
       unawaited(clientPeer.close());
       if (revoked) {
@@ -779,7 +1195,12 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
         'Peer disconnected while opening legacy workspace bridge',
       );
     }
-    final created = (bridge: bridge, client: clientPeer, net: net);
+    final created = (
+      bridge: bridge,
+      client: clientPeer,
+      eventsSub: eventsSub,
+      net: net,
+    );
     _legacyBridges[normalized] = created;
     return created;
   }
@@ -789,8 +1210,219 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     _pendingLegacyBridges.remove(normalized);
     final entry = _legacyBridges.remove(normalized);
     if (entry == null) return;
+    unawaited(entry.eventsSub.cancel());
     entry.bridge.dispose();
     unawaited(entry.client.close());
+  }
+
+  // --- STREAM_KIND_MEDIA (Protocol v3 dual-stream remote screen) --------------
+
+  /// Exposes [_handleMediaStream] for deterministic unit tests without
+  /// requiring a full native QUIC endpoint.
+  @visibleForTesting
+  void handleMediaStreamForTest(String peerId, V3IncomingStream incoming) =>
+      _handleMediaStream(peerId, incoming);
+
+  bool _canPeerViewScreen(String peerId) {
+    final normalized = peerId.toLowerCase();
+    if (_pendingUnpairPeers.contains(normalized)) return false;
+    if (linkHost case final host? when !host.allowScreenView) return false;
+    if (!authGuard.globalScreenViewEnabled) return false;
+    return _isScopeAllowed(normalized, MeshScope.screenView);
+  }
+
+  bool _canPeerControlScreen(String peerId) {
+    final normalized = peerId.toLowerCase();
+    if (!_canPeerViewScreen(normalized)) return false;
+    if (linkHost case final host? when !host.allowScreenControl) return false;
+    if (!authGuard.globalScreenControlEnabled) return false;
+    return _isScopeAllowed(normalized, MeshScope.screenControl);
+  }
+
+  void _handleMediaStream(String peerId, V3IncomingStream incoming) {
+    unawaited(() async {
+      if (_disposed ||
+          incoming.isEarlyData ||
+          incoming is! V3IncomingRawStream) {
+        incoming.reset();
+        return;
+      }
+      await ensurePolicyLoaded();
+      if (_disposed) {
+        incoming.reset();
+        return;
+      }
+      final normalized = peerId.toLowerCase();
+      if (!_canPeerViewScreen(normalized)) {
+        incoming.reset();
+        return;
+      }
+
+      final buffered = V3BufferedRawStream(
+        incoming.stream,
+        highWatermarkBytes: 64 * 1024,
+      );
+      final Uint8List? headerBytes;
+      try {
+        headerBytes = await buffered.readExact(
+          V3ScreenMediaHeader.headerLength,
+          timeout: mediaPairTimeout,
+        );
+      } on Object {
+        buffered.reset();
+        return;
+      }
+      if (headerBytes == null) {
+        buffered.reset();
+        return;
+      }
+
+      final ({int role, Uint8List pairId, String pairIdHex}) header;
+      try {
+        header = V3ScreenMediaHeader.decode(headerBytes);
+      } on FormatException {
+        buffered.reset();
+        return;
+      }
+
+      if (_disposed || !_canPeerViewScreen(normalized)) {
+        buffered.reset();
+        return;
+      }
+      final mesh = _meshNode;
+      if (mesh != null && !mesh.peerIds.contains(normalized)) {
+        buffered.reset();
+        return;
+      }
+
+      final peerMap = _pendingMediaPairs.putIfAbsent(normalized, () => {});
+      final existing = peerMap[header.pairIdHex];
+      if (existing != null) {
+        if (existing.stream.isClosed) {
+          existing.timer.cancel();
+          peerMap.remove(header.pairIdHex);
+        } else if (existing.role == header.role) {
+          // Duplicate role for the same pairId: reset immediately.
+          buffered.reset();
+          return;
+        } else {
+          // Complementary role arrived: complete the pair.
+          peerMap.remove(header.pairIdHex);
+          existing.timer.cancel();
+          if (peerMap.isEmpty) {
+            _pendingMediaPairs.remove(normalized);
+          }
+
+          final decision = authGuard.authorize(
+            normalized,
+            MeshScope.screenView,
+            nowMs: _nowMs(),
+          );
+          if (decision is! AuthAllowed ||
+              (linkHost != null && !linkHost!.allowScreenView)) {
+            buffered.reset();
+            existing.stream.reset();
+            return;
+          }
+
+          final V3BufferedRawStream controlStream;
+          final V3BufferedRawStream mediaStream;
+          if (header.role == V3ScreenMediaHeader.roleControl) {
+            controlStream = buffered;
+            mediaStream = existing.stream;
+          } else {
+            controlStream = existing.stream;
+            mediaStream = buffered;
+          }
+
+          controlStream
+            ..setHighWatermarkBytes(512 * 1024)
+            ..setPriority(ScreenStreamPriority.interactive);
+          mediaStream
+            ..setHighWatermarkBytes(512 * 1024)
+            ..setPriority(ScreenStreamPriority.media);
+
+          final session = _meshNode?.peerOf(normalized);
+          final resolvedName = linkHost?.phoneNameOf(normalized) ?? normalized;
+          unawaited(
+            screenHost.handleV3StreamPair(
+              peerId: normalized,
+              deviceName: resolvedName,
+              controlStream: controlStream,
+              mediaStream: mediaStream,
+              resolvePath: () async {
+                if (session != null && !session.isClosed) {
+                  return session.connection.linkPath();
+                }
+                return peerPathOf(normalized) ?? LinkPath.none;
+              },
+              pathUpdates: session?.connection.linkPaths,
+              peerClosed: session?.connection.closed.then((_) {}),
+              isPeerClosed: () =>
+                  _disposed ||
+                  _pendingUnpairPeers.contains(normalized) ||
+                  (session?.isClosed ?? false),
+              canControlPeer: () => _canPeerControlScreen(normalized),
+            ),
+          );
+          return;
+        }
+      }
+
+      if (peerMap.length >= maxPendingMediaPairsPerPeer) {
+        if (peerMap.isEmpty) _pendingMediaPairs.remove(normalized);
+        buffered.reset();
+        return;
+      }
+
+      late final _PendingMediaStream entry;
+      final timer = Timer(mediaPairTimeout, () {
+        final currentPeerMap = _pendingMediaPairs[normalized];
+        if (currentPeerMap != null &&
+            identical(currentPeerMap[header.pairIdHex], entry)) {
+          currentPeerMap.remove(header.pairIdHex);
+          if (currentPeerMap.isEmpty) {
+            _pendingMediaPairs.remove(normalized);
+          }
+          entry.stream.reset();
+        }
+      });
+      entry = _PendingMediaStream(
+        role: header.role,
+        stream: buffered,
+        timer: timer,
+      );
+      peerMap[header.pairIdHex] = entry;
+      unawaited(
+        buffered.done.then((_) {
+          final currentPeerMap = _pendingMediaPairs[normalized];
+          if (currentPeerMap != null &&
+              identical(currentPeerMap[header.pairIdHex], entry)) {
+            currentPeerMap.remove(header.pairIdHex);
+            if (currentPeerMap.isEmpty) {
+              _pendingMediaPairs.remove(normalized);
+            }
+            entry.timer.cancel();
+          }
+        }),
+      );
+    }());
+  }
+
+  void _clearPendingMediaPairs(String peerId) {
+    final removed = _pendingMediaPairs.remove(peerId.toLowerCase());
+    if (removed == null) return;
+    for (final entry in removed.values) {
+      entry.timer.cancel();
+      entry.stream.reset();
+    }
+    removed.clear();
+  }
+
+  void _clearAllPendingMediaPairs() {
+    for (final peerId in _pendingMediaPairs.keys.toList()) {
+      _clearPendingMediaPairs(peerId);
+    }
   }
 
   /// Unified `STREAM_KIND_BLOB` handler serving both workspace CAS pools
@@ -919,6 +1551,7 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     if (event.peerRevoked) {
       _killBlobHooks(peerId);
       _disposeLegacyBridge(peerId);
+      _clearPendingMediaPairs(peerId);
       unawaited(workspaceService.detachPeer(peerId, closePeer: true));
       unawaited(remoteBroker.revokePeer(peerId, reason: event.reason));
     } else {
@@ -929,6 +1562,9 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
       }
       if (event.revokedCapabilities.contains(MeshScope.screenView) ||
           event.revokedCapabilities.contains(MeshScope.screenControl)) {
+        if (event.revokedCapabilities.contains(MeshScope.screenView)) {
+          _clearPendingMediaPairs(peerId);
+        }
         unawaited(screenHost.stopForPeer(peerId));
       }
     }
@@ -952,9 +1588,14 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
   /// session tracker entries, and underlying [MeshNode] connection.
   Future<void> revokePeer(String peerId, {String? reason}) async {
     final normalized = peerId.toLowerCase();
+    _pendingUnpairTimers.remove(normalized)?.cancel();
+    _pendingUnpairPeers.remove(normalized);
     policyStore.revoke(normalized, reason: reason ?? 'user_revoked');
     _killBlobHooks(normalized);
     _disposeLegacyBridge(normalized);
+    _clearPendingMediaPairs(normalized);
+    _stopPeerPathWatch(normalized);
+    _peerAway.remove(normalized);
     await Future.wait([
       workspaceService.detachPeer(normalized, closePeer: true),
       remoteBroker.revokePeer(normalized, reason: reason ?? 'user_revoked'),
@@ -1045,15 +1686,28 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
     return session.v3Peer;
   }
 
-  DeviceInfo _currentDeviceInfo() => DeviceInfo(
-    name: deviceName,
-    kind: Platform.isMacOS
-        ? 'mac'
-        : Platform.isWindows
-        ? 'windows'
-        : 'linux',
-    system: os,
-  );
+  DeviceInfo _currentDeviceInfo() {
+    final hostInfo = linkHost?.deviceInfo;
+    if (hostInfo != null &&
+        deviceName.isEmpty &&
+        os.isEmpty &&
+        (hostInfo.name.isNotEmpty || hostInfo.system.isNotEmpty)) {
+      return hostInfo;
+    }
+    return DeviceInfo(
+      name: effectiveDeviceName,
+      kind: Platform.isMacOS
+          ? 'mac'
+          : Platform.isWindows
+          ? 'windows'
+          : 'linux',
+      system: effectiveOs,
+      laptop: hostInfo?.laptop ?? true,
+      relays: hostInfo?.relays ?? const [],
+      addrs: hostInfo?.addrs ?? const [],
+      direct: hostInfo?.direct ?? false,
+    );
+  }
 
   Future<RemoteBrokerSessionHandle> _defaultSessionLauncher({
     required String peerId,
@@ -1096,12 +1750,24 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
   Future<void> shutdown() async {
     if (_disposed) return;
     _disposed = true;
+    linkHost?.removeListener(_onLinkHostChanged);
     _unbindAttentionHost();
     _unsubscribePolicyChange();
     _unsubscribePolicyRevoke();
     remoteHosts.unregisterConnector(peerConnector);
     await _meshEventsSub?.cancel();
     _meshEventsSub = null;
+    for (final timer in _pendingUnpairTimers.values) {
+      timer.cancel();
+    }
+    _pendingUnpairTimers.clear();
+    _pendingUnpairPeers.clear();
+    _clearAllPendingMediaPairs();
+    for (final peerId in _peerPathSubs.keys.toList()) {
+      _stopPeerPathWatch(peerId);
+    }
+    _peerPaths.clear();
+    _peerAway.clear();
     for (final peerId in _blobTeardownHooks.keys.toList()) {
       _killBlobHooks(peerId);
     }
@@ -1140,4 +1806,16 @@ class DesktopV3Runtime extends ChangeNotifier implements MeshSettingsBridge {
   /// Keeps `_sharedBlobSession` referenced for diagnostics and future direct
   /// framing entry points.
   BlobTransferSession get sharedBlobSession => _sharedBlobSession;
+}
+
+final class _PendingMediaStream {
+  const _PendingMediaStream({
+    required this.role,
+    required this.stream,
+    required this.timer,
+  });
+
+  final int role;
+  final V3BufferedRawStream stream;
+  final Timer timer;
 }

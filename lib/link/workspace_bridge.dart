@@ -1424,10 +1424,20 @@ class WorkspaceBridge {
     List<ImageAttachment> images,
   ) {
     var text = (params['text'] as String? ?? '').trim();
-    final named = [
+    final named = <String>[
       for (final mention in (params['mentions'] as List?) ?? const [])
         if (mention is String && mention.isNotEmpty) mention,
     ];
+    for (final file in (params['files'] as List?) ?? const []) {
+      final path = switch (file) {
+        final String p when p.isNotEmpty => p,
+        {'path': final String p} when p.isNotEmpty => p,
+        _ => null,
+      };
+      if (path != null && !named.contains(path)) {
+        named.add(path);
+      }
+    }
     // A workspace's files named from its folders' names: by their
     // paths, as its agent finds them.
     final mentions = <String>[];
@@ -1594,18 +1604,47 @@ class WorkspaceBridge {
     return {'path': path};
   }
 
+  /// Maximum raw byte payload accepted by [_uploadPieces] when passed inline
+  /// via `bytesBase64` over a Protocol v3 JSON-RPC frame (fits comfortably
+  /// within the 32 MiB RPC frame limit after Base64 expansion).
+  static const int maxInlineUploadPiecesBytes = 24 * 1024 * 1024;
+
   /// [_upload], the file's bytes in pieces after the request
-  /// ([LinkMethods.uploadPieces]): of any size, written as they come.
+  /// ([LinkMethods.uploadPieces]): of any size, written as they come. Also
+  /// accepts inline `bytesBase64` for Protocol v3 JSON-RPC callers.
   Future<Map<String, Object?>> _uploadPieces(
     Project project,
     Map<String, Object?> params,
   ) async {
-    final pieces =
-        LinkPeer.piecesOf(params) ??
-        (throw const LinkRemoteException('bad', 'No pieces'));
-    final (:files, :path) = await _uploadPath(project, params['name']);
-    await writePiecesThrough(files, path, pieces.bytes);
-    return {'path': path};
+    final pieces = LinkPeer.piecesOf(params);
+    if (pieces != null) {
+      final (:files, :path) = await _uploadPath(project, params['name']);
+      await writePiecesThrough(files, path, pieces.bytes);
+      return {'path': path};
+    }
+    final rawBase64 = params['bytesBase64'];
+    if (rawBase64 is String) {
+      final Uint8List bytes;
+      try {
+        bytes = await _decodeBytesAsync(rawBase64);
+      } on FormatException {
+        throw const LinkRemoteException('bad', 'Not base64');
+      }
+      final declaredSize = (params['size'] as num?)?.toInt();
+      if (declaredSize != null && declaredSize != bytes.length) {
+        throw LinkRemoteException(
+          'bad',
+          'Size mismatch: expected $declaredSize, got ${bytes.length}',
+        );
+      }
+      if (bytes.length > maxInlineUploadPiecesBytes) {
+        return {'tooLarge': true, 'size': bytes.length};
+      }
+      final (:files, :path) = await _uploadPath(project, params['name']);
+      await files.writeBytes(path, bytes);
+      return {'path': path};
+    }
+    throw const LinkRemoteException('bad', 'No pieces');
   }
 
   /// Where a file the phone sends, [name], goes for [project]'s agent
