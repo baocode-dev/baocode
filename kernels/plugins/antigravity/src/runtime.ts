@@ -19,6 +19,10 @@ import {
   ACP_TIMEOUT_CODE,
   AcpError,
 } from "@baocode/kernel-acp";
+import {
+  spawnProcessTree,
+  terminateProcessTree,
+} from "@baocode/kernel-sdk";
 import type {
   AccountBalanceCustomResolver,
   DownloadAssetOptions,
@@ -338,35 +342,18 @@ export class AgyProcessTransport {
     if (this.closePromise) return this.closePromise;
     this.closing = true;
     this.closePromise = (async () => {
-      try {
-        await this.stdin.end?.();
-      } catch {
-        // Ignore already closed stdin.
-      }
-      if (this.exitCode !== null) return;
-      killProcessBestEffort(this.proc);
-      const wait = (ms: number): Promise<boolean> =>
-        new Promise((resolve) => {
-          if (this.exitCode !== null) {
-            resolve(true);
-            return;
-          }
-          const timer = setTimeout(() => resolve(false), ms);
-          timer.unref?.();
-          void this.proc.exited.then(() => {
-            clearTimeout(timer);
-            resolve(true);
+      if (this.exitCode !== null) {
+        if (process.platform !== "win32") {
+          await terminateProcessTree(this.proc, {
+            graceMs: Math.min(graceMs, 400),
           });
-        });
-      const exited = await wait(graceMs);
-      if (!exited && this.exitCode === null) {
-        try {
-          this.proc.kill("SIGKILL");
-        } catch {
-          // Ignore.
         }
-        await wait(500);
+        return;
       }
+      await terminateProcessTree(this.proc, {
+        graceMs,
+        closeStdin: () => this.stdin.end?.(),
+      });
     })();
     return this.closePromise;
   }
@@ -1893,7 +1880,7 @@ export class AgyRuntimeManager {
       }
       let proc: ReturnType<typeof Bun.spawn>;
       try {
-        proc = Bun.spawn(
+        proc = spawnProcessTree(
           [
             executable,
             ...this.acpArgumentsFor(geminiDir),

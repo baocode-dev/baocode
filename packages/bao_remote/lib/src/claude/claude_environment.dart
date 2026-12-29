@@ -6,6 +6,7 @@ import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../platform/app_paths.dart';
+import '../platform/process_tree.dart';
 
 /// The environment Claude Code runs in, as the user's shell has it: what
 /// the CLI is found by, and where it keeps its state.
@@ -118,7 +119,9 @@ abstract final class ClaudeEnvironment {
       final environment = _parse(printed);
       return environment.containsKey('PATH') ? environment : null;
     } on Object {
-      process?.kill(ProcessSignal.sigkill);
+      if (process != null) {
+        killProcessTree(process.pid, ProcessSignal.sigkill);
+      }
       return null;
     }
   }

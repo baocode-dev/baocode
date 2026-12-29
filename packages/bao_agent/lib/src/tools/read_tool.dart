@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../permissions/decision.dart';
 import '../util/json.dart';
+import '../util/processes.dart';
 import 'file_state.dart';
 import 'image_fit.dart';
 import 'pdf_info.dart';
@@ -179,7 +180,11 @@ class ReadTool extends Tool {
       );
     }
     if (extension == '.ipynb') {
-      return readNotebook(file, context.run.readFiles, shownBy: context.toolUseId);
+      return readNotebook(
+        file,
+        context.run.readFiles,
+        shownBy: context.toolUseId,
+      );
     }
     final length = file.lengthSync();
     if (length > maxBytes && offset == null && limit == null) {
@@ -604,14 +609,15 @@ class ReadTool extends Tool {
     List<String> arguments,
   ) async {
     final process = await Process.start(executable, arguments);
+    trackManagedChildProcess(process.pid);
     final out = process.stdout.transform(utf8.decoder).join();
     final err = process.stderr
         .transform(const Utf8Decoder(allowMalformed: true))
         .join();
     final code = await process.exitCode.timeout(
       const Duration(seconds: 120),
-      onTimeout: () {
-        process.kill(ProcessSignal.sigkill);
+      onTimeout: () async {
+        await killTree(process.pid, force: true);
         return -1;
       },
     );

@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../files/ide_file.dart';
 import '../files/recursive_watch.dart';
 import '../platform/process_isolate.dart';
+import '../platform/process_tree.dart';
 import 'git_types.dart';
 
 // `GIT_OPTIONAL_LOCKS=0` rather than `--no-optional-locks`: the same in Git
@@ -121,6 +122,7 @@ Future<IdeGitOutput> _runWith(
     workingDirectory: workingDirectory,
     environment: {..._gitEnvironment, ...?environment},
   );
+  trackManagedChildProcess(process.pid);
   final stdout = process.stdout.transform(utf8.decoder).join();
   final stderr = process.stderr
       .transform(const Utf8Decoder(allowMalformed: true))
@@ -133,7 +135,7 @@ Future<IdeGitOutput> _runWith(
     );
     return IdeGitOutput(exitCode, await stdout, await stderr);
   } on TimeoutException {
-    process.kill();
+    killProcessTree(process.pid, ProcessSignal.sigkill);
     rethrow;
   }
 }
@@ -151,6 +153,7 @@ Future<IdeGitOutput> _runLimited(
     workingDirectory: workingDirectory,
     environment: _gitEnvironment,
   );
+  trackManagedChildProcess(process.pid);
   final stdout = BytesBuilder(copy: false);
   final stderr = BytesBuilder(copy: false);
   var records = 0;
@@ -169,7 +172,7 @@ Future<IdeGitOutput> _runLimited(
         if (records > limit) {
           stdout.add(chunk);
           unawaited(reading.cancel());
-          process.kill();
+          killProcessTree(process.pid);
           more.complete(true);
           return;
         }
@@ -204,7 +207,7 @@ Future<IdeGitOutput> _runLimited(
       utf8.decode(stderr.takeBytes(), allowMalformed: true),
     );
   } on TimeoutException {
-    process.kill();
+    killProcessTree(process.pid, ProcessSignal.sigkill);
     unawaited(reading.cancel());
     rethrow;
   }

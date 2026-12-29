@@ -560,6 +560,7 @@ class AgentSession {
         environment: commandEnvironment,
         includeParentEnvironment: false,
       );
+      trackManagedChildProcess(process.pid);
       final stdoutFuture = process.stdout
           .transform(const Utf8Decoder(allowMalformed: true))
           .join();
@@ -574,7 +575,12 @@ class AgentSession {
         return key;
       }
     } on TimeoutException {
-      if (process != null) await killTree(process.pid);
+      if (process != null) {
+        await killTree(
+          process.pid,
+          exited: process.exitCode.then<void>((_) {}),
+        );
+      }
       return null;
     } on ProcessException {
       return null;

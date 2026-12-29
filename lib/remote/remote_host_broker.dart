@@ -10,6 +10,7 @@ import 'package:bao_link/v3.dart';
 import 'package:bao_proto/bao_proto.dart' as pb;
 import 'package:bao_remote/client.dart'
     show MuxProtocol, RemoteProtocol, RemoteTarget, TcpMuxClient;
+import 'package:bao_remote/local.dart' show stopProcessTree;
 import 'package:bao_remote/server.dart' show ServerSession;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
@@ -891,7 +892,9 @@ final class ProcessBrokerSessionHandle implements RemoteBrokerSessionHandle {
       }
     }
     if (boundSocket == null) {
-      proc?.kill();
+      if (proc != null) {
+        unawaited(stopProcessTree(proc.pid, force: true));
+      }
       throw const V3ProtocolException(
         pb.ErrorCode.ERROR_CODE_SERVER_START_FAILED,
         'baocode-server daemon did not become ready in time',
@@ -985,7 +988,9 @@ final class ProcessBrokerSessionHandle implements RemoteBrokerSessionHandle {
       socket.destroy();
     }
     _sockets.clear();
-    proc?.kill(ProcessSignal.sigterm);
+    if (proc != null) {
+      await stopProcessTree(proc.pid, timeout: const Duration(seconds: 2));
+    }
   }
 }
 

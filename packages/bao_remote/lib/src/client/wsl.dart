@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../platform/process_tree.dart';
 import 'ssh_launcher.dart';
 
 /// The hosts of this machine's WSL distributions (`wsl+Ubuntu`…; see
@@ -10,10 +11,12 @@ import 'ssh_launcher.dart';
 Future<List<String>> wslHosts({String wsl = 'wsl.exe'}) async {
   if (!Platform.isWindows) return const [];
   try {
-    final process = await Process.start(wsl, const [
-      '--list',
-      '--quiet',
-    ], environment: const {'WSL_UTF8': '1'});
+    final process = await Process.start(
+      wsl,
+      const ['--list', '--quiet'],
+      environment: const {'WSL_UTF8': '1'},
+    );
+    trackManagedChildProcess(process.pid);
     unawaited(process.stdin.close().catchError((Object _) {}));
     unawaited(process.stderr.drain<void>().catchError((Object _) {}));
     final output = process.stdout.fold<List<int>>(
@@ -23,7 +26,7 @@ Future<List<String>> wslHosts({String wsl = 'wsl.exe'}) async {
     final code = await process.exitCode.timeout(
       const Duration(seconds: 5),
       onTimeout: () {
-        process.kill();
+        killProcessTree(process.pid, ProcessSignal.sigkill);
         return -1;
       },
     );

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:path/path.dart' as p;
 
 import '../util/cancel.dart';
+import '../util/processes.dart';
 
 /// The files under a folder, as a search goes through them: those git (or
 /// ripgrep) would not ignore, hidden ones too, `.git` itself left out.
@@ -118,7 +119,15 @@ class FileIndex {
         workingDirectory: root,
         environment: executable == ripgrep ? _ripgrepEnvironment : environment,
       );
-      unawaited(cancel?.whenCancelled.then((_) => process.kill()));
+      trackManagedChildProcess(process.pid);
+      unawaited(
+        cancel?.whenCancelled.then(
+          (_) => killTree(
+            process.pid,
+            exited: process.exitCode.then<void>((_) {}),
+          ),
+        ),
+      );
       final stdout = process.stdout.transform(utf8.decoder).join();
       unawaited(process.stderr.drain<void>());
       final code = await process.exitCode;

@@ -2,6 +2,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:bao_remote/files.dart' show windowsAppExecutionAliasExists;
+import 'package:bao_remote/local.dart'
+    show
+        posixKillProcessGroup,
+        posixPgidOf,
+        stopProcessTree,
+        trackManagedChildProcess;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -19,14 +25,31 @@ abstract final class PtyProcesses {
   @visibleForTesting
   static ChildProcessRegistry registry = ChildProcessRegistry(
     file: File(DataDirectory.current.processRegistryFile('pty')),
-    signal: (pid) => Process.killPid(pid, ProcessSignal.sighup),
+    signal: _reapTerminal,
   );
+
+  static bool _reapTerminal(int childPid) {
+    if (!Platform.isWindows) {
+      // Shells spawned by bao_pty call setsid() so pgid == pid; verify before
+      // signaling the process group so a non-leader PID never targets another
+      // group.
+      if (posixPgidOf(childPid) == childPid) {
+        posixKillProcessGroup(childPid, ProcessSignal.sighup);
+      }
+      Process.killPid(childPid, ProcessSignal.sighup);
+    }
+    unawaited(
+      stopProcessTree(childPid, timeout: const Duration(milliseconds: 1500)),
+    );
+    return true;
+  }
 
   static final Set<Pty> _live = {};
 
   static Future<Pty> start(PtyLaunch launch) async {
     await registry.reaped;
     final pty = await spawnPty(launch);
+    trackManagedChildProcess(pty.pid);
     _live.add(pty);
     unawaited(registry.add(pty.pid));
     unawaited(
