@@ -54,6 +54,7 @@ import '../update/update_service.dart';
 import '../workspace/chat_drag.dart';
 import '../workspace/editor_launcher.dart';
 import '../workspace/islands.dart';
+import '../workspace/thread_tag.dart';
 import '../workspace/title_bar_double_click.dart';
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
@@ -61,6 +62,8 @@ import '../workspace/workspace_dialog.dart';
 import 'sidebar_attention.dart';
 import 'sidebar_menu.dart';
 import 'sidebar_times.dart';
+import 'thread_tag_picker.dart';
+import 'thread_tag_view.dart';
 import '../theme/svg_icons.dart';
 
 enum SidebarGrouping {
@@ -3034,6 +3037,19 @@ class _SidebarState extends State<Sidebar>
         status: _statusOf(thread),
         model: () => _modelOf(thread),
         height: _rowHeight,
+        tags: _workspace.tagsOf(thread),
+        allTags: _workspace.threadTags,
+        hasTag: _workspace.hasThreadTag,
+        onToggleTagAll: (threads, tagId, applied) =>
+            _workspace.setThreadTagAll(threads, tagId, applied),
+        onOpenTagPicker: (targets, anchor, {required bool closeOnCreate}) =>
+            ThreadTagPicker.open(
+              context,
+              workspace: _workspace,
+              targets: targets,
+              anchor: anchor,
+              closeOnCreate: closeOnCreate,
+            ),
         stashes: switch ((widget.stashes, thread.id)) {
           (final stashes?, final session?) => stashes.of(session),
           _ => const [],
@@ -4779,6 +4795,11 @@ class _ThreadRow extends StatelessWidget {
     required this.status,
     required this.model,
     required this.height,
+    this.tags = const [],
+    this.allTags = const [],
+    required this.hasTag,
+    required this.onToggleTagAll,
+    required this.onOpenTagPicker,
     this.stashes = const [],
     this.onOpenStash,
     this.pulls = const [],
@@ -4823,6 +4844,23 @@ class _ThreadRow extends StatelessWidget {
   /// The model it runs on, as its hover shows it; none when unknown.
   final String? Function() model;
   final double height;
+
+  /// Tags attached to this conversation, rendered after the loading/status
+  /// slot and before the title.
+  final List<ThreadTag> tags;
+
+  /// All tag definitions available in the workspace (offered in the context
+  /// menu).
+  final List<ThreadTag> allTags;
+  final bool Function(AgentThread thread, String tagId) hasTag;
+  final void Function(List<AgentThread> threads, String tagId, bool applied)
+  onToggleTagAll;
+  final void Function(
+    List<AgentThread> targets,
+    Rect anchor, {
+    required bool closeOnCreate,
+  })
+  onOpenTagPicker;
 
   /// The stashes it carries out: a tag on it, opened by [onOpenStash].
   final List<SidebarStash> stashes;
@@ -4879,7 +4917,85 @@ class _ThreadRow extends StatelessWidget {
   final ValueChanged<List<AgentThread>> onDeleteAll;
   final List<AgentThread> Function() dragThreads;
 
-  List<SidebarMenuItem> _items(AppLocalizations l10n) {
+  Rect _anchorOf(BuildContext context) {
+    final box = context.findRenderObject();
+    if (box is RenderBox && box.attached && box.hasSize) {
+      return box.localToGlobal(Offset.zero) & box.size;
+    }
+    return Rect.zero;
+  }
+
+  SidebarMenuItem _tagMenuItem(
+    BuildContext context,
+    AppLocalizations l10n,
+    List<AgentThread> targets,
+  ) {
+    if (allTags.isEmpty) {
+      return SidebarMenuItem(
+        l10n.sidebarAddTag,
+        icon: Icons.label_outline_rounded,
+        onSelected: () =>
+            onOpenTagPicker(targets, _anchorOf(context), closeOnCreate: true),
+      );
+    }
+    return SidebarMenuItem(
+      l10n.sidebarTags,
+      icon: Icons.label_outline_rounded,
+      submenuWidth: 196,
+      submenu: () => [
+        for (final tag in allTags)
+          SidebarMenuItem(
+            threadTagDisplayLabel(tag, l10n),
+            checked: targets.every((t) => hasTag(t, tag.id)),
+            title: tag.hasLabel
+                ? Align(
+                    alignment: Alignment.centerLeft,
+                    child: ThreadTagChip(tag: tag, maxLabelWidth: 132),
+                  )
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ThreadTagChip(tag: tag),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          threadTagColorName(tag.color, l10n),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: AppColors.textMuted,
+                            fontSize: 12.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+            onSelected: () {
+              final allHave = targets.every((t) => hasTag(t, tag.id));
+              onToggleTagAll(targets, tag.id, !allHave);
+            },
+          ),
+        const SidebarMenuItem.divider(),
+        SidebarMenuItem(
+          l10n.sidebarNewTag,
+          icon: Icons.add_rounded,
+          onSelected: () =>
+              onOpenTagPicker(targets, _anchorOf(context), closeOnCreate: true),
+        ),
+        SidebarMenuItem(
+          l10n.sidebarEditTags,
+          icon: Icons.edit_outlined,
+          onSelected: () => onOpenTagPicker(
+            targets,
+            _anchorOf(context),
+            closeOnCreate: false,
+          ),
+        ),
+      ],
+    );
+  }
+
+  List<SidebarMenuItem> _items(BuildContext context, AppLocalizations l10n) {
     final targets = menuTargets();
     final pinned = targets.every((thread) => thread.pinned);
     final archived = targets.every((thread) => thread.archived);
@@ -4902,6 +5018,7 @@ class _ThreadRow extends StatelessWidget {
           icon: Icons.inventory_2_outlined,
           onSelected: () => onArchiveAll(targets, !archived),
         ),
+        _tagMenuItem(context, l10n, targets),
         SidebarMenuItem(
           l10n.sidebarDeleteCount(count),
           icon: Icons.delete_outline_rounded,
@@ -4941,6 +5058,7 @@ class _ThreadRow extends StatelessWidget {
         icon: Icons.inventory_2_outlined,
         onSelected: onArchive,
       ),
+      _tagMenuItem(context, l10n, [thread]),
       if (onDetach case final detach?)
         SidebarMenuItem(
           l10n.sidebarDetachAside,
@@ -4976,7 +5094,7 @@ class _ThreadRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final isAside = asideLine != null;
     final row = SidebarMenu(
-      items: () => _items(context.l10n),
+      items: () => _items(context, context.l10n),
       placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
       builder: (context, menu) {
         Widget built = IdeListRow(
@@ -4997,6 +5115,10 @@ class _ThreadRow extends StatelessWidget {
                 : active
                 ? IdeListColors.hoverForeground
                 : IdeListColors.foreground;
+            final onSolidSelection =
+                selected &&
+                !themeColors.dark &&
+                foreground.computeLuminance() > 0.5;
             final showLeading = !isAside || status != ThreadStatus.idle;
             return Stack(
               fit: StackFit.expand,
@@ -5040,6 +5162,19 @@ class _ThreadRow extends StatelessWidget {
                               )
                             : const SizedBox.shrink(),
                       ),
+                      if (!renaming && tags.isNotEmpty)
+                        GiveWay(
+                          priority: 5,
+                          compact: ThreadTagStrip(
+                            tags: tags,
+                            compact: true,
+                            onSolidSelection: onSolidSelection,
+                          ),
+                          ThreadTagStrip(
+                            tags: tags,
+                            onSolidSelection: onSolidSelection,
+                          ),
+                        ),
                       GiveWay.fill(
                         minWidth: renaming ? 0 : _titleMinWidth,
                         renaming
@@ -5118,6 +5253,18 @@ class _ThreadRow extends StatelessWidget {
             thread.localizedTitle(l10n),
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
+          if (tags.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                for (final tag in tags)
+                  ThreadTagChip(tag: tag, maxLabelWidth: 160),
+              ],
+            ),
+          ],
           const SizedBox(height: 2),
           Text(thread.project.path, style: faint),
           if (model() case final model?)

@@ -42,6 +42,7 @@ import 'editor_launcher.dart';
 import 'preference_store.dart';
 import 'project_workspace.dart';
 import 'temp_folder_stub.dart' if (dart.library.io) 'temp_folder_io.dart';
+import 'thread_tag.dart';
 import 'welcome.dart';
 
 /// The arrangement of the project and its conversation in the window.
@@ -3357,6 +3358,195 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
+  // --- Thread tags ----------------------------------------------------------
+
+  /// User-defined tags available to attach to conversations.
+  List<ThreadTag> get threadTags => List.unmodifiable(_threadTags);
+  final List<ThreadTag> _threadTags = [];
+
+  /// Tag ids attached to each kept conversation, by session id.
+  final Map<String, List<String>> _threadTagLinks = {};
+
+  /// Tag ids attached to a brand-new conversation before it receives a session
+  /// id (migrated into [_threadTagLinks] by [_keepThreadTags]).
+  final Map<AgentThread, List<String>> _pendingThreadTags = {};
+
+  int _nextTagCounter = 0;
+
+  List<String> _tagIdsOf(AgentThread thread) {
+    if (thread._id case final id?) {
+      final kept = _threadTagLinks[id];
+      final pending = _pendingThreadTags[thread];
+      if (pending == null || pending.isEmpty) return kept ?? const [];
+      if (kept == null || kept.isEmpty) return pending;
+      return [
+        ...kept,
+        for (final tagId in pending)
+          if (!kept.contains(tagId)) tagId,
+      ];
+    }
+    return _pendingThreadTags[thread] ?? const [];
+  }
+
+  /// Tags currently attached to [thread], in attachment order.
+  List<ThreadTag> tagsOf(AgentThread thread) {
+    final ids = _tagIdsOf(thread);
+    if (ids.isEmpty || _threadTags.isEmpty) return const [];
+    final byId = {for (final tag in _threadTags) tag.id: tag};
+    return [for (final id in ids) ?byId[id]];
+  }
+
+  /// Whether [thread] currently carries the tag [tagId].
+  bool hasThreadTag(AgentThread thread, String tagId) =>
+      _tagIdsOf(thread).contains(tagId);
+
+  /// Creates a new tag definition, optionally attaching it to [attachTo].
+  ThreadTag createThreadTag({
+    String label = '',
+    String? color,
+    Iterable<AgentThread> attachTo = const [],
+  }) {
+    final existingIds = {for (final tag in _threadTags) tag.id};
+    String id;
+    do {
+      final stamp = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+      id = 'tag-$stamp-${_nextTagCounter++}';
+    } while (existingIds.contains(id));
+    final tag = ThreadTag(id: id, label: label.trim(), color: color);
+    _threadTags.add(tag);
+    for (final thread in attachTo) {
+      _setThreadTag(thread, tag.id, true);
+    }
+    _save();
+    notifyListeners();
+    return tag;
+  }
+
+  /// Updates an existing tag definition in place so every conversation carrying
+  /// it reflects the new [label] and [color] immediately.
+  bool updateThreadTag(
+    String id, {
+    required String label,
+    required String? color,
+  }) {
+    final index = _threadTags.indexWhere((tag) => tag.id == id);
+    if (index < 0) return false;
+    final updated = ThreadTag(id: id, label: label.trim(), color: color);
+    if (updated == _threadTags[index]) return false;
+    _threadTags[index] = updated;
+    _save();
+    notifyListeners();
+    return true;
+  }
+
+  /// Deletes the tag definition [id] and clears all references from threads.
+  bool deleteThreadTag(String id) {
+    final before = _threadTags.length;
+    _threadTags.removeWhere((tag) => tag.id == id);
+    if (_threadTags.length == before) return false;
+    _threadTagLinks.removeWhere((_, tags) {
+      tags.remove(id);
+      return tags.isEmpty;
+    });
+    _pendingThreadTags.removeWhere((_, tags) {
+      tags.remove(id);
+      return tags.isEmpty;
+    });
+    _save();
+    notifyListeners();
+    return true;
+  }
+
+  /// Attaches or detaches [tagId] on [thread].
+  void toggleThreadTag(AgentThread thread, String tagId) =>
+      setThreadTag(thread, tagId, !hasThreadTag(thread, tagId));
+
+  /// Sets whether [thread] carries [tagId].
+  void setThreadTag(AgentThread thread, String tagId, bool applied) =>
+      setThreadTagAll([thread], tagId, applied);
+
+  /// Sets whether each conversation in [threads] carries [tagId].
+  void setThreadTagAll(
+    Iterable<AgentThread> threads,
+    String tagId,
+    bool applied,
+  ) {
+    if (applied && !_threadTags.any((tag) => tag.id == tagId)) return;
+    var changed = false;
+    for (final thread in threads) {
+      if (_setThreadTag(thread, tagId, applied)) changed = true;
+    }
+    if (!changed) return;
+    _save();
+    notifyListeners();
+  }
+
+  /// Removes all tags from every conversation in [threads].
+  void clearThreadTags(Iterable<AgentThread> threads) {
+    var changed = false;
+    for (final thread in threads) {
+      if (_pendingThreadTags.remove(thread) != null) changed = true;
+      if (thread._id case final id?) {
+        if (_threadTagLinks.remove(id) != null) changed = true;
+      }
+    }
+    if (!changed) return;
+    _save();
+    notifyListeners();
+  }
+
+  bool _setThreadTag(AgentThread thread, String tagId, bool applied) {
+    if (thread._id case final id?) {
+      final list = _threadTagLinks[id];
+      if (applied) {
+        if (list != null && list.contains(tagId)) return false;
+        (_threadTagLinks[id] ??= []).add(tagId);
+        return true;
+      }
+      var changed = false;
+      if (list != null && list.remove(tagId)) {
+        if (list.isEmpty) _threadTagLinks.remove(id);
+        changed = true;
+      }
+      if (_pendingThreadTags[thread] case final pending?
+          when pending.remove(tagId)) {
+        if (pending.isEmpty) _pendingThreadTags.remove(thread);
+        changed = true;
+      }
+      return changed;
+    }
+    final pending = _pendingThreadTags[thread];
+    if (applied) {
+      if (pending != null && pending.contains(tagId)) return false;
+      (_pendingThreadTags[thread] ??= []).add(tagId);
+      return true;
+    }
+    if (pending == null || !pending.remove(tagId)) return false;
+    if (pending.isEmpty) _pendingThreadTags.remove(thread);
+    return true;
+  }
+
+  /// Persists tags attached to a new conversation once it receives a session
+  /// id (see [_sync]).
+  bool _keepThreadTags(AgentThread thread) {
+    final id = thread._id;
+    if (id == null) return false;
+    final pending = _pendingThreadTags.remove(thread);
+    if (pending == null || pending.isEmpty) return false;
+    final knownIds = {for (final tag in _threadTags) tag.id};
+    final target = _threadTagLinks.putIfAbsent(id, () => []);
+    var changed = false;
+    for (final tagId in pending) {
+      if (knownIds.contains(tagId) && !target.contains(tagId)) {
+        target.add(tagId);
+        changed = true;
+      }
+    }
+    if (target.isEmpty) _threadTagLinks.remove(id);
+    if (changed) _save();
+    return changed;
+  }
+
   /// Names the user gave sessions whose CLI was not running, by id: it
   /// takes them once it is, until then the catalog lists the old title.
   final Map<String, String> _names = {};
@@ -3432,6 +3622,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
     final ids = {...titles.keys, for (final thread in _threads) ?thread.id};
     final asides = _forgetGoneAsides(ids);
+    final tagLinks = _threadTagLinks.length;
+    _threadTagLinks.removeWhere((id, _) => !ids.contains(id));
     final drafts = _drafts.length;
     _drafts.removeWhere(
       (key, _) => key.startsWith(_newDraft)
@@ -3448,6 +3640,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (_pinned.length + _archived.length + _folders.length != count ||
         _names.length != names ||
         asides ||
+        _threadTagLinks.length != tagLinks ||
         size() != before) {
       _save();
     }
@@ -3977,6 +4170,28 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _emojiStyle = style;
       EmojiSheet.style.value = style;
     }
+    if (kept['threadTags'] case final List<Object?> rawTags) {
+      final seen = <String>{};
+      for (final raw in rawTags) {
+        if (ThreadTag.fromJson(raw) case final tag? when seen.add(tag.id)) {
+          _threadTags.add(tag);
+        }
+      }
+    }
+    if (kept['threadTagLinks'] case final Map<Object?, Object?> rawLinks) {
+      final knownIds = {for (final tag in _threadTags) tag.id};
+      for (final MapEntry(:key, :value) in rawLinks.entries) {
+        if ((key, value) case (final String sessionId, final List<Object?> ids)
+            when sessionId.isNotEmpty) {
+          final seen = <String>{};
+          final valid = [
+            for (final id in ids.whereType<String>())
+              if (knownIds.contains(id) && seen.add(id)) id,
+          ];
+          if (valid.isNotEmpty) _threadTagLinks[sessionId] = valid;
+        }
+      }
+    }
     if (kept['chat'] case final Map<Object?, Object?> chat) {
       _keptChatView = chat;
     }
@@ -4119,6 +4334,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       },
       'recentIcons': [for (final icon in _recentIcons) icon.toJson()],
       'emojiStyle': ?_emojiStyle?.name,
+      if (_threadTags.isNotEmpty)
+        'threadTags': [for (final tag in _threadTags) tag.toJson()],
+      if (_threadTagLinks.isNotEmpty)
+        'threadTagLinks': {
+          for (final MapEntry(:key, :value) in _threadTagLinks.entries)
+            if (value.isNotEmpty) key: [...value],
+        },
       'chat': ?_chatViewToSave(),
       'sidePanel': ?_sidePanelView,
       'remoteBrowser': ?_remoteBrowserView,
@@ -4335,6 +4557,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (thread.pinned || thread.archived) _keepMarks(thread);
     // Attached under a parent before its first message gave it an id.
     _keepAside(thread);
+    // Tagged before its first message gave it an id.
+    _keepThreadTags(thread);
     final before = _snapshots[thread];
     final snapshot = thread._snapshot;
     if (snapshot == before) return;
@@ -5892,6 +6116,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _welcomeDemo = null;
       if (save) _save();
     }
+    _pendingThreadTags.remove(thread);
     if (id != null) {
       _removed.add(id);
       _forgetDraft(id);
@@ -5899,7 +6124,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       ChatMessageMarks.removeSession(id);
       final kept = [_pinned.remove(id), _archived.remove(id)];
       final named = _names.remove(id) != null;
-      if (save && (named || kept.contains(true))) _save();
+      final tagged = _threadTagLinks.remove(id) != null;
+      if (save && (named || tagged || kept.contains(true))) _save();
     }
     // The demo's file is the app's, not one the kernel keeps.
     final catalog = id == WelcomeDemo.sessionId ? null : thread.kernel.catalog;
