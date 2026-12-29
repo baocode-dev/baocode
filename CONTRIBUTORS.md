@@ -4,7 +4,7 @@
 
 Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-dev/baocode) are scored by **Value × Taste × Craftsmanship** — never by LOC or raw PR count. See [`docs/contributor-scoring.md`](docs/contributor-scoring.md) for the full rubric and anti-gaming rules.
 
-> **Snapshot (2026-12-28)**: **96** community contributors · **165** credited PRs · **159** accepted issues (**40** root-cause) · **12150.9** total points · Tiers: S=9, A=14, B=20, C=53
+> **Snapshot (2026-12-29)**: **96** community contributors · **165** credited PRs · **162** accepted issues (**43** root-cause) · **12186.9** total points · Tiers: S=9, A=14, B=20, C=53
 
 ## Community Leaderboard
 
@@ -24,13 +24,13 @@ Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-de
 | 12 | [@cniu6](https://github.com/cniu6) | **B** | **221.7** | 6 | 0 | 56.3 | 12.7 | 50% | `settings`, `docs`, `l10n` | [#21](https://github.com/baocode-dev/baocode/pull/21) feat(models): native streaming tests with compa… |
 | 13 | [@hatricks-s](https://github.com/hatricks-s) | **S** | **194.9** | 3 | 1 | 79 | 16.3 | 33% | `browser`, `l10n`, `platform` | [#1440](https://github.com/baocode-dev/baocode/pull/1440) fix(proxy): give a reply whose upstream repeats… |
 | 14 | [@APLaS-Plus](https://github.com/APLaS-Plus) | **B** | **170.4** | 4 | 1 | 69 | 13.8 | 0% | `remote`, `chat`, `ci-tooling` | [#835](https://github.com/baocode-dev/baocode/pull/835) feat(remote): support Linux on RISC-V for SSH r… |
-| 15 | [@XUN1973](https://github.com/XUN1973) | **A** | **168** | 2 | 1 | 82 | 17 | 50% | `remote` | [#1713](https://github.com/baocode-dev/baocode/pull/1713) fix(link): look names up through the system on … |
-| 16 | [@ikushare](https://github.com/ikushare) | **A** | **161.6** | 2 | 0 | 80.5 | 15.5 | 50% | `kernels`, `settings` | [#1615](https://github.com/baocode-dev/baocode/pull/1615) fix(mcp): restore tool discovery behind Streama… |
-| 17 | [@steven123397](https://github.com/steven123397) | **A** | **161.4** | 2 | 2 | 88 | 17.5 | 50% | `kernels` | [#906](https://github.com/baocode-dev/baocode/pull/906) fix(usage): align the context meter with final … |
-| 18 | [@yexua](https://github.com/yexua) | **A** | **150.4** | 3 | 0 | 74.7 | 15.7 | 0% | `editor`, `remote`, `chat` | [#1725](https://github.com/baocode-dev/baocode/pull/1725) fix(terminal,remote): resolve remote terminal f… |
-| 19 | [@wsolarq11](https://github.com/wsolarq11) | **A** | **133.7** | 2 | 1 | 83 | 16.5 | 0% | `editor`, `remote`, `l10n` | [#1581](https://github.com/baocode-dev/baocode/pull/1581) fix(scm): Git 拒绝读取的仓库显示原因，并可就地标记为安全 |
-| 20 | [@ATCG0and1](https://github.com/ATCG0and1) | **A** | **133.5** | 1 | 1 | 90 | 18 | 0% | `kernels` | [#1727](https://github.com/baocode-dev/baocode/pull/1727) fix(plugins): prevent ENOENT saving Antigravity… |
-| 21 | [@zmaker127](https://github.com/zmaker127) | **A** | **133.2** | 2 | 1 | 81.5 | 16.5 | 50% | `kernels` | [#1199](https://github.com/baocode-dev/baocode/pull/1199) fix(models): honor custom subagent models acros… |
+| 15 | [@zmaker127](https://github.com/zmaker127) | **A** | **169.2** | 2 | 4 | 81.5 | 16.5 | 50% | `kernels` | [#1199](https://github.com/baocode-dev/baocode/pull/1199) fix(models): honor custom subagent models acros… |
+| 16 | [@XUN1973](https://github.com/XUN1973) | **A** | **168** | 2 | 1 | 82 | 17 | 50% | `remote` | [#1713](https://github.com/baocode-dev/baocode/pull/1713) fix(link): look names up through the system on … |
+| 17 | [@ikushare](https://github.com/ikushare) | **A** | **161.6** | 2 | 0 | 80.5 | 15.5 | 50% | `kernels`, `settings` | [#1615](https://github.com/baocode-dev/baocode/pull/1615) fix(mcp): restore tool discovery behind Streama… |
+| 18 | [@steven123397](https://github.com/steven123397) | **A** | **161.4** | 2 | 2 | 88 | 17.5 | 50% | `kernels` | [#906](https://github.com/baocode-dev/baocode/pull/906) fix(usage): align the context meter with final … |
+| 19 | [@yexua](https://github.com/yexua) | **A** | **150.4** | 3 | 0 | 74.7 | 15.7 | 0% | `editor`, `remote`, `chat` | [#1725](https://github.com/baocode-dev/baocode/pull/1725) fix(terminal,remote): resolve remote terminal f… |
+| 20 | [@wsolarq11](https://github.com/wsolarq11) | **A** | **133.7** | 2 | 1 | 83 | 16.5 | 0% | `editor`, `remote`, `l10n` | [#1581](https://github.com/baocode-dev/baocode/pull/1581) fix(scm): Git 拒绝读取的仓库显示原因，并可就地标记为安全 |
+| 21 | [@ATCG0and1](https://github.com/ATCG0and1) | **A** | **133.5** | 1 | 1 | 90 | 18 | 0% | `kernels` | [#1727](https://github.com/baocode-dev/baocode/pull/1727) fix(plugins): prevent ENOENT saving Antigravity… |
 | 22 | [@Michael-py001](https://github.com/Michael-py001) | **B** | **125.6** | 2 | 6 | 69 | 13 | 0% | `editor`, `l10n`, `settings` | [#1310](https://github.com/baocode-dev/baocode/pull/1310) feat(git): auto-fetch on an interval so behind … |
 | 23 | [@xzitzx](https://github.com/xzitzx) | **A** | **124.1** | 2 | 0 | 79.5 | 16 | 0% | `l10n`, `remote`, `settings` | [#1344](https://github.com/baocode-dev/baocode/pull/1344) fix(remote): prune old baocode-server builds |
 | 24 | [@Sxuan-Coder](https://github.com/Sxuan-Coder) | **A** | **114.8** | 2 | 0 | 76 | 14 | 50% | `chat`, `l10n`, `workbench` | [#528](https://github.com/baocode-dev/baocode/pull/528) /btw: ask on the side in a conversation of its … |

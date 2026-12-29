@@ -5,15 +5,15 @@
     "leookun",
     "kun6687"
   ],
-  "updatedAt": "2026-12-28T14:30:55.101Z",
+  "updatedAt": "2026-12-29T06:27:38.382Z",
   "summary": {
     "totalContributors": 96,
-    "totalContributions": 324,
+    "totalContributions": 327,
     "totalPrs": 165,
     "totalMergedPrs": 165,
-    "totalIssues": 159,
-    "totalRootCauseIssues": 40,
-    "totalPoints": 12150.9,
+    "totalIssues": 162,
+    "totalRootCauseIssues": 43,
+    "totalPoints": 12186.9,
     "tiers": {
       "S": 9,
       "A": 14,
@@ -764,6 +764,47 @@
       ]
     },
     {
+      "login": "zmaker127",
+      "tier": "A",
+      "totalPoints": 169.2,
+      "prPoints": 121.2,
+      "issuePoints": 48,
+      "prCount": 2,
+      "mergedPrCount": 2,
+      "supersededPrCount": 0,
+      "issueCount": 4,
+      "rootCauseIssueCount": 4,
+      "avgQuality": 81.5,
+      "avgDesign": 16.5,
+      "cleanMergeRate": 0.5,
+      "specialties": [
+        "kernels"
+      ],
+      "lastActiveAt": "2026-12-29T06:26:54Z",
+      "highlights": [
+        {
+          "id": "pr#1199",
+          "number": 1199,
+          "title": "fix(models): honor custom subagent models across providers",
+          "points": 70.2,
+          "quality": 78,
+          "tier": "standard",
+          "polish": "minor",
+          "summary": "本地代理放行自定义子代理跨商模型引用，维护者补充effort级别合法性校验"
+        },
+        {
+          "id": "pr#1432",
+          "number": 1432,
+          "title": "fix(remote): 恢复 Windows SSH 的 PowerShell 探测",
+          "points": 51,
+          "quality": 85,
+          "tier": "small",
+          "polish": "clean",
+          "summary": "改用sh -s走stdin避开cmd.exe破坏引导，恢复Windows SSH探测，24行附回归测试"
+        }
+      ]
+    },
+    {
       "login": "XUN1973",
       "tier": "A",
       "totalPoints": 168,
@@ -1011,47 +1052,6 @@
           "tier": "major",
           "polish": "minor",
           "summary": "改用wx标志修复Windows保存双插件账号ENOENT阻塞，维护者仅重编host"
-        }
-      ]
-    },
-    {
-      "login": "zmaker127",
-      "tier": "A",
-      "totalPoints": 133.2,
-      "prPoints": 121.2,
-      "issuePoints": 12,
-      "prCount": 2,
-      "mergedPrCount": 2,
-      "supersededPrCount": 0,
-      "issueCount": 1,
-      "rootCauseIssueCount": 1,
-      "avgQuality": 81.5,
-      "avgDesign": 16.5,
-      "cleanMergeRate": 0.5,
-      "specialties": [
-        "kernels"
-      ],
-      "lastActiveAt": "2026-11-30T02:05:52Z",
-      "highlights": [
-        {
-          "id": "pr#1199",
-          "number": 1199,
-          "title": "fix(models): honor custom subagent models across providers",
-          "points": 70.2,
-          "quality": 78,
-          "tier": "standard",
-          "polish": "minor",
-          "summary": "本地代理放行自定义子代理跨商模型引用，维护者补充effort级别合法性校验"
-        },
-        {
-          "id": "pr#1432",
-          "number": 1432,
-          "title": "fix(remote): 恢复 Windows SSH 的 PowerShell 探测",
-          "points": 51,
-          "quality": 85,
-          "tier": "small",
-          "polish": "clean",
-          "summary": "改用sh -s走stdin避开cmd.exe破坏引导，恢复Windows SSH探测，24行附回归测试"
         }
       ]
     },
@@ -2698,6 +2698,60 @@
     }
   ],
   "contributions": [
+    {
+      "id": "issue#1878",
+      "kind": "issue",
+      "number": 1878,
+      "author": "zmaker127",
+      "title": "[Bug] 编排器 orchestrator_control(action=\"model\") 传入 reason 时会强制重建空白会话导致原上下文丢失",
+      "state": "closed",
+      "createdAt": "2026-12-29T05:55:02Z",
+      "closedAt": "2026-12-29T06:22:28Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_root_cause",
+      "scoringMode": "ai",
+      "scoredBy": "neon+deepseek",
+      "summary": "提供复现并精准定位 switchMemberModel 将说明性 reason 当作强制重启条件导致同内核热切退化为重建空白会话丢上下文（PR #1881）。",
+      "points": 12
+    },
+    {
+      "id": "issue#1877",
+      "kind": "issue",
+      "number": 1877,
+      "author": "zmaker127",
+      "title": "[Bug] v2.0.19 回归：编排器自定义上游（非插件）使用中文 worker 名导致 HTTP Header 报 FormatException 并静默重试假死",
+      "state": "closed",
+      "createdAt": "2026-12-29T05:54:16Z",
+      "closedAt": "2026-12-29T06:26:54Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_root_cause",
+      "scoringMode": "ai",
+      "scoredBy": "neon+deepseek",
+      "summary": "实证定位 v2.0.19 回归的 3 条关联根因：UsageScope.toHeaderValue() 非 ASCII 中文头引发 FormatException、本地异常误重试 10 次致 worker 假死，以及直连上游外发内部头风险（PR #1879）。",
+      "points": 12
+    },
+    {
+      "id": "issue#1875",
+      "kind": "issue",
+      "number": 1875,
+      "author": "zmaker127",
+      "title": "[Bug] 会话使用过编排器模式后，即便任务结束并关闭编排器模式，仍永久无法与其他外部会话联动",
+      "state": "closed",
+      "createdAt": "2026-12-29T05:21:41Z",
+      "closedAt": "2026-12-29T06:18:48Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_root_cause",
+      "scoringMode": "ai",
+      "scoredBy": "neon+deepseek",
+      "summary": "提供最小复现并精准定位 hasActivity 永久为真导致编排器关闭后 isOrchestratorMember 锁死外部 session_* 工具的根因（PR #1880）。",
+      "points": 12
+    },
     {
       "id": "pr#1840",
       "kind": "pr",
