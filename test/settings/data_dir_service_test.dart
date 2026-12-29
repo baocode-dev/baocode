@@ -50,6 +50,8 @@ void main() {
       ('browser/profile/Default/Cookies', 'chromium'),
       // The pictures agents made (see lib/images/).
       ('images/2026-10-17/a-fox-120000.png', 'png'),
+      // Downloaded on-device speech recognition models (see lib/voice/).
+      ('models/tinyasr/manifest.json', '{}'),
       // Persistent scheduled tasks (see lib/scheduler/).
       ('schedules.json', '{"version": 1, "tasks": []}'),
       // Where the providers' keys are kept where the system has no
@@ -208,6 +210,9 @@ void main() {
       'language-packs/toy/manifest.json',
       'logs',
       'logs/errors.log',
+      'models',
+      'models/tinyasr',
+      'models/tinyasr/manifest.json',
       'notes.txt',
       'pastes',
       'pastes/0a1b2c.txt',
@@ -238,8 +243,8 @@ void main() {
       Link(p.join(target, 'servers', 'tool-link')).targetSync(),
       p.join(target, 'servers', 'tool', 'bin', 'tool'),
     );
-    expect(progress.first, (0, 22));
-    expect(progress.last, (22, 22));
+    expect(progress.first, (0, 23));
+    expect(progress.last, (23, 23));
     // The old folder is as it was: the web view's files included.
     expect(File(p.join(current, 'Cookies')).existsSync(), isTrue);
     expect(File(p.join(current, 'state', 'state.json')).existsSync(), isTrue);
@@ -301,7 +306,7 @@ void main() {
       File(p.join(target, 'icons', 'index.json')).readAsStringSync(),
       '[{"id": "a"}]',
     );
-    expect(progress.last, (22, 22));
+    expect(progress.last, (23, 23));
     expect(jsonDecode(pointer().readAsStringSync())['dataDir'], target);
   });
 

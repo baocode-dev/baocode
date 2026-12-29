@@ -25,6 +25,7 @@ environment:
 # pub.dev yet): see each one's HANDOFF.md.
 workspace:
   - packages/bao_agent
+  - packages/bao_asr
   - packages/bao_conpty
   - packages/bao_editor
   - packages/bao_iroh
@@ -47,6 +48,8 @@ workspace:
 dependencies:
   bao_agent:
     path: packages/bao_agent
+  bao_asr:
+    path: packages/bao_asr
   bao_editor:
     path: packages/bao_editor
   bao_link:

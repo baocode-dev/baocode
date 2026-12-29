@@ -1,0 +1,15 @@
+[toolchain]
+# Kept identical to packages/bao_iroh/rust/rust-toolchain.toml so CI installs
+# a single Rust toolchain across both native packages.
+channel = "1.97.1"
+targets = [
+  # Windows
+  "aarch64-pc-windows-msvc",
+  "x86_64-pc-windows-msvc",
+  # Linux
+  "aarch64-unknown-linux-gnu",
+  "x86_64-unknown-linux-gnu",
+  # macOS
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+]

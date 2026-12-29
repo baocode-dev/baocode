@@ -10408,5 +10408,43 @@
         "type": "int"
       }
     }
+  },
+  "voiceModelDownloading": "Downloading {model}…",
+  "@voiceModelDownloading": {
+    "placeholders": {
+      "model": {
+        "type": "String"
+      }
+    }
+  },
+  "voiceModelUnpacking": "Preparing {model}…",
+  "@voiceModelUnpacking": {
+    "placeholders": {
+      "model": {
+        "type": "String"
+      }
+    }
+  },
+  "voiceAutoDetectLanguage": "Auto-detect · {language}",
+  "@voiceAutoDetectLanguage": {
+    "placeholders": {
+      "language": {
+        "type": "String"
+      }
+    }
+  },
+  "voiceListening": "Listening…",
+  "voiceFinalizing": "Finalizing…",
+  "voiceReleaseSpaceHint": "Release Space to finish · Esc to cancel",
+  "voiceMicPermissionDenied": "Microphone access is denied. Enable it in system privacy settings.",
+  "voiceNoMicDevice": "No active microphone input device found.",
+  "voiceNoLinuxAudioBackend": "No Linux audio capture tool found. Install PipeWire (pw-record), PulseAudio (parec), or ALSA (arecord).",
+  "voiceInputFailed": "Voice input failed: {error}",
+  "@voiceInputFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
   }
 }

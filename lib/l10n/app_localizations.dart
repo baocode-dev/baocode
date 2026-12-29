@@ -26993,6 +26993,66 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{items, plural, =1{1 item} other{{items} items}} across {tags, plural, =1{1 tag} other{{tags} tags}}'**
   String todoTreeSummaryTags(int items, int tags);
+
+  /// No description provided for @voiceModelDownloading.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading {model}…'**
+  String voiceModelDownloading(String model);
+
+  /// No description provided for @voiceModelUnpacking.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing {model}…'**
+  String voiceModelUnpacking(String model);
+
+  /// No description provided for @voiceAutoDetectLanguage.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-detect · {language}'**
+  String voiceAutoDetectLanguage(String language);
+
+  /// No description provided for @voiceListening.
+  ///
+  /// In en, this message translates to:
+  /// **'Listening…'**
+  String get voiceListening;
+
+  /// No description provided for @voiceFinalizing.
+  ///
+  /// In en, this message translates to:
+  /// **'Finalizing…'**
+  String get voiceFinalizing;
+
+  /// No description provided for @voiceReleaseSpaceHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Release Space to finish · Esc to cancel'**
+  String get voiceReleaseSpaceHint;
+
+  /// No description provided for @voiceMicPermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Microphone access is denied. Enable it in system privacy settings.'**
+  String get voiceMicPermissionDenied;
+
+  /// No description provided for @voiceNoMicDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'No active microphone input device found.'**
+  String get voiceNoMicDevice;
+
+  /// No description provided for @voiceNoLinuxAudioBackend.
+  ///
+  /// In en, this message translates to:
+  /// **'No Linux audio capture tool found. Install PipeWire (pw-record), PulseAudio (parec), or ALSA (arecord).'**
+  String get voiceNoLinuxAudioBackend;
+
+  /// No description provided for @voiceInputFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice input failed: {error}'**
+  String voiceInputFailed(String error);
 }
 
 class _AppLocalizationsDelegate

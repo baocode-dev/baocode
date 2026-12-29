@@ -59,6 +59,10 @@ import '../../ide/file_service.dart'
     show IdeFileService, TransferCancelledException;
 import '../../ide/ide_notifications.dart';
 import '../../ide/transfer_progress.dart';
+import '../../voice/voice_audio_capture.dart' show VoiceCaptureErrorCode;
+import '../../voice/voice_input_controller.dart';
+import '../../voice/voice_runtime.dart';
+import '../../voice/voice_status_strip.dart';
 import 'remote_drops.dart';
 
 /// An open query: a /command's (a slash starting a word), or a mention's
@@ -109,6 +113,8 @@ class ChatComposer extends StatefulWidget {
     this.draft,
     this.openEditor,
     this.hostFiles,
+    this.voiceController,
+    this.voiceHoldDuration = const Duration(milliseconds: 380),
   });
 
   final ChatSession session;
@@ -143,6 +149,13 @@ class ChatComposer extends StatefulWidget {
   /// in (let go from another app, pasted, picked) are copied first, for its
   /// agent to read (see [RemoteDrops]); null for a local project.
   final IdeFileService? hostFiles;
+
+  /// Optional voice input controller override (defaults to [VoiceRuntime.shared]
+  /// lazily on desktop platforms).
+  final VoiceInputController? voiceController;
+
+  /// Hold duration on Space before voice input activates.
+  final Duration voiceHoldDuration;
 
   @override
   State<ChatComposer> createState() => ChatComposerState();
@@ -465,10 +478,14 @@ class ChatComposerState extends State<ChatComposer>
   void didUpdateWidget(covariant ChatComposer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.session, widget.session)) {
+      _cancelVoiceInput();
       _stopPolish();
       if (_ghostAt != null) _editGhost(_removeGhost);
       _closeMenu();
       _dismissedTrigger = null;
+    }
+    if (!identical(oldWidget.voiceController, widget.voiceController)) {
+      _cancelVoiceInput();
     }
     if (!identical(oldWidget.draft, widget.draft)) {
       oldWidget.draft?.removeListener(_handleDraftChanged);
@@ -483,6 +500,7 @@ class ChatComposerState extends State<ChatComposer>
 
   @override
   void dispose() {
+    _cancelVoiceInput(restoreText: false);
     _stopPolish();
     widget.draft?.removeListener(_handleDraftChanged);
     ComposerPolishSetting.changes?.removeListener(_handleSettingsChanged);
@@ -785,6 +803,10 @@ class ChatComposerState extends State<ChatComposer>
 
   void _handleFocusChanged() {
     if (!_focusNode.hasFocus) {
+      _cancelPendingSpaceHold();
+      if (_voiceSessionOwned && (_attachedVoice?.isListening ?? false)) {
+        _cancelVoiceInput();
+      }
       _closeMenu();
     } else {
       // Focused, the caret in view: an edit's opens scrolled to its end.
@@ -1026,8 +1048,12 @@ class ChatComposerState extends State<ChatComposer>
   }
 
   void _editorChanged() {
-    // The placeholder of a drag coming and going: not the user's edit.
-    if (_ghosting) return;
+    // The placeholder of a drag coming and going, or streaming voice edits:
+    // not the user's edit.
+    if (_ghosting || _voiceEditing) return;
+    if (_spaceHeld && !_voiceSessionOwned && _isComposing) {
+      _cancelPendingSpaceHold();
+    }
     if (_offloadHugeChange()) return; // Re-entered with the offloaded tag.
     if (_padTrailingTokens()) return; // Re-entered with the fixed text.
     _images = _referredImages();
@@ -1333,6 +1359,278 @@ class ChatComposerState extends State<ChatComposer>
     return true;
   }
 
+  // --- Voice input (long-press Space) -------------------------------------
+
+  VoiceInputController? _attachedVoice;
+  Timer? _spaceHoldTimer;
+  bool _spaceHeld = false;
+  bool _voiceSessionOwned = false;
+  bool _voiceFinishing = false;
+  bool _voiceEditing = false;
+  bool _voiceMutatedText = false;
+  String? _preVoiceText;
+  TextSelection? _preVoiceSelection;
+  int _voiceInsertStart = 0;
+  int _voiceInsertEnd = 0;
+  int _voiceGen = 0;
+
+  bool get _canStartVoiceHold {
+    if (!_focusNode.hasFocus || _isComposing || _polishing) return false;
+    if (_trigger != null || FloatingRegistry.isPopoverOpen) return false;
+    if (widget.voiceController == null && !VoiceRuntime.supported) return false;
+    final kb = HardwareKeyboard.instance;
+    if (kb.isControlPressed ||
+        kb.isAltPressed ||
+        kb.isMetaPressed ||
+        kb.isShiftPressed) {
+      return false;
+    }
+    return true;
+  }
+
+  void _cancelPendingSpaceHold() {
+    _spaceHoldTimer?.cancel();
+    _spaceHoldTimer = null;
+    _spaceHeld = false;
+    if (!_voiceSessionOwned) {
+      _preVoiceText = null;
+      _preVoiceSelection = null;
+    }
+  }
+
+  void _onSpaceLongPress() {
+    _spaceHoldTimer = null;
+    if (!mounted || !_spaceHeld || !_canStartVoiceHold) {
+      _cancelPendingSpaceHold();
+      return;
+    }
+    final preText = _preVoiceText;
+    final preSel = _preVoiceSelection;
+    if (preText == null || preSel == null) {
+      _cancelPendingSpaceHold();
+      return;
+    }
+    final start = preSel.isValid
+        ? preSel.start.clamp(0, preText.length)
+        : preText.length;
+    final end = preSel.isValid
+        ? preSel.end.clamp(start, preText.length)
+        : start;
+    final expectedWithSpace =
+        '${preText.substring(0, start)} ${preText.substring(end)}';
+    final currentText = _controller.text;
+
+    if (currentText == expectedWithSpace) {
+      // Cleanly withdraw the single trigger space inserted on KeyDown.
+      _editVoice(() {
+        _controller.replaceUnrecorded(
+          0,
+          currentText.length,
+          preText,
+          selection: preSel,
+        );
+      });
+    } else if (currentText != preText) {
+      // Text changed unexpectedly before threshold (e.g. IME commit).
+      _cancelPendingSpaceHold();
+      return;
+    }
+
+    final voice = widget.voiceController ?? VoiceRuntime.shared();
+    if (voice == null) {
+      _cancelPendingSpaceHold();
+      return;
+    }
+
+    final gen = ++_voiceGen;
+    _voiceInsertStart = start;
+    _voiceInsertEnd = end;
+    _voiceMutatedText = false;
+    _voiceSessionOwned = true;
+    if (!identical(_attachedVoice, voice)) {
+      _attachedVoice?.removeListener(_handleVoiceChanged);
+      _attachedVoice = voice..addListener(_handleVoiceChanged);
+    }
+    setState(() {});
+    unawaited(_runVoiceStart(voice, gen));
+  }
+
+  Future<void> _runVoiceStart(VoiceInputController voice, int gen) async {
+    final localeTag = mounted
+        ? Localizations.maybeLocaleOf(context)?.toLanguageTag()
+        : null;
+    final started = await voice.start(
+      uiLocaleTag: localeTag,
+      shouldStartRecording: () =>
+          mounted && _voiceSessionOwned && _voiceGen == gen && _spaceHeld,
+    );
+    if (!mounted || !_voiceSessionOwned || _voiceGen != gen) return;
+    if (!started) {
+      final err = voice.lastError;
+      _releaseVoiceOwnership(restoreText: false);
+      if (err != null) _notifyVoiceError(err);
+    }
+  }
+
+  void _handleVoiceChanged() {
+    if (!mounted || !_voiceSessionOwned) return;
+    final voice = _attachedVoice;
+    if (voice == null) return;
+
+    if (voice.isListening || voice.isFinalizing) {
+      _applyStreamingTranscript(voice.transcript);
+    } else if (!_voiceFinishing &&
+        voice.isIdle &&
+        voice.downloadProgress == null) {
+      final err = voice.lastError;
+      _releaseVoiceOwnership(restoreText: _voiceMutatedText);
+      if (err != null) _notifyVoiceError(err);
+    }
+  }
+
+  void _applyStreamingTranscript(VoiceTranscript transcript) {
+    final fullText = transcript.fullText;
+    final start = _voiceInsertStart.clamp(0, _controller.length);
+    final end = _voiceInsertEnd.clamp(start, _controller.length);
+    final stableLen = transcript.stableText.length;
+    final tailLen = transcript.tailText.length;
+    final nextMuted = tailLen > 0
+        ? TextRange(start: start + stableLen, end: start + stableLen + tailLen)
+        : null;
+
+    if (fullText.isNotEmpty || nextMuted != null || end != start) {
+      _voiceMutatedText = true;
+    }
+
+    _editVoice(() {
+      if (_controller.substring(start, end) != fullText) {
+        _controller.replaceUnrecorded(
+          start,
+          end,
+          fullText,
+          selection: TextSelection.collapsed(offset: start + fullText.length),
+        );
+      }
+      _voiceInsertEnd = start + fullText.length;
+      _controller.mutedRange = nextMuted;
+    });
+    _hasContent = hasNonWhitespace(_controller.text);
+    if (_shownOfText() != _shownBuilt && mounted) setState(() {});
+  }
+
+  Future<void> _finishVoiceInput() async {
+    final voice = _attachedVoice;
+    if (!_voiceSessionOwned || _voiceFinishing || voice == null) return;
+    final gen = _voiceGen;
+    final preText = _preVoiceText;
+    final preSel = _preVoiceSelection;
+    final insertStart = _voiceInsertStart;
+    final preEnd = preSel != null && preSel.isValid
+        ? preSel.end.clamp(insertStart, preText?.length ?? insertStart)
+        : insertStart;
+
+    _voiceFinishing = true;
+    final String finalText;
+    try {
+      finalText = await voice.finish();
+    } finally {
+      if (_voiceGen == gen) _voiceFinishing = false;
+    }
+    if (!mounted || !_voiceSessionOwned || _voiceGen != gen) return;
+
+    final err = voice.lastError;
+    _releaseVoiceOwnership(restoreText: true);
+    if (finalText.isNotEmpty) {
+      final len = _controller.length;
+      final s = insertStart.clamp(0, len);
+      final e = preEnd.clamp(s, len);
+      _controller
+        ..breakUndo()
+        ..replace(
+          s,
+          e,
+          finalText,
+          selection: TextSelection.collapsed(offset: s + finalText.length),
+        )
+        ..breakUndo();
+    }
+    if (err != null) _notifyVoiceError(err);
+  }
+
+  void _cancelVoiceInput({bool? restoreText}) {
+    _cancelPendingSpaceHold();
+    final voice = _attachedVoice;
+    final owned = _voiceSessionOwned;
+    final shouldRestore = restoreText ?? _voiceMutatedText;
+    _voiceGen++;
+    if (owned) {
+      _releaseVoiceOwnership(restoreText: shouldRestore);
+      if (voice != null) unawaited(voice.cancel());
+    } else if (voice != null) {
+      voice.removeListener(_handleVoiceChanged);
+      _attachedVoice = null;
+    }
+  }
+
+  void _releaseVoiceOwnership({required bool restoreText}) {
+    final preText = _preVoiceText;
+    final preSel = _preVoiceSelection;
+    _voiceSessionOwned = false;
+    _voiceFinishing = false;
+    _voiceMutatedText = false;
+    _spaceHeld = false;
+    _spaceHoldTimer?.cancel();
+    _spaceHoldTimer = null;
+    _preVoiceText = null;
+    _preVoiceSelection = null;
+    _attachedVoice?.removeListener(_handleVoiceChanged);
+    _attachedVoice = null;
+
+    if (restoreText && mounted && preText != null) {
+      _editVoice(() {
+        _controller.mutedRange = null;
+        if (_controller.text != preText) {
+          _controller.replaceUnrecorded(
+            0,
+            _controller.length,
+            preText,
+            selection: preSel,
+          );
+        } else if (preSel != null) {
+          _controller.selection = preSel;
+        }
+      });
+      _hasContent = hasNonWhitespace(_controller.text);
+      _saveDraft();
+    } else if (mounted) {
+      _editVoice(() => _controller.mutedRange = null);
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _editVoice(VoidCallback edit) {
+    _voiceEditing = true;
+    try {
+      edit();
+    } finally {
+      _voiceEditing = false;
+    }
+  }
+
+  void _notifyVoiceError(VoiceInputError error) {
+    if (!mounted) return;
+    final notifications = IdeNotificationsScope.maybeOf(context);
+    if (notifications == null) return;
+    final l10n = context.l10n;
+    final message = switch (error.captureCode) {
+      VoiceCaptureErrorCode.permissionDenied => l10n.voiceMicPermissionDenied,
+      VoiceCaptureErrorCode.noDevice => l10n.voiceNoMicDevice,
+      VoiceCaptureErrorCode.noAudioBackend => l10n.voiceNoLinuxAudioBackend,
+      _ => l10n.voiceInputFailed(error.message),
+    };
+    notifications.notify(IdeSeverity.error, message);
+  }
+
   // --- Keyboard ------------------------------------------------------------
 
   /// True while dispatching an unmodified Tab key event, so
@@ -1342,6 +1640,67 @@ class ChatComposerState extends State<ChatComposer>
 
   KeyEventResult _handleKey(KeyEvent event) {
     if (event is! KeyUpEvent) _lag.begin('key');
+
+    // Active voice input intercepts Esc (cancel + restore if mutated), Space
+    // release (finish + second-pass), and Space repeats. While downloading with
+    // Space already released, let normal typing pass through without starting a
+    // second Space hold timer that would cancel and restart the download.
+    if (_voiceSessionOwned) {
+      final voice = _attachedVoice;
+      final dictating =
+          (voice?.isListening ?? false) || (voice?.isFinalizing ?? false);
+      if (event is KeyDownEvent &&
+          event.logicalKey == LogicalKeyboardKey.escape) {
+        _cancelVoiceInput(restoreText: _voiceMutatedText);
+        return KeyEventResult.handled;
+      }
+      if (event.logicalKey == LogicalKeyboardKey.space) {
+        if (event is KeyUpEvent) {
+          final wasHeld = _spaceHeld;
+          _spaceHeld = false;
+          if (voice?.isListening ?? false) {
+            unawaited(_finishVoiceInput());
+            return KeyEventResult.handled;
+          }
+          if (wasHeld || dictating) {
+            return KeyEventResult.handled;
+          }
+          return KeyEventResult.ignored;
+        }
+        if (_spaceHeld || dictating) {
+          return KeyEventResult.handled;
+        }
+        // Normal Space press while downloading in background: pass through
+        // directly without falling into the pending Space hold detector below.
+        return KeyEventResult.ignored;
+      }
+      if (dictating) {
+        return KeyEventResult.handled;
+      }
+    }
+
+    // Pending Space long-press (between KeyDown and threshold): short tap
+    // keeps zero latency; repeats are suppressed so only 1 space is withdrawn.
+    if (!_voiceSessionOwned && event.logicalKey == LogicalKeyboardKey.space) {
+      if (event is KeyUpEvent) {
+        if (_spaceHeld) _cancelPendingSpaceHold();
+        return KeyEventResult.ignored;
+      }
+      if (event is KeyRepeatEvent && _spaceHeld) {
+        return KeyEventResult.handled;
+      }
+      if (event is KeyDownEvent && !_spaceHeld && _canStartVoiceHold) {
+        _spaceHeld = true;
+        _preVoiceText = _controller.text;
+        _preVoiceSelection = _controller.selection;
+        _spaceHoldTimer = Timer(widget.voiceHoldDuration, _onSpaceLongPress);
+        // Zero latency: let the normal space character through immediately.
+        return KeyEventResult.ignored;
+      }
+    } else if (!_voiceSessionOwned && _spaceHeld && event is KeyDownEvent) {
+      _cancelPendingSpaceHold();
+    }
+
     if (event is KeyUpEvent || _isComposing) return KeyEventResult.ignored;
     // Run by the window's keybindings (it sees keys first).
     if (ChatKeys.isHandled(event)) return KeyEventResult.handled;
@@ -1421,7 +1780,11 @@ class ChatComposerState extends State<ChatComposer>
   }
 
   @override
-  bool get chatComposing => _isComposing;
+  bool get chatComposing =>
+      _isComposing ||
+      (_voiceSessionOwned &&
+          ((_attachedVoice?.isListening ?? false) ||
+              (_attachedVoice?.isFinalizing ?? false)));
 
   /// Picks the mode after the one picked, cycling built-in modes plus
   /// Orchestrator in the main dock composer.
@@ -2018,6 +2381,8 @@ class ChatComposerState extends State<ChatComposer>
       _shownBuilt,
       _editor,
       _polishing,
+      _voiceSessionOwned,
+      _attachedVoice,
       ComposerPolishSetting.current(),
       l10n,
       themeColors,
@@ -2085,38 +2450,54 @@ class ChatComposerState extends State<ChatComposer>
         ),
       ),
     );
-    if (style == null) return box;
-    const radius = BorderRadius.all(Radius.circular(12));
-    final running =
-        widget.onSubmit == null &&
-        (widget.session.isStreaming ||
-            widget.session.hasRunningOrchestratorMembers);
-    return OpticalRunningBorder(
-      running: running,
-      focused: focused,
-      borderRadius: radius,
-      child: OpticalHoverRim(
-        scale: SpecularScale.surface,
+    Widget wrapped;
+    if (style == null) {
+      wrapped = box;
+    } else {
+      const radius = BorderRadius.all(Radius.circular(12));
+      final running =
+          widget.onSubmit == null &&
+          (widget.session.isStreaming ||
+              widget.session.hasRunningOrchestratorMembers);
+      wrapped = OpticalRunningBorder(
+        running: running,
+        focused: focused,
         borderRadius: radius,
-        showStaticRim: !running && !focused,
-        staticRimTopColor: style.composerRimTop,
-        staticRimBottomColor: style.composerRimBottom,
-        showInnerTopHighlight: !running,
-        innerTopHighlightColor: focused
-            ? style.composerFocusedInnerHighlight
-            : style.innerTopHighlightColor,
-        outsetShadows: focused && !running
-            ? style.composerFocusedShadows
-            : running
-            ? style.composerRunningShadows
-            : style.composerIdleShadows,
-        child: OpticalFrostedSurface(
+        child: OpticalHoverRim(
+          scale: SpecularScale.surface,
           borderRadius: radius,
-          topColor: style.composerFrostedTop,
-          bottomColor: style.composerFrostedBottom,
-          child: box,
+          showStaticRim: !running && !focused,
+          staticRimTopColor: style.composerRimTop,
+          staticRimBottomColor: style.composerRimBottom,
+          showInnerTopHighlight: !running,
+          innerTopHighlightColor: focused
+              ? style.composerFocusedInnerHighlight
+              : style.innerTopHighlightColor,
+          outsetShadows: focused && !running
+              ? style.composerFocusedShadows
+              : running
+              ? style.composerRunningShadows
+              : style.composerIdleShadows,
+          child: OpticalFrostedSurface(
+            borderRadius: radius,
+            topColor: style.composerFrostedTop,
+            bottomColor: style.composerFrostedBottom,
+            child: box,
+          ),
         ),
-      ),
+      );
+    }
+    if (!_voiceSessionOwned || _attachedVoice == null) return wrapped;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        VoiceStatusStrip(
+          controller: _attachedVoice!,
+          onCancel: _cancelVoiceInput,
+        ),
+        wrapped,
+      ],
     );
   }
 
@@ -2379,6 +2760,7 @@ class ChatComposerState extends State<ChatComposer>
         text: base,
         selection: AppColors.textSelection,
         caret: colors['editorCursor.foreground'],
+        muted: TextStyle(color: AppColors.textMuted),
         placeholder: TextStyle(
           color: colors['agentsChatInput.placeholderForeground'],
         ),

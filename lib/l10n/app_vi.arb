@@ -4479,5 +4479,15 @@
   "todoTreeNoMatches": "Không có chú thích TODO phù hợp.",
   "todoTreeLimitHit": "Đã đạt giới hạn kết quả",
   "todoTreeSummaryFiles": "{items} mục trong {files} tệp",
-  "todoTreeSummaryTags": "{items} mục thuộc {tags} thẻ"
+  "todoTreeSummaryTags": "{items} mục thuộc {tags} thẻ",
+  "voiceModelDownloading": "Đang tải {model}…",
+  "voiceModelUnpacking": "Đang chuẩn bị {model}…",
+  "voiceAutoDetectLanguage": "Tự động · {language}",
+  "voiceListening": "Đang nghe…",
+  "voiceFinalizing": "Đang hoàn tất…",
+  "voiceReleaseSpaceHint": "Thả Space để xong · Esc để hủy",
+  "voiceMicPermissionDenied": "Quyền micro bị từ chối. Hãy bật trong cài đặt quyền riêng tư của hệ thống.",
+  "voiceNoMicDevice": "Không tìm thấy thiết bị micro khả dụng.",
+  "voiceNoLinuxAudioBackend": "Không tìm thấy công cụ thu âm Linux. Hãy cài đặt PipeWire (pw-record), PulseAudio (parec) hoặc ALSA (arecord).",
+  "voiceInputFailed": "Nhập giọng nói thất bại: {error}"
 }

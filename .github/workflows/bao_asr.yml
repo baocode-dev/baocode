@@ -1,0 +1,92 @@
+# Builds bao_asr's Rust (dkaraush/tinyasr) for each desktop target the app
+# ships for, on the runners they are built on, and keeps it in main's cache
+# for rust/ as it is. The builds (release.yml, checks.yml, remote.yml,
+# plugins.yml) restore it through .github/actions/bao-asr-prebuilt, and
+# bao_asr's build hook takes it directly.
+#
+#   Actions → bao_asr → Run workflow   build it for main as it is
+name: bao_asr
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - packages/bao_asr/rust/**
+      - .github/workflows/bao_asr.yml
+      - .github/actions/bao-asr-prebuilt/**
+      - .github/actions/setup-rust/**
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: Build for ${{ matrix.targets }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+            lib: libbao_asr.dylib
+          - runner: windows-latest
+            targets: x86_64-pc-windows-msvc
+            lib: bao_asr.dll
+          - runner: windows-11-arm
+            targets: aarch64-pc-windows-msvc
+            lib: bao_asr.dll
+          # Built in ubuntu:20.04 for glibc 2.31 compatibility (matching release.yml).
+          - runner: ubuntu-22.04
+            container: ubuntu:20.04
+            targets: x86_64-unknown-linux-gnu
+            lib: libbao_asr.so
+          - runner: ubuntu-22.04-arm
+            container: ubuntu:20.04
+            targets: aarch64-unknown-linux-gnu
+            lib: libbao_asr.so
+    container: ${{ matrix.container }}
+    steps:
+      - name: Install the build's tools
+        if: matrix.container
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sed -i 's#http://\(archive\|security\)\.ubuntu\.com#http://azure.archive.ubuntu.com#' \
+            /etc/apt/sources.list
+          for attempt in 1 2 3 4 5; do
+            apt-get -o Acquire::Retries=5 update 2>&1 | tee "$RUNNER_TEMP/apt.log" || true
+            grep -q '^[WE]: Failed to fetch' "$RUNNER_TEMP/apt.log" || break
+            [ "$attempt" = 5 ] && exit 1
+            sleep 15
+          done
+          apt-get -o Acquire::Retries=5 install -y build-essential ca-certificates curl git zstd
+      - uses: actions/checkout@v5
+      - id: cached
+        uses: ./.github/actions/bao-asr-prebuilt
+      - if: steps.cached.outputs.hit != 'true'
+        uses: ./.github/actions/setup-rust
+        with:
+          dir: packages/bao_asr/rust
+      - name: Build
+        if: steps.cached.outputs.hit != 'true'
+        shell: bash
+        working-directory: packages/bao_asr/rust
+        env:
+          TARGETS: ${{ matrix.targets }}
+          LIB: ${{ matrix.lib }}
+        run: |
+          for target in $TARGETS; do
+            cargo build --release --locked --package bao_asr --target "$target" \
+              --target-dir "$RUNNER_TEMP/target"
+            mkdir -p "../build/prebuilt/$target"
+            cp "$RUNNER_TEMP/target/$target/release/$LIB" "../build/prebuilt/$target/"
+          done
+          ls -lR ../build/prebuilt
+      - if: steps.cached.outputs.hit != 'true'
+        uses: ./.github/actions/bao-asr-prebuilt
+        with:
+          save: true
