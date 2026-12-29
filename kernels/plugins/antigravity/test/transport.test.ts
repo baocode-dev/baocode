@@ -37,6 +37,7 @@ import {
   resolveContainedBrainPath,
   stepOutputFilePath,
   subagentTranscriptFilePath,
+  transcriptArgMatches,
 } from "../src/subagent_watcher.ts";
 import { SwarmWatcher } from "../src/swarm_watcher.ts";
 import * as transportExports from "../src/transport.ts";
@@ -3220,6 +3221,133 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
     );
 
     await turn;
+    expect(runtime.started[0].requests.filter((r) => r.method === "session/prompt")).toHaveLength(2);
+    expect(kernel.results).toHaveLength(1);
+  });
+
+  test("priority: later recognizes background run_command and steers even when transcript.jsonl truncates CommandLine", async () => {
+    const sid = "agy-bg-truncated-cmd";
+    const logFile = join(root, "bg-truncated.log");
+    const longCommand = `python3 - <<'PY'\nimport os, pty\nmsg = "line1\\n\\"quoted\\""\n${"x".repeat(2400)}\nPY`;
+    const jsonEncoded = JSON.stringify(longCommand);
+    const truncatedArg = `${jsonEncoded.slice(0, 2048)}\n<truncated ${jsonEncoded.length - 2048} bytes>`;
+
+    // Unit checks on transcriptArgMatches across escape boundary cuts.
+    expect(transcriptArgMatches(longCommand, truncatedArg)).toBe(true);
+    expect(transcriptArgMatches("other command", truncatedArg)).toBe(false);
+    expect(
+      transcriptArgMatches('echo "a\\nb"', '"echo \\"a\\\n<truncated 4 bytes>'),
+    ).toBe(true);
+    expect(
+      transcriptArgMatches("prefix\\tail", '"prefix\\\\\n<truncated 5 bytes>'),
+    ).toBe(true);
+    expect(
+      transcriptArgMatches("hi\u001b[0m", '"hi\\u00\n<truncated 6 bytes>'),
+    ).toBe(true);
+    expect(
+      transcriptArgMatches("hi\\u001b", '"hi\\\\u00\n<truncated 3 bytes>'),
+    ).toBe(true);
+
+    const mainLog = join(brainDir, sid, ".system_generated", "logs", "transcript.jsonl");
+    mkdirSync(dirname(mainLog), { recursive: true });
+    writeFileSync(
+      mainLog,
+      `${JSON.stringify({
+        step_index: 1,
+        type: "PLANNER_RESPONSE",
+        tool_calls: [{ name: "run_command", args: { CommandLine: truncatedArg } }],
+        truncated_fields: ["tool_calls"],
+      })}\n`,
+      "utf8",
+    );
+
+    const prompt1 = deferred<Record<string, unknown>>();
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/prompt") {
+            const text = (params.prompt as Array<{ text: string }>).at(-1)!.text;
+            if (text === "first") {
+              agent.say(sid, {
+                sessionUpdate: "tool_call",
+                toolCallId: "bash_bg_trunc",
+                name: "run_command",
+                kind: "execute",
+                status: "in_progress",
+                rawInput: { CommandLine: longCommand },
+              });
+              appendFileSync(
+                mainLog,
+                `${JSON.stringify({
+                  step_index: 2,
+                  type: "GENERIC",
+                  status: "RUNNING",
+                  content: `Created At: 2026-12-29T14:33:22+08:00\nTool is running as a background task with task id: ${sid}/task-2255\nTask logs are available at: ${pathToFileURL(logFile).href}\n`,
+                })}\n`,
+                "utf8",
+              );
+              agent.say(sid, {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "(waiting for diagnostic task-2255)" },
+              });
+              appendFileSync(
+                mainLog,
+                `${JSON.stringify({
+                  step_index: 3,
+                  type: "PLANNER_RESPONSE",
+                  status: "DONE",
+                  content: "(waiting for diagnostic task-2255)",
+                })}\n`,
+                "utf8",
+              );
+              return prompt1.promise;
+            }
+            if (text === "stuck?") {
+              prompt1.resolve({ stopReason: "end_turn" });
+              agent.say(sid, {
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Checking now" },
+              });
+              agent.say(sid, {
+                sessionUpdate: "tool_call_update",
+                toolCallId: "bash_bg_trunc",
+                status: "completed",
+                content: [{ type: "content", content: { text: "bg done" } }],
+              });
+              return { stopReason: "end_turn" };
+            }
+          }
+          return defaultAgent("", { sessionId: sid })(agent, method, params);
+        }),
+      brainDir,
+    );
+
+    const { ctx, stream, onStream } = createHostAndSessionCtx({ root, cwd });
+    const transport = new AgyTransport(ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const kernel = new KernelHarness(transport, stream, onStream);
+
+    const turn = kernel.send("first", { uuid: "u-trunc-1" });
+    await waitFor(() =>
+      stream.some(
+        (m) =>
+          m.type === "system" &&
+          m.subtype === "task_started" &&
+          m.task_type === "local_bash" &&
+          m.task_id === `${sid}/task-2255`,
+      ),
+    );
+    await waitFor(() =>
+      stream.some(
+        (m) =>
+          m.type === "assistant" &&
+          ((m.message as { content: Array<{ text?: string }> }).content[0]?.text ===
+            "(waiting for diagnostic task-2255)"),
+      ),
+    );
+
+    const later = kernel.send("stuck?", { uuid: "u-trunc-2", priority: "later" });
+    await Promise.all([turn, later]);
+
     expect(runtime.started[0].requests.filter((r) => r.method === "session/prompt")).toHaveLength(2);
     expect(kernel.results).toHaveLength(1);
   });
