@@ -1215,6 +1215,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     String? modelId,
     String? effort,
     String? reason,
+    bool forceRestart = false,
   }) async {
     final targetAgent = (agentId != null && agentId.trim().isNotEmpty)
         ? canonicalOrchestratorAgentId(agentId)
@@ -1228,7 +1229,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final hasLiveThread =
         existing != null && existing.isOpen && !existing.session.isDisposed;
 
-    var requiresRestart = reason != null && reason.trim().isNotEmpty;
+    var requiresRestart = forceRestart;
     if (!requiresRestart && hasLiveThread) {
       final session = existing.session;
       final targetKernel = _findKernel(targetAgent);
@@ -1267,7 +1268,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       );
     }
 
-    // Path B: Cross-kernel restart or rate-limit handover.
+    // Path B: Cross-kernel restart, switchRestarts, or explicit forceRestart handover.
     // Throws OrchestratorGateException on precondition/spawn failure BEFORE
     // detaching the old worker so `runtime.switchMemberModel` never records a
     // bogus `model` switch event.

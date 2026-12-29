@@ -201,6 +201,7 @@ abstract interface class OrchestratorHostDelegate {
     String? modelId,
     String? effort,
     String? reason,
+    bool forceRestart = false,
   });
 
   /// Pauses [member] using kernel-agnostic `stop()` + cancel queued turns
@@ -342,6 +343,7 @@ class NoopOrchestratorHostDelegate implements OrchestratorHostDelegate {
     String? modelId,
     String? effort,
     String? reason,
+    bool forceRestart = false,
   }) async {
     final resolvedAgent = (agentId != null && agentId.trim().isNotEmpty)
         ? canonicalOrchestratorAgentId(agentId)
@@ -1745,6 +1747,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     String? model,
     String? effort,
     String? reason,
+    bool forceRestart = false,
   }) async {
     final member = _requireMember(nameOrSession);
     if (member.status == OrchestratorLiveStatus.killed) {
@@ -1760,6 +1763,7 @@ class OrchestratorRuntime extends ChangeNotifier {
       modelId: model,
       effort: effort,
       reason: reason,
+      forceRestart: forceRestart,
     );
     return recordModelSwitch(
       nameOrSession: member.name,
