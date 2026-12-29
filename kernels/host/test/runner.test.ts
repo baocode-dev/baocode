@@ -724,6 +724,7 @@ describe("kernels/host runner", () => {
           });
           const lb = await ctx.forwardLoopback(8080);
           await ctx.closeLoopback(lb.id);
+          const proxy = await ctx.modelProxy?.({ prompt: false });
           const creds = await ctx.readLocalCredentials();
           const mcpRes = await ctx.mcpCall("srv", { jsonrpc: "2.0", id: 1, method: "ping" });
           const mcpScopedRes = await ctx.mcpCall("srv", { jsonrpc: "2.0", id: 2, method: "ping" }, "v2-i1");
@@ -737,7 +738,7 @@ describe("kernels/host runner", () => {
           return {
             ok: true,
             refreshStatus: true,
-            data: { params, input, dl, lb, creds, mcpRes, mcpScopedRes, sec, secAfter, hostInfo: ctx.hostInfo },
+            data: { params, input, dl, lb, proxy, creds, mcpRes, mcpScopedRes, sec, secAfter, hostInfo: ctx.hostInfo },
           };
         },
         async getModels(_ctx, opts) {
@@ -878,6 +879,22 @@ describe("kernels/host runner", () => {
             return { localPort: 18080, id: "lb-1" };
           case "host/closeLoopback":
             return {};
+          case "host/modelProxy":
+            return {
+              proxy: {
+                baseUrl: "http://127.0.0.1:43123",
+                token: "bcplg_testtoken",
+                providers: [
+                  {
+                    id: "openai",
+                    name: "OpenAI",
+                    protocol: "openaiChat",
+                    baseUrl: "http://127.0.0.1:43123/p/openai",
+                    models: ["gpt-5"],
+                  },
+                ],
+              },
+            };
           case "host/readLocalCredentials":
             return { credentials: { refresh: "r1" } };
           case "host/mcpCall":
@@ -1561,5 +1578,122 @@ describe("kernels/host runner", () => {
 
     await harness.request("shutdown");
     expect(await harness.proc.exited).toBe(0);
+  });
+
+  test("modelProxy rejects malformed provider and default payloads", async () => {
+    const cases: Array<{ label: string; response: unknown }> = [
+      {
+        label: "missing provider id",
+        response: {
+          proxy: {
+            baseUrl: "http://127.0.0.1:43123",
+            token: "bcplg_test",
+            providers: [
+              {
+                name: "OpenAI",
+                baseUrl: "http://127.0.0.1:43123/p/openai",
+                models: ["gpt-5"],
+              },
+            ],
+          },
+        },
+      },
+      {
+        label: "non-array models",
+        response: {
+          proxy: {
+            baseUrl: "http://127.0.0.1:43123",
+            token: "bcplg_test",
+            providers: [
+              {
+                id: "openai",
+                name: "OpenAI",
+                baseUrl: "http://127.0.0.1:43123/p/openai",
+                models: "gpt-5",
+              },
+            ],
+          },
+        },
+      },
+      {
+        label: "non-string model entry",
+        response: {
+          proxy: {
+            baseUrl: "http://127.0.0.1:43123",
+            token: "bcplg_test",
+            providers: [
+              {
+                id: "openai",
+                name: "OpenAI",
+                baseUrl: "http://127.0.0.1:43123/p/openai",
+                models: [123],
+              },
+            ],
+          },
+        },
+      },
+      {
+        label: "malformed default",
+        response: {
+          proxy: {
+            baseUrl: "http://127.0.0.1:43123",
+            token: "bcplg_test",
+            default: { providerId: "openai" },
+            providers: [
+              {
+                id: "openai",
+                name: "OpenAI",
+                baseUrl: "http://127.0.0.1:43123/p/openai",
+                models: ["gpt-5"],
+              },
+            ],
+          },
+        },
+      },
+    ];
+
+    const dir = makeTempDir("baocode-model-proxy-validate-");
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { defineKernel } from "@baocode/kernel-sdk";
+
+      export default defineKernel({
+        async runAction(ctx) {
+          let error: string | null = null;
+          try {
+            await ctx.modelProxy?.({ prompt: false });
+          } catch (e) {
+            error = e instanceof Error ? e.message : String(e);
+          }
+          return { ok: true, data: { error } };
+        },
+        createSession() {
+          return { send() {} };
+        },
+      });
+      `,
+    );
+
+    for (const tc of cases) {
+      const harness = new RunnerHarness({
+        pluginDir: dir,
+        entry: "./index.ts",
+        sdkPath: SDK_TS,
+        acpPath: ACP_TS,
+        onHostRequest(method) {
+          if (method === "host/modelProxy") return tc.response;
+          return {};
+        },
+      });
+      await harness.request("initialize", { protocolVersion: 2 });
+      const res = (await harness.request("plugin/action", {
+        actionId: "check",
+      })) as { ok: boolean; data?: { error?: string | null } };
+      expect(res.ok, tc.label).toBe(true);
+      expect(res.data?.error, tc.label).toBe("Invalid host/modelProxy response");
+      await harness.request("shutdown");
+      expect(await harness.proc.exited).toBe(0);
+    }
   });
 });

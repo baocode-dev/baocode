@@ -16493,4 +16493,45 @@ class AppLocalizationsVi extends AppLocalizations {
   String turnUsageUnclassified(String tokens) {
     return 'Chưa phân loại $tokens';
   }
+
+  @override
+  String pluginsModelProxyTitle(String plugin) {
+    return 'Cho phép \"$plugin\" dùng mô hình BaoCode?';
+  }
+
+  @override
+  String get pluginsModelProxyDescription =>
+      'Yêu cầu được chuyển tiếp qua cổng cục bộ. Khóa API gốc luôn ở lại BaoCode và không chia sẻ cho plugin.\nMức dùng được ghi riêng cho plugin này và có thể thu hồi bất kỳ lúc nào.';
+
+  @override
+  String get pluginsModelProxyDeny => 'Từ chối';
+
+  @override
+  String pluginsModelProxyAllow(int count) {
+    return 'Cho phép ($count)';
+  }
+
+  @override
+  String get pluginsModelProxyHeading => 'Quyền truy cập mô hình ứng dụng';
+
+  @override
+  String get pluginsModelProxyRevokeAll => 'Thu hồi tất cả';
+
+  @override
+  String get pluginsModelProxyFootnote =>
+      'Chỉ các nhà cung cấp được bật mới hiển thị với plugin này; nhà cung cấp mới mặc định bị từ chối. Mức dùng được ghi riêng theo plugin tại Cài đặt → Mức dùng.';
+
+  @override
+  String get pluginsModelProxyEmpty =>
+      'Chưa có nhà cung cấp mô hình nào được bật';
+
+  @override
+  String pluginsModelProxyModelCount(int count) {
+    return '$count mô hình';
+  }
+
+  @override
+  String pluginsModelProxyAccountPool(String protocol, int count) {
+    return 'Nhóm tài khoản $protocol · $count tài khoản';
+  }
 }

@@ -10311,5 +10311,46 @@
         "type": "String"
       }
     }
+  },
+  "pluginsModelProxyTitle": "Allow \"{plugin}\" to use BaoCode models?",
+  "@pluginsModelProxyTitle": {
+    "placeholders": {
+      "plugin": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsModelProxyDescription": "Requests are forwarded through the local gateway. Upstream API keys stay in BaoCode and are never shared with the plugin.\nUsage is tracked separately for this plugin and can be revoked at any time.",
+  "pluginsModelProxyDeny": "Deny",
+  "pluginsModelProxyAllow": "Allow selected ({count})",
+  "@pluginsModelProxyAllow": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsModelProxyHeading": "App model access",
+  "pluginsModelProxyRevokeAll": "Revoke all",
+  "pluginsModelProxyFootnote": "Only enabled providers are visible to this plugin; newly added providers are denied by default. Usage is tracked per plugin in Settings → Usage.",
+  "pluginsModelProxyEmpty": "No enabled model providers",
+  "pluginsModelProxyModelCount": "{count, plural, =1{1 model} other{{count} models}}",
+  "@pluginsModelProxyModelCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsModelProxyAccountPool": "{protocol} account pool · {count, plural, =1{1 account} other{{count} accounts}}",
+  "@pluginsModelProxyAccountPool": {
+    "placeholders": {
+      "protocol": {
+        "type": "String"
+      },
+      "count": {
+        "type": "int"
+      }
+    }
   }
 }

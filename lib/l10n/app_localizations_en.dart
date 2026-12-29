@@ -16463,4 +16463,56 @@ class AppLocalizationsEn extends AppLocalizations {
   String turnUsageUnclassified(String tokens) {
     return 'Unclassified $tokens';
   }
+
+  @override
+  String pluginsModelProxyTitle(String plugin) {
+    return 'Allow \"$plugin\" to use BaoCode models?';
+  }
+
+  @override
+  String get pluginsModelProxyDescription =>
+      'Requests are forwarded through the local gateway. Upstream API keys stay in BaoCode and are never shared with the plugin.\nUsage is tracked separately for this plugin and can be revoked at any time.';
+
+  @override
+  String get pluginsModelProxyDeny => 'Deny';
+
+  @override
+  String pluginsModelProxyAllow(int count) {
+    return 'Allow selected ($count)';
+  }
+
+  @override
+  String get pluginsModelProxyHeading => 'App model access';
+
+  @override
+  String get pluginsModelProxyRevokeAll => 'Revoke all';
+
+  @override
+  String get pluginsModelProxyFootnote =>
+      'Only enabled providers are visible to this plugin; newly added providers are denied by default. Usage is tracked per plugin in Settings → Usage.';
+
+  @override
+  String get pluginsModelProxyEmpty => 'No enabled model providers';
+
+  @override
+  String pluginsModelProxyModelCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count models',
+      one: '1 model',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String pluginsModelProxyAccountPool(String protocol, int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count accounts',
+      one: '1 account',
+    );
+    return '$protocol account pool · $_temp0';
+  }
 }

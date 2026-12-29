@@ -40,6 +40,23 @@ typedef PluginDownloadAssetResult = ({String path, int? size});
 /// Result returned by `host/forwardLoopback`.
 typedef PluginLoopbackForward = ({int localPort, String id});
 
+/// Request passed to `KernelPluginManager.modelProxyConsentHandler` when a
+/// plugin declaring `usesAppModels` asks for access to BaoCode's model proxy.
+class PluginModelProxyConsentRequest {
+  const PluginModelProxyConsentRequest({
+    required this.pluginId,
+    required this.pluginLabel,
+    required this.providers,
+  });
+
+  final String pluginId;
+  final String pluginLabel;
+  final List<
+    ({String id, String name, String protocol, int count, bool isPool})
+  >
+  providers;
+}
+
 /// Snapshot returned by `host/readStoreChain`.
 typedef PluginStoreChainSnapshot = ({
   List<Map<String, Object?>> chain,

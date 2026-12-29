@@ -5,15 +5,15 @@
     "leookun",
     "kun6687"
   ],
-  "updatedAt": "2026-12-29T07:50:40.048Z",
+  "updatedAt": "2026-12-29T09:07:47.208Z",
   "summary": {
     "totalContributors": 99,
-    "totalContributions": 342,
-    "totalPrs": 171,
-    "totalMergedPrs": 171,
-    "totalIssues": 171,
-    "totalRootCauseIssues": 48,
-    "totalPoints": 12632.7,
+    "totalContributions": 344,
+    "totalPrs": 172,
+    "totalMergedPrs": 172,
+    "totalIssues": 172,
+    "totalRootCauseIssues": 49,
+    "totalPoints": 12696.9,
     "tiers": {
       "S": 10,
       "A": 13,
@@ -182,6 +182,59 @@
       ]
     },
     {
+      "login": "zkldwxz",
+      "tier": "S",
+      "totalPoints": 644.1,
+      "prPoints": 596.1,
+      "issuePoints": 48,
+      "prCount": 10,
+      "mergedPrCount": 10,
+      "supersededPrCount": 0,
+      "issueCount": 4,
+      "rootCauseIssueCount": 4,
+      "avgQuality": 80,
+      "avgDesign": 16.1,
+      "cleanMergeRate": 0.7,
+      "specialties": [
+        "chat",
+        "workbench",
+        "l10n"
+      ],
+      "lastActiveAt": "2026-12-29T08:42:45Z",
+      "highlights": [
+        {
+          "id": "pr#1790",
+          "number": 1790,
+          "title": "feat(models): support session Fast toggle for Magpie Messages",
+          "points": 85,
+          "quality": 85,
+          "tier": "standard",
+          "polish": "clean",
+          "summary": "为宣告priority层级的Magpie模型开放Fast开关，抽象清晰含4个测试文件"
+        },
+        {
+          "id": "pr#1832",
+          "number": 1832,
+          "title": "fix(chat,editor): fall back to Monarch syntax highlighting when TextMate grammar is missing",
+          "points": 80,
+          "quality": 80,
+          "tier": "standard",
+          "polish": "clean",
+          "summary": "当 TextMate 语法缺失或 worker 不可用时平滑回退到 Monarch 语法高亮（覆盖 Kotlin 等语言），并补齐单测。"
+        },
+        {
+          "id": "pr#1815",
+          "number": 1815,
+          "title": "feat(chat): filter archived sub-conversations and add strip fold and menu",
+          "points": 75.6,
+          "quality": 84,
+          "tier": "standard",
+          "polish": "minor",
+          "summary": "按 #1791 约定范围干净实现子对话已归档过滤、优先级排序、紧凑折叠头及复用现有归档/撤销删除的右键菜单，测试与三语文案完整；维护者补充了行右键删除项隔离与已有序零分配快路径微调。"
+        }
+      ]
+    },
+    {
       "login": "Hr-byte-art",
       "tier": "S",
       "totalPoints": 606,
@@ -231,59 +284,6 @@
           "tier": "standard",
           "polish": "minor",
           "summary": "修复查找栏OverlayPortal晚于锚点销毁致无障碍树断连，终稿精简含回归测试"
-        }
-      ]
-    },
-    {
-      "login": "zkldwxz",
-      "tier": "S",
-      "totalPoints": 591.9,
-      "prPoints": 543.9,
-      "issuePoints": 48,
-      "prCount": 9,
-      "mergedPrCount": 9,
-      "supersededPrCount": 0,
-      "issueCount": 4,
-      "rootCauseIssueCount": 4,
-      "avgQuality": 79.2,
-      "avgDesign": 15.9,
-      "cleanMergeRate": 0.667,
-      "specialties": [
-        "chat",
-        "workbench",
-        "l10n"
-      ],
-      "lastActiveAt": "2026-12-29T07:33:46Z",
-      "highlights": [
-        {
-          "id": "pr#1790",
-          "number": 1790,
-          "title": "feat(models): support session Fast toggle for Magpie Messages",
-          "points": 85,
-          "quality": 85,
-          "tier": "standard",
-          "polish": "clean",
-          "summary": "为宣告priority层级的Magpie模型开放Fast开关，抽象清晰含4个测试文件"
-        },
-        {
-          "id": "pr#1832",
-          "number": 1832,
-          "title": "fix(chat,editor): fall back to Monarch syntax highlighting when TextMate grammar is missing",
-          "points": 80,
-          "quality": 80,
-          "tier": "standard",
-          "polish": "clean",
-          "summary": "当 TextMate 语法缺失或 worker 不可用时平滑回退到 Monarch 语法高亮（覆盖 Kotlin 等语言），并补齐单测。"
-        },
-        {
-          "id": "pr#1815",
-          "number": 1815,
-          "title": "feat(chat): filter archived sub-conversations and add strip fold and menu",
-          "points": 75.6,
-          "quality": 84,
-          "tier": "standard",
-          "polish": "minor",
-          "summary": "按 #1791 约定范围干净实现子对话已归档过滤、优先级排序、紧凑折叠头及复用现有归档/撤销删除的右键菜单，测试与三语文案完整；维护者补充了行右键删除项隔离与已有序零分配快路径微调。"
         }
       ]
     },
@@ -446,6 +446,59 @@
       ]
     },
     {
+      "login": "clddup",
+      "tier": "S",
+      "totalPoints": 352,
+      "prPoints": 325,
+      "issuePoints": 27,
+      "prCount": 6,
+      "mergedPrCount": 6,
+      "supersededPrCount": 0,
+      "issueCount": 4,
+      "rootCauseIssueCount": 1,
+      "avgQuality": 82.8,
+      "avgDesign": 16.7,
+      "cleanMergeRate": 0.667,
+      "specialties": [
+        "chat",
+        "l10n",
+        "kernels"
+      ],
+      "lastActiveAt": "2026-12-29T08:42:28Z",
+      "highlights": [
+        {
+          "id": "pr#1716",
+          "number": 1716,
+          "title": "fix(plugins): preserve inline diffs for plugin file edits",
+          "points": 92,
+          "quality": 92,
+          "tier": "standard",
+          "polish": "clean",
+          "summary": "插件适配层将DiffLine转structuredPatch，零侵入，60行代码+78行测试。"
+        },
+        {
+          "id": "pr#777",
+          "number": 777,
+          "title": "fix(chat): keep inline message editors visible",
+          "points": 52.2,
+          "quality": 87,
+          "tier": "small",
+          "polish": "clean",
+          "summary": "复用ensureVisible保持行内编辑可见，守卫严密，附213行回归测试零返工"
+        },
+        {
+          "id": "pr#970",
+          "number": 970,
+          "title": "fix(chat): align scrolled output selection under UI zoom",
+          "points": 47.5,
+          "quality": 88,
+          "tier": "small",
+          "polish": "minor",
+          "summary": "直接复用既有ListSelection修复UI缩放滚动选区偏移，仅改24行并补207行widget测试。"
+        }
+      ]
+    },
+    {
       "login": "xhdyycx",
       "tier": "S",
       "totalPoints": 348.5,
@@ -495,59 +548,6 @@
           "tier": "standard",
           "polish": "minor",
           "summary": "修外部拿到'指挥官'而非规范UUID的串线bug；但测试含大量格式噪音。"
-        }
-      ]
-    },
-    {
-      "login": "clddup",
-      "tier": "S",
-      "totalPoints": 340,
-      "prPoints": 325,
-      "issuePoints": 15,
-      "prCount": 6,
-      "mergedPrCount": 6,
-      "supersededPrCount": 0,
-      "issueCount": 3,
-      "rootCauseIssueCount": 0,
-      "avgQuality": 82.8,
-      "avgDesign": 16.7,
-      "cleanMergeRate": 0.667,
-      "specialties": [
-        "chat",
-        "l10n",
-        "kernels"
-      ],
-      "lastActiveAt": "2026-12-24T07:22:33Z",
-      "highlights": [
-        {
-          "id": "pr#1716",
-          "number": 1716,
-          "title": "fix(plugins): preserve inline diffs for plugin file edits",
-          "points": 92,
-          "quality": 92,
-          "tier": "standard",
-          "polish": "clean",
-          "summary": "插件适配层将DiffLine转structuredPatch，零侵入，60行代码+78行测试。"
-        },
-        {
-          "id": "pr#777",
-          "number": 777,
-          "title": "fix(chat): keep inline message editors visible",
-          "points": 52.2,
-          "quality": 87,
-          "tier": "small",
-          "polish": "clean",
-          "summary": "复用ensureVisible保持行内编辑可见，守卫严密，附213行回归测试零返工"
-        },
-        {
-          "id": "pr#970",
-          "number": 970,
-          "title": "fix(chat): align scrolled output selection under UI zoom",
-          "points": 47.5,
-          "quality": 88,
-          "tier": "small",
-          "polish": "minor",
-          "summary": "直接复用既有ListSelection修复UI缩放滚动选区偏移，仅改24行并补207行widget测试。"
         }
       ]
     },
@@ -2753,6 +2753,43 @@
   ],
   "contributions": [
     {
+      "id": "pr#1897",
+      "kind": "pr",
+      "number": 1897,
+      "author": "zkldwxz",
+      "title": "fix(chat): keep the side panel file tree open on conversation file links",
+      "state": "merged",
+      "mergedAt": "2026-12-29T08:42:45Z",
+      "mergeSha": "19362aaa93c8",
+      "filesChanged": 2,
+      "additions": 180,
+      "deletions": 2,
+      "testFilesCount": 1,
+      "files": [
+        "lib/workbench.dart",
+        "test/workspace/chat_window_keys_test.dart"
+      ],
+      "linkedIssues": [
+        1639
+      ],
+      "rubric": {
+        "impact": 14,
+        "design": 18,
+        "craft": 18,
+        "verification": 18,
+        "scope": 19
+      },
+      "tier": "small",
+      "polish": "clean",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "用 _sidePanelShownFor 按会话/分屏判断 listAway，面板可见时保留文件树状态、隐藏时保持单文件预览，无新设置项且补齐 4 项端到端回归测试。",
+      "quality": 87,
+      "multiplier": 0.6,
+      "polishFactor": 1,
+      "points": 52.2
+    },
+    {
       "id": "pr#1895",
       "kind": "pr",
       "number": 1895,
@@ -2843,6 +2880,24 @@
       "scoringMode": "ai",
       "scoredBy": "dual-blind-r3",
       "summary": "精准定位 SearchPalette 异步顶推与 _openInSidePanel listAway: true 导致文件树收起根因，已在 #1891 修复。",
+      "points": 12
+    },
+    {
+      "id": "issue#1883",
+      "kind": "issue",
+      "number": 1883,
+      "author": "clddup",
+      "title": "[功能建议] 插件通过 BaoCode 内置网关使用 BaoCode 中配置的模型（host.modelProxy）",
+      "state": "closed",
+      "createdAt": "2026-12-29T06:50:30Z",
+      "closedAt": "2026-12-29T08:42:28Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_root_cause",
+      "scoringMode": "ai",
+      "scoredBy": "dual-blind-r3",
+      "summary": "精准定位插件宿主缺少 modelProxy 能力、网关无后缀请求丢弃 thinking 以及插件模型分组被覆盖三处源码缺口，推动双 PR 落地安全授权版 host.modelProxy。",
       "points": 12
     },
     {

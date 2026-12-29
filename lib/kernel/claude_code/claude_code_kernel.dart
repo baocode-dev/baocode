@@ -153,6 +153,7 @@ class ClaudeCodeKernel
         RenamesSession,
         AcceptsImages,
         ManagesMcpServers,
+        ExposesSdkTools,
         ConfirmsModelSwitch,
         ReportsModelFallback,
         WatchesEdits,
@@ -920,6 +921,9 @@ class ClaudeCodeKernel
   List<McpServer>? _servers;
 
   // --- Lifecycle ------------------------------------------------------------------
+
+  @override
+  bool get exposesSdkTools => true;
 
   @override
   KernelHealth get health => _health;

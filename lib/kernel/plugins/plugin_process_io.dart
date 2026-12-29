@@ -5,7 +5,8 @@ import 'dart:io';
 
 import 'package:bao_remote/local.dart'
     show ClaudeEnvironment, machinePlatform, runCommandOnProcessIsolate;
-import 'package:bao_remote/protocol.dart' show RpcCancelled, RpcPeer;
+import 'package:bao_remote/protocol.dart'
+    show RemoteException, RpcCancelled, RpcPeer;
 import 'package:path/path.dart' as p;
 
 import '../../network/network_proxy_io.dart';
@@ -86,6 +87,7 @@ class PluginProcess {
     this._onCloseLoopback,
     this._onReadLocalCredentials,
     this._onPromptInput,
+    this.onModelProxy,
     this._onMcpCall,
     this._onStoreNote,
     this._onReadStoreChain,
@@ -199,6 +201,8 @@ class PluginProcess {
   final Future<void> Function(String id)? _onCloseLoopback;
   final Future<Map<String, Object?>?> Function()? _onReadLocalCredentials;
   final Future<String?> Function(PluginPromptRequest request)? _onPromptInput;
+  final Future<Map<String, Object?>?> Function({required bool prompt})?
+  onModelProxy;
   final Future<Map<String, Object?>?> Function(
     String server,
     Map<String, Object?> message,
@@ -582,6 +586,19 @@ class PluginProcess {
       if (handler == null) return const {'value': null};
       final value = await handler(request);
       return {'value': value};
+    };
+
+    peer.handlers['host/modelProxy'] = (params, _) async {
+      final prompt = params is Map && params['prompt'] == false ? false : true;
+      final handler = onModelProxy;
+      if (handler == null) {
+        throw const RemoteException(
+          'PERMISSION_NOT_DECLARED: Plugin does not declare usesAppModels.',
+          code: -32001,
+        );
+      }
+      final proxy = await handler(prompt: prompt);
+      return {'proxy': proxy};
     };
 
     peer.handlers['host/downloadAsset'] = (params, _) async {

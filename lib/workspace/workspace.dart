@@ -1875,6 +1875,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   void Function(String workerSessionId, String text)?
   onOrchestratorWorkerUserMessage;
 
+  /// Resolves `<system-reminder>` notes for `[Session <id>: <title>]`
+  /// references in a message sent from [thread] (wired by [SessionTools]).
+  List<String> Function(AgentThread thread, String text)? sessionReferenceNotes;
+
   /// Whether [id] belongs to an internal orchestrator worker session rather
   /// than a formal user conversation.
   bool isOrchestratorWorkerSessionId(String id) =>
@@ -4153,6 +4157,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (_listeners.containsKey(thread)) return;
     // Named while closed: its CLI keeps the name once running.
     if (_names[thread.record?.id] case final name?) thread.session.rename(name);
+    thread.session.sessionReferenceNotes = (text) =>
+        sessionReferenceNotes?.call(thread, text) ?? const [];
     _followDraft(thread);
     thread._quietSince = DateTime.now();
     thread._refreshLastUserMessage();

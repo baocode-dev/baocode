@@ -536,6 +536,7 @@ class KernelPluginManifest {
     this.homepage,
     this.protocolMode = defaultProtocolMode,
     this.supportsRemote = false,
+    this.usesAppModels = false,
     this.legacyKernelIds = const [],
     this.skillsDir,
     this.mcpServers = const {},
@@ -587,6 +588,11 @@ class KernelPluginManifest {
   /// `'events'` (default) or `'claude-stream'`.
   final String protocolMode;
   final bool supportsRemote;
+
+  /// Whether the plugin declares intent to call BaoCode's local model proxy
+  /// via `host.modelProxy()` (still requires explicit user consent and a
+  /// per-provider allowlist).
+  final bool usesAppModels;
   final List<String> legacyKernelIds;
 
   /// Optional normalized POSIX-style relative path to bundled skills inside the
@@ -793,6 +799,7 @@ class KernelPluginManifest {
     }
 
     final supportsRemote = baocode['supportsRemote'] == true;
+    final usesAppModels = baocode['usesAppModels'] == true;
     final legacyKernelIds = _parseLegacyIds(baocode['legacyKernelIds']);
 
     final rawSkillsDir = baocode.containsKey('skillsDir')
@@ -875,6 +882,7 @@ class KernelPluginManifest {
       homepage: _optionalNonEmpty(packageJson['homepage']) ?? cli?.homepage,
       protocolMode: protocolMode,
       supportsRemote: supportsRemote,
+      usesAppModels: usesAppModels,
       legacyKernelIds: legacyKernelIds,
       skillsDir: skillsDir,
       mcpServers: mcpServers,
@@ -961,6 +969,7 @@ class KernelPluginManifest {
       homepage: _optionalNonEmpty(json['homepage']),
       protocolMode: protocolMode,
       supportsRemote: json['supportsRemote'] == true,
+      usesAppModels: json['usesAppModels'] == true,
       legacyKernelIds: _parseLegacyIds(json['legacyKernelIds']),
       skillsDir: skillsDir,
       mcpServers: mcpServers,
@@ -990,6 +999,7 @@ class KernelPluginManifest {
     'homepage': ?homepage,
     if (protocolMode != defaultProtocolMode) 'protocolMode': protocolMode,
     if (supportsRemote) 'supportsRemote': true,
+    if (usesAppModels) 'usesAppModels': true,
     if (legacyKernelIds.isNotEmpty) 'legacyKernelIds': legacyKernelIds,
     'skillsDir': ?skillsDir,
     if (mcpServers.isNotEmpty) 'mcpServers': mcpServers,
@@ -1202,6 +1212,7 @@ class CatalogEntry {
     this.protocol,
     this.protocolMode = KernelPluginManifest.defaultProtocolMode,
     this.supportsRemote = false,
+    this.usesAppModels = false,
     this.legacyKernelIds = const [],
     this.capabilities = const {},
   });
@@ -1245,6 +1256,7 @@ class CatalogEntry {
       protocol: _optionalNonEmpty(json['protocol']),
       protocolMode: protocolMode,
       supportsRemote: json['supportsRemote'] == true,
+      usesAppModels: json['usesAppModels'] == true,
       legacyKernelIds: KernelPluginManifest._parseLegacyIds(
         json['legacyKernelIds'],
       ),
@@ -1269,6 +1281,7 @@ class CatalogEntry {
   final String? protocol;
   final String protocolMode;
   final bool supportsRemote;
+  final bool usesAppModels;
   final List<String> legacyKernelIds;
   final Set<KernelCapability> capabilities;
 
@@ -1307,6 +1320,7 @@ class CatalogEntry {
     if (protocolMode != KernelPluginManifest.defaultProtocolMode)
       'protocolMode': protocolMode,
     if (supportsRemote) 'supportsRemote': true,
+    if (usesAppModels) 'usesAppModels': true,
     if (legacyKernelIds.isNotEmpty) 'legacyKernelIds': legacyKernelIds,
     if (capabilities.isNotEmpty)
       'capabilities': [for (final cap in capabilities) cap.name],

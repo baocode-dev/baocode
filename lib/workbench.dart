@@ -32,6 +32,7 @@ import 'chat/composer/composer_files.dart' show CodeReference, ComposerFile;
 import 'chat/composer/composer_mock_data.dart' show Suggestion;
 import 'chat/composer/file_drop.dart';
 import 'chat/composer/file_mentions.dart';
+import 'chat/composer/session_drop.dart';
 import 'chat/open_editor.dart';
 import 'chat/panels/interaction_panel.dart';
 import 'chat/side_panel/file_link.dart' show FileLineRange;
@@ -47,6 +48,8 @@ import 'customize/customization_store.dart';
 import 'customize/customizations.dart';
 import 'customize/customize_opener.dart';
 import 'customize/customize_view.dart';
+import 'customize/plugin_model_proxy_ui.dart'
+    show PluginModelProxyConsentModal, PluginModelProxyProviderOption;
 import 'customize/plugin_prompt_dialog.dart' show showPluginPromptDialog;
 import 'customize/plugins_view.dart';
 import 'extensions/theme_extensions.dart';
@@ -74,6 +77,7 @@ import 'ide/file_service.dart'
 import 'kernel/claude_code/claude_settings_guard.dart';
 import 'kernel/plugins/kernel_plugin_manager.dart'
     show KernelPluginManager, PluginPromptRequest;
+import 'kernel/plugins/plugin_channel.dart' show PluginModelProxyConsentRequest;
 import 'ide/ide_agent_edits.dart';
 import 'ide/ide_chat_history.dart';
 import 'ide/ide_chat_title.dart';
@@ -696,8 +700,26 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _sidePanelShownFor(thread) ? _sidePanel.hide() : _sidePanel.show();
   }
 
-  /// An agent dragged from the sidebar onto the conversations.
-  late final ChatDrag _drag = ChatDrag(onDrop: _drop, onStart: _closeDrawer);
+  /// Content layer beneath [ChatDragLayer], hit-tested for composer drops.
+  final GlobalKey _dragContentKey = GlobalKey();
+
+  /// An agent dragged from the sidebar onto the conversations or a composer.
+  late final ChatDrag _drag = ChatDrag(onDrop: _drop, onStart: _closeDrawer)
+    ..composer = _WorkbenchComposerDrop(
+      contentKey: _dragContentKey,
+      workspace: _workspace,
+      l10n: () => mounted ? context.l10n : null,
+      onDropTarget: _focusComposerPane,
+    );
+
+  void _focusComposerPane(ChatSession session) {
+    for (final pane in _workspace.grid.panes) {
+      if (pane.isOpen && identical(pane.session, session)) {
+        if (!identical(pane, _workspace.current)) _workspace.select(pane);
+        return;
+      }
+    }
+  }
 
   void _setPinned(bool pinned) {
     setState(() => _pinned = pinned);
@@ -1258,23 +1280,61 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   void _syncPluginPromptHandler() {
     final next = KernelPluginManager.current;
     if (identical(_pluginPromptManager, next)) return;
-    if (_pluginPromptManager case final previous?
-        when previous.promptInputHandler == _askPluginPrompt) {
-      previous.promptInputHandler = null;
+    if (_pluginPromptManager case final previous?) {
+      if (previous.promptInputHandler == _askPluginPrompt) {
+        previous.promptInputHandler = null;
+      }
+      if (previous.modelProxyConsentHandler == _askPluginModelProxyConsent) {
+        previous.modelProxyConsentHandler = null;
+      }
     }
     _pluginPromptManager = next;
-    if (mounted) next?.promptInputHandler = _askPluginPrompt;
+    if (mounted) {
+      next?.promptInputHandler = _askPluginPrompt;
+      next?.modelProxyConsentHandler = _askPluginModelProxyConsent;
+    }
   }
 
   Future<String?> _askPluginPrompt(PluginPromptRequest request) async =>
       mounted ? showPluginPromptDialog(context, request) : null;
 
+  Future<Set<String>?> _askPluginModelProxyConsent(
+    PluginModelProxyConsentRequest request,
+  ) async {
+    if (!mounted) return null;
+    final l10n = context.l10n;
+    final options = [
+      for (final p in request.providers)
+        PluginModelProxyProviderOption(
+          id: p.id,
+          name: p.name,
+          detail: p.isPool
+              ? l10n.pluginsModelProxyAccountPool(
+                  PluginModelProxyProviderOption.protocolLabelOf(p.protocol),
+                  p.count,
+                )
+              : '${PluginModelProxyProviderOption.protocolLabelOf(p.protocol)} · ${l10n.pluginsModelProxyModelCount(p.count)}',
+          icon: p.isPool ? Codicons.account : Codicons.server,
+          isAccountPool: p.isPool,
+        ),
+    ];
+    return PluginModelProxyConsentModal.show(
+      context,
+      pluginLabel: request.pluginLabel,
+      providers: options,
+    );
+  }
+
   @override
   void dispose() {
     KernelPluginManager.currentChanges.removeListener(_syncPluginPromptHandler);
-    if (_pluginPromptManager case final manager?
-        when manager.promptInputHandler == _askPluginPrompt) {
-      manager.promptInputHandler = null;
+    if (_pluginPromptManager case final manager?) {
+      if (manager.promptInputHandler == _askPluginPrompt) {
+        manager.promptInputHandler = null;
+      }
+      if (manager.modelProxyConsentHandler == _askPluginModelProxyConsent) {
+        manager.modelProxyConsentHandler = null;
+      }
     }
     _pluginPromptManager = null;
     _sessionLinks.dispose();
@@ -1308,7 +1368,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     for (final git in _sidePanelGits.values) {
       git.dispose();
     }
-    _drag.dispose();
+    _drag
+      ..dispose()
+      ..composer = null;
     _width.dispose();
     _looseChatFolder.dispose();
     _ideHistory.dispose();
@@ -3382,29 +3444,32 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             fit: StackFit.expand,
             children: [
               // The header too: it opens the current session's project.
-              ListenableBuilder(
-                listenable: _workspace,
-                builder: (context, _) {
-                  final column = Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // Windows draws its own header over both columns (see
-                      // window_header/); elsewhere the system's is above them.
-                      if (WindowControls.drawsHeader) _buildHeader(),
-                      Expanded(child: _buildContent(narrow)),
-                    ],
-                  );
-                  if (!WindowControls.drawsHeader) return column;
-                  return ColoredBox(
-                    color: _showsIde
-                        ? IdeModernUI.shell
-                        : AppColors.sidebarSurface,
-                    child: OpticalAmbientBackdrop(
-                      arrangement: _backdropArrangement,
-                      child: column,
-                    ),
-                  );
-                },
+              KeyedSubtree(
+                key: _dragContentKey,
+                child: ListenableBuilder(
+                  listenable: _workspace,
+                  builder: (context, _) {
+                    final column = Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // Windows draws its own header over both columns (see
+                        // window_header/); elsewhere the system's is above them.
+                        if (WindowControls.drawsHeader) _buildHeader(),
+                        Expanded(child: _buildContent(narrow)),
+                      ],
+                    );
+                    if (!WindowControls.drawsHeader) return column;
+                    return ColoredBox(
+                      color: _showsIde
+                          ? IdeModernUI.shell
+                          : AppColors.sidebarSurface,
+                      child: OpticalAmbientBackdrop(
+                        arrangement: _backdropArrangement,
+                        child: column,
+                      ),
+                    );
+                  },
+                ),
               ),
               ChatDragLayer(drag: _drag),
               if (widget.settings?.link?.screenHost case final screenHost?)
@@ -5111,11 +5176,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     return FileLinkTarget(
       open: embedded
           ? (request) => _openRequestInIde(thread, request)
-          // From the conversation: the file alone, its list out of the way.
+          // From the conversation: the file alone, its list out of the
+          // way while the panel is not shown for this conversation; once
+          // shown, the list stays as the user has it.
           : (request) => _sidePanel.open(
               thread.session,
               _agentChangeIn(thread.session, request),
-              listAway: true,
+              listAway: !_sidePanelShownFor(thread),
             ),
       inPanel: !embedded,
       openInIde: embedded
@@ -6792,4 +6859,105 @@ AgentThread? resolveOrchestratorParentThread(
     }
   }
   return null;
+}
+
+/// Routes sidebar conversation drags onto whichever [SessionDropRegion]
+/// (visible composer) sits under the pointer in [Workbench], rejecting
+/// untouched/unpersisted threads and self-drops into the same conversation.
+class _WorkbenchComposerDrop implements ChatDragComposer {
+  _WorkbenchComposerDrop({
+    required this.contentKey,
+    required this.workspace,
+    required this.l10n,
+    required this.onDropTarget,
+  });
+
+  final GlobalKey contentKey;
+  final Workspace workspace;
+  final AppLocalizations? Function() l10n;
+  final void Function(ChatSession session) onDropTarget;
+
+  RenderSessionDropRegion? _over;
+
+  List<ComposerSession> _sessionsFor(
+    List<AgentThread> threads,
+    ChatSession targetSession,
+  ) {
+    final strings = l10n();
+    if (strings == null) return const [];
+    final targetId =
+        targetSession.sessionId ?? targetSession.kernelContext.resume?.id;
+    final seen = <String>{};
+    final result = <ComposerSession>[];
+    for (final thread in threads) {
+      if (thread.untouched) continue;
+      if (workspace.isAppFolder(thread.project.path)) continue;
+      final id = thread.id?.trim();
+      if (id == null || id.isEmpty) continue;
+      if (thread.record == null &&
+          (!thread.isOpen || thread.session.itemCount == 0)) {
+        continue;
+      }
+      if (thread.isOpen && identical(thread.session, targetSession)) continue;
+      if (targetId != null && targetId == id) continue;
+      if (!seen.add(id)) continue;
+      result.add(
+        ComposerSession(id: id, title: thread.localizedTitle(strings)),
+      );
+    }
+    return result;
+  }
+
+  RenderSessionDropRegion? _regionAt(Offset position) {
+    final box = contentKey.currentContext?.findRenderObject();
+    if (box is! RenderBox) return null;
+    return SessionDropRegion.at(box, position);
+  }
+
+  void _moveTo(RenderSessionDropRegion? next) {
+    final prev = _over;
+    if (identical(prev, next)) return;
+    _over = next;
+    if (prev != null && prev.attached) prev.delegate.sessionDragLeave();
+  }
+
+  @override
+  bool hover(List<AgentThread> threads, Offset position) {
+    final region = _regionAt(position);
+    if (region == null) {
+      _moveTo(null);
+      return false;
+    }
+    final sessions = _sessionsFor(threads, region.delegate.dropTargetSession);
+    if (sessions.isEmpty) {
+      _moveTo(null);
+      return false;
+    }
+    _moveTo(region);
+    final accepted = region.delegate.sessionDragOver(position, sessions);
+    if (!accepted) {
+      _moveTo(null);
+      return false;
+    }
+    return true;
+  }
+
+  @override
+  void leave() => _moveTo(null);
+
+  @override
+  void drop(List<AgentThread> threads, Offset position) {
+    final region = _regionAt(position) ?? _over;
+    _moveTo(region);
+    _over = null;
+    if (region == null || !region.attached) return;
+    final targetSession = region.delegate.dropTargetSession;
+    final sessions = _sessionsFor(threads, targetSession);
+    if (sessions.isEmpty) {
+      region.delegate.sessionDragLeave();
+      return;
+    }
+    region.delegate.sessionDrop(position, sessions);
+    onDropTarget(targetSession);
+  }
 }

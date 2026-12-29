@@ -183,16 +183,25 @@ void main() {
   test("capMaxTokens caps what was asked over the model's most, and "
       "brings a thinking budget under it", () {
     final model = ProviderModel(id: 'm', maxOutputTokens: 2000);
-    // Over it: comes down to the cap, the thinking budget with it.
-    final big = {
-      'max_tokens': 4000,
-      'thinking': {'type': 'enabled', 'budget_tokens': 3000},
+    // Over it: comes down to the cap, the thinking budget with it, copying
+    // the thinking map so extra fields stay and the original is untouched.
+    final originalThinking = <String, Object?>{
+      'type': 'enabled',
+      'budget_tokens': 3000,
+      'display': 'summarized',
     };
+    final big = {'max_tokens': 4000, 'thinking': originalThinking};
     capMaxTokens(big, model);
     expect(big, {
       'max_tokens': 2000,
-      'thinking': {'type': 'enabled', 'budget_tokens': 1999},
+      'thinking': {
+        'type': 'enabled',
+        'budget_tokens': 1999,
+        'display': 'summarized',
+      },
     });
+    expect(originalThinking['budget_tokens'], 3000);
+    expect(identical(big['thinking'], originalThinking), isFalse);
     // A cap of 1024: no thinking within it (the API wants at least 1024
     // and below the cap, so none is left).
     final tight = {

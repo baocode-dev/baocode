@@ -66,6 +66,8 @@ class PluginProcess {
     Future<void> Function(String id)? onCloseLoopback,
     Future<Map<String, Object?>?> Function()? onReadLocalCredentials,
     Future<String?> Function(PluginPromptRequest request)? onPromptInput,
+    Future<Map<String, Object?>?> Function({required bool prompt})?
+    onModelProxy,
     Future<Map<String, Object?>?> Function(
       String server,
       Map<String, Object?> message,
