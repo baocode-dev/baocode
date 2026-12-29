@@ -157,6 +157,63 @@ void noop() {
         isFalse,
       );
     });
+
+    test('full scan matches starred and un-starred continuation lines after leading code and prose', () async {
+      await writeFile('lib/starred.dart', '''
+void f() {}
+/*
+ * TODO: starred continuation
+ */
+''');
+      await writeFile('scripts/after_prose.py', '''
+def f():
+    """
+    Some prose line
+    FIXME: after prose
+    """
+''');
+      await writeFile('lib/unstarred_after_prose.dart', '''
+void g() {}
+/*
+ * prose line
+   TODO: unstarred after prose
+ */
+''');
+
+      final controller = TodoTreeController(
+        engine: ideSearchText,
+        read: (path) => File(path).readAsString(),
+      );
+      addTearDown(controller.dispose);
+
+      controller.setVisible(true);
+      controller.setScope(temp.path);
+      await _waitUntil(() => controller.hasScanned && !controller.scanning);
+
+      expect(controller.totalCount, 3);
+      expect(controller.fileCount, 3);
+      expect(
+        controller
+            .itemsByFile[p.join(temp.path, 'lib/starred.dart')]
+            ?.single
+            .text,
+        'starred continuation',
+      );
+      expect(
+        controller
+            .itemsByFile[p.join(temp.path, 'scripts/after_prose.py')]
+            ?.single
+            .text,
+        'after prose',
+      );
+      expect(
+        controller
+            .itemsByFile[p.join(temp.path, 'lib/unstarred_after_prose.dart')]
+            ?.single
+            .text,
+        'unstarred after prose',
+      );
+    });
   });
 
   group('TodoTreeController lifecycle, cancellation, and live refresh', () {

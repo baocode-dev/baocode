@@ -246,8 +246,10 @@ class TodoCommentMatcher {
     // un-starred multiline `/* ... */`, `<!-- ... -->`, and Python docstrings)
     // while avoiding noisy lowercase prose/code identifiers. Exact block-comment
     // context and string/URL filtering are enforced by [matchText]/[matchLine].
+    // Must not contain literal `\n` so IdeTextQuery keeps `isMultiline == false`
+    // and evaluates `^` against every line rather than only file offset 0.
     final tagClause =
-        '(?:(?:$escapedUpper)(?![A-Za-z0-9_])|(?:$escapedAnyCase)(?![A-Za-z0-9_])\\s*(?:\\([^)\\r\\n]{0,48}\\)\\s*)?[:：])';
+        '(?:(?:$escapedUpper)(?![A-Za-z0-9_])|(?:$escapedAnyCase)(?![A-Za-z0-9_])\\s*(?:\\([^)]{0,48}\\)\\s*)?[:：])';
     searchPattern =
         '(?:(?:\\/\\/+|\\/\\*+|<!--+|#+|--+|;+|%+|"""|\'\'\'|^\\s*\\*+)\\s*|^\\s*)$tagClause';
     quickRegExp = RegExp(

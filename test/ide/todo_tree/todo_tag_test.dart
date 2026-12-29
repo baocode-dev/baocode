@@ -1,4 +1,5 @@
 import 'package:bao_editor/monaco/flutter/editor_document_model.dart';
+import 'package:baocode/ide/search/text_search.dart';
 import 'package:baocode/ide/todo_tree/todo_editor_highlights.dart';
 import 'package:baocode/ide/todo_tree/todo_tag.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -130,6 +131,17 @@ FIXME: update python docstring
       expect(matches, hasLength(1));
       expect(matches.first.tag, 'PERF');
       expect(matches.first.text, 'avoid allocation');
+    });
+
+    test('searchPattern stays single-line for IdeTextQuery', () {
+      expect(
+        IdeTextQuery(
+          matcher.searchPattern,
+          isRegExp: true,
+          isCaseSensitive: true,
+        ).isMultiline,
+        isFalse,
+      );
     });
   });
 

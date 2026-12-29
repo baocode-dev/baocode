@@ -246,8 +246,10 @@ void main() {
 
     test('scans un-starred multiline comments in empty-window open files and skips untouched open documents on documentsChanged', () async {
       final files = TreeFiles({
-        inRoot('a.dart'): '/*\n  TODO: open block\n*/\n',
-        inRoot('b.dart'): '// FIXME: untouched\n',
+        inRoot('a.dart'):
+            'void f() {}\n/*\n * prose line\n   TODO: open block\n*/\n',
+        inRoot('b.dart'): 'void g() {}\n/*\n * FIXME: untouched\n */\n',
+        inRoot('c.py'): 'def f():\n    """\n    Some prose line\n    BUG: after prose\n    """\n',
       });
       final workspace = IdeWorkspace('', hasFolder: false, files: files);
       final host = FakeWorkbenchHost();
@@ -271,16 +273,25 @@ void main() {
 
       await workspace.open(inRoot('a.dart'));
       await workspace.open(inRoot('b.dart'));
+      await workspace.open(inRoot('c.py'));
 
-      // Empty-window scan finds un-starred block comment in open document.
+      // Empty-window scan finds starred and un-starred continuations after code/prose.
       layout.showView(IdeSideView.todoTree);
       service.refresh();
       await Future<void>.delayed(const Duration(milliseconds: 50));
 
-      expect(service.controller.totalCount, 2);
+      expect(service.controller.totalCount, 3);
       expect(
         service.controller.itemsByFile[inRoot('a.dart')]?.single.text,
         'open block',
+      );
+      expect(
+        service.controller.itemsByFile[inRoot('b.dart')]?.single.text,
+        'untouched',
+      );
+      expect(
+        service.controller.itemsByFile[inRoot('c.py')]?.single.text,
+        'after prose',
       );
 
       // Prime tracked snapshots, then edit only a.dart.
