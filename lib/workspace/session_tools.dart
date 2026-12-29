@@ -301,7 +301,8 @@ abstract final class SessionTools {
       final inOrchestration =
           bridge != null && bridge.isOrchestratorMember(callerId);
       final raw = id is String ? id.trim() : null;
-      final resolved = (bridge != null && raw != null && raw.isNotEmpty)
+      final resolved =
+          (bridge != null && inOrchestration && raw != null && raw.isNotEmpty)
           ? bridge.resolveMemberSessionId(callerId, raw)
           : null;
 

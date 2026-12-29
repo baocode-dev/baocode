@@ -647,9 +647,9 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     if (sessionId == null || sessionId.isEmpty) return false;
     if (OrchestratorRuntimeRegistry.isWorkerSession(sessionId)) return true;
     final runtime = _resolve(sessionId);
-    return runtime != null &&
-        (runtime.isEnabled || runtime.hasActivity) &&
-        _belongsToRuntime(runtime, sessionId);
+    if (runtime == null) return false;
+    if (runtime.isWorkerSessionId(sessionId)) return true;
+    return runtime.isScopeActive && runtime.sessionId == sessionId;
   }
 
   @override
@@ -660,7 +660,7 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     }
     final runtime = _resolve(sessionId);
     return runtime != null &&
-        (runtime.isEnabled || runtime.hasActivity) &&
+        runtime.isScopeActive &&
         runtime.sessionId == sessionId;
   }
 
@@ -698,11 +698,20 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
             _normalizePath(thread.project.path) == target;
         if (!matchesCwd) continue;
         final rt = thread.session.orchestratorOrNull;
-        if (rt != null && (rt.isEnabled || rt.hasActivity)) {
+        if (rt != null && rt.isScopeActive) {
           return true;
         }
         if (ws.isOrchestratorWorkerThread(thread)) {
-          return true;
+          final workerRt =
+              OrchestratorRuntimeRegistry.resolveBySession(thread.id) ??
+              OrchestratorRuntimeRegistry.resolveBySession(
+                SessionTools.idOf(thread),
+              );
+          if (workerRt != null
+              ? workerRt.isScopeActive
+              : thread.session.isStreaming) {
+            return true;
+          }
         }
       }
     }
@@ -965,7 +974,7 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     required String filePath,
   }) {
     final runtime = _resolve(workerSessionId);
-    if (runtime == null || (!runtime.isEnabled && !runtime.hasActivity)) {
+    if (runtime == null || !runtime.isScopeActive) {
       return null;
     }
     return runtime.validateFileEdit(
