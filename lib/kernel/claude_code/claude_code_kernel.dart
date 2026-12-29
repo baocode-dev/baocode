@@ -1964,6 +1964,19 @@ class ClaudeCodeKernel
       null => null,
     };
     _translator.settle();
+    // Planning ended without ExitPlanMode (the model edited its plan and
+    // stopped, or its plan was never put): put the draft to the user all
+    // the same, so its card offers to start the plan. Only when the turn
+    // ended itself (not interrupted), nothing is waiting on the user (no
+    // permission request, no open question), and the CLI is still in plan
+    // mode.
+    if (!interrupted &&
+        _work == 'plan' &&
+        _cliMode == 'plan' &&
+        _permissions.isEmpty &&
+        _translator.hasDraftPlan) {
+      _translator.putDraftPlan();
+    }
     // As streamed, where it was: the agent's own requests, timed.
     // Note: ClaudeCodeTranslator.turnUsage.inputTokens already includes cache
     // read/write tokens (per existing TurnUsage contract), so preserve
