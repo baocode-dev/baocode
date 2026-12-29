@@ -255,6 +255,21 @@ abstract interface class MeshSettingsBridge implements Listenable {
   /// Immediately revokes [peerId] across workspace, remote broker, and mesh.
   Future<void> revokeMeshPeer(String peerId);
 
+  /// Whether [peerId] currently has an active Protocol v3 Mesh connection.
+  bool isPeerConnected(String peerId);
+
+  /// Latest known transport path / RTT for a connected Protocol v3 [peerId],
+  /// or `null` if not connected or not yet reported.
+  LinkPath? peerPathOf(String peerId);
+
+  /// Whether [peerId] is currently connected over Protocol v3 in the
+  /// foreground (not marked `away`).
+  bool isPeerInForeground(String peerId);
+
+  /// Restores/grants standard paired-phone capabilities for [peerId] after a
+  /// fresh pairing or re-pairing flow completes.
+  void authorizePairedPhone(String peerId);
+
   /// Graceful shutdown hook invoked before application exit.
   Future<void> shutdown();
 }
@@ -535,15 +550,20 @@ class LinkHost extends ChangeNotifier {
 
   final List<_Connection> _connections = [];
 
-  /// Whether the phone [id] is connected now.
+  /// Whether the phone [id] is connected now (via v2 or v3).
   bool isConnected(String id) =>
-      _connections.any((connection) => connection.phone?.id == id);
+      _connections.any((connection) => connection.phone?.id == id) ||
+      (meshSettings?.isPeerConnected(id) ?? false);
 
-  /// The path to the phone [id], while it is connected.
-  LinkPath? pathOf(String id) => _connections
-      .where((connection) => connection.phone?.id == id)
-      .lastOrNull
-      ?.path;
+  /// The path to the phone [id], while it is connected (via v2 or v3).
+  LinkPath? pathOf(String id) {
+    final v2Path = _connections
+        .where((connection) => connection.phone?.id == id)
+        .lastOrNull
+        ?.path;
+    if (v2Path != null && v2Path.kind != LinkPathKind.none) return v2Path;
+    return meshSettings?.peerPathOf(id) ?? v2Path;
+  }
 
   PairingOffer? _offer;
 
@@ -740,9 +760,10 @@ class LinkHost extends ChangeNotifier {
     for (final phone in _phones.values)
       if (phone.push case final push?
           when !_connections.any(
-            (connection) =>
-                connection.phone?.id == phone.id && !connection.away,
-          ))
+                (connection) =>
+                    connection.phone?.id == phone.id && !connection.away,
+              ) &&
+              !(meshSettings?.isPeerInForeground(phone.id) ?? false))
         push,
   ];
 
@@ -1372,6 +1393,64 @@ class LinkHost extends ChangeNotifier {
     return [...lan.take(lanCount), ...publicAddrs.take(publicCount)];
   }
 
+  /// Current desktop [DeviceInfo] matching what v2 `LinkHost` advertises.
+  DeviceInfo get deviceInfo => _deviceInfo();
+
+  /// Cached Git branch for [project] when hosted locally.
+  String? branchOfProject(Project project) =>
+      project.host == null ? platform?.branchOf(project.root) : null;
+
+  /// Whether paired phone [peerId] has an active push token registered.
+  bool hasPushTokenFor(String peerId) =>
+      _phones[peerId.toLowerCase()]?.push != null;
+
+  /// Display name (falling back to OS/system) for paired phone [peerId].
+  String? phoneNameOf(String peerId) {
+    final phone = _phones[peerId.toLowerCase()];
+    if (phone == null) return null;
+    return phone.name.isNotEmpty ? phone.name : phone.system;
+  }
+
+  /// Updates the APNs push registration for paired phone [peerId]
+  /// ([LinkMethods.push]). Returns `true` if the phone is paired.
+  bool updatePhonePush(String peerId, Map<String, Object?> params) {
+    final phone = _phones[peerId.toLowerCase()];
+    if (phone == null) return false;
+    _setPush(phone, params);
+    return true;
+  }
+
+  /// Records a fresh `lastSeen` timestamp for paired phone [peerId] (e.g.
+  /// when a Protocol v3 session disconnects).
+  void touchPhoneLastSeen(String peerId) {
+    final normalized = peerId.toLowerCase();
+    final phone = _phones[normalized];
+    if (phone == null) return;
+    _phones[normalized] = phone.copyWith(lastSeen: DateTime.now());
+    unawaited(_save());
+    notifyListeners();
+  }
+
+  /// Removes paired phone [peerId] in response to a remote [LinkMethods.unpair]
+  /// RPC over Protocol v3 (closes any active v2 connections and stops remote
+  /// screen without synchronously tearing down the caller's v3 reply stream).
+  bool removePhoneFromRemoteUnpair(String peerId) {
+    final normalized = peerId.toLowerCase();
+    if (_phones.remove(normalized) == null) return false;
+    unawaited(screenHost.stopForPeer(normalized));
+    for (final connection in [..._connections]) {
+      if (connection.phone?.id == normalized) {
+        connection.revoked = true;
+        connection.peer.onChannel = null;
+        unawaited(connection.peer.close());
+      }
+    }
+    unawaited(_save());
+    _syncPush();
+    notifyListeners();
+    return true;
+  }
+
   DeviceInfo _deviceInfo() =>
       (_device ?? const DeviceInfo(name: '', kind: '', system: '')).copyWith(
         relays: _tellRelays,
@@ -1522,6 +1601,9 @@ class LinkHost extends ChangeNotifier {
         unawaited(_notifyUnpairedAndClose(connection.peer));
       }
     }
+    if (meshSettings case final mesh?) {
+      unawaited(mesh.revokeMeshPeer(phone.id));
+    }
     unawaited(_save());
     _syncPush();
     notifyListeners();
@@ -1626,6 +1708,9 @@ class LinkHost extends ChangeNotifier {
         if (connection.phone case final phone?) {
           unawaited(screenHost.stopForPeer(phone.id));
           _phones.remove(phone.id);
+          if (meshSettings case final mesh?) {
+            unawaited(mesh.revokeMeshPeer(phone.id));
+          }
           unawaited(_save());
           _syncPush();
           notifyListeners();
@@ -1767,6 +1852,7 @@ class LinkHost extends ChangeNotifier {
     _offer = null;
     _expiry?.cancel();
     _justPaired = phone;
+    meshSettings?.authorizePairedPhone(phone.id);
     unawaited(_save());
     _connect(connection, phone, acks: pending.acks);
     return {'device': _deviceInfo().toJson()};
