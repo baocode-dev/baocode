@@ -5793,7 +5793,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         title: thread.localizedTitle(context.l10n),
         autofocus: thread.session.itemCount == 0,
         onRename: (title) => _workspace.rename(thread, title),
-        onSummarizeTitle: () => _workspace.summarizeTitle(thread),
+        onSummarizeTitle: _workspace.canSummarizeTitle(thread)
+            ? () => _workspace.summarizeTitle(thread)
+            : null,
         // Those under it as tabs in place of its title, where they show so.
         titleTabs: !embedded && _workspace.paneTabs && under.isNotEmpty
             ? _paneTabStrip(thread, tabs, drag: draggable ? _drag : null)

@@ -137,6 +137,18 @@ List<String> askedTitles(ChatSession session) {
 /// messages.
 const agentSummaryMessages = 5;
 
+/// Whether [session] has any user message with text besides images (short-
+/// circuits from the end so build paths avoid scanning whole histories).
+bool hasAskedText(ChatSession session) {
+  for (var i = session.itemCount - 1; i >= 0; i--) {
+    if (session.itemAt(i) case UserMessageItem(:final text)
+        when text.replaceAll(imageReferencePattern, '').trim().isNotEmpty) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /// What the user asked in [session], for a model to title it after (see
 /// [summaryText]).
 String askedText(ChatSession session) => summaryText([

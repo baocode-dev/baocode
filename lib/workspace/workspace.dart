@@ -5687,6 +5687,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _retitle(thread, trimmed);
   }
 
+  /// Whether [summarizeTitle] has what it needs for [thread], without
+  /// opening a closed session (its history is read when asked).
+  bool canSummarizeTitle(AgentThread thread) {
+    if (titler == null) return false;
+    if (!thread.isOpen) return thread.id != null;
+    final session = thread.session;
+    return session.loadingHistory ? thread.id != null : hasAskedText(session);
+  }
+
   /// A new title for [thread] by [titler], from what the user asked in it
   /// (see [askedText]); null without [titler], or when it gives none.
   /// Not given to it: the title is the user's to keep, through [rename].
@@ -5694,6 +5703,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final titler = this.titler;
     if (titler == null) return null;
     final session = thread.session;
+    if (session.loadingHistory) await _historyRead(session);
+    if (_disposed || !_threads.contains(thread)) return null;
     final text = askedText(session);
     if (text.isEmpty) return null;
     return titler(

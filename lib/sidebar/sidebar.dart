@@ -477,6 +477,7 @@ class _SidebarState extends State<Sidebar>
   static const _recent = 5;
 
   AgentThread? _renaming;
+  final Set<AgentThread> _summarizing = {};
 
   /// Renaming the SSH host switched to, in the heading.
   bool _renamingHost = false;
@@ -3076,6 +3077,10 @@ class _SidebarState extends State<Sidebar>
           if (title != null) _workspace.rename(thread, title);
           setState(() => _renaming = null);
         },
+        canSummarizeTitle: () => _workspace.canSummarizeTitle(thread),
+        onSummarizeTitle: () => _workspace.summarizeTitle(thread),
+        onRegenerateTitle: () => unawaited(_summarizeTitle(thread)),
+        summarizingTitle: _summarizing.contains(thread),
         onPin: () => _workspace.setPinned(thread, !thread.pinned),
         onArchive: () => _workspace.setArchived(thread, !thread.archived),
         onFork: () => unawaited(
@@ -3096,6 +3101,26 @@ class _SidebarState extends State<Sidebar>
         onDelete: () => _delete([thread]),
       ),
     );
+  }
+
+  Future<void> _summarizeTitle(AgentThread thread) async {
+    if (!_summarizing.add(thread)) return;
+    final initialTitle = thread.title;
+    setState(() {});
+    String? title;
+    try {
+      title = await _workspace.summarizeTitle(thread);
+    } on Object {
+      title = null;
+    }
+    if (!mounted) return;
+    setState(() => _summarizing.remove(thread));
+    if (title != null &&
+        _renaming != thread &&
+        thread.title == initialTitle &&
+        _workspace.threads.contains(thread)) {
+      _workspace.rename(thread, title);
+    }
   }
 
   // --- A project's menu ------------------------------------------------------
@@ -4796,6 +4821,10 @@ class _ThreadRow extends StatelessWidget {
     required this.onTap,
     required this.onRename,
     required this.onRenamed,
+    required this.canSummarizeTitle,
+    this.onSummarizeTitle,
+    this.onRegenerateTitle,
+    this.summarizingTitle = false,
     required this.onPin,
     required this.onArchive,
     required this.onFork,
@@ -4854,6 +4883,19 @@ class _ThreadRow extends StatelessWidget {
 
   /// The new title, or null when renaming was cancelled.
   final ValueChanged<String?> onRenamed;
+
+  /// Whether a new title can be summarized for [thread] right now, without
+  /// opening a closed session.
+  final bool Function() canSummarizeTitle;
+
+  /// A new title summing the conversation up, for the rename field's button.
+  final Future<String?> Function()? onSummarizeTitle;
+
+  /// Regenerates the title in place from the menu.
+  final VoidCallback? onRegenerateTitle;
+
+  /// Whether a title is being regenerated from the menu.
+  final bool summarizingTitle;
   final VoidCallback onPin;
   final VoidCallback onArchive;
 
@@ -4930,6 +4972,19 @@ class _ThreadRow extends StatelessWidget {
         icon: Icons.edit_outlined,
         onSelected: onRename,
       ),
+      if (onRegenerateTitle case final regenerate? when canSummarizeTitle())
+        SidebarMenuItem(
+          summarizingTitle
+              ? l10n.chatTitleSummarizing
+              : l10n.chatTitleSummarize,
+          icon: summarizingTitle ? null : Codicons.sparkle,
+          leading: summarizingTitle
+              ? IdeSpinning(
+                  Icon(Codicons.loading, size: 14, color: AppColors.textMuted),
+                )
+              : null,
+          onSelected: summarizingTitle ? () {} : regenerate,
+        ),
       if (!thread.archived && onDetach == null)
         SidebarMenuItem(
           pinned ? l10n.sidebarUnpin : l10n.sidebarPin,
@@ -4997,7 +5052,8 @@ class _ThreadRow extends StatelessWidget {
                 : active
                 ? IdeListColors.hoverForeground
                 : IdeListColors.foreground;
-            final showLeading = !isAside || status != ThreadStatus.idle;
+            final showLeading =
+                !isAside || status != ThreadStatus.idle || summarizingTitle;
             return Stack(
               fit: StackFit.expand,
               children: [
@@ -5023,16 +5079,29 @@ class _ThreadRow extends StatelessWidget {
                                 child: SizedBox(
                                   width: _leadingSlotWidth,
                                   child: Center(
-                                    child: switch (asides) {
-                                      final asides? when active => _AsidesArrow(
-                                        folded: asides.folded,
-                                        tooltip: asides.folded
-                                            ? context.l10n.sidebarUnfoldAsides(
-                                                asides.count,
-                                              )
-                                            : context.l10n.sidebarFoldAsides,
-                                        onTap: asides.onToggle,
+                                    child: switch ((asides, summarizingTitle)) {
+                                      (_, true) => IdeHover(
+                                        message:
+                                            context.l10n.chatTitleSummarizing,
+                                        child: IdeSpinning(
+                                          Icon(
+                                            Codicons.loading,
+                                            size: 12,
+                                            color: AppColors.textMuted,
+                                          ),
+                                        ),
                                       ),
+                                      (final asides?, _) when active =>
+                                        _AsidesArrow(
+                                          folded: asides.folded,
+                                          tooltip: asides.folded
+                                              ? context.l10n
+                                                    .sidebarUnfoldAsides(
+                                                      asides.count,
+                                                    )
+                                              : context.l10n.sidebarFoldAsides,
+                                          onTap: asides.onToggle,
+                                        ),
                                       _ => StatusIndicator(status),
                                     },
                                   ),
@@ -5045,6 +5114,9 @@ class _ThreadRow extends StatelessWidget {
                         renaming
                             ? InlineRenameField(
                                 initial: thread.localizedTitle(context.l10n),
+                                onSummarize: canSummarizeTitle()
+                                    ? onSummarizeTitle
+                                    : null,
                                 onDone: onRenamed,
                               )
                             // What the row has no room for, over the title
