@@ -3920,4 +3920,78 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
     const rpcReply = f.frames().find((m) => m.id === "idle-elic-reset");
     expect(rpcReply?.result).toEqual({ action: "cancel", content: null, _meta: null });
   });
+
+  test("injects per-session BAOCODE_SESSION_ID into CodexClient env and redacts BAOCODE_SCHEDULE_TOKEN", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-sched-env-"));
+    const envLog = join(dir, "codex-session-env.log");
+    const schedToken = "sched_codex_secret_1234567890";
+    cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+
+    const exe = writeFakeExecutable(
+      dir,
+      "codex-env",
+      `
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+appendFileSync(${JSON.stringify(envLog)}, (process.env.BAOCODE_SESSION_ID || "") + "\\n");
+for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  if (!line.trim()) continue;
+  const { method, id } = JSON.parse(line);
+  if (id == null) continue;
+  if (method === "initialize") process.stdout.write(JSON.stringify({ id, result: {} }) + "\\n");
+  else if (method === "model/list") process.stdout.write(JSON.stringify({ id, result: { data: [] } }) + "\\n");
+  else if (method === "thread/start") process.stdout.write(JSON.stringify({ id, result: { thread: { id: "t-1" } } }) + "\\n");
+  else if (method === "turn/start") {
+    process.stdout.write(JSON.stringify({ id, result: { turn: { id: "turn-1" } } }) + "\\n");
+    process.stdout.write(JSON.stringify({ method: "turn/completed", params: { threadId: "t-1", turn: { id: "turn-1", status: "completed" } } }) + "\\n");
+  } else process.stdout.write(JSON.stringify({ id, result: {} }) + "\\n");
+}
+`,
+    );
+
+    const host: KernelHostContext = {
+      protocolVersion: 2,
+      appVersion: "2.0.19",
+      platform: process.platform,
+      arch: process.arch,
+      dataDir: dir,
+      pluginDataDir: join(dir, "plugin-data"),
+      locale: "en",
+      config: { binaryPath: exe },
+      secrets: {},
+      proxyEnv: {},
+      env: { ...process.env, BAOCODE_SCHEDULE_TOKEN: schedToken },
+      log: () => {},
+      openUrl: async () => true,
+      beforeEdit: async () => {},
+      afterEdit: async () => {},
+    };
+    const emit = createSessionEmitter(() => {}, () => {});
+
+    const session = await plugin.createSession({
+      instanceId: "codex-i1",
+      cwd: dir,
+      sessionId: "codex-sess-77",
+      settings: {},
+      host,
+      emit,
+      beforeEdit: async () => {},
+      afterEdit: async () => {},
+    });
+    cleanup.push(async () => {
+      await session.dispose?.();
+    });
+
+    await session.send({ id: "t1", text: "ping" }, emit);
+    await session.dispose?.();
+
+    const lines = readFileSync(envLog, "utf8").trim().split("\n");
+    expect(lines).toEqual(["codex-sess-77"]);
+
+    const scrubbed = redactDiagnostics(
+      `BAOCODE_SCHEDULE_TOKEN=${schedToken} raw=${schedToken}`,
+      [schedToken],
+    );
+    expect(scrubbed).not.toContain(schedToken);
+  });
 });
