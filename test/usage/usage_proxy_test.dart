@@ -12,6 +12,7 @@ import 'package:baocode/models/proxy/watched_socket.dart';
 import 'package:baocode/usage/usage_capture.dart';
 import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/usage/usage_record.dart';
+import 'package:baocode/usage/usage_trace.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// An upstream on this machine (never a real API): answers with [reply],
@@ -595,4 +596,80 @@ void main() {
       );
     },
   );
+
+  test('streams large (>256 KB) requests with tool-name mapping after '
+      'releasing request body, both with trace off and trace capped', () async {
+    final longTool = 'mcp__very_long_namespace_${'segment_' * 8}action';
+    Map<String, Object?> largeRequest(int padBytes) => {
+      'model': 'gpt-5(high)',
+      'stream': true,
+      'metadata': {
+        'user_id': jsonEncode({'session_id': session}),
+      },
+      'tools': [
+        {
+          'name': longTool,
+          'input_schema': {'type': 'object'},
+        },
+      ],
+      'messages': [
+        {'role': 'user', 'content': 'p' * padBytes},
+      ],
+    };
+
+    // 1) Trace OFF + >256 KB (off-thread isolate decode & JsonUtf8Encoder path)
+    //    verifies OpenAI Chat streaming still maps tool names back cleanly.
+    ledger.trace = false;
+    upstream.reply = () => (
+      200,
+      [
+        'data: {"id":"c1","model":"gpt-5","choices":[{"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"${longTool.toUpperCase()}","arguments":"{\\"k\\":1}"}}]}}]}',
+        'data: {"id":"c1","model":"gpt-5","choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":100,"completion_tokens":5}}',
+        'data: [DONE]',
+      ],
+    );
+    final offStatus = await _post(await url('gw'), largeRequest(300 * 1024), {
+      'authorization': 'Bearer tok',
+    });
+    expect(offStatus, 200);
+    ledger.flush();
+    final offCall = (await ledger.ofSession(session)).last;
+    expect(offCall.toolCalls, {longTool: 1});
+    expect(offCall.traceId, isNull);
+
+    // 2) Trace ON + >2 MiB request verifies trace caps request/sent while
+    //    preserving response legs and original length.
+    ledger.trace = true;
+    upstream.reply = () => (
+      200,
+      [
+        'data: {"id":"c2","model":"gpt-5","choices":[{"delta":{"role":"assistant","content":"ok"}}]}',
+        'data: {"id":"c2","model":"gpt-5","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":200,"completion_tokens":2}}',
+        'data: [DONE]',
+      ],
+    );
+    final bigPayload = largeRequest(UsageTraceMessage.maxBody + 64 * 1024);
+    final onStatus = await _post(await url('gw'), bigPayload, {
+      'authorization': 'Bearer tok',
+    });
+    expect(onStatus, 200);
+    ledger.flush();
+    final tracedCall = (await ledger.ofSession(session)).last;
+    expect(tracedCall.traceId, isNotNull);
+    final trace = await ledger.traceOf(tracedCall);
+    expect(trace, isNotNull);
+    expect(trace!.request!.truncated, isTrue);
+    expect(trace.request!.length, greaterThan(UsageTraceMessage.maxBody));
+    expect(trace.request!.body, endsWith(UsageTraceMessage.truncationMarker));
+    expect(trace.sent.single.truncated, isTrue);
+    expect(
+      trace.sent.single.body,
+      endsWith(UsageTraceMessage.truncationMarker),
+    );
+    // Response leg must NOT be starved by oversized request/sent legs.
+    expect(trace.received.single.truncated, isFalse);
+    expect(trace.received.single.body, contains('"content":"ok"'));
+    expect(trace.answer!.truncated, isFalse);
+    expect(trace.answer!.body, contains('"text":"ok"'));
+  });
 }
