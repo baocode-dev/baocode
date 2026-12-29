@@ -1,14 +1,17 @@
 import 'package:bao_remote/client.dart';
 import 'package:flutter/widgets.dart';
 
+import '../channel/channel_setup.dart' show ChannelSetup;
 import '../models/secret_store.dart';
+import '../remote/remote_host_settings.dart';
 import '../remote/ssh_host.dart';
 import '../remote/ssh_passwords.dart';
 import '../remote/ssh_server_form.dart';
 import 'workspace.dart';
 
-/// Persists [result] into [workspace] and updates the system keychain
-/// password (clearing it when switching away from password auth).
+/// Persists [result] into [workspace] and [RemoteHostSettings], and updates
+/// the system keychain password (clearing it when switching away from password
+/// auth).
 Future<String> saveSshServerResult(
   Workspace workspace,
   SshServerFormResult result, {
@@ -16,6 +19,10 @@ Future<String> saveSshServerResult(
   void Function(String message)? onWarning,
 }) async {
   workspace.saveSshServer(result.host, result.server, name: result.name);
+  RemoteHostSettings.instance.setShowClaudeModels(
+    result.host,
+    result.showClaudeModels,
+  );
   final passwords = SshHosts.instance.passwords;
   final id = SshPasswords.serverId(result.host);
   try {
@@ -43,6 +50,7 @@ Future<SshServerFormResult?> editSshServer(
   String? host,
   String? address,
   List<String> configHosts = const [],
+  bool channelBuild = ChannelSetup.channelBuild,
   void Function(String message)? onWarning,
 }) async {
   final passwords = SshHosts.instance.passwords;
@@ -61,6 +69,10 @@ Future<SshServerFormResult?> editSshServer(
         ? null
         : workspace.hostLabel(host),
     hasPassword: kept,
+    showClaudeModels: host == null
+        ? true
+        : RemoteHostSettings.instance.showClaudeModels(host),
+    channelBuild: channelBuild,
     jumps: {...workspace.sshHosts, ...configHosts}.toList(),
     labelOf: workspace.hostLabel,
   );

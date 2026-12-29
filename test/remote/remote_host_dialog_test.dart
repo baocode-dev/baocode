@@ -10,22 +10,48 @@ import 'package:baocode/ide/ide_spinning.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/remote/remote_files.dart';
 import 'package:baocode/remote/remote_host_dialog.dart';
+import 'package:baocode/remote/remote_host_settings.dart';
 import 'package:baocode/remote/remote_location.dart';
 import 'package:baocode/remote/ssh_host.dart';
 import 'package:baocode/remote/ssh_server_form.dart';
+import 'package:baocode/settings/pages/settings_widgets.dart'
+    show SettingsSwitch;
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/workbench_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 import 'remote_harness.dart';
 
 void main() {
+  late RemoteHostSettings previousHostSettings;
+  late Directory hostSettingsDir;
+  late RemoteHostSettings hostSettings;
+
+  setUp(() {
+    previousHostSettings = RemoteHostSettings.instance;
+    hostSettingsDir = Directory.systemTemp.createTempSync(
+      'baocode-remote-dialog-settings-',
+    );
+    hostSettings = RemoteHostSettings.instance = RemoteHostSettings(
+      file: p.join(hostSettingsDir.path, 'remote-hosts.json'),
+    );
+  });
+
+  tearDown(() {
+    RemoteHostSettings.instance = previousHostSettings;
+    if (hostSettingsDir.existsSync()) {
+      hostSettingsDir.deleteSync(recursive: true);
+    }
+  });
+
   Future<void> openDialog(
     WidgetTester tester,
     RemoteHostPickRequest request, {
     Size size = const Size(1200, 900),
+    bool channelBuild = false,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -43,7 +69,9 @@ void main() {
         ),
       ),
     );
-    unawaited(showRemoteHostDialog(context, request));
+    unawaited(
+      showRemoteHostDialog(context, request, channelBuild: channelBuild),
+    );
     await tester.pumpAndSettle();
   }
 
@@ -760,5 +788,165 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
     }
+  });
+
+  testWidgets('per-host showClaudeModels toggle works for saved servers, '
+      '~/.ssh/config hosts, and WSL, hides for built-in core and channel '
+      'builds', (tester) async {
+    final notifier = ChangeNotifier();
+    addTearDown(notifier.dispose);
+    final saved = <String, SshServer>{
+      'root@10.0.0.1': const SshServer(
+        hostName: '10.0.0.1',
+        user: 'root',
+        auth: SshAuth.password,
+        core: SshCore.auto,
+      ),
+    };
+    final cores = <String, SshCore>{'dev': SshCore.auto};
+    final savedShowClaude = <String, bool>{};
+
+    List<RemoteHostEntry> loadAdded() => [
+      for (final entry in saved.entries)
+        RemoteHostEntry(
+          host: entry.key,
+          label: 'Prod Box',
+          address: entry.value.address,
+          editable: true,
+          server: entry.value,
+        ),
+    ];
+
+    final request = makeRequest(
+      added: loadAdded(),
+      config: const [
+        RemoteHostEntry(
+          host: 'dev',
+          label: 'dev',
+          address: 'ubuntu@10.0.0.8',
+          isConfig: true,
+          configInfo: SshConfigHostInfo(hostName: '10.0.0.8', user: 'ubuntu'),
+        ),
+      ],
+      wsl: const [
+        RemoteHostEntry(
+          host: 'wsl+Ubuntu-24.04',
+          label: 'Ubuntu-24.04',
+          address: 'Ubuntu-24.04',
+        ),
+      ],
+      refreshListenable: notifier,
+      loadAdded: loadAdded,
+      onPick: (_) {},
+      onSaveServer: (result) async {
+        saved[result.host] = result.server;
+        savedShowClaude[result.host] = result.showClaudeModels;
+        hostSettings.setShowClaudeModels(result.host, result.showClaudeModels);
+        notifier.notifyListeners();
+        return result.host;
+      },
+      coreOf: (host) => cores[host] ?? SshCore.auto,
+      onCoreChanged: (host, core) {
+        cores[host] = core;
+        notifier.notifyListeners();
+      },
+    );
+
+    await openDialog(tester, request);
+
+    final modelToggle = find.byType(SettingsSwitch);
+
+    // 1. Saved server (inline SshServerFormFields): defaults on, hides on
+    // Built-in core, marks dirty and saves false on toggle.
+    expect(modelToggle, findsOneWidget);
+    expect(tester.widget<SettingsSwitch>(modelToggle).value, isTrue);
+
+    final builtinSegment = find.text(
+      englishLocalizations.generalSettingsClaudeCoreBuiltin,
+    );
+    final cliSegment = find.text(
+      englishLocalizations.generalSettingsClaudeCoreCli,
+    );
+    await tester.ensureVisible(builtinSegment);
+    await tester.pump();
+    await tester.tap(builtinSegment);
+    await tester.pump();
+    expect(modelToggle, findsNothing);
+
+    await tester.ensureVisible(cliSegment);
+    await tester.pump();
+    await tester.tap(cliSegment);
+    await tester.pump();
+    expect(modelToggle, findsOneWidget);
+
+    await tester.ensureVisible(modelToggle);
+    await tester.pump();
+    await tester.tap(modelToggle);
+    await tester.pump();
+    expect(tester.widget<SettingsSwitch>(modelToggle).value, isFalse);
+
+    final saveBtn = find.byWidgetPredicate(
+      (w) => w is IdeButton && w.label == englishLocalizations.sshServerSave,
+    );
+    expect(tester.widget<IdeButton>(saveBtn).onPressed, isNotNull);
+    await tester.tap(saveBtn);
+    await tester.pumpAndSettle();
+
+    expect(savedShowClaude['root@10.0.0.1'], isFalse);
+    expect(hostSettings.showClaudeModels('root@10.0.0.1'), isFalse);
+    expect(tester.widget<SettingsSwitch>(modelToggle).value, isFalse);
+
+    // 2. ~/.ssh/config host: toggles RemoteHostSettings immediately and hides
+    // when switching core to Built-in.
+    await tester.tap(find.text('dev'));
+    await tester.pump();
+    expect(modelToggle, findsOneWidget);
+    expect(tester.widget<SettingsSwitch>(modelToggle).value, isTrue);
+
+    await tester.ensureVisible(modelToggle);
+    await tester.pump();
+    await tester.tap(modelToggle);
+    await tester.pump();
+    expect(hostSettings.showClaudeModels('dev'), isFalse);
+    expect(tester.widget<SettingsSwitch>(modelToggle).value, isFalse);
+
+    await tester.ensureVisible(builtinSegment);
+    await tester.pump();
+    await tester.tap(builtinSegment);
+    await tester.pump();
+    expect(modelToggle, findsNothing);
+
+    await tester.ensureVisible(cliSegment);
+    await tester.pump();
+    await tester.tap(cliSegment);
+    await tester.pump();
+    expect(modelToggle, findsOneWidget);
+    expect(tester.widget<SettingsSwitch>(modelToggle).value, isFalse);
+
+    // 3. WSL host: shows toggle and writes directly to RemoteHostSettings.
+    await tester.tap(find.text('Ubuntu-24.04'));
+    await tester.pump();
+    expect(modelToggle, findsOneWidget);
+    expect(tester.widget<SettingsSwitch>(modelToggle).value, isTrue);
+
+    await tester.ensureVisible(modelToggle);
+    await tester.pump();
+    await tester.tap(modelToggle);
+    await tester.pump();
+    expect(hostSettings.showClaudeModels('wsl+Ubuntu-24.04'), isFalse);
+    expect(tester.widget<SettingsSwitch>(modelToggle).value, isFalse);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+
+    // 4. Channel builds hide the toggle across all host panes.
+    await openDialog(tester, request, channelBuild: true);
+    expect(modelToggle, findsNothing);
+    await tester.tap(find.text('dev'));
+    await tester.pump();
+    expect(modelToggle, findsNothing);
+    await tester.tap(find.text('Ubuntu-24.04'));
+    await tester.pump();
+    expect(modelToggle, findsNothing);
   });
 }

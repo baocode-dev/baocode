@@ -14875,14 +14875,15 @@ class AppLocalizationsEn extends AppLocalizations {
       'Project this computer’s user skills (~/.claude/skills) into a temporary directory for remote agents without changing files on the remote host. Remote skills with the same name take precedence.';
 
   @override
-  String get remoteBuiltinModelsGroup => 'Models';
-
-  @override
   String get remoteBuiltinModels => 'Show Remote Claude Code Models';
 
   @override
   String get remoteBuiltinModelsDetail =>
       'Offer the server’s own Claude Code models in the model picker when its core uses Claude Code CLI. Turn off to hide them and show only upstreams and plugins from Settings → Models while continuing to run on the server’s Claude Code CLI.';
+
+  @override
+  String get remoteBuiltinModelsBuiltinCoreHint =>
+      'Uses the built-in core, which already hides the server’s own Claude Code models.';
 
   @override
   String get sidePanelPorts => 'Ports';

@@ -29,6 +29,7 @@ import '../../models/plugin_quota_windows.dart'
     show isPluginQuotaEmpty, maskPluginAccount, pluginQuotaToLimits;
 import '../../remote/port_forwards.dart';
 import '../../remote/remote_claude.dart' show remoteCoreOf;
+import '../../remote/remote_host_settings.dart';
 import '../../remote/remote_location.dart';
 import '../../settings/user_settings.dart';
 import '../../swarm/swarm_model.dart';
@@ -169,6 +170,7 @@ class ClaudeCodeKernel
     ClaudeUsageSwitch? usageOffBy,
     this._rejectTooOld,
     ModelProviders? providers,
+    RemoteHostSettings? remoteHostSettings,
     this._codex,
     ProviderEnvironment? providerEnvironment,
     Future<bool> Function(String url)? openLink,
@@ -176,6 +178,7 @@ class ClaudeCodeKernel
   }) : _openLink = openLink ?? openExternal,
        _usageOffBy = usageOffBy ?? _usageOn,
        _providers = providers ?? ModelProviders.current,
+       _remoteHostSettings = remoteHostSettings ?? RemoteHostSettings.instance,
        _providerEnvironment = providerEnvironment ?? providerLaunchEnvironment,
        _untilPager = readHistoryUntil,
        _searchEarlier = searchEarlierHistory {
@@ -189,6 +192,13 @@ class ClaudeCodeKernel
           ..onForkedCommand = _followForked
           ..onForkedCommandEnded = _forkedEnded;
     _providers.addListener(_providersChanged);
+    if (RemoteLocation.hostOf(_cwd) case final host?) {
+      _lastRemoteBuiltinState = (
+        _remoteHostSettings.showClaudeModels(host),
+        _remoteHostSettings.core(host),
+      );
+      _remoteHostSettings.addListener(_remoteHostSettingsChanged);
+    }
     _bindPluginManager();
     KernelPluginManager.currentChanges.addListener(_pluginManagerChanged);
     ExtensionSwitches.changes?.addListener(_applySwitches);
@@ -320,6 +330,11 @@ class ClaudeCodeKernel
   /// The providers of the user's (Settings → Models), whose models are
   /// offered beside Claude Code's own.
   final ModelProviders _providers;
+
+  /// Per-host SSH settings (e.g. whether a host's Claude Code models are
+  /// offered in the picker).
+  final RemoteHostSettings _remoteHostSettings;
+  (bool, SshCore)? _lastRemoteBuiltinState;
 
   /// The ChatGPT providers' accounts: the app's when null.
   final CodexService? _codex;
@@ -1597,6 +1612,9 @@ class ClaudeCodeKernel
     _disposed = true;
     _goalRetry?.cancel();
     _providers.removeListener(_providersChanged);
+    if (_remoteHost != null) {
+      _remoteHostSettings.removeListener(_remoteHostSettingsChanged);
+    }
     KernelPluginManager.currentChanges.removeListener(_pluginManagerChanged);
     _pluginManager?.removeListener(_pluginsChanged);
     _pluginManager?.quotaChanges.removeListener(_pluginQuotaChanged);
@@ -5049,14 +5067,17 @@ class ClaudeCodeKernel
   }
 
   /// Whether Claude Code as set up where this session runs is in the picker:
-  /// Settings → Models' built-in toggle hides this machine's setup; Settings →
-  /// SSH's toggle hides remote hosts' Claude Code models while still allowing
-  /// their Claude Code CLI core to run upstream models.
-  bool get _builtinOffered =>
-      _builtinAvailable &&
-      (RemoteLocation.isRemote(_cwd)
-          ? !_providers.remoteBuiltinHidden
-          : !_providers.builtinHidden);
+  /// Settings → Models' built-in toggle hides this machine's setup; each SSH
+  /// host's own [RemoteHostSettings.showClaudeModels] setting hides that
+  /// host's Claude Code models while still allowing its Claude Code CLI core
+  /// to run upstream models.
+  bool get _builtinOffered {
+    if (!_builtinAvailable) return false;
+    if (RemoteLocation.hostOf(_cwd) case final host?) {
+      return _remoteHostSettings.showClaudeModels(host);
+    }
+    return !_providers.builtinHidden;
+  }
 
   /// The provider and model [ref] picks if offered in this session.
   (ModelProvider, ProviderModel)? _resolveCustom(String? ref) =>
@@ -5271,6 +5292,18 @@ class ClaudeCodeKernel
   /// Whether the conversation has begun: going on with it on another
   /// provider is a restart.
   bool get _conversationStarted => _sent.isNotEmpty || _context.resume != null;
+
+  void _remoteHostSettingsChanged() {
+    final host = _remoteHost;
+    if (host == null) return;
+    final next = (
+      _remoteHostSettings.showClaudeModels(host),
+      _remoteHostSettings.core(host),
+    );
+    if (next == _lastRemoteBuiltinState) return;
+    _lastRemoteBuiltinState = next;
+    _providersChanged();
+  }
 
   void _providersChanged() {
     if (_disposed) return;

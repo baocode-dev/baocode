@@ -1,6 +1,8 @@
 import 'package:bao_remote/client.dart';
 import 'package:baocode/ide/ide_input.dart';
 import 'package:baocode/remote/ssh_server_form.dart';
+import 'package:baocode/settings/pages/settings_widgets.dart'
+    show SettingsSwitch;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -11,6 +13,8 @@ void main() {
     String? address,
     SshServer? server,
     bool hasPassword = false,
+    bool showClaudeModels = true,
+    bool channelBuild = false,
   }) async {
     tester.view.physicalSize = const Size(1200, 900);
     tester.view.devicePixelRatio = 1;
@@ -32,6 +36,8 @@ void main() {
       address: address,
       server: server,
       hasPassword: hasPassword,
+      showClaudeModels: showClaudeModels,
+      channelBuild: channelBuild,
       jumps: const ['bastion', 'dev'],
     );
     await tester.pumpAndSettle();
@@ -137,11 +143,101 @@ void main() {
       server: const SshServer(hostName: 'prod.example', core: SshCore.cli),
     );
     expect(find.textContaining('installed there if it has none'), findsOne);
+    expect(find.byType(SettingsSwitch), findsOneWidget);
     await tester.tap(find.text('Built-in'));
     await tester.pump();
     expect(find.textContaining('upstreams of Settings'), findsOne);
+    expect(find.byType(SettingsSwitch), findsNothing);
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
-    expect((await result)!.server.core, SshCore.builtin);
+    final saved = (await result)!;
+    expect(saved.server.core, SshCore.builtin);
+    expect(saved.showClaudeModels, isTrue);
+  });
+
+  testWidgets('showClaudeModels switch defaults on, toggles into result, '
+      'echoes initial false, and hides in channel builds', (tester) async {
+    // Adding a server defaults showClaudeModels to true; toggling off saves false.
+    final added = await open(tester, address: 'me@box');
+    final toggle = find.byType(SettingsSwitch);
+    expect(toggle, findsOneWidget);
+    expect(tester.widget<SettingsSwitch>(toggle).value, isTrue);
+    await tester.tap(toggle);
+    await tester.pump();
+    expect(tester.widget<SettingsSwitch>(toggle).value, isFalse);
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect((await added)!.showClaudeModels, isFalse);
+
+    // Editing with showClaudeModels: false echoes off and preserves value across
+    // core switches.
+    final edited = await open(
+      tester,
+      host: 'me@box',
+      server: const SshServer(hostName: 'box', user: 'me', core: SshCore.cli),
+      showClaudeModels: false,
+    );
+    expect(tester.widget<SettingsSwitch>(toggle).value, isFalse);
+    await tester.tap(find.text('Built-in'));
+    await tester.pump();
+    expect(toggle, findsNothing);
+    await tester.tap(find.text('Automatic').last);
+    await tester.pump();
+    expect(toggle, findsOneWidget);
+    expect(tester.widget<SettingsSwitch>(toggle).value, isFalse);
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect((await edited)!.showClaudeModels, isFalse);
+
+    // Channel builds hide the toggle even for CLI core.
+    final channelResult = await open(
+      tester,
+      host: 'me@box',
+      server: const SshServer(hostName: 'box', user: 'me', core: SshCore.cli),
+      channelBuild: true,
+    );
+    expect(toggle, findsNothing);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(await channelResult, isNull);
+  });
+
+  testWidgets('toggling showClaudeModels marks SshServerFormFields dirty', (
+    tester,
+  ) async {
+    final dirtyEvents = <bool>[];
+    final key = GlobalKey<SshServerFormFieldsState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: SshServerFormFields(
+              key: key,
+              host: 'prod',
+              server: const SshServer(
+                hostName: 'prod.example',
+                core: SshCore.cli,
+              ),
+              showClaudeModels: true,
+              channelBuild: false,
+              labelOf: (h) => h,
+              onDirtyChanged: dirtyEvents.add,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(key.currentState!.isDirty, isFalse);
+    await tester.tap(find.byType(SettingsSwitch));
+    await tester.pump();
+    expect(key.currentState!.isDirty, isTrue);
+    expect(dirtyEvents, [true]);
+
+    await tester.tap(find.byType(SettingsSwitch));
+    await tester.pump();
+    expect(key.currentState!.isDirty, isFalse);
+    expect(dirtyEvents, [true, false]);
   });
 }

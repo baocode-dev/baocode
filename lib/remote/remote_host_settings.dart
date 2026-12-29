@@ -81,7 +81,10 @@ class PortForwardSpec {
 ///   ([runsWithoutAsking]), as the user answered on a card;
 /// - the ports forwarded ([forwards]), made again as it connects;
 /// - what runs Claude Code there ([core]), for hosts not saved in the app's
-///   server list (e.g. `~/.ssh/config`), defaulting to [SshCore.auto].
+///   server list (e.g. `~/.ssh/config`), defaulting to [SshCore.auto];
+/// - whether its own Claude Code models are offered in the model picker
+///   ([showClaudeModels]), on until the user turns it off, so only an off one
+///   is kept.
 class RemoteHostSettings extends ChangeNotifier {
   RemoteHostSettings({this._file});
 
@@ -186,6 +189,11 @@ class RemoteHostSettings extends ChangeNotifier {
 
   void setCore(String host, SshCore core) =>
       _change(host, (settings) => settings.copyWith(core: core));
+
+  bool showClaudeModels(String host) => _of(host).showClaudeModels;
+
+  void setShowClaudeModels(String host, bool show) =>
+      _change(host, (settings) => settings.copyWith(showClaudeModels: show));
 }
 
 @immutable
@@ -195,6 +203,7 @@ class _HostSettings {
     this.runsWithoutAsking = false,
     this.forwards = const [],
     this.core = SshCore.auto,
+    this.showClaudeModels = true,
   });
 
   factory _HostSettings.fromJson(Map<String, Object?> json) => _HostSettings(
@@ -210,29 +219,34 @@ class _HostSettings {
       (core) => core.name == json['core'],
       orElse: () => SshCore.auto,
     ),
+    showClaudeModels: json['showClaudeModels'] != false,
   );
 
   final bool localAccess;
   final bool runsWithoutAsking;
   final List<PortForwardSpec> forwards;
   final SshCore core;
+  final bool showClaudeModels;
 
   bool get isEmpty =>
       localAccess &&
       !runsWithoutAsking &&
       forwards.isEmpty &&
-      core == SshCore.auto;
+      core == SshCore.auto &&
+      showClaudeModels;
 
   _HostSettings copyWith({
     bool? localAccess,
     bool? runsWithoutAsking,
     List<PortForwardSpec>? forwards,
     SshCore? core,
+    bool? showClaudeModels,
   }) => _HostSettings(
     localAccess: localAccess ?? this.localAccess,
     runsWithoutAsking: runsWithoutAsking ?? this.runsWithoutAsking,
     forwards: forwards ?? this.forwards,
     core: core ?? this.core,
+    showClaudeModels: showClaudeModels ?? this.showClaudeModels,
   );
 
   Map<String, Object?> toJson() => {
@@ -241,6 +255,7 @@ class _HostSettings {
     if (forwards.isNotEmpty)
       'forwards': [for (final forward in forwards) forward.toJson()],
     if (core != SshCore.auto) 'core': core.name,
+    if (!showClaudeModels) 'showClaudeModels': false,
   };
 
   @override
@@ -249,7 +264,8 @@ class _HostSettings {
       other.localAccess == localAccess &&
       other.runsWithoutAsking == runsWithoutAsking &&
       listEquals(other.forwards, forwards) &&
-      other.core == core;
+      other.core == core &&
+      other.showClaudeModels == showClaudeModels;
 
   @override
   int get hashCode => Object.hash(
@@ -257,5 +273,6 @@ class _HostSettings {
     runsWithoutAsking,
     Object.hashAll(forwards),
     core,
+    showClaudeModels,
   );
 }
