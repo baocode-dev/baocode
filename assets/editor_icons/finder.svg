@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="fBlue" x1="16" y1="4" x2="16" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3FC1FF"/>
+      <stop offset="0.55" stop-color="#198BFF"/>
+      <stop offset="1" stop-color="#0B63E5"/>
+    </linearGradient>
+    <linearGradient id="fLight" x1="48" y1="4" x2="48" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F6FBFF"/>
+      <stop offset="1" stop-color="#CFE7FF"/>
+    </linearGradient>
+    <clipPath id="fTile">
+      <rect x="4" y="4" width="56" height="56" rx="13"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#fTile)">
+    <rect x="4" y="4" width="56" height="56" fill="url(#fBlue)"/>
+    <path d="M35 4C35 4 28.5 18 28.5 34.5H36.5C36.5 44 37.5 52.5 40 60H60V4H35Z" fill="url(#fLight)"/>
+    <path d="M35 4C35 4 28.5 18 28.5 34.5H36.5C36.5 44 37.5 52.5 40 60" stroke="#0C54BE" stroke-opacity="0.22" stroke-width="1.5"/>
+  </g>
+  <rect x="4.75" y="4.75" width="54.5" height="54.5" rx="12.25" stroke="#0B5ED7" stroke-opacity="0.22" stroke-width="1.5"/>
+  <rect x="17.5" y="19" width="4" height="9" rx="2" fill="#0F346B"/>
+  <rect x="42.5" y="19" width="4" height="9" rx="2" fill="#0F346B"/>
+  <path d="M16 40.5C20.5 46 26.2 48.5 32 48.5C37.8 48.5 43.5 46 48 40.5" stroke="#0F346B" stroke-width="3.4" stroke-linecap="round"/>
+</svg>

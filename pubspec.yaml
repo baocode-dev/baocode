@@ -135,6 +135,8 @@ flutter:
     # Models' and their makers' logos, in one color (lib/icons/brand_logos.dart;
     # each says where it is from).
     - assets/model_icons/
+    # Full-color editor and system tool icons (lib/icons/editor_icons.dart).
+    - assets/editor_icons/
     # Antigravity's own logo, in its colors (antigravity.google's
     # assets/image/antigravity-logo.png; lib/models/model_icons.dart).
     - assets/provider_logos/
