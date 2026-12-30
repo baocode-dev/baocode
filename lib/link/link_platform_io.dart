@@ -3,7 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_link/bao_link_io.dart';
-import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
+import 'package:bao_remote/local.dart'
+    show onProcessIsolate, runCommandOnProcessIsolate;
 import 'package:bonsoir/bonsoir.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -13,6 +14,7 @@ import '../network/proxy_settings.dart';
 import '../platform/data_dir.dart';
 import '../platform/event_log.dart';
 import 'link_platform.dart';
+import 'windows_private_acl_io.dart';
 
 LinkPlatform? currentLinkPlatform() => IoLinkPlatform();
 
@@ -141,11 +143,27 @@ class IoLinkPlatform
     final lower = output.toLowerCase();
     if (isWindows) {
       return lower.contains('incorrect function') ||
-          lower.contains('not supported');
+          lower.contains('not supported') ||
+          output.contains('功能不正确') ||
+          output.contains('不支持该请求');
     }
     return lower.contains('not supported') ||
         lower.contains('function not implemented');
   }
+
+  /// Whether [output] from `icacls` indicates a genuine access denial that
+  /// must fail closed without retrying or relaxing permissions.
+  @visibleForTesting
+  static bool isWindowsAccessDeniedOutput(String output) {
+    final lower = output.toLowerCase();
+    return lower.contains('access is denied') || output.contains('拒绝访问');
+  }
+
+  /// Whether [errorCode] from Win32 security APIs means the volume does not
+  /// support NTFS ACLs (`ERROR_INVALID_FUNCTION` / `ERROR_NOT_SUPPORTED`).
+  @visibleForTesting
+  static bool isUnsupportedWindowsAclErrorCode(int errorCode) =>
+      isUnsupportedWin32AclError(errorCode);
 
   File get _file =>
       File(path ?? p.join(DataDirectory.current.stateDir, 'mobile.json'));
@@ -253,6 +271,16 @@ class IoLinkPlatform
   static Future<String?> _resolveWindowsUserSid() async {
     if (_windowsUserSidLookedUp) return _windowsUserSid;
     _windowsUserSidLookedUp = true;
+    try {
+      final nativeSid = await onProcessIsolate(
+        () async => resolveCurrentWindowsUserSid(),
+      );
+      if (nativeSid != null && nativeSid.isNotEmpty) {
+        return _windowsUserSid = nativeSid;
+      }
+    } on Object {
+      // Fall through to whoami.exe when process isolate lookup fails.
+    }
     final systemRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
     final whoami = p.join(systemRoot, 'System32', 'whoami.exe');
     try {
@@ -271,53 +299,190 @@ class IoLinkPlatform
     }
   }
 
-  static Future<void> _protectPrivateFile(String path) async {
-    if (Platform.isWindows) {
-      final systemRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
-      final icacls = p.join(systemRoot, 'System32', 'icacls.exe');
-      final sid = await _resolveWindowsUserSid();
-      final String principal;
-      if (sid != null) {
-        principal = '*$sid';
-      } else {
-        final user = Platform.environment['USERNAME'];
-        if (user == null || user.isEmpty) {
-          throw FileSystemException(
-            'Cannot resolve current Windows user for private file ACL',
-            path,
-          );
-        }
-        final domain = Platform.environment['USERDOMAIN'];
-        principal = (domain != null && domain.isNotEmpty)
-            ? '$domain\\$user'
-            : user;
-      }
-      final result = await runCommandOnProcessIsolate(icacls, [
-        path,
-        '/inheritance:r',
-        '/grant:r',
-        '$principal:F',
-      ]);
-      if (result.exitCode != 0) {
-        final output = '${result.stdout}\n${result.stderr}';
-        if (isUnsupportedPermissionError(output, isWindows: true)) {
+  static String _summarizeAclOutput(String output, String path) {
+    final cleaned = output
+        .replaceAll(path, '<file>')
+        .replaceAll(RegExp(r'[\r\n\t]+'), ' ')
+        .replaceAll('\uFFFD', '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (cleaned.isEmpty) return '';
+    const maxLen = 160;
+    return cleaned.length <= maxLen ? cleaned : cleaned.substring(0, maxLen);
+  }
+
+  /// Applies an owner-only protected Windows DACL to [path].
+  ///
+  /// Uses in-process Win32 `SetNamedSecurityInfoW` first (fast, locale-neutral,
+  /// exact Win32 error codes, immune to Windows Server 2019 `icacls` `exit=-1`
+  /// quirks) and falls back to `icacls.exe` (with principal and two-step
+  /// fallbacks) only when the native API is unavailable. Always fails closed on
+  /// genuine access denials or unresolved errors.
+  @visibleForTesting
+  static Future<void> protectWindowsPrivateFile(
+    String path, {
+    Future<WindowsAclResult> Function(String path)? nativeRestrict,
+    Future<String?> Function()? resolveSid,
+    Future<ProcessResult> Function(String executable, List<String> arguments)?
+    runCommand,
+    Map<String, String>? environment,
+  }) async {
+    final normalizedPath = p.normalize(p.absolute(path));
+    WindowsAclResult native;
+    try {
+      native = await (nativeRestrict != null
+          ? nativeRestrict(normalizedPath)
+          : onProcessIsolate(
+              () async => restrictWindowsPrivateFileAcl(normalizedPath),
+            ));
+    } on Object {
+      native = (
+        status: WindowsAclStatus.unavailable,
+        win32Error: 0,
+        detail: 'process isolate unavailable',
+      );
+    }
+    switch (native.status) {
+      case WindowsAclStatus.applied:
+        return;
+      case WindowsAclStatus.unsupportedFilesystem:
+        appEvent(
+          'link',
+          'private file acl unsupported on filesystem '
+              '(win32=${native.win32Error}); continuing atomic write',
+        );
+        debugPrint(
+          'private file ACL unsupported on this filesystem '
+          '(win32=${native.win32Error}); continuing atomic write',
+        );
+        return;
+      case WindowsAclStatus.accessDenied:
+        appEvent(
+          'link',
+          'private file acl denied (win32=${native.win32Error})',
+        );
+        throw FileSystemException(
+          'Failed to restrict private file ACL (win32=${native.win32Error})',
+          path,
+        );
+      case WindowsAclStatus.unavailable:
+        if (native.win32Error != 0) {
           appEvent(
             'link',
-            'private file acl unsupported on filesystem '
-                '(exit=${result.exitCode}); continuing atomic write',
+            'native private file acl fallback (win32=${native.win32Error})',
           );
-          debugPrint(
-            'mobile.json ACL unsupported on this filesystem '
-            '(exit=${result.exitCode}); continuing atomic write',
-          );
-          return;
         }
+        break;
+    }
+
+    final env = environment ?? Platform.environment;
+    final systemRoot = env['SystemRoot'] ?? r'C:\Windows';
+    final icacls = p.join(systemRoot, 'System32', 'icacls.exe');
+    final run = runCommand ?? runCommandOnProcessIsolate;
+    final sid = await (resolveSid ?? _resolveWindowsUserSid)();
+    final principals = <String>[];
+    if (sid != null && sid.isNotEmpty) {
+      principals.add('*$sid');
+    }
+    final user = env['USERNAME'];
+    if (user != null && user.isNotEmpty) {
+      final domain = env['USERDOMAIN'];
+      final account = (domain != null && domain.isNotEmpty)
+          ? '$domain\\$user'
+          : user;
+      if (!principals.contains(account)) principals.add(account);
+      if (account != user && !principals.contains(user)) principals.add(user);
+    }
+    if (principals.isEmpty) {
+      throw FileSystemException(
+        'Cannot resolve current Windows user for private file ACL',
+        path,
+      );
+    }
+
+    var lastExit = -1;
+    var lastOutput = '';
+    for (final principal in principals) {
+      final result = await run(icacls, [
+        normalizedPath,
+        '/inheritance:r',
+        '/grant:r',
+        '$principal:(F)',
+      ]);
+      if (result.exitCode == 0) return;
+      final output = '${result.stdout}\n${result.stderr}';
+      if (isUnsupportedPermissionError(output, isWindows: true)) {
+        appEvent(
+          'link',
+          'private file acl unsupported on filesystem '
+              '(exit=${result.exitCode}); continuing atomic write',
+        );
+        debugPrint(
+          'mobile.json ACL unsupported on this filesystem '
+          '(exit=${result.exitCode}); continuing atomic write',
+        );
+        return;
+      }
+      if (isWindowsAccessDeniedOutput(output)) {
         appEvent('link', 'private file acl exit=${result.exitCode}');
         throw FileSystemException(
           'Failed to restrict private file ACL (exit=${result.exitCode})',
           path,
         );
       }
+      lastExit = result.exitCode;
+      lastOutput = output;
+    }
+
+    // Some Windows Server builds reject combined `/inheritance:r /grant:r`
+    // invocations with exit=-1; grant owner access first, then strip inherited
+    // ACEs so the temp file is never left orphaned without an owner ACE.
+    final primary = principals.first;
+    final grantResult = await run(icacls, [
+      normalizedPath,
+      '/grant:r',
+      '$primary:(F)',
+    ]);
+    if (grantResult.exitCode == 0) {
+      final inheritResult = await run(icacls, [
+        normalizedPath,
+        '/inheritance:r',
+      ]);
+      if (inheritResult.exitCode == 0) return;
+      // `/grant:r` already succeeded, confirming ACLs are active on this
+      // volume; failing `/inheritance:r` leaves inherited ACEs intact, so
+      // fail closed instead of treating it as an unsupported filesystem.
+      lastExit = inheritResult.exitCode;
+      lastOutput = '${inheritResult.stdout}\n${inheritResult.stderr}';
+    } else {
+      final output = '${grantResult.stdout}\n${grantResult.stderr}';
+      if (isUnsupportedPermissionError(output, isWindows: true)) {
+        appEvent(
+          'link',
+          'private file acl unsupported on filesystem '
+              '(exit=${grantResult.exitCode}); continuing atomic write',
+        );
+        return;
+      }
+      lastExit = grantResult.exitCode;
+      lastOutput = output;
+    }
+
+    final summary = _summarizeAclOutput(lastOutput, normalizedPath);
+    appEvent(
+      'link',
+      'private file acl exit=$lastExit'
+          '${summary.isEmpty ? '' : ' ($summary)'}',
+    );
+    throw FileSystemException(
+      'Failed to restrict private file ACL (exit=$lastExit)',
+      path,
+    );
+  }
+
+  static Future<void> _protectPrivateFile(String path) async {
+    if (Platform.isWindows) {
+      await protectWindowsPrivateFile(path);
       return;
     }
     // BSD chmod on macOS treats `--` as a filename; always normalize to an

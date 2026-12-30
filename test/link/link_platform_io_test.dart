@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:baocode/link/link_platform_io.dart';
+import 'package:baocode/link/windows_private_acl_io.dart';
 import 'package:baocode/network/network_proxy_io.dart';
 import 'package:baocode/network/proxy_settings.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -195,6 +196,192 @@ void main() {
       ),
       isFalse,
     );
+    expect(
+      IoLinkPlatform.isUnsupportedPermissionError('功能不正确。', isWindows: true),
+      isTrue,
+    );
+    expect(
+      IoLinkPlatform.isUnsupportedPermissionError('不支持该请求。', isWindows: true),
+      isTrue,
+    );
+    // Broad Chinese "不支持" (e.g. parameter/syntax error) must NOT fail open.
+    expect(
+      IoLinkPlatform.isUnsupportedPermissionError('该参数不支持。', isWindows: true),
+      isFalse,
+    );
+    expect(IoLinkPlatform.isWindowsAccessDeniedOutput('拒绝访问。'), isTrue);
+    expect(IoLinkPlatform.isUnsupportedWindowsAclErrorCode(1), isTrue);
+    expect(IoLinkPlatform.isUnsupportedWindowsAclErrorCode(50), isTrue);
+    expect(IoLinkPlatform.isUnsupportedWindowsAclErrorCode(5), isFalse);
+  });
+
+  test('protectWindowsPrivateFile prefers native Win32 ACL, handles '
+      'unsupported FS codes, and fails closed on access denied', () async {
+    var icaclsCalls = 0;
+    Future<ProcessResult> failIfRun(String exe, List<String> args) async {
+      icaclsCalls++;
+      return ProcessResult(0, 0, '', '');
+    }
+
+    // 1. Native Win32 applied -> zero icacls invocations.
+    await IoLinkPlatform.protectWindowsPrivateFile(
+      r'C:\Users\Administrator\AppData\Roaming\baocode\state\mesh_policy.json.tmp',
+      nativeRestrict: (_) async =>
+          (status: WindowsAclStatus.applied, win32Error: 0, detail: null),
+      runCommand: failIfRun,
+    );
+    expect(icaclsCalls, 0);
+
+    // 2. Native Win32 ERROR_INVALID_FUNCTION (1) / ERROR_NOT_SUPPORTED (50)
+    // -> safe unsupported-FS fallback without spawning icacls.
+    await IoLinkPlatform.protectWindowsPrivateFile(
+      r'E:\mesh_policy.json.tmp',
+      nativeRestrict: (_) async => (
+        status: WindowsAclStatus.unsupportedFilesystem,
+        win32Error: win32ErrorInvalidFunction,
+        detail: 'exFAT',
+      ),
+      runCommand: failIfRun,
+    );
+    expect(icaclsCalls, 0);
+
+    // 3. Native Win32 ERROR_ACCESS_DENIED (5) -> strict fail closed.
+    await expectLater(
+      IoLinkPlatform.protectWindowsPrivateFile(
+        r'C:\protected\mesh_policy.json.tmp',
+        nativeRestrict: (_) async => (
+          status: WindowsAclStatus.accessDenied,
+          win32Error: win32ErrorAccessDenied,
+          detail: 'denied',
+        ),
+        runCommand: failIfRun,
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(icaclsCalls, 0);
+  });
+
+  test('protectWindowsPrivateFile icacls fallback recovers from Server 2019 '
+      'exit=-1 on *SID or combined flags while failing closed on real '
+      'denials', () async {
+    const env = {
+      'SystemRoot': r'C:\Windows',
+      'USERDOMAIN': 'WIN-SERVER',
+      'USERNAME': 'Administrator',
+    };
+    const unavailable = (
+      status: WindowsAclStatus.unavailable,
+      win32Error: 0,
+      detail: 'test fallback',
+    );
+
+    // 1. *SID returns exit=-1 -> falls back to DOMAIN\USERNAME:(F) and succeeds.
+    final calls1 = <List<String>>[];
+    await IoLinkPlatform.protectWindowsPrivateFile(
+      '/tmp/mesh_policy.json.tmp',
+      nativeRestrict: (_) async => unavailable,
+      resolveSid: () async => 'S-1-5-21-1000-2000-3000-500',
+      environment: env,
+      runCommand: (exe, args) async {
+        calls1.add(args);
+        if (args.contains('*S-1-5-21-1000-2000-3000-500:(F)')) {
+          return ProcessResult(1, -1, '', 'invalid');
+        }
+        return ProcessResult(2, 0, 'processed 1 files', '');
+      },
+    );
+    expect(calls1.length, 2);
+    expect(calls1[0], contains('*S-1-5-21-1000-2000-3000-500:(F)'));
+    expect(calls1[1], contains(r'WIN-SERVER\Administrator:(F)'));
+
+    // 2. Combined `/inheritance:r /grant:r` returns exit=-1 for all
+    // principals -> two-step `/grant:r` then `/inheritance:r` succeeds.
+    final calls2 = <List<String>>[];
+    await IoLinkPlatform.protectWindowsPrivateFile(
+      '/tmp/mesh_policy2.json.tmp',
+      nativeRestrict: (_) async => unavailable,
+      resolveSid: () async => 'S-1-5-21-1000-2000-3000-500',
+      environment: env,
+      runCommand: (exe, args) async {
+        calls2.add(args);
+        if (args.contains('/inheritance:r') && args.contains('/grant:r')) {
+          return ProcessResult(1, -1, '', '');
+        }
+        return ProcessResult(2, 0, 'ok', '');
+      },
+    );
+    expect(calls2.length, 5);
+    // Verify two-step grants owner BEFORE stripping inheritance.
+    expect(calls2[3], contains('/grant:r'));
+    expect(calls2[3], isNot(contains('/inheritance:r')));
+    expect(calls2[4], contains('/inheritance:r'));
+    expect(calls2[4], isNot(contains('/grant:r')));
+
+    // 3. Explicit Access is denied stops immediately without retrying.
+    final calls3 = <List<String>>[];
+    await expectLater(
+      IoLinkPlatform.protectWindowsPrivateFile(
+        '/tmp/mesh_policy3.json.tmp',
+        nativeRestrict: (_) async => unavailable,
+        resolveSid: () async => 'S-1-5-21-1000-2000-3000-500',
+        environment: env,
+        runCommand: (exe, args) async {
+          calls3.add(args);
+          return ProcessResult(1, 5, '', 'Access is denied.');
+        },
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+    expect(calls3.length, 1);
+
+    // 4. All attempts fail with exit=-1 (no unsupported-FS signal) -> fail closed.
+    await expectLater(
+      IoLinkPlatform.protectWindowsPrivateFile(
+        '/tmp/mesh_policy4.json.tmp',
+        nativeRestrict: (_) async => unavailable,
+        resolveSid: () async => 'S-1-5-21-1000-2000-3000-500',
+        environment: env,
+        runCommand: (exe, args) async => ProcessResult(1, -1, '', 'boom'),
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+
+    // 5. Two-step fallback where `/grant:r` succeeds but `/inheritance:r`
+    // fails (even with an unsupported-looking string) must fail closed because
+    // inherited ACEs remain attached to an ACL-capable volume.
+    await expectLater(
+      IoLinkPlatform.protectWindowsPrivateFile(
+        '/tmp/mesh_policy5.json.tmp',
+        nativeRestrict: (_) async => unavailable,
+        resolveSid: () async => 'S-1-5-21-1000-2000-3000-500',
+        environment: env,
+        runCommand: (exe, args) async {
+          if (args.contains('/inheritance:r') && args.contains('/grant:r')) {
+            return ProcessResult(1, -1, '', '');
+          }
+          if (args.contains('/grant:r')) {
+            return ProcessResult(2, 0, 'ok', '');
+          }
+          return ProcessResult(3, 50, '', 'The request is not supported.');
+        },
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+
+    // 6. Exception thrown by nativeRestrict (e.g. process isolate error) falls
+    // through cleanly to icacls fallback.
+    var fallbackRan = false;
+    await IoLinkPlatform.protectWindowsPrivateFile(
+      '/tmp/mesh_policy6.json.tmp',
+      nativeRestrict: (_) async => throw StateError('isolate gone'),
+      resolveSid: () async => 'S-1-5-21-1000-2000-3000-500',
+      environment: env,
+      runCommand: (exe, args) async {
+        fallbackRan = true;
+        return ProcessResult(1, 0, 'ok', '');
+      },
+    );
+    expect(fallbackRan, isTrue);
   });
 
   test('resolveProbeUri normalizes relay /ping without double slashes', () {

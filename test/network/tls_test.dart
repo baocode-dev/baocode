@@ -104,4 +104,51 @@ void main() {
     addTearDown(withSystem.close);
     expect(await _get(withSystem, server.port), 200);
   });
+
+  test('upstreamSecurityContext caches a single SecurityContext across '
+      'concurrent callers and deduplicates/chunks system PEM roots', () async {
+    addTearDown(() {
+      systemCertificatesProviderForTesting = null;
+      resetTlsCacheForTesting();
+    });
+    resetTlsCacheForTesting();
+    final caPem = await File(_ca).readAsString();
+    var loads = 0;
+    // Duplicate the real CA plus 35 synthetic PEM blocks to exercise both
+    // deduplication and multi-chunk yielding (> _certBatchSize).
+    final repeated = StringBuffer()
+      ..writeln(caPem)
+      ..writeln(caPem);
+    for (var i = 0; i < 35; i++) {
+      repeated.writeln(
+        '-----BEGIN CERTIFICATE-----\nINVALIDBLOCK$i\n-----END CERTIFICATE-----',
+      );
+    }
+    systemCertificatesProviderForTesting = () async {
+      loads++;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      return repeated.toString();
+    };
+
+    final contexts = await Future.wait([
+      upstreamSecurityContext(),
+      upstreamSecurityContext(),
+      upstreamSecurityContext(),
+    ]);
+    expect(loads, 1);
+    expect(identical(contexts[0], contexts[1]), isTrue);
+    expect(identical(contexts[1], contexts[2]), isTrue);
+
+    // Subsequent call hits cache without reloading OS certificates.
+    final again = await upstreamSecurityContext();
+    expect(identical(again, contexts[0]), isTrue);
+    expect(loads, 1);
+
+    // Built context trusts the custom CA loaded through the async chunked path.
+    final server = await _serve();
+    addTearDown(() => server.close(force: true));
+    final client = HttpClient(context: contexts[0]);
+    addTearDown(client.close);
+    expect(await _get(client, server.port), 200);
+  });
 }

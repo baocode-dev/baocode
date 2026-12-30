@@ -248,11 +248,9 @@ class NetworkProxyOverrides extends HttpOverrides {
 /// elsewhere, and when it cannot be read.
 Future<ProxyRoute> readSystemProxy() async {
   if (Platform.isMacOS) {
-    final result = await runCommandOnProcessIsolate(
-      '/usr/sbin/scutil',
-      const ['--proxy'],
-      timeout: const Duration(seconds: 3),
-    );
+    final result = await runCommandOnProcessIsolate('/usr/sbin/scutil', const [
+      '--proxy',
+    ], timeout: const Duration(seconds: 3));
     if (result.exitCode != 0) return const ProxyRoute.direct();
     return parseScutilProxy('${result.stdout}');
   }
@@ -269,10 +267,14 @@ Future<void> startNetworkProxy(
   // A Future<void> of its own: a Future<ProxyRoute> passed on as one
   // would refuse main's `timeout(onTimeout: () {})` as it runs.
   await proxy.resolve();
-  // Read in the background: the machine's certificates, which the first
-  // request to an upstream would otherwise wait for (PowerShell's a while
-  // on Windows).
-  unawaited(systemCertificatesPem());
+  // Prewarm the upstream SecurityContext in the background (which also caches
+  // systemCertificatesPem()) so the first concurrent upstream requests do not
+  // pay BoringSSL root-loading cost on the UI thread.
+  unawaited(
+    upstreamSecurityContext().catchError(
+      (Object _) => SecurityContext(withTrustedRoots: true),
+    ),
+  );
 }
 
 Future<ProxyRoute> currentProxyRoute() => NetworkProxy.instance.resolve();
