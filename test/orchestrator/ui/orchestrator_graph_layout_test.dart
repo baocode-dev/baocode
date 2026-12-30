@@ -4,7 +4,8 @@ import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/orchestrator/orchestrator_board.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_graph_view.dart';
 import 'package:baocode/theme/app_theme.dart';
-import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -844,7 +845,9 @@ void main() {
         await _pumpFrames(tester);
 
         final state = tester.state(find.byType(OrchestratorGraphView));
-        // Switch to All -> enter Overview (camera != identity) -> pan slightly -> hover node.
+        // Switch to All -> enter Overview (camera != identity) -> verify Canvas
+        // LOD mode (0 mounted `_GraphNodeCard` widgets) and LOD hover on
+        // coordinator.
         await tester.tap(find.byKey(const ValueKey('graph-scope-all')));
         await _pumpFrames(tester);
         await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
@@ -853,15 +856,17 @@ void main() {
           OrchestratorGraphView.debugCameraMatrixFor(state),
           isNot(equals(Matrix4.identity())),
         );
+        expect(OrchestratorGraphView.debugIsLodModeFor(state), isTrue);
+        expect(OrchestratorGraphView.debugMountedNodeCardCountFor(state), 0);
 
+        final coordOverviewPos = OrchestratorGraphView.debugNodeGlobalCenterFor(
+          state,
+          'coordinator',
+        )!;
         final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
         addTearDown(mouse.removePointer);
         await mouse.addPointer(location: Offset.zero);
-        await mouse.moveTo(
-          tester.getCenter(
-            find.byKey(const ValueKey('graph-node-coordinator')),
-          ),
-        );
+        await mouse.moveTo(coordOverviewPos);
         await tester.pump();
         expect(OrchestratorGraphView.debugHoveredNodeFor(state), 'coordinator');
 
@@ -1229,6 +1234,299 @@ void main() {
             expect(r.isFinite && !r.hasNaN, isTrue);
           }
         }
+      },
+    );
+
+    testWidgets(
+      'closed 304-node + 629-edge mega-graph opens centered at 85% readable focus, enters zero-widget Canvas LOD on Overview with zero Picture/layout rebuilds during pan & zoom, supports LOD hover/tap, and restores bounded widget cards on zoom-in',
+      (tester) async {
+        final baseTs = DateTime.utc(2026, 12, 30, 14, 0);
+        final members = <OrchestratorMemberView>[];
+        final messages = <OrchestratorBoardMessage>[];
+        final edges = <OrchestratorEdge>[];
+
+        // 303 historical workers + 1 coordinator = 304 nodes, 0 active, closed.
+        for (var i = 1; i <= 303; i++) {
+          final name = 'arch-${i.toString().padLeft(3, '0')}';
+          final isKilled = i % 9 == 0;
+          members.add(
+            OrchestratorMemberView(
+              name: name,
+              sessionId: 'sid-$name',
+              agent: i % 3 == 0
+                  ? 'codex'
+                  : (i % 3 == 1 ? 'antigravity' : 'claude-code'),
+              agentLabel: i % 3 == 0
+                  ? 'Codex'
+                  : (i % 3 == 1 ? 'Antigravity' : 'Claude Code'),
+              model: i % 3 == 0 ? 'gpt-5.4-codex' : 'gemini-4-neon',
+              effort: 'high',
+              status: isKilled
+                  ? OrchestratorLiveStatus.killed
+                  : OrchestratorLiveStatus.stopped,
+              taskDone: !isKilled,
+              postsCount: 2,
+              lastPostSeq: i * 2,
+            ),
+          );
+          messages.add(
+            OrchestratorBoardMessage(
+              seq: i * 2,
+              ts: baseTs.add(Duration(seconds: i)),
+              from: name,
+              text: '@指挥官 [done] $name',
+              mentions: const [orchestratorCoordinatorName],
+              isDone: true,
+            ),
+          );
+          edges.add(
+            OrchestratorEdge(
+              from: orchestratorCoordinatorName,
+              to: name,
+              directCount: 1,
+            ),
+          );
+          edges.add(
+            OrchestratorEdge(
+              from: name,
+              to: orchestratorCoordinatorName,
+              directCount: 1,
+            ),
+          );
+        }
+        // Add 23 peer-to-peer edges -> 606 + 23 = 629 edges!
+        for (var i = 1; i <= 23; i++) {
+          final a = 'arch-${(i * 12).toString().padLeft(3, '0')}';
+          final b = 'arch-${(i * 12 + 1).toString().padLeft(3, '0')}';
+          edges.add(OrchestratorEdge(from: a, to: b, directCount: 2));
+        }
+        expect(members.length, 303);
+        expect(edges.length, 629);
+
+        final closedMegaSnap = OrchestratorSnapshot(
+          title: '已关闭 304 节点超大图',
+          head: 606,
+          closed: true,
+          members: members,
+          messages: messages,
+          edges: edges,
+        );
+
+        int countMountedCards() => find
+            .byWidgetPredicate(
+              (w) =>
+                  w.key is ValueKey<String> &&
+                  (w.key! as ValueKey<String>).value.startsWith('graph-node-'),
+            )
+            .evaluate()
+            .length;
+
+        final tapped = <String>[];
+        OrchestratorGraphView.debugLayoutComputeCount = 0;
+        OrchestratorGraphView.debugStaticPictureBuildCount = 0;
+
+        await tester.pumpWidget(
+          _wrapGraph(
+            closedMegaSnap,
+            width: 580,
+            height: 520,
+            onTapNode: tapped.add,
+          ),
+        );
+        await _pumpFrames(tester);
+        expect(tester.takeException(), isNull);
+
+        final state = tester.state(find.byType(OrchestratorGraphView));
+        final viewport = tester.getRect(find.byType(InteractiveViewer));
+
+        // 1. Default first-frame view: readable 85% focus centered on
+        //    coordinator + leading rows, strictly <= 32 mounted cards.
+        expect(OrchestratorGraphView.debugNodeRectsFor(state).length, 304);
+        expect(OrchestratorGraphView.debugPreparedEdgeCountFor(state), 629);
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isFalse);
+        expect(find.byKey(const ValueKey('graph-scope-toggle')), findsNothing);
+        expect(
+          OrchestratorGraphView.debugFitScaleFor(state),
+          closeTo(0.85, 0.02),
+        );
+        expect(OrchestratorGraphView.debugIsLodModeFor(state), isFalse);
+
+        final coordCard = find.byKey(const ValueKey('graph-node-coordinator'));
+        expect(coordCard, findsOneWidget);
+        final coordScreen = tester.getRect(coordCard);
+        expect(coordScreen.left, greaterThanOrEqualTo(viewport.left));
+        expect(coordScreen.right, lessThanOrEqualTo(viewport.right));
+        expect(coordScreen.top, greaterThanOrEqualTo(viewport.top));
+        expect(
+          (coordScreen.center.dx - viewport.center.dx).abs(),
+          lessThan(4.0),
+          reason: 'Coordinator must stay dead-center horizontally on 304-node historical-only board!',
+        );
+
+        final initialMounted = countMountedCards();
+        expect(initialMounted, greaterThan(4));
+        expect(initialMounted, lessThanOrEqualTo(32));
+        expect(
+          OrchestratorGraphView.debugMountedNodeCardCountFor(state),
+          initialMounted,
+        );
+
+        // 2. Tap Overview -> Canvas LOD mode with ZERO mounted `_GraphNodeCard`
+        //    widgets (never exploding to 304!).
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await _pumpFrames(tester);
+        expect(tester.takeException(), isNull);
+        expect(OrchestratorGraphView.debugIsLodModeFor(state), isTrue);
+        expect(OrchestratorGraphView.debugLodTierNameFor(state), 'canvasMicro');
+        expect(countMountedCards(), 0);
+        expect(OrchestratorGraphView.debugMountedNodeCardCountFor(state), 0);
+
+        // 3. Continuous pan & zoom in Overview LOD (including crossing the
+        //    16px card-height micro <-> detail boundary) MUST trigger ZERO
+        //    layout recomputes and ZERO static Picture rebuilds!
+        final layoutsInOverview = OrchestratorGraphView.debugLayoutComputeCount;
+        final picturesInOverview =
+            OrchestratorGraphView.debugStaticPictureBuildCount;
+
+        // Pan repeatedly across the 304-node overview.
+        for (final delta in const [
+          Offset(60, 40),
+          Offset(-90, -50),
+          Offset(30, 10),
+        ]) {
+          await tester.dragFrom(viewport.center, delta);
+          await tester.pump();
+        }
+
+        // Zoom smoothly in across micro (<16px card height) -> detail (>=16px
+        // card height) LOD boundary and back out while remaining in Canvas LOD.
+        for (var i = 0; i < 3; i++) {
+          tester.binding.handlePointerEvent(
+            PointerScrollEvent(
+              position: viewport.center,
+              scrollDelta: const Offset(0, -40),
+            ),
+          );
+          await tester.pump();
+        }
+        expect(
+          OrchestratorGraphView.debugLodTierNameFor(state),
+          'canvasDetail',
+        );
+        expect(countMountedCards(), 0);
+
+        for (var i = 0; i < 3; i++) {
+          tester.binding.handlePointerEvent(
+            PointerScrollEvent(
+              position: viewport.center,
+              scrollDelta: const Offset(0, 40),
+            ),
+          );
+          await tester.pump();
+        }
+        expect(OrchestratorGraphView.debugLodTierNameFor(state), 'canvasMicro');
+
+        expect(
+          OrchestratorGraphView.debugLayoutComputeCount,
+          layoutsInOverview,
+        );
+        expect(
+          OrchestratorGraphView.debugStaticPictureBuildCount,
+          picturesInOverview,
+        );
+        expect(countMountedCards(), 0);
+
+        // 4. Hover & tap in 304-node Overview LOD: O(log N) spatial hit-test
+        //    sets hovered node cleanly (zero Picture/layout rebuilds) and fires
+        //    `onTapNode(name)` accurately for worker cards (not coordinator).
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(mouse.removePointer);
+        await mouse.addPointer(location: Offset.zero);
+
+        for (final target in const ['coordinator', 'arch-150', 'arch-001']) {
+          final pos = OrchestratorGraphView.debugNodeGlobalCenterFor(
+            state,
+            target,
+          )!;
+          await mouse.moveTo(pos);
+          await tester.pump();
+          expect(OrchestratorGraphView.debugHoveredNodeFor(state), target);
+        }
+        expect(
+          OrchestratorGraphView.debugLayoutComputeCount,
+          layoutsInOverview,
+        );
+        expect(
+          OrchestratorGraphView.debugStaticPictureBuildCount,
+          picturesInOverview,
+        );
+
+        // Tapping worker cards in LOD fires onTapNode; tapping coordinator does not.
+        await tester.tapAt(
+          OrchestratorGraphView.debugNodeGlobalCenterFor(state, 'arch-150')!,
+        );
+        await tester.pump();
+        await tester.tapAt(
+          OrchestratorGraphView.debugNodeGlobalCenterFor(state, 'arch-001')!,
+        );
+        await tester.pump();
+        await tester.tapAt(
+          OrchestratorGraphView.debugNodeGlobalCenterFor(state, 'coordinator')!,
+        );
+        await tester.pump();
+        expect(tapped, ['arch-150', 'arch-001']);
+
+        // 5. Return to near-view focus -> restores interactive `_GraphNodeCard`
+        //    widgets cleanly and remains strictly <= 32, with 0 Picture rebuilds!
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugIsLodModeFor(state), isFalse);
+        final restoredCount = countMountedCards();
+        expect(restoredCount, greaterThan(4));
+        expect(restoredCount, lessThanOrEqualTo(32));
+        expect(
+          OrchestratorGraphView.debugStaticPictureBuildCount,
+          picturesInOverview,
+        );
+        expect(
+          OrchestratorGraphView.debugLayoutComputeCount,
+          layoutsInOverview,
+        );
+        expect(
+          OrchestratorGraphView.debugActivePictureCountFor(state),
+          lessThanOrEqualTo(3),
+        );
+
+        // 6. Theme brightness change retires old `ui.Picture`s safely post-frame
+        //    and keeps live picture count strictly bounded, then unmount
+        //    disposes all native `ui.Picture` instances cleanly.
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData.dark(),
+            home: Scaffold(
+              body: SizedBox(
+                width: 580,
+                height: 520,
+                child: OrchestratorGraphView(
+                  snapshot: closedMegaSnap,
+                  fillHeight: true,
+                  onTapNode: tapped.add,
+                ),
+              ),
+            ),
+          ),
+        );
+        await _pumpFrames(tester);
+        expect(tester.takeException(), isNull);
+        final darkState = tester.state(find.byType(OrchestratorGraphView));
+        expect(
+          OrchestratorGraphView.debugActivePictureCountFor(darkState),
+          lessThanOrEqualTo(3),
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _pumpFrames(tester);
+        expect(tester.takeException(), isNull);
       },
     );
   });

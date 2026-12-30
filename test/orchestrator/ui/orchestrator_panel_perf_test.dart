@@ -6,7 +6,8 @@ import 'package:baocode/orchestrator/ui/orchestrator_side_panel.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/workbench_theme.dart'
     show ThemeSettingDefaults, WorkbenchThemeService;
-import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ContainerBoxParentData;
 import 'package:flutter_test/flutter_test.dart';
@@ -1447,6 +1448,172 @@ void main() {
 
         expect(tempNode, findsNothing);
         expect(OrchestratorGraphView.debugHoveredNodeFor(graphState), isNull);
+      },
+    );
+
+    testWidgets(
+      '304-node + 629-edge graph overview stays in zero-widget Canvas LOD with bounded RenderObjects, zero Picture/layout rebuilds on pan/zoom/ticks, and incremental node drag without 629-edge full reroutes',
+      (tester) async {
+        final fixture = await _buildLargeBoardFixture(
+          sessionId: 'perf-lod-304',
+          memberCount: 303,
+          workingCount: 3,
+          killedCount: 40,
+          totalEvents: 1200,
+        );
+        final runtime = fixture.runtime;
+        final host = fixture.host;
+        addTearDown(runtime.dispose);
+
+        OrchestratorGraphView.debugLayoutComputeCount = 0;
+        OrchestratorGraphView.debugStaticPictureBuildCount = 0;
+
+        await tester.pumpWidget(_wrapLargePanel(runtime));
+        await _pumpFrames(tester);
+        expect(tester.takeException(), isNull);
+
+        // Switch from auto-focused Active to All (304 nodes total).
+        await tester.tap(find.byKey(const ValueKey('graph-scope-all')));
+        await _pumpFrames(tester);
+
+        final graphFinder = find.byType(OrchestratorGraphView);
+        final graphState = tester.state(graphFinder);
+        expect(OrchestratorGraphView.debugNodeRectsFor(graphState).length, 304);
+
+        // Near-view default focus mounts strictly <= 32 interactive cards.
+        final nearMounted = _countKeyPrefix(tester, 'graph-node-');
+        expect(nearMounted, greaterThan(4));
+        expect(nearMounted, lessThanOrEqualTo(32));
+
+        // Drag a single visible worker node 6 steps -> MUST use incremental
+        // drag update (0 full layout recomputes, 0 static Picture rebuilds
+        // during pointer move updates!).
+        final dragTargetFinder = find
+            .byWidgetPredicate(
+              (w) =>
+                  w.key is ValueKey<String> &&
+                  (w.key! as ValueKey<String>).value.startsWith(
+                    'graph-node-w-',
+                  ),
+            )
+            .first;
+        expect(dragTargetFinder, findsOneWidget);
+        final dragStartCenter = tester.getCenter(dragTargetFinder);
+        final dragGesture = await tester.startGesture(
+          dragStartCenter,
+          kind: PointerDeviceKind.mouse,
+        );
+        await dragGesture.moveBy(const Offset(12, 0));
+        await tester.pump();
+        final layoutsDuringDragStart =
+            OrchestratorGraphView.debugLayoutComputeCount;
+        final picsDuringDragStart =
+            OrchestratorGraphView.debugStaticPictureBuildCount;
+        for (var step = 0; step < 6; step++) {
+          await dragGesture.moveBy(const Offset(8, 4));
+          await tester.pump();
+        }
+        expect(
+          OrchestratorGraphView.debugLayoutComputeCount,
+          layoutsDuringDragStart,
+          reason: 'Dragging 1 node must not rerun full 304-node layout per px!',
+        );
+        expect(
+          OrchestratorGraphView.debugStaticPictureBuildCount,
+          picsDuringDragStart,
+          reason: 'Dragging 1 node must not rebuild static Picture per px!',
+        );
+        await dragGesture.up();
+        await dragGesture.removePointer();
+        await _pumpFrames(tester);
+
+        // Reset before entering 304-node Overview LOD.
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await _pumpFrames(tester);
+
+        // Enter 304-node Overview -> zero mounted `_GraphNodeCard` widgets and
+        // drastically bounded RenderObject count (far below 304-card explosion!).
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugIsLodModeFor(graphState), isTrue);
+        expect(_countKeyPrefix(tester, 'graph-node-'), 0);
+        expect(
+          OrchestratorGraphView.debugMountedNodeCardCountFor(graphState),
+          0,
+        );
+        final graphRenderObj = tester.renderObject(graphFinder);
+        expect(_countRenderObjects(graphRenderObj), lessThan(220));
+
+        // Continuous pan + Ctrl+scroll zoom + 20 live streaming ticks in
+        // 304-node Overview MUST trigger ZERO layout recomputes and ZERO static
+        // Picture rebuilds!
+        final layoutsSteady = OrchestratorGraphView.debugLayoutComputeCount;
+        final picsSteady = OrchestratorGraphView.debugStaticPictureBuildCount;
+        final viewerRect = tester.getRect(find.byType(InteractiveViewer));
+
+        await tester.dragFrom(viewerRect.center, const Offset(70, -35));
+        await tester.pump();
+        await tester.dragFrom(viewerRect.center, const Offset(-50, 25));
+        await tester.pump();
+
+        for (var i = 0; i < 3; i++) {
+          tester.binding.handlePointerEvent(
+            PointerScrollEvent(
+              position: viewerRect.center,
+              scrollDelta: const Offset(0, -35),
+            ),
+          );
+          await tester.pump();
+        }
+        for (var i = 0; i < 3; i++) {
+          tester.binding.handlePointerEvent(
+            PointerScrollEvent(
+              position: viewerRect.center,
+              scrollDelta: const Offset(0, 35),
+            ),
+          );
+          await tester.pump();
+        }
+
+        for (var tick = 1; tick <= 20; tick++) {
+          host.setProbe(
+            'w-001',
+            OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: true,
+              stepsCount: 100 + tick,
+              currentActivity: 'streaming burst $tick',
+            ),
+          );
+          runtime.notifyLiveChanged(structural: false);
+          await tester.pump();
+        }
+
+        expect(OrchestratorGraphView.debugLayoutComputeCount, layoutsSteady);
+        expect(OrchestratorGraphView.debugStaticPictureBuildCount, picsSteady);
+        expect(_countKeyPrefix(tester, 'graph-node-'), 0);
+
+        // Hover any node in 304-node Overview LOD -> sets hover with 0 rebuilds.
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(mouse.removePointer);
+        await mouse.addPointer(location: Offset.zero);
+        final w150Pos = OrchestratorGraphView.debugNodeGlobalCenterFor(
+          graphState,
+          'w-150',
+        )!;
+        await mouse.moveTo(w150Pos);
+        await tester.pump();
+        expect(OrchestratorGraphView.debugHoveredNodeFor(graphState), 'w-150');
+        expect(OrchestratorGraphView.debugStaticPictureBuildCount, picsSteady);
+
+        // Zoom back to near-view focus -> restores <= 32 interactive cards.
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugIsLodModeFor(graphState), isFalse);
+        final restored = _countKeyPrefix(tester, 'graph-node-');
+        expect(restored, greaterThan(4));
+        expect(restored, lessThanOrEqualTo(32));
+        expect(tester.takeException(), isNull);
       },
     );
   });
