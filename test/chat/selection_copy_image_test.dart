@@ -1,15 +1,21 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ui' as ui;
 
+import 'package:bao_editor/monaco/flutter/lines_diff.dart'
+    show linesDiffInlineCharacters;
+import 'package:bao_editor/textmate/textmate_syntax.dart';
 import 'package:baocode/chat/chat_feed.dart';
 import 'package:baocode/chat/chat_history_view.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/composer/composer_draft.dart';
+import 'package:baocode/chat/edit_detail.dart';
 import 'package:baocode/chat/selection/chat_selection.dart';
 import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/step_folds.dart';
 import 'package:baocode/chat/user_message_style.dart';
+import 'package:baocode/chat/widgets/agent_message_block.dart';
 import 'package:baocode/chat/widgets/code_citation.dart';
 import 'package:baocode/chat/widgets/command_step.dart';
 import 'package:baocode/chat/widgets/fold_line.dart';
@@ -17,6 +23,8 @@ import 'package:baocode/chat/widgets/markdown_view.dart';
 import 'package:baocode/chat/widgets/mermaid_code_block.dart';
 import 'package:baocode/chat/widgets/reply_image.dart';
 import 'package:baocode/chat/widgets/scroll_edge_fade.dart';
+import 'package:baocode/icons/icon_library.dart';
+import 'package:baocode/icons/site_icons.dart';
 import 'package:baocode/ide/ide_notifications.dart';
 import 'package:baocode/ide/selection_bubble.dart';
 import 'package:baocode/l10n/l10n.dart';
@@ -26,6 +34,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as img;
 import 'package:super_sliver_list/super_sliver_list.dart';
@@ -1865,6 +1874,1029 @@ final blocks = resolveSelectionImageBlocks(
           expect(inspected.width, (720 + 56) * 2);
         }
 
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    );
+  });
+
+  group('Offscreen snapshot completeness (favicons, SVGs, animations, async assets)', () {
+    Uint8List solidSvg(String hex) => Uint8List.fromList(
+      utf8.encode(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        '<rect x="0" y="0" width="24" height="24" fill="$hex"/></svg>',
+      ),
+    );
+
+    testWidgets(
+      'WorkFoldLine, StepsFoldLine, and WebFetch/WebSearch tool rows paint real SVG & PNG favicons from cold cache',
+      (tester) async {
+        final previousSiteIcons = SiteIcons.current;
+        addTearDown(() => SiteIcons.current = previousSiteIcons);
+
+        const svgColor = Color(0xFFFF00AA);
+        const pngColor = Color(0xFF00EE55);
+        final library = IconLibrary();
+        await tester.runAsync(() async {
+          await library.add(solidSvg('#FF00AA'), name: 'svg-site.example');
+          await library.add(
+            _solidPng(32, 32, 0, 238, 85),
+            name: 'png-site.example',
+          );
+        });
+        SiteIcons.current = SiteIcons(
+          library: library,
+          fetch: (_, _) async => null,
+        );
+
+        late BuildContext captured;
+        await _pump(
+          tester,
+          Builder(
+            builder: (context) {
+              captured = context;
+              return const SizedBox.shrink();
+            },
+          ),
+          locale: const Locale('zh'),
+        );
+        await tester.pump();
+
+        // Clear caches to simulate cold offscreen render (including 1x -> 2x DPR miss).
+        svg.cache.clear();
+        PaintingBinding.instance.imageCache.clear();
+
+        final webIcons = <FoldWebIcon>[
+          FoldWebSiteIcon(Uri.parse('https://svg-site.example/docs')),
+          FoldWebSiteIcon(Uri.parse('https://png-site.example/home')),
+          const FoldWebSearchIcon(),
+          const FoldWebBrowserIcon(),
+          FoldWebSiteIcon(Uri.parse('https://fallback.example')),
+          for (var i = 0; i < 7; i++)
+            FoldWebSiteIcon(Uri.parse('https://extra$i.example')),
+        ];
+        final tally = StepTally(const [
+          ToolCallItem(
+            kind: ToolKind.web,
+            tool: 'WebFetch',
+            target: 'https://svg-site.example/docs',
+          ),
+          ToolCallItem(kind: ToolKind.command, target: 'ls'),
+          ThinkingItem(text: 'Reasoning', tokens: 60, seconds: 6),
+        ]);
+
+        final blocks = <ReplyImageBlock>[
+          WorkFoldImageBlock(
+            worked: const Duration(minutes: 1, seconds: 20),
+            edits: (files: 0, added: 0, removed: 0),
+            tally: tally,
+            webIcons: webIcons,
+          ),
+          StepsFoldImageBlock(tally: tally, webIcons: webIcons),
+          const ChatItemImageBlock(
+            ToolCallItem(
+              kind: ToolKind.web,
+              tool: 'WebFetch',
+              target: 'https://png-site.example/page',
+            ),
+          ),
+          ChatItemImageBlock(
+            ToolCallItem(
+              kind: ToolKind.web,
+              tool: 'WebSearch',
+              target: 'query',
+              output:
+                  'Results: ${jsonEncode([
+                    {'title': 'SVG', 'url': 'https://svg-site.example/1'},
+                    {'title': 'PNG', 'url': 'https://png-site.example/2'},
+                  ])}',
+            ),
+          ),
+        ];
+
+        final result = await tester.runAsync(() async {
+          final image = await renderSelectionBlocksImage(
+            captured,
+            blocks,
+            contentWidth: 720,
+            branding: false,
+          );
+          expect(image, isNotNull);
+          // Also verify fallback-only icons (globe & browser SVG) paint real ink
+          // compared to an icon-less fold line of the same text.
+          final globeOnly = await renderSelectionBlocksImage(
+            captured,
+            [
+              WorkFoldImageBlock(
+                worked: const Duration(minutes: 1, seconds: 20),
+                edits: (files: 0, added: 0, removed: 0),
+                tally: tally,
+                webIcons: const [FoldWebSearchIcon(), FoldWebBrowserIcon()],
+              ),
+            ],
+            contentWidth: 720,
+            branding: false,
+          );
+          final noIcons = await renderSelectionBlocksImage(
+            captured,
+            [
+              WorkFoldImageBlock(
+                worked: const Duration(minutes: 1, seconds: 20),
+                edits: (files: 0, added: 0, removed: 0),
+                tally: tally,
+              ),
+            ],
+            contentWidth: 720,
+            branding: false,
+          );
+          Future<int> inkPixels(ImageAttachment pic) async {
+            final codec = await ui.instantiateImageCodec(pic.bytes);
+            final frame = await codec.getNextFrame();
+            final decoded = frame.image;
+            try {
+              final data = (await decoded.toByteData())!;
+              final bg = data.getUint32(0);
+              var count = 0;
+              for (var i = 0; i < data.lengthInBytes; i += 4) {
+                if (data.getUint32(i) != bg) count++;
+              }
+              return count;
+            } finally {
+              decoded.dispose();
+              codec.dispose();
+            }
+          }
+
+          return (
+            svg: await _inspectPng(
+              image!,
+              targetColor: svgColor,
+              targetTolerance: 14,
+            ),
+            png: await _inspectPng(
+              image,
+              targetColor: pngColor,
+              targetTolerance: 14,
+            ),
+            globeInk: await inkPixels(globeOnly!),
+            noIconsInk: await inkPixels(noIcons!),
+          );
+        });
+
+        expect(
+          result!.svg.hasColor,
+          isTrue,
+          reason: 'SVG favicon pixels must be painted in offscreen snapshot',
+        );
+        expect(
+          result.png.hasColor,
+          isTrue,
+          reason: 'PNG favicon pixels must be painted in offscreen snapshot',
+        );
+        expect(
+          result.globeInk,
+          greaterThan(result.noIconsInk + 200),
+          reason:
+              'Search globe and browser fallback badges must paint visible ink',
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'SiteIcons async fetch settles into painted favicons and stalled hosts stay bounded',
+      (tester) async {
+        final previousSiteIcons = SiteIcons.current;
+        addTearDown(() => SiteIcons.current = previousSiteIcons);
+
+        const asyncColor = Color(0xFFFF6600);
+        SiteIcons.current = SiteIcons(
+          library: IconLibrary(),
+          fetch: (site, take) async {
+            if (site.host == 'fast.example') {
+              await Future<void>.delayed(const Duration(milliseconds: 20));
+              return take(_solidPng(24, 24, 255, 102, 0));
+            }
+            // Simulate an unreachable host that hangs forever.
+            return Completer<IconImage?>().future;
+          },
+        );
+
+        late BuildContext captured;
+        await _pump(
+          tester,
+          Builder(
+            builder: (context) {
+              captured = context;
+              return const SizedBox.shrink();
+            },
+          ),
+        );
+        await tester.pump();
+
+        svg.cache.clear();
+        PaintingBinding.instance.imageCache.clear();
+
+        final sw = Stopwatch()..start();
+        final inspected = await tester.runAsync(() async {
+          final image = await renderSelectionBlocksImage(
+            captured,
+            [
+              WorkFoldImageBlock(
+                worked: const Duration(seconds: 12),
+                edits: (files: 0, added: 0, removed: 0),
+                webIcons: [
+                  FoldWebSiteIcon(Uri.parse('https://fast.example/a')),
+                  FoldWebSiteIcon(Uri.parse('https://stalled.example/b')),
+                ],
+              ),
+            ],
+            contentWidth: 640,
+            branding: false,
+          );
+          expect(image, isNotNull);
+          return _inspectPng(
+            image!,
+            targetColor: asyncColor,
+            targetTolerance: 14,
+          );
+        });
+        sw.stop();
+
+        expect(inspected!.hasColor, isTrue);
+        // Must respect prewarm bound rather than hanging on stalled.example.
+        expect(sw.elapsedMilliseconds, lessThan(2500));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'LiveStatusItem (ActivityRow) and KernelSwitchBlock paint visible ink without animation-opacity freeze',
+      (tester) async {
+        late BuildContext captured;
+        await _pump(
+          tester,
+          ChatKernelScope(
+            kernelId: 'antigravity-acp',
+            child: Builder(
+              builder: (context) {
+                captured = context;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+
+        svg.cache.clear();
+        PaintingBinding.instance.imageCache.clear();
+
+        final results = await tester.runAsync(() async {
+          final activityImg = await renderSelectionBlocksImage(
+            captured,
+            const [
+              ChatItemImageBlock(
+                LiveStatusItem('Compacting conversation', visible: true),
+              ),
+            ],
+            contentWidth: 600,
+            branding: false,
+          );
+          final switchImg = await renderSelectionBlocksImage(
+            captured,
+            const [
+              ChatItemImageBlock(
+                KernelSwitchItem(
+                  fromKernel: 'claude-code',
+                  toKernel: 'antigravity-acp',
+                ),
+              ),
+            ],
+            contentWidth: 600,
+            branding: false,
+          );
+          expect(activityImg, isNotNull);
+          expect(switchImg, isNotNull);
+          return (
+            activity: await _inspectPng(activityImg!),
+            kernelSwitch: await _inspectPng(switchImg!),
+          );
+        });
+
+        // Previously ActivityRow._Reveal froze at opacity 0 and rendered zero ink.
+        expect(results!.activity.hasInk, isTrue);
+        expect(results.activity.height, greaterThan(48 * 2));
+        expect(results.kernelSwitch.hasInk, isTrue);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'ChatHistoryView selection Copy as Image preserves WorkFoldLine site favicons and +7 badge',
+      (tester) async {
+        tester.view
+          ..physicalSize = const Size(980, 820)
+          ..devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final previousSiteIcons = SiteIcons.current;
+        addTearDown(() => SiteIcons.current = previousSiteIcons);
+
+        const faviconColor = Color(0xFFE000CC);
+        const pngFaviconColor = Color(0xFF00D084);
+        final library = IconLibrary();
+        await tester.runAsync(() async {
+          await library.add(solidSvg('#E000CC'), name: 'site0.example');
+          await library.add(
+            _solidPng(32, 32, 0, 208, 132),
+            name: 'site1.example',
+          );
+        });
+        SiteIcons.current = SiteIcons(
+          library: library,
+          fetch: (_, _) async => null,
+        );
+
+        final written = Completer<ImageAttachment>();
+        debugWriteReplyImage = (image) async {
+          if (!written.isCompleted) written.complete(image);
+          return true;
+        };
+
+        final items = <ChatItem>[
+          const UserMessageItem(
+            text: '上网搜一下 bestK 是谁',
+            worked: Duration(minutes: 1, seconds: 20),
+          ),
+          for (var i = 0; i < 12; i++)
+            ToolCallItem(
+              kind: ToolKind.web,
+              tool: 'WebFetch',
+              target: 'https://site$i.example/page',
+            ),
+          const ThinkingItem(text: '整理搜索结果', tokens: 120, seconds: 6),
+          const AssistantTextItem(
+            'bestK 是一位活跃的开源贡献者，此处验证顶部折叠行的网站图标完整渲染。',
+            finalReply: true,
+          ),
+        ];
+        final feed = _Feed(items);
+        addTearDown(feed.dispose);
+
+        await _pump(
+          tester,
+          ChatHistoryView(feed: feed),
+          locale: const Locale('zh'),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('+7'), findsOneWidget);
+
+        final userP = _paragraphContaining(tester, '上网搜一下');
+        final replyP = _paragraphContaining(tester, '完整渲染');
+        final drag = await tester.startGesture(
+          _charCenter(userP, 0),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump();
+        await drag.moveTo(_charCenter(replyP, 12));
+        await tester.pumpAndSettle();
+        await drag.up();
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(SelectionBubble),
+            matching: find.text('复制为图片'),
+          ),
+        );
+        await tester.pump();
+
+        final exported = await _waitForWrite(tester, written);
+        await tester.pump(const Duration(milliseconds: 1000));
+        await tester.pumpAndSettle();
+
+        final stats = await tester.runAsync(() async {
+          return (
+            svgIcon: await _inspectPng(
+              exported,
+              targetColor: faviconColor,
+              targetTolerance: 14,
+            ),
+            pngIcon: await _inspectPng(
+              exported,
+              targetColor: pngFaviconColor,
+              targetTolerance: 14,
+            ),
+          );
+        });
+
+        expect(
+          stats!.svgIcon.hasColor,
+          isTrue,
+          reason: 'SVG favicon must be visible in exported selection PNG',
+        );
+        expect(
+          stats.pngIcon.hasColor,
+          isTrue,
+          reason: 'PNG favicon must be visible in exported selection PNG',
+        );
+        expect(tester.takeException(), isNull);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    );
+
+    /// Extracts distinct non-default token foreground colors produced by
+    /// [syntax] for [code] in [language].
+    Future<List<Color>> tokenColorsFor(
+      TextMateSyntax syntax,
+      String language,
+      String code,
+    ) async {
+      final lines = await syntax.colorize(language, code);
+      expect(lines, isNotNull);
+      final plainFg = themeColors['editor.foreground'].toARGB32();
+      final bg = themeColors['editor.background'].toARGB32();
+      final seen = <int>{};
+      final colors = <Color>[];
+      for (final line in lines!) {
+        for (final span in line) {
+          final text = span.text ?? '';
+          if (text.trim().isEmpty) continue;
+          final color = span.style?.color;
+          if (color == null) continue;
+          final argb = color.toARGB32();
+          if (argb == plainFg || argb == bg) continue;
+          if (seen.add(argb)) colors.add(color);
+        }
+      }
+      return colors;
+    }
+
+    /// Returns the subset of [targets] whose RGB color appears in [image].
+    Future<Set<int>> matchedColorsInPng(
+      ImageAttachment image,
+      Iterable<Color> targets, {
+      int tolerance = 16,
+    }) async {
+      final targetList = [
+        for (final c in targets)
+          (
+            argb: c.toARGB32(),
+            r: (c.r * 255).round(),
+            g: (c.g * 255).round(),
+            b: (c.b * 255).round(),
+          ),
+      ];
+      final found = <int>{};
+      final codec = await ui.instantiateImageCodec(image.bytes);
+      final frame = await codec.getNextFrame();
+      final decoded = frame.image;
+      try {
+        final pixels = (await decoded.toByteData())!;
+        for (var i = 0; i < pixels.lengthInBytes; i += 4) {
+          final r = pixels.getUint8(i);
+          final g = pixels.getUint8(i + 1);
+          final b = pixels.getUint8(i + 2);
+          for (final t in targetList) {
+            if (found.contains(t.argb)) continue;
+            if ((r - t.r).abs() <= tolerance &&
+                (g - t.g).abs() <= tolerance &&
+                (b - t.b).abs() <= tolerance) {
+              found.add(t.argb);
+            }
+          }
+          if (found.length == targetList.length) break;
+        }
+      } finally {
+        decoded.dispose();
+        codec.dispose();
+      }
+      return found;
+    }
+
+    testWidgets(
+      'EditStep (compact expanded, card, and deleted-only) renders real TextMate syntax colors on modified and deleted lines',
+      (tester) async {
+        const diffItem = CodeDiffItem(
+          fileName: 'schedules_view_test.dart',
+          directory: 'test/scheduler',
+          lines: [
+            DiffLine(
+              DiffLineType.context,
+              360,
+              "        // Verify scheduled prompt title",
+            ),
+            DiffLine(
+              DiffLineType.context,
+              361,
+              "        final prompt = 'morning sync';",
+            ),
+            DiffLine(
+              DiffLineType.context,
+              362,
+              "        expect(find.text(prompt), findsOneWidget);",
+            ),
+            DiffLine(
+              DiffLineType.removed,
+              363,
+              "        const expectedCount = 42;",
+            ),
+            DiffLine(
+              DiffLineType.removed,
+              364,
+              "        expect(tester.takeException(), isNull);",
+            ),
+            DiffLine(
+              DiffLineType.removed,
+              365,
+              "        return Future<void>.value();",
+            ),
+            DiffLine(
+              DiffLineType.added,
+              363,
+              "        const updatedCount = 99;",
+            ),
+            DiffLine(DiffLineType.context, 364, "      },"),
+          ],
+        );
+
+        // Deleted-only diff to prove original-side `_diff.textMate` is awaited
+        // independently of `_highlight`.
+        const deletedOnlyDiff = CodeDiffItem(
+          fileName: 'schedules_view_test.dart',
+          directory: 'test/scheduler',
+          lines: [
+            DiffLine(
+              DiffLineType.removed,
+              363,
+              "        // Removed assertion block",
+            ),
+            DiffLine(
+              DiffLineType.removed,
+              364,
+              "        const label = 'removed token check';",
+            ),
+            DiffLine(DiffLineType.removed, 365, "        final count = 123;"),
+            DiffLine(
+              DiffLineType.removed,
+              366,
+              "        return Future<bool>.value(true);",
+            ),
+          ],
+        );
+
+        late TextMateSyntax syntax;
+        late BuildContext highlightedCtx;
+        late BuildContext plainCtx;
+
+        await _pump(
+          tester,
+          Column(
+            children: [
+              CodeCitationScope(
+                syntax: () => syntax,
+                colorize: (p, c) => syntax.colorizeForPath(p, c),
+                colorizeBlock: (l, c) => syntax.colorize(l, c, snippet: true),
+                child: Builder(
+                  builder: (context) {
+                    highlightedCtx = context;
+                    return const SizedBox.shrink();
+                  },
+                ),
+              ),
+              Builder(
+                builder: (context) {
+                  plainCtx = context;
+                  return const SizedBox.shrink();
+                },
+              ),
+            ],
+          ),
+          locale: const Locale('zh'),
+        );
+        await tester.pump();
+
+        final previousEditDetail = EditDetail.current.value;
+        addTearDown(() => EditDetail.current.value = previousEditDetail);
+
+        final result = await tester.runAsync(() async {
+          syntax = TextMateSyntax(themes: WorkbenchThemeService.instance);
+          try {
+            final fullSource = diffItem.lines.map((l) => l.text).join('\n');
+            final deletedSource = deletedOnlyDiff.lines
+                .map((l) => l.text)
+                .join('\n');
+            final fullColors = await tokenColorsFor(syntax, 'dart', fullSource);
+            final deletedColors = await tokenColorsFor(
+              syntax,
+              'dart',
+              deletedSource,
+            );
+            expect(fullColors.length, greaterThanOrEqualTo(3));
+            expect(deletedColors.length, greaterThanOrEqualTo(3));
+
+            // 1) Compact expanded mode (exact match for `已编辑 schedules_view_test.dart -5`).
+            EditDetail.current.value = EditDetail.compact;
+            final compactHighlighted = await renderSelectionBlocksImage(
+              highlightedCtx,
+              const [ChatItemImageBlock(diffItem, expanded: true)],
+              contentWidth: 720,
+              branding: false,
+            );
+            final compactPlain = await renderSelectionBlocksImage(
+              plainCtx,
+              const [ChatItemImageBlock(diffItem, expanded: true)],
+              contentWidth: 720,
+              branding: false,
+            );
+
+            // 2) Card mode.
+            EditDetail.current.value = EditDetail.card;
+            final cardHighlighted = await renderSelectionBlocksImage(
+              highlightedCtx,
+              const [ChatItemImageBlock(diffItem, expanded: false)],
+              contentWidth: 720,
+              branding: false,
+            );
+
+            // 3) Deleted-only diff (exercises `_diff.textMate` / `_DeletedCodePainter`).
+            final deletedHighlighted = await renderSelectionBlocksImage(
+              highlightedCtx,
+              const [ChatItemImageBlock(deletedOnlyDiff, expanded: true)],
+              contentWidth: 720,
+              branding: false,
+            );
+            final deletedPlain = await renderSelectionBlocksImage(
+              plainCtx,
+              const [ChatItemImageBlock(deletedOnlyDiff, expanded: true)],
+              contentWidth: 720,
+              branding: false,
+            );
+
+            expect(compactHighlighted, isNotNull);
+            expect(compactPlain, isNotNull);
+            expect(cardHighlighted, isNotNull);
+            expect(deletedHighlighted, isNotNull);
+            expect(deletedPlain, isNotNull);
+
+            return (
+              compactMatched: await matchedColorsInPng(
+                compactHighlighted!,
+                fullColors,
+              ),
+              compactPlainMatched: await matchedColorsInPng(
+                compactPlain!,
+                fullColors,
+              ),
+              cardMatched: await matchedColorsInPng(
+                cardHighlighted!,
+                fullColors,
+              ),
+              deletedMatched: await matchedColorsInPng(
+                deletedHighlighted!,
+                deletedColors,
+              ),
+              deletedPlainMatched: await matchedColorsInPng(
+                deletedPlain!,
+                deletedColors,
+              ),
+            );
+          } finally {
+            syntax.dispose();
+          }
+        });
+
+        expect(
+          result!.compactMatched.difference(result.compactPlainMatched).length,
+          greaterThanOrEqualTo(3),
+          reason: 'Compact expanded EditStep PNG must paint multiple real TextMate token colors',
+        );
+        expect(
+          result.cardMatched.difference(result.compactPlainMatched).length,
+          greaterThanOrEqualTo(3),
+          reason: 'Card EditStep PNG must paint multiple real TextMate token colors',
+        );
+        expect(
+          result.deletedMatched.difference(result.deletedPlainMatched).length,
+          greaterThanOrEqualTo(2),
+          reason: 'Deleted diff lines must paint real TextMate token colors from original side',
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Large CodeDiffItem (> linesDiffInlineCharacters) settles off-isolate diff mappings and syntax highlighting',
+      (tester) async {
+        // Exceed `linesDiffInlineCharacters` (2000 chars) so DiffEditorModel
+        // runs `computeLinesDiffOnIsolate` asynchronously.
+        final lines = <DiffLine>[
+          for (var i = 1; i <= 26; i++)
+            DiffLine(
+              DiffLineType.context,
+              i,
+              "  final String contextEntry$i = 'unchanged_payload_${'a' * 30}';",
+            ),
+          const DiffLine(
+            DiffLineType.removed,
+            27,
+            "  // Removed large-diff line",
+          ),
+          const DiffLine(
+            DiffLineType.removed,
+            28,
+            "  const int oldTotal = 1024;",
+          ),
+          const DiffLine(
+            DiffLineType.added,
+            27,
+            "  const int newTotal = 2048;",
+          ),
+        ];
+        final totalChars = lines.fold<int>(0, (s, l) => s + l.text.length * 2);
+        expect(totalChars, greaterThan(linesDiffInlineCharacters));
+        final largeItem = CodeDiffItem(
+          fileName: 'large_diff.dart',
+          directory: 'lib',
+          lines: lines,
+        );
+
+        late TextMateSyntax syntax;
+        late BuildContext captured;
+        await _pump(
+          tester,
+          CodeCitationScope(
+            syntax: () => syntax,
+            child: Builder(
+              builder: (context) {
+                captured = context;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final result = await tester.runAsync(() async {
+          syntax = TextMateSyntax(themes: WorkbenchThemeService.instance);
+          try {
+            final colors = await tokenColorsFor(
+              syntax,
+              'dart',
+              lines.map((l) => l.text).join('\n'),
+            );
+            expect(colors.length, greaterThanOrEqualTo(3));
+
+            final image = await renderSelectionBlocksImage(
+              captured,
+              [ChatItemImageBlock(largeItem, expanded: true)],
+              contentWidth: 720,
+              branding: false,
+            );
+            expect(image, isNotNull);
+
+            // Compute expected alpha-blended removed-line background on editor bg.
+            final bg = themeColors['editor.background'].withValues(alpha: 1.0);
+            final removedOverlay =
+                themeColors.get('diffEditor.removedLineBackground') ??
+                themeColors.get('diffEditor.removedTextBackground');
+            final removedBg = removedOverlay == null
+                ? null
+                : Color.alphaBlend(removedOverlay, bg);
+
+            return (
+              matchedTokens: await matchedColorsInPng(image!, colors),
+              hasRemovedBg: removedBg == null
+                  ? true
+                  : (await _inspectPng(
+                      image,
+                      targetColor: removedBg,
+                      targetTolerance: 10,
+                    )).hasColor,
+            );
+          } finally {
+            syntax.dispose();
+          }
+        });
+
+        expect(
+          result!.matchedTokens.length,
+          greaterThanOrEqualTo(3),
+          reason: 'Large off-isolate diff must paint TextMate token colors',
+        );
+        expect(
+          result.hasRemovedBg,
+          isTrue,
+          reason:
+              'Large off-isolate diff mappings must settle before snapshotting',
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'CodeDiffItem with unknown extension or null syntax settles promptly without hitting timeout',
+      (tester) async {
+        const unknownDiff = CodeDiffItem(
+          fileName: 'notes.unknownext',
+          directory: 'docs',
+          lines: [
+            DiffLine(DiffLineType.context, 1, 'plain line one'),
+            DiffLine(DiffLineType.removed, 2, 'plain line old'),
+            DiffLine(DiffLineType.added, 2, 'plain line new'),
+          ],
+        );
+
+        late TextMateSyntax syntax;
+        late BuildContext withSyntaxCtx;
+        late BuildContext noSyntaxCtx;
+        await _pump(
+          tester,
+          Column(
+            children: [
+              CodeCitationScope(
+                syntax: () => syntax,
+                child: Builder(
+                  builder: (context) {
+                    withSyntaxCtx = context;
+                    return const SizedBox.shrink();
+                  },
+                ),
+              ),
+              Builder(
+                builder: (context) {
+                  noSyntaxCtx = context;
+                  return const SizedBox.shrink();
+                },
+              ),
+            ],
+          ),
+        );
+        await tester.pump();
+
+        final result = await tester.runAsync(() async {
+          syntax = TextMateSyntax(themes: WorkbenchThemeService.instance);
+          try {
+            // Warm worker once so elapsed measures settle speed, not startup.
+            await syntax.theme;
+            final sw = Stopwatch()..start();
+            final unknownImg = await renderSelectionBlocksImage(
+              withSyntaxCtx,
+              const [ChatItemImageBlock(unknownDiff, expanded: true)],
+              contentWidth: 640,
+              branding: false,
+            );
+            final nullSyntaxImg = await renderSelectionBlocksImage(
+              noSyntaxCtx,
+              const [ChatItemImageBlock(unknownDiff, expanded: true)],
+              contentWidth: 640,
+              branding: false,
+            );
+            sw.stop();
+            return (
+              elapsedMs: sw.elapsedMilliseconds,
+              unknownOk:
+                  unknownImg != null && (await _inspectPng(unknownImg)).hasInk,
+              nullSyntaxOk:
+                  nullSyntaxImg != null &&
+                  (await _inspectPng(nullSyntaxImg)).hasInk,
+            );
+          } finally {
+            syntax.dispose();
+          }
+        });
+
+        expect(result!.unknownOk, isTrue);
+        expect(result.nullSyntaxOk, isTrue);
+        expect(
+          result.elapsedMs,
+          lessThan(2500),
+          reason: 'Diffs without a TextMate grammar must settle immediately instead of stalling to _settleTimeout',
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'ChatHistoryView selection Copy as Image preserves syntax highlighting on expanded EditStep diff card',
+      (tester) async {
+        tester.view
+          ..physicalSize = const Size(980, 860)
+          ..devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final previousEditDetail = EditDetail.current.value;
+        addTearDown(() => EditDetail.current.value = previousEditDetail);
+        EditDetail.current.value = EditDetail.compact;
+
+        final syntax = TextMateSyntax(themes: WorkbenchThemeService.instance);
+        addTearDown(syntax.dispose);
+
+        const diffItem = CodeDiffItem(
+          fileName: 'schedules_view_test.dart',
+          directory: 'test/scheduler',
+          lines: [
+            DiffLine(
+              DiffLineType.context,
+              360,
+              "        // Verify dialog dismiss",
+            ),
+            DiffLine(
+              DiffLineType.context,
+              361,
+              "        final title = 'morning_report';",
+            ),
+            DiffLine(DiffLineType.removed, 362, "        const retries = 5;"),
+            DiffLine(
+              DiffLineType.removed,
+              363,
+              "        return Future<void>.value();",
+            ),
+            DiffLine(DiffLineType.context, 362, "      },"),
+          ],
+        );
+
+        final written = Completer<ImageAttachment>();
+        debugWriteReplyImage = (image) async {
+          if (!written.isCompleted) written.complete(image);
+          return true;
+        };
+
+        final feed = _Feed([
+          const UserMessageItem(text: '检查这个 diff'),
+          diffItem,
+          const AssistantTextItem('已完成 diff 清理。', finalReply: true),
+        ]);
+        addTearDown(feed.dispose);
+
+        await _pump(
+          tester,
+          CodeCitationScope(
+            syntax: () => syntax,
+            colorize: (p, c) => syntax.colorizeForPath(p, c),
+            colorizeBlock: (l, c) => syntax.colorize(l, c, snippet: true),
+            child: ChatHistoryView(feed: feed),
+          ),
+          locale: const Locale('zh'),
+        );
+        await tester.pumpAndSettle();
+
+        // Expand the compact EditStep header (`已编辑 schedules_view_test.dart -2`).
+        await tester.tap(find.textContaining('schedules_view_test.dart').first);
+        await tester.pumpAndSettle();
+
+        final headerP = _paragraphContaining(
+          tester,
+          'schedules_view_test.dart',
+        );
+        final replyP = _paragraphContaining(tester, '已完成 diff 清理');
+        final drag = await tester.startGesture(
+          _charCenter(headerP, 0),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump();
+        await drag.moveTo(_charCenter(replyP, 6));
+        await tester.pumpAndSettle();
+        await drag.up();
+        await tester.pumpAndSettle();
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(SelectionBubble),
+            matching: find.text('复制为图片'),
+          ),
+        );
+        await tester.pump();
+
+        final exported = await _waitForWrite(tester, written);
+        await tester.pump(const Duration(milliseconds: 1000));
+        await tester.pumpAndSettle();
+
+        final colors = await tester.runAsync(() async {
+          final checkSyntax = TextMateSyntax(
+            themes: WorkbenchThemeService.instance,
+          );
+          try {
+            final expected = await tokenColorsFor(
+              checkSyntax,
+              'dart',
+              diffItem.lines.map((l) => l.text).join('\n'),
+            );
+            return (
+              expected: expected,
+              matched: await matchedColorsInPng(exported, expected),
+            );
+          } finally {
+            checkSyntax.dispose();
+          }
+        });
+
+        expect(colors!.expected.length, greaterThanOrEqualTo(3));
+        expect(
+          colors.matched.length,
+          greaterThanOrEqualTo(3),
+          reason: 'Selection Copy as Image PNG of expanded EditStep must contain real Dart syntax token colors',
+        );
         expect(tester.takeException(), isNull);
       },
       variant: TargetPlatformVariant.only(TargetPlatform.macOS),

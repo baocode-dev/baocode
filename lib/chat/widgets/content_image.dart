@@ -66,6 +66,10 @@ class ContentImage extends StatelessWidget {
                 if (synchronous) return child;
                 // Of a size it could not tell: in its own once there.
                 if (size == null) return frame == null ? _placeholder : child;
+                if (MediaQuery.disableAnimationsOf(context) ||
+                    !TickerMode.valuesOf(context).enabled) {
+                  return frame == null ? const ImageShimmer() : child;
+                }
                 return AnimatedSwitcher(
                   duration: const Duration(milliseconds: 150),
                   layoutBuilder: (current, previous) => Stack(
@@ -124,6 +128,13 @@ class StepThumbnails extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final child = shown && images.isNotEmpty
+        ? _row(context)
+        : const SizedBox(key: ValueKey('none'), height: height);
+    if (MediaQuery.disableAnimationsOf(context) ||
+        !TickerMode.valuesOf(context).enabled) {
+      return child;
+    }
     return AnimatedSwitcher(
       duration: const Duration(milliseconds: 150),
       switchInCurve: Curves.easeOut,
@@ -134,9 +145,7 @@ class StepThumbnails extends StatelessWidget {
         sizeFactor: animation,
         child: FadeTransition(opacity: animation, child: child),
       ),
-      child: shown && images.isNotEmpty
-          ? _row(context)
-          : const SizedBox(key: ValueKey('none'), height: height),
+      child: child,
     );
   }
 
@@ -639,21 +648,11 @@ bool isToolImagePath(String path) {
   return _toolImageExtensions.contains(path.substring(dot).toLowerCase());
 }
 
-const _toolImageExtensions = {
-  '.png',
-  '.jpg',
-  '.jpeg',
-  '.gif',
-  '.webp',
-  '.bmp',
-};
+const _toolImageExtensions = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp'};
 
 /// The readable image paths among [paths] on [files], resolved and
 /// deduplicated in order.
-List<String> toolImageFilePaths(
-  Iterable<String> paths,
-  FileOpenScope files,
-) {
+List<String> toolImageFilePaths(Iterable<String> paths, FileOpenScope files) {
   final out = <String>[];
   final seen = <String>{};
   for (final raw in paths) {
@@ -891,10 +890,8 @@ class _StepFileThumbnailsState extends State<StepFileThumbnails> {
         scope?.fileStamp == _scope?.fileStamp;
     final sameVisible =
         visible.length == _entries.length &&
-        [
-          for (var i = 0; i < visible.length; i++)
-            visible[i] == _entries[i].$1,
-        ].every((eq) => eq);
+        [for (var i = 0; i < visible.length; i++) visible[i] == _entries[i].$1]
+            .every((eq) => eq);
     _scope = scope;
     _allPaths = paths;
     if (sameScope && sameVisible) return;
@@ -1038,6 +1035,18 @@ abstract final class ChatFileImageCache {
     }
   }
 
+  /// Max cached entries; kept slightly above `replyImageMaxPrewarmImages` (32)
+  /// so prewarming a large selection does not evict its own leading entries.
+  static const _maxCacheEntries = 36;
+
+  /// In-flight read future for [path] on [files], or null if already done or
+  /// not started.
+  static Future<void>? pendingReadOf(FileOpenScope files, String path) {
+    final read = _read[keyOf(files, path)];
+    if (read == null || read.done) return null;
+    return read.future;
+  }
+
   /// Current cached read for [path] on [files], starting one when absent or
   /// previously failed; when [force] is true, always starts a fresh read.
   static ChatFileImageRead readOf(
@@ -1058,7 +1067,7 @@ abstract final class ChatFileImageCache {
     } else {
       _read.remove(key);
     }
-    if (_read.length >= 24) _read.remove(_read.keys.first);
+    if (_read.length >= _maxCacheEntries) _read.remove(_read.keys.first);
     return _read[key] = ChatFileImageRead(files, path, maxBytes: maxBytes);
   }
 
@@ -1175,7 +1184,7 @@ abstract final class ChatFileImageCache {
     required Object? stamp,
   }) {
     _read.remove(key);
-    if (_read.length >= 24) _read.remove(_read.keys.first);
+    if (_read.length >= _maxCacheEntries) _read.remove(_read.keys.first);
     _read[key] = ChatFileImageRead.loaded(image, stamp: stamp);
     _notify(key);
   }

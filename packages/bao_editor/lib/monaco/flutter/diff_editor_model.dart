@@ -68,6 +68,31 @@ class DiffEditorModel extends ChangeNotifier {
   /// not one more for each edit while one runs.
   bool _computing = false;
   bool _again = false;
+  Completer<void>? _mappingsReady;
+
+  /// Whether a diff calculation for the current texts is still pending.
+  bool get isComputing =>
+      !_disposed &&
+      (_computing ||
+          _again ||
+          (_timer?.isActive ?? false) ||
+          (_originalSnapshot != null &&
+              (_mappings == null ||
+                  !identical(_mappedSnapshot, modified.snapshot))));
+
+  /// Completes once [mappings] reflects the current diff computation (or when
+  /// this model is disposed).
+  Future<void> waitForMappings() {
+    if (!isComputing) return SynchronousFuture<void>(null);
+    return (_mappingsReady ??= Completer<void>()).future;
+  }
+
+  void _completeMappingsReady() {
+    final ready = _mappingsReady;
+    if (ready == null || isComputing) return;
+    _mappingsReady = null;
+    if (!ready.isCompleted) ready.complete();
+  }
 
   /// The original's text as a document; null while it loads.
   DocumentSnapshot? get originalSnapshot => _originalSnapshot;
@@ -90,6 +115,10 @@ class DiffEditorModel extends ChangeNotifier {
     final text = original.value;
     _originalSnapshot = text == null ? null : DocumentSnapshot(text);
     _timer?.cancel();
+    if (_originalSnapshot == null) {
+      _completeMappingsReady();
+      return;
+    }
     unawaited(_compute());
   }
 
@@ -107,7 +136,10 @@ class DiffEditorModel extends ChangeNotifier {
 
   Future<void> _compute() async {
     final originalSnapshot = _originalSnapshot;
-    if (originalSnapshot == null || _disposed) return;
+    if (originalSnapshot == null || _disposed) {
+      _completeMappingsReady();
+      return;
+    }
     if (_computing) {
       _again = true;
       return;
@@ -154,6 +186,8 @@ class DiffEditorModel extends ChangeNotifier {
     if (_again) {
       _again = false;
       unawaited(_compute());
+    } else {
+      _completeMappingsReady();
     }
   }
 
@@ -247,6 +281,7 @@ class DiffEditorModel extends ChangeNotifier {
     _timer?.cancel();
     original.removeListener(_originalChanged);
     unawaited(_modifiedChanges.cancel());
+    _completeMappingsReady();
     super.dispose();
   }
 }

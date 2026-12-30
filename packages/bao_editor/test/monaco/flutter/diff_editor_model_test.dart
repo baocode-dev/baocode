@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/painting.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -293,6 +295,100 @@ void main() {
         expect(decoration.backgroundColor, isNull);
       }
       expect(decorations.modified.single.marginColor, colors.insertedGutter);
+    });
+  });
+
+  group('waitForMappings', () {
+    String largeText(String word) =>
+        [for (var i = 0; i < 60; i++) '$word $i ${'z' * 50}'].join('\n');
+
+    test('resolves synchronously for small diffs', () {
+      expect(model.isComputing, isFalse);
+      expect(model.waitForMappings(), isA<SynchronousFuture<void>>());
+    });
+
+    test('awaits off-isolate computation for large diffs', () async {
+      final before = ValueNotifier<String?>(largeText('before'));
+      final after = EditorDocumentModel(largeText('after'));
+      final diff = DiffEditorModel(original: before, modified: after);
+      addTearDown(() {
+        diff.dispose();
+        after.dispose();
+        before.dispose();
+      });
+
+      expect(diff.isComputing, isTrue);
+      await diff.waitForMappings().timeout(const Duration(seconds: 20));
+      expect(diff.isComputing, isFalse);
+      expect(diff.mappings, isNotNull);
+    });
+
+    testWidgets(
+      'stays pending during 200ms edit debounce until new snapshot is mapped',
+      (tester) async {
+        final before = ValueNotifier<String?>(originalText);
+        final edited = EditorDocumentModel(modifiedText);
+        final diff = DiffEditorModel(original: before, modified: edited);
+        addTearDown(() {
+          diff.dispose();
+          edited.dispose();
+          before.dispose();
+        });
+
+        expect(diff.isComputing, isFalse);
+        edited.replaceText(originalText);
+        expect(diff.isComputing, isTrue);
+
+        var completed = false;
+        unawaited(diff.waitForMappings().then((_) => completed = true));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(completed, isFalse);
+
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(completed, isTrue);
+        expect(diff.isComputing, isFalse);
+        expect(diff.mappings, isEmpty);
+      },
+    );
+
+    test(
+      'completes when _again is queued and original becomes null mid-compute',
+      () async {
+        final before = ValueNotifier<String?>(largeText('before'));
+        final after = EditorDocumentModel(largeText('after'));
+        final diff = DiffEditorModel(original: before, modified: after);
+        addTearDown(() {
+          diff.dispose();
+          after.dispose();
+          before.dispose();
+        });
+
+        expect(diff.isComputing, isTrue);
+        final waiter = diff.waitForMappings();
+        // Queue `_again = true` while off-isolate compute is running, then clear original.
+        after.replaceText(largeText('edited'));
+        diff.refresh();
+        before.value = null;
+
+        await waiter.timeout(const Duration(seconds: 20));
+        expect(diff.isComputing, isFalse);
+      },
+    );
+
+    test('completes immediately when disposed mid-compute', () async {
+      final before = ValueNotifier<String?>(largeText('before'));
+      final after = EditorDocumentModel(largeText('after'));
+      final diff = DiffEditorModel(original: before, modified: after);
+      addTearDown(() {
+        after.dispose();
+        before.dispose();
+      });
+
+      expect(diff.isComputing, isTrue);
+      final waiter = diff.waitForMappings();
+      diff.dispose();
+      await waiter.timeout(const Duration(seconds: 1));
+      expect(diff.isComputing, isFalse);
     });
   });
 }

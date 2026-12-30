@@ -283,6 +283,8 @@ class _Runtime {
         );
       case TextMateTokens():
         documents[response.documentId]?._acceptTokens(response);
+      case TextMateNoGrammar(:final documentId, :final versionId):
+        documents[documentId]?._acceptNoGrammar(versionId);
       case TextMateColorized(:final requestId, :final lines):
         colorizing.remove(requestId)?.complete(lines);
       case TextMateWorkerError(:final message):
@@ -870,15 +872,59 @@ class TextMateDocument extends ChangeNotifier {
 
   /// Spans by line index, built on first use.
   final List<List<TextSpan>?> _spans;
+
+  /// Lines whose current tokens came from heuristic viewport tokenization
+  /// rather than the exact background pass; null until heuristic tokens arrive.
+  List<bool>? _heuristic;
   final ListQueue<_PendingChange> _pendingChanges = ListQueue();
   Map<int, List<TextSpan>>? _styledLines;
   (int, int)? _viewport;
   Timer? _viewportTimer;
+  Completer<void>? _tokenized;
+  bool _noGrammar = false;
   bool _disposed = false;
 
   DocumentSnapshot get snapshot => _snapshot;
 
   TextMateEditorTheme get theme => _runtime.theme;
+
+  /// Whether every line of the current [snapshot] has exact (non-heuristic)
+  /// tokens from the worker (or this document is disposed or has no loadable
+  /// grammar).
+  bool get isTokenized {
+    if (_disposed || _noGrammar) return true;
+    if (_pendingChanges.isNotEmpty) return false;
+    final heuristic = _heuristic;
+    for (var i = 0; i < _snapshot.lineCount; i++) {
+      if (!_tokens.hasLineTokens(i)) return false;
+      if (heuristic != null && heuristic[i]) return false;
+    }
+    return true;
+  }
+
+  /// Completes once every line of the current [snapshot] has been tokenized
+  /// (or when this document is disposed or its grammar cannot be loaded).
+  Future<void> waitUntilTokenized() {
+    if (isTokenized) return SynchronousFuture<void>(null);
+    return (_tokenized ??= Completer<void>()).future;
+  }
+
+  void _completeTokenizedIfReady() {
+    if (_tokenized == null && _heuristic == null) return;
+    if (!isTokenized) return;
+    _heuristic = null;
+    final waiting = _tokenized;
+    if (waiting == null) return;
+    _tokenized = null;
+    if (!waiting.isCompleted) waiting.complete();
+  }
+
+  void _acceptNoGrammar(int versionId) {
+    if (_disposed) return;
+    _noGrammar = true;
+    _pendingChanges.clear();
+    _completeTokenizedIfReady();
+  }
 
   /// The spans of the lines with tokens, by one-based line number, built as
   /// they are read; a new map whenever they change.
@@ -908,6 +954,7 @@ class TextMateDocument extends ChangeNotifier {
   }
 
   void _open() {
+    _noGrammar = false;
     _runtime.documents[_id] = this;
     _runtime.channel.send(
       TextMateOpen(
@@ -976,6 +1023,11 @@ class TextMateDocument extends ChangeNotifier {
       end.lineNumber,
       List.filled(eolCount + 1, null),
     );
+    _heuristic?.replaceRange(
+      start.lineNumber - 1,
+      end.lineNumber,
+      List.filled(eolCount + 1, false),
+    );
     _pendingChanges.add((
       versionId: _versionId,
       startLineNumber: start.lineNumber,
@@ -1002,6 +1054,7 @@ class TextMateDocument extends ChangeNotifier {
     _spans
       ..clear()
       ..addAll(List.filled(_snapshot.lineCount, null));
+    _heuristic = null;
     _pendingChanges.clear();
     _styledLines = null;
     _open();
@@ -1057,6 +1110,15 @@ class TextMateDocument extends ChangeNotifier {
       if (line == null || line > _snapshot.lineCount) continue;
       final index = line - 1;
       final length = _snapshot.contentEnds[index] - _snapshot.lineStarts[index];
+      if (message.heuristic) {
+        (_heuristic ??= List.filled(
+          _snapshot.lineCount,
+          false,
+          growable: true,
+        ))[index] = true;
+      } else {
+        _heuristic?[index] = false;
+      }
       if (_tokens.setTokens(languageId, index, length, tokens, true)) {
         _spans[index] = null;
         changed = true;
@@ -1066,6 +1128,9 @@ class TextMateDocument extends ChangeNotifier {
       _styledLines = null;
       _kept = null;
       notifyListeners();
+    }
+    if (!message.heuristic && _pendingChanges.isEmpty) {
+      _completeTokenizedIfReady();
     }
   }
 
@@ -1143,6 +1208,7 @@ class TextMateDocument extends ChangeNotifier {
   void _detach() {
     _disposed = true;
     _viewportTimer?.cancel();
+    _completeTokenizedIfReady();
   }
 
   /// Closed in the worker, which others still use.

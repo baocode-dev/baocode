@@ -1,22 +1,32 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show Uint8List, compute;
+import 'package:flutter/foundation.dart' show SynchronousFuture, compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:image/image.dart' as img;
 
 import '../../icons/brand_logos.dart';
+import '../../icons/icon_library.dart';
+import '../../icons/site_icons.dart';
+import '../../ide/ide_code_diff.dart' show IdeCodeDiffState;
+import '../../images/image_steps.dart' show imageSourceOf;
 import '../../l10n/l10n.dart';
+import '../../models/model_icons.dart'
+    show bundledSiteLogo, providerIconOf, providerSite;
+import '../../models/model_providers.dart';
 import '../../platform/app_platform.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/material_file_icons.dart' show MaterialFileIcons;
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../workspace/window_controls.dart';
 import '../chat_column.dart';
 import '../chat_models.dart';
-import '../composer/composer_embeds.dart' show ComposerVocabulary;
+import '../composer/composer_embeds.dart'
+    show ComposerVocabulary, FileImageChip;
 import '../selection/chat_selection.dart'
     show ChatSelectionPart, MarkdownBlockSpan, SelectedItemBlocks;
 import '../session_links.dart' show SessionLinks;
@@ -27,9 +37,18 @@ import 'chat_item_view.dart' show ChatItemView, isStep;
 import 'code_citation.dart';
 import 'content_image.dart';
 import 'fold_line.dart'
-    show FoldSummary, FoldWebIcon, StepsFoldLine, TurnEdits, WorkFoldLine;
+    show
+        FoldSummary,
+        FoldWebIcon,
+        FoldWebSiteIcon,
+        StepWebIcons,
+        StepsFoldLine,
+        TurnEdits,
+        WorkFoldLine;
 import 'markdown_view.dart';
 import 'mermaid_code_block.dart';
+import 'web_step_icons.dart'
+    show isWebSearchTool, webFetchSite, webSearchResultSites;
 
 /// settings.json's `chat.replyImageBranding`: whether images copied from a
 /// reply show the BaoCode mark in the bottom-right corner, as Settings →
@@ -79,8 +98,8 @@ const _maxReplyHeight = 32768;
 const _maxImagePixels = 32 * 1024 * 1024;
 const _windowsMaxImagePixels = 16 * 1024 * 1024;
 
-/// Upper bound on waiting for async markdown children (syntax highlighting,
-/// Mermaid diagrams, SVG icons) before snapshotting.
+/// Upper bound on waiting for async snapshot children (syntax highlighting,
+/// diff tokenization, Mermaid diagrams, SVG icons, images) before snapshotting.
 const _settleTimeout = Duration(seconds: 3);
 
 /// Cheap pre-flight volume ceilings enforced before prewarming images or
@@ -584,8 +603,19 @@ Future<ImageAttachment?> renderSelectionBlocksImage(
 
   // Pre-warm async assets before building the detached tree so they paint
   // synchronously on the first pass without placeholders or shimmers.
+  final siteUris = _collectSiteIconUris(effective);
+  final needsIconLibrary = effective.any(
+    (block) =>
+        block is ChatItemImageBlock &&
+        block.item is ToolCallItem &&
+        (block.item as ToolCallItem).kind == ToolKind.image,
+  );
   await Future.wait([
     if (showBranding) _prewarmAssetSvg(BaoCodeLogo.asset, assetBundle),
+    if (!MaterialFileIcons.instance.loaded.value)
+      _prewarmMaterialFileIcons(assetBundle),
+    if (siteUris.isNotEmpty) _prewarmSiteIcons(siteUris),
+    if (needsIconLibrary) _prewarmIconLibrary(),
     _prewarmBlockAssets(effective, fileScope, devicePixelRatio: targetRatio),
   ]);
 
@@ -707,10 +737,6 @@ Future<ImageAttachment?> renderSelectionBlocksImage(
     content = SessionLinks(host: sessionLinks.host, child: content);
   }
 
-  final hasNonMarkdownBlock = effective.any(
-    (block) => block is! AssistantMarkdownImageBlock,
-  );
-
   final tree = TickerMode(
     enabled: false,
     child: DefaultAssetBundle(
@@ -723,6 +749,7 @@ Future<ImageAttachment?> renderSelectionBlocksImage(
             padding: EdgeInsets.zero,
             viewPadding: EdgeInsets.zero,
             viewInsets: EdgeInsets.zero,
+            disableAnimations: true,
           ),
           child: Localizations(
             locale: locale,
@@ -774,21 +801,177 @@ Future<ImageAttachment?> renderSelectionBlocksImage(
     pipelineOwner.flushPaint();
   }
 
+  final awaitedSvgs = <Object>{};
+  final svgBytesReady = <Object>{};
+  final waitedSvgDecode = <Object>{};
+  final awaitedImages = <Object>{};
+  final awaitedFutures = <Future<void>>{};
+  final cleanups = <VoidCallback>[];
+
+  void trackAsset(Future<void> future) {
+    pendingAsync++;
+    unawaited(
+      future.then<void>((_) {}, onError: (_, _) {}).whenComplete(() {
+        pendingAsync--;
+        notifyAsync();
+      }),
+    );
+  }
+
+  void trackImageStream(ImageProvider provider, ImageConfiguration config) {
+    try {
+      final stream = provider.resolve(config);
+      var settled = false;
+      late final ImageStreamListener listener;
+      void finish() {
+        if (settled) return;
+        settled = true;
+        stream.removeListener(listener);
+      }
+
+      final done = Completer<void>();
+      listener = ImageStreamListener(
+        (_, _) {
+          finish();
+          if (!done.isCompleted) done.complete();
+        },
+        onError: (_, _) {
+          finish();
+          if (!done.isCompleted) done.complete();
+        },
+      );
+      stream.addListener(listener);
+      if (settled) return;
+      cleanups.add(finish);
+      trackAsset(
+        done.future.whenComplete(() {
+          cleanups.remove(finish);
+        }),
+      );
+    } on Object {
+      // Provider threw synchronously; widget errorBuilder handles fallback.
+    }
+  }
+
+  /// Inspects the mounted offscreen element tree for any async SVG, raster
+  /// image, file-image read, file-existence probe, or diff syntax highlighting
+  /// that has not painted yet, and tracks its completion handle
+  /// deterministically.
+  ///
+  /// Returns true if an already-byte-loaded SVG has not yet built its rendered
+  /// picture (e.g. an SVG with an embedded raster `<image>` still decoding).
+  ({bool sawReadySvg, bool hasDecodingSvg}) scanMountedAssets() {
+    var hasDecodingSvg = false;
+    var sawReadySvg = false;
+
+    void trackPendingFileRead(FileOpenScope files, String path) {
+      if (ChatFileImageCache.pendingReadOf(files, path) case final pending?) {
+        if (awaitedFutures.add(pending)) trackAsset(pending);
+      }
+    }
+
+    void visit(Element element) {
+      final widget = element.widget;
+      if (widget is SvgPicture) {
+        if (!_hasRenderedSvg(element)) {
+          final loader = widget.bytesLoader;
+          final key = loader.cacheKey(element);
+          if (awaitedSvgs.add(key)) {
+            try {
+              final future = loader.loadBytes(element);
+              if (future is SynchronousFuture<ByteData>) {
+                svgBytesReady.add(key);
+                sawReadySvg = true;
+              } else {
+                trackAsset(
+                  future.then<void>((_) {
+                    svgBytesReady.add(key);
+                  }, onError: (_, _) {}),
+                );
+              }
+            } on Object {
+              // Loader threw synchronously; errorBuilder handles fallback.
+            }
+          } else if (svgBytesReady.contains(key) && waitedSvgDecode.add(key)) {
+            hasDecodingSvg = true;
+          }
+        }
+      } else if (widget is Image) {
+        if (!_hasDecodedImage(element)) {
+          final config = ImageConfiguration(
+            bundle: assetBundle,
+            devicePixelRatio: targetRatio,
+            locale: locale,
+            textDirection: textDirection,
+            size: widget.width != null && widget.height != null
+                ? Size(widget.width!, widget.height!)
+                : null,
+            platform: theme.platform,
+          );
+          final key = (widget.image, config);
+          if (awaitedImages.add(key)) {
+            trackImageStream(widget.image, config);
+          }
+        }
+      } else if (widget is MarkdownImage) {
+        trackPendingFileRead(widget.files, widget.path);
+      } else if (widget is FileImageChip) {
+        trackPendingFileRead(widget.files, widget.path);
+      } else if (widget is ToolFileImages && fileScope != null) {
+        for (final path in toolImageFilePaths(widget.files, fileScope)) {
+          trackPendingFileRead(fileScope, path);
+        }
+      } else if (widget is StepFileThumbnails && fileScope != null) {
+        for (final path in toolImageFilePaths(
+          widget.files,
+          fileScope,
+        ).take(widget.max)) {
+          trackPendingFileRead(fileScope, path);
+        }
+      } else if (element is StatefulElement &&
+          element.state is IdeCodeDiffState) {
+        final diffState = element.state as IdeCodeDiffState;
+        if (diffState.pendingSnapshotReady() case final pending?) {
+          if (awaitedFutures.add(pending)) trackAsset(pending);
+        }
+      }
+      element.visitChildren(visit);
+    }
+
+    visit(rootElement);
+
+    if (fileScope != null) {
+      if (fileScope.existence.hasPending) {
+        final pending = fileScope.existence.waitForPending();
+        if (awaitedFutures.add(pending)) trackAsset(pending);
+      }
+      if (fileScope.folders case final folders? when folders.hasPending) {
+        final pending = folders.waitForPending();
+        if (awaitedFutures.add(pending)) trackAsset(pending);
+      }
+    }
+
+    return (sawReadySvg: sawReadySvg, hasDecodingSvg: hasDecodingSvg);
+  }
+
   try {
     pump();
 
     // Let microtasks (e.g. cached SVG loads) settle immediately.
-    await Future<void>.microtask(() {});
+    await _drainMicrotasks();
     if (dirty) pump();
 
-    // Wait for async syntax highlighting, Mermaid layout queue, or uncached
-    // SVG/image loads without blocking the UI thread or hanging indefinitely.
+    // Wait deterministically for async syntax highlighting (code blocks and
+    // diffs), Mermaid layout queue, mounted SVGs, raster ImageStreams, file
+    // reads, and file-existence probes without blocking the UI thread or
+    // hanging indefinitely.
     final deadline = DateTime.now().add(_settleTimeout);
     var passes = 0;
-    while (passes < 64 && DateTime.now().isBefore(deadline)) {
+    while (passes < 256 && DateTime.now().isBefore(deadline)) {
       passes++;
       if (dirty) {
         pump();
+        await _drainMicrotasks();
         continue;
       }
       if (MermaidCodeBlock.hasPendingRenders) {
@@ -797,24 +980,48 @@ Future<ImageAttachment?> renderSelectionBlocksImage(
         await Future<void>.delayed(Duration.zero);
         continue;
       }
+      final (:sawReadySvg, :hasDecodingSvg) = scanMountedAssets();
+      if (sawReadySvg) {
+        await _drainMicrotasks();
+        if (dirty) {
+          pump();
+          await _drainMicrotasks();
+        }
+        // Re-scan on the next pass so SVGs whose bytes arrived synchronously
+        // but still decode embedded raster `<image>` tags can enter the
+        // bounded `hasDecodingSvg` wait instead of exiting immediately.
+        continue;
+      }
+      if (dirty) {
+        pump();
+        await _drainMicrotasks();
+        continue;
+      }
       if (pendingAsync > 0) {
         final remaining = deadline.difference(DateTime.now());
         if (remaining <= Duration.zero) break;
         asyncTick ??= Completer<void>();
         dirtyTick ??= Completer<void>();
         await _waitOrTimeout([asyncTick!.future, dirtyTick!.future], remaining);
-        if (dirty) pump();
-        continue;
-      }
-      // Give one short event-loop turn for uncached SVG file/brand icons (if
-      // any) on the first idle check; exit right away once quiescent.
-      if (passes == 1 && (fileScope != null || hasNonMarkdownBlock)) {
-        dirtyTick ??= Completer<void>();
-        await _waitOrTimeout([
-          dirtyTick!.future,
-        ], const Duration(milliseconds: 16));
+        await _drainMicrotasks();
         if (dirty) {
           pump();
+          await _drainMicrotasks();
+        }
+        continue;
+      }
+      if (hasDecodingSvg) {
+        final remaining = deadline.difference(DateTime.now());
+        if (remaining <= Duration.zero) break;
+        final cap = remaining < const Duration(milliseconds: 150)
+            ? remaining
+            : const Duration(milliseconds: 150);
+        dirtyTick ??= Completer<void>();
+        await _waitOrTimeout([dirtyTick!.future], cap);
+        await _drainMicrotasks();
+        if (dirty) {
+          pump();
+          await _drainMicrotasks();
           continue;
         }
       }
@@ -838,6 +1045,10 @@ Future<ImageAttachment?> renderSelectionBlocksImage(
       name: 'reply.png',
     );
   } finally {
+    for (final cleanup in [...cleanups]) {
+      cleanup();
+    }
+    cleanups.clear();
     buildOwner.buildScope(rootElement, () {
       rootElement.update(
         RenderObjectToWidgetAdapter<RenderBox>(container: boundary),
@@ -1040,6 +1251,35 @@ Future<void> _prewarmBlockAssets(
             thumbFilePaths.addAll(resolved.take(1));
           }
         }
+      case ChatItemImageBlock(
+        item: UserMessageItem(fromAgent: != null, :final text),
+        expanded: true,
+      ):
+        if (files != null) {
+          for (final src in MarkdownView.imageSources(text)) {
+            if (markdownImagePath(src, files) case final path?) {
+              contentFilePaths.add(path);
+            }
+          }
+        }
+      case ChatItemImageBlock(
+        item: NoticeItem(kind: NoticeKind.command, :final text),
+      ):
+        if (files != null) {
+          for (final src in MarkdownView.imageSources(text)) {
+            if (markdownImagePath(src, files) case final path?) {
+              contentFilePaths.add(path);
+            }
+          }
+        }
+      case ChatItemImageBlock(item: PlanItem(text: final text?)):
+        if (files != null) {
+          for (final src in MarkdownView.imageSources(text)) {
+            if (markdownImagePath(src, files) case final path?) {
+              contentFilePaths.add(path);
+            }
+          }
+        }
       case ChatItemImageBlock():
         break;
     }
@@ -1125,13 +1365,137 @@ Future<void> _waitOrTimeout(
   }
 }
 
+Future<void> _drainMicrotasks() async {
+  for (var i = 0; i < 6; i++) {
+    await Future<void>.microtask(() {});
+  }
+}
+
+bool _hasDecodedImage(Element imageElement) {
+  var decoded = false;
+  void visit(Element child) {
+    if (decoded) return;
+    if (child is RenderObjectElement) {
+      final ro = child.renderObject;
+      if (ro is RenderImage && ro.image != null) {
+        decoded = true;
+        return;
+      }
+    }
+    child.visitChildren(visit);
+  }
+
+  imageElement.visitChildren(visit);
+  return decoded;
+}
+
+bool _hasRenderedSvg(Element svgElement) {
+  var rendered = false;
+  void visit(Element child) {
+    if (rendered) return;
+    // Coupled to `vector_graphics` (1.2.x, via `flutter_svg` 2.3.x): once
+    // decoded, `VectorGraphic` wraps its `PictureInfo` in `FittedBox ->
+    // SizedBox -> _RawPictureVectorGraphicWidget`, whereas loading paints only
+    // the placeholder / `SizedBox`. If a future `vector_graphics` upgrade
+    // changes this wrapper, `waitedSvgDecode` still caps the fallback to a
+    // single bounded wait.
+    if (child.widget is FittedBox) {
+      rendered = true;
+      return;
+    }
+    child.visitChildren(visit);
+  }
+
+  svgElement.visitChildren(visit);
+  return rendered;
+}
+
+List<Uri> _collectSiteIconUris(List<ReplyImageBlock> blocks) {
+  final sites = <Uri>[];
+  final seenHosts = <String>{};
+  void add(Uri? site) {
+    if (site == null) return;
+    final host = site.host.toLowerCase();
+    if (host.isEmpty || !seenHosts.add(host)) return;
+    sites.add(site);
+  }
+
+  void addFoldWebIcons(List<FoldWebIcon> webIcons) {
+    for (final icon in webIcons.take(StepWebIcons.defaultMax)) {
+      if (icon is FoldWebSiteIcon) add(icon.site);
+    }
+  }
+
+  for (final block in blocks) {
+    switch (block) {
+      case WorkFoldImageBlock(:final webIcons, :final expanded):
+        if (!expanded) addFoldWebIcons(webIcons);
+      case StepsFoldImageBlock(:final webIcons, :final expanded):
+        if (!expanded) addFoldWebIcons(webIcons);
+      case ChatItemImageBlock(item: final ToolCallItem tool, :final expanded):
+        if (tool.status == ToolStatus.failed) break;
+        if (tool.kind == ToolKind.web) {
+          if (isWebSearchTool(tool: tool.tool, target: tool.target)) {
+            if (!expanded) {
+              for (final site in webSearchResultSites(
+                tool.output,
+              ).take(StepWebIcons.defaultMax)) {
+                add(site);
+              }
+            }
+          } else {
+            add(webFetchSite(tool.target));
+          }
+        } else if (tool.kind == ToolKind.image) {
+          final source = imageSourceOf(tool, ModelProviders.current);
+          final providerId = source?.providerId;
+          final provider = providerId == null
+              ? null
+              : ModelProviders.current.provider(providerId);
+          if (provider != null && providerIconOf(provider) == null) {
+            final site = providerSite(provider);
+            if (site != null && bundledSiteLogo(site) == null) {
+              add(site);
+            }
+          }
+        }
+      case AssistantMarkdownImageBlock() || ChatItemImageBlock():
+        break;
+    }
+  }
+  return sites;
+}
+
+Future<void> _prewarmSiteIcons(List<Uri> sites) async {
+  try {
+    await SiteIcons.current.prewarm(sites);
+  } on Object {
+    // Unreachable or errored site icon lookup falls back to globe/browser icon.
+  }
+}
+
+Future<void> _prewarmIconLibrary() async {
+  try {
+    await IconLibrary.current.load();
+  } on Object {
+    // Missing icon library falls back to default glyph.
+  }
+}
+
+Future<void> _prewarmMaterialFileIcons(AssetBundle bundle) async {
+  try {
+    await MaterialFileIcons.instance
+        .load(bundle)
+        .timeout(const Duration(seconds: 1));
+  } on Object {
+    // Minimal test bundle without material_icons manifest: ignore.
+  }
+}
+
 Future<void> _prewarmAssetSvg(String asset, AssetBundle bundle) async {
   try {
     final loader = SvgAssetLoader(asset, assetBundle: bundle);
-    await svg.cache.putIfAbsent(
-      loader.cacheKey(null),
-      () => loader.loadBytes(null),
-    );
+    await loader.loadBytes(null);
   } on Object {
     // Missing asset in a minimal test bundle: let SvgPicture handle fallback.
   }
