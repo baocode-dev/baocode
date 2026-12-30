@@ -218,6 +218,7 @@ class OrchestratorEvent {
     this.effort,
     this.worktreeBranch,
     this.worktreePath,
+    this.projectPath,
     List<String> filesOwned = const [],
     this.brief,
     this.from,
@@ -247,6 +248,7 @@ class OrchestratorEvent {
   final String? effort;
   final String? worktreeBranch;
   final String? worktreePath;
+  final String? projectPath;
   final List<String> filesOwned;
   final String? brief;
   final String? from;
@@ -278,6 +280,7 @@ class OrchestratorEvent {
     if (effort != null) 'effort': effort,
     if (worktreeBranch != null) 'worktreeBranch': worktreeBranch,
     if (worktreePath != null) 'worktreePath': worktreePath,
+    if (projectPath != null) 'projectPath': projectPath,
     if (filesOwned.isNotEmpty) 'filesOwned': filesOwned,
     if (brief != null) 'brief': brief,
     if (from != null) 'from': from,
@@ -328,6 +331,7 @@ class OrchestratorEvent {
       effort: optStr(json['effort']),
       worktreeBranch: optStr(json['worktreeBranch']),
       worktreePath: optStr(json['worktreePath']),
+      projectPath: optStr(json['projectPath']),
       filesOwned: stringList(json['filesOwned']),
       brief: optStr(json['brief']),
       from: optStr(json['from']),
@@ -370,6 +374,7 @@ class OrchestratorEvent {
       other.effort == effort &&
       other.worktreeBranch == worktreeBranch &&
       other.worktreePath == worktreePath &&
+      other.projectPath == projectPath &&
       listEquals(other.filesOwned, filesOwned) &&
       other.brief == brief &&
       other.from == from &&
@@ -395,6 +400,7 @@ class OrchestratorEvent {
     effort,
     worktreeBranch,
     worktreePath,
+    projectPath,
     Object.hashAll(filesOwned),
     brief,
     from,
@@ -476,6 +482,7 @@ class OrchestratorLiveProbe {
   const OrchestratorLiveProbe({
     this.isOpen = false,
     this.isStreaming = false,
+    this.waitingOnUser = false,
     this.stepsCount = 0,
     this.currentActivity = '',
     this.failure,
@@ -486,6 +493,7 @@ class OrchestratorLiveProbe {
 
   final bool isOpen;
   final bool isStreaming;
+  final bool waitingOnUser;
   final int stepsCount;
   final String currentActivity;
   final String? failure;
@@ -496,6 +504,7 @@ class OrchestratorLiveProbe {
       other is OrchestratorLiveProbe &&
       other.isOpen == isOpen &&
       other.isStreaming == isStreaming &&
+      other.waitingOnUser == waitingOnUser &&
       other.stepsCount == stepsCount &&
       other.currentActivity == currentActivity &&
       other.failure == failure &&
@@ -505,6 +514,7 @@ class OrchestratorLiveProbe {
   int get hashCode => Object.hash(
     isOpen,
     isStreaming,
+    waitingOnUser,
     stepsCount,
     currentActivity,
     failure,
@@ -524,6 +534,7 @@ class OrchestratorMemberView {
     this.effort = '',
     this.worktreeBranch,
     this.worktreePath,
+    this.projectPath,
     List<String> filesOwned = const [],
     this.brief = '',
     required this.status,
@@ -531,6 +542,7 @@ class OrchestratorMemberView {
     this.taskDone = false,
     this.merged = false,
     this.adopted = false,
+    this.waitingOnUser = false,
     this.postsCount = 0,
     this.lastPostSeq = 0,
     this.lastPostAt,
@@ -552,6 +564,7 @@ class OrchestratorMemberView {
   final String effort;
   final String? worktreeBranch;
   final String? worktreePath;
+  final String? projectPath;
   final List<String> filesOwned;
   final String brief;
   final OrchestratorLiveStatus status;
@@ -559,6 +572,7 @@ class OrchestratorMemberView {
   final bool taskDone;
   final bool merged;
   final bool adopted;
+  final bool waitingOnUser;
   final int postsCount;
   final int lastPostSeq;
   final DateTime? lastPostAt;
@@ -588,6 +602,7 @@ class OrchestratorMemberView {
       other.effort == effort &&
       other.worktreeBranch == worktreeBranch &&
       other.worktreePath == worktreePath &&
+      other.projectPath == projectPath &&
       listEquals(other.filesOwned, filesOwned) &&
       other.brief == brief &&
       other.status == status &&
@@ -595,6 +610,7 @@ class OrchestratorMemberView {
       other.taskDone == taskDone &&
       other.merged == merged &&
       other.adopted == adopted &&
+      other.waitingOnUser == waitingOnUser &&
       other.postsCount == postsCount &&
       other.lastPostSeq == lastPostSeq &&
       other.lastPostAt == lastPostAt &&
@@ -617,6 +633,7 @@ class OrchestratorMemberView {
     effort,
     worktreeBranch,
     worktreePath,
+    projectPath,
     Object.hashAll(filesOwned),
     brief,
     status,
@@ -624,6 +641,7 @@ class OrchestratorMemberView {
     taskDone,
     merged,
     adopted,
+    waitingOnUser,
     postsCount,
     lastPostSeq,
     lastPostAt,
@@ -1365,6 +1383,7 @@ class _MutableMember {
     this.effort = '',
     this.worktreeBranch,
     this.worktreePath,
+    this.projectPath,
     List<String> filesOwned = const [],
     this.brief = '',
     this.adopted = false,
@@ -1379,6 +1398,7 @@ class _MutableMember {
   String effort;
   String? worktreeBranch;
   String? worktreePath;
+  String? projectPath;
   List<String> filesOwned;
   String brief;
   bool adopted;
@@ -1667,6 +1687,9 @@ final class OrchestratorEventFolder {
               : null,
           worktreePath: event.worktreePath?.trim().isNotEmpty == true
               ? event.worktreePath!.trim()
+              : null,
+          projectPath: event.projectPath?.trim().isNotEmpty == true
+              ? event.projectPath!.trim()
               : null,
           filesOwned: [
             for (final f in event.filesOwned)
@@ -2032,6 +2055,7 @@ final class OrchestratorEventFolder {
           effort: m.effort,
           worktreeBranch: m.worktreeBranch,
           worktreePath: m.worktreePath,
+          projectPath: m.projectPath,
           filesOwned: m.filesOwned,
           brief: m.brief,
           status: status,
@@ -2039,6 +2063,7 @@ final class OrchestratorEventFolder {
           taskDone: m.taskDone,
           merged: m.merged,
           adopted: m.adopted,
+          waitingOnUser: probe.waitingOnUser,
           postsCount: m.postsCount,
           lastPostSeq: m.lastPostSeq,
           lastPostAt: m.lastPostAt,

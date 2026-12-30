@@ -130,6 +130,11 @@ abstract final class SessionTools {
   static final Map<AgentThread, ({String path, String branch})> _worktrees =
       Map.identity();
 
+  /// Returns the recorded git worktree `(path, branch)` created for [thread],
+  /// or `null` if [thread] was not spawned in a worktree.
+  static ({String path, String branch})? worktreeOf(AgentThread thread) =>
+      _worktrees[thread];
+
   /// Per-plan abort cleanups registered by the orchestrator bridge so failed
   /// `session_new` calls release in-flight name/`files_owned` reservations.
   static final Map<OrchestratorSpawnPlan, void Function()> _spawnCleanups =
@@ -592,12 +597,28 @@ abstract final class SessionTools {
           !bridge.isOrchestratorCoordinator(callerId);
     }
 
+    bool isInAnyOtherOrchestration(String? callerId, AgentThread thread) {
+      final bridge = orchestratorBridge;
+      if (bridge == null) return false;
+      for (final id in _idsOf(thread)) {
+        if (bridge.isOrchestratorMember(id) ||
+            bridge.isOrchestratorCoordinator(id)) {
+          if (callerId == null || !bridge.isSameOrchestration(callerId, id)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
     bool isExternalReadable(ClaudeSdkCall call, AgentThread thread) =>
         !thread.archived &&
+        !workspace.isHidden(thread.project) &&
         !workspace.isAppFolder(thread.project.path) &&
         !workspace.isOrchestratorWorkerThread(thread) &&
         workspace.listsInSidebar(thread) &&
         !isSameOrchestrationThread(call.sessionId, thread) &&
+        !isInAnyOtherOrchestration(call.sessionId, thread) &&
         !_isCaller(thread, call);
 
     /// The conversations listed, but the one asking.
@@ -671,6 +692,7 @@ abstract final class SessionTools {
               kernel: targetKernel,
               cwd: desc.cwd,
               parentSessionId: desc.parentSessionId,
+              hideFromSidebar: !desc.adopted,
             );
           }
         }

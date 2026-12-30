@@ -211,6 +211,7 @@ class WorkspaceSessionLinks extends ChangeNotifier
       kernel: kernel,
       cwd: desc.cwd,
       parentSessionId: desc.parentSessionId,
+      hideFromSidebar: !desc.adopted,
     );
     if (thread != null) onOpen(thread);
   }
@@ -231,11 +232,20 @@ class WorkspaceSessionLinks extends ChangeNotifier
     if (threads.isNotEmpty) workspace.setArchivedAll(threads, true);
   }
 
-  bool _isOrchestratorWorker(AgentThread thread) {
+  bool _isOrchestratorWorker(
+    AgentThread thread, {
+    String? coordinatorSessionId,
+  }) {
     if (workspace.isOrchestratorWorkerThread(thread)) return true;
     final bridge = SessionTools.orchestratorBridge;
     if (bridge == null) return false;
     final tid = SessionTools.idOf(thread);
+    if (coordinatorSessionId != null &&
+        coordinatorSessionId.isNotEmpty &&
+        bridge.isOrchestratorCoordinator(coordinatorSessionId) &&
+        bridge.isSameOrchestration(coordinatorSessionId, tid)) {
+      return true;
+    }
     return bridge.isOrchestratorMember(tid) &&
         !bridge.isOrchestratorCoordinator(tid);
   }
@@ -649,7 +659,13 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
     for (final id in _handedIds) {
       final thread = links._threadFor(id);
       if (thread == null || !seen.add(thread)) continue;
-      if (thread.archived || links._isOrchestratorWorker(thread)) continue;
+      if (thread.archived ||
+          links._isOrchestratorWorker(
+            thread,
+            coordinatorSessionId: session.sessionId,
+          )) {
+        continue;
+      }
       final status = WorkspaceSessionLinks._status(thread);
       final String? detail;
       if (status == HandedStatus.running &&

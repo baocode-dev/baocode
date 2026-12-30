@@ -645,6 +645,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   Timer? _liveNotifyTimer;
   final Map<String, Timer> _doneIdleReleaseTimers = {};
   final Set<String> _adoptingSessionIds = {};
+  final Map<String, int> _adoptedAwaitingFirstTurnEndPosts = {};
   bool _closedWorkersReleased = false;
 
   // Coordinator wake queue & streaming tracker.
@@ -972,13 +973,15 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _liveNotifyTimer = null;
     _cancelAllDoneIdleTimers();
     _adoptingSessionIds.clear();
+    _adoptedAwaitingFirstTurnEndPosts.clear();
     _closedWorkersReleased = false;
     final releasedThreads = <AgentThread>{};
     for (final MapEntry(key: name, value: thread) in _workerThreads.entries) {
       final listener = _workerListeners.remove(name);
+      final member = _runtime?.snapshot.memberByNameOrSession(name);
       if (thread.isOpen && !thread.session.isDisposed) {
         if (listener != null) thread.session.removeListener(listener);
-        if (releasedThreads.add(thread)) {
+        if (!(member?.adopted ?? false) && releasedThreads.add(thread)) {
           _releaseWorkerThread(thread, force: true);
         }
       }
@@ -1087,6 +1090,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     return OrchestratorLiveProbe(
       isOpen: true,
       isStreaming: session.isStreaming,
+      waitingOnUser: session.pendingInteraction != null || session.canStartPlan,
       stepsCount: stepsCount,
       currentActivity: currentActivity,
       failure: failure,
@@ -1160,6 +1164,13 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
 
     if (existing != null && existing.isOpen && !existing.session.isDisposed) {
+      if (!identical(_workerThreads[member.name], existing)) {
+        attachWorkerThread(
+          member.name,
+          existing,
+          worktreePath: member.worktreePath,
+        );
+      }
       final session = existing.session;
       if (!_canDeliverNow(session)) {
         (_deferredWorkerWakes[member.name] ??= []).add(message);
@@ -1307,6 +1318,20 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
 
     // Path B: Cross-kernel restart, switchRestarts, or explicit forceRestart handover.
+    // Never replace an adopted pre-existing user conversation with a hidden
+    // full-permission shadow worker.
+    if (member.adopted) {
+      throw OrchestratorGateException(
+        code: 'adopted_member_no_replace',
+        message:
+            'Cannot restart/replace adopted conversation "${member.name}" '
+            'with a new worker session.',
+        nextAction:
+            'Switch to a compatible in-place model, or spawn a dedicated '
+            'worker via session_new instead.',
+      );
+    }
+
     // Throws OrchestratorGateException on precondition/spawn failure BEFORE
     // detaching the old worker so `runtime.switchMemberModel` never records a
     // bogus `model` switch event.
@@ -1351,7 +1376,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       final runtime = _runtime;
       if (_disposed || runtime == null) return null;
       final member = runtime.snapshot.memberByNameOrSession(memberName);
-      if (member == null || member.status == OrchestratorLiveStatus.killed) {
+      if (member == null ||
+          member.status == OrchestratorLiveStatus.killed ||
+          member.adopted) {
         return null;
       }
       canonicalName = member.name;
@@ -1433,7 +1460,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _cancelReviveFor(member.name);
     final thread = _resolveLiveWorkerThread(member.name, member.sessionId);
     if (thread == null || !thread.isOpen || thread.session.isDisposed) return;
-    _releaseWorkerThread(thread, force: true);
+    if (member.adopted) {
+      _stopWithoutForceRelease(thread);
+    } else {
+      _releaseWorkerThread(thread, force: true);
+    }
     _runtime?.notifyLiveChanged(structural: true);
   }
 
@@ -1468,6 +1499,13 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _cancelDoneIdleTimer(member.name);
     final existing = _resolveLiveWorkerThread(member.name, member.sessionId);
     if (existing != null && existing.isOpen && !existing.session.isDisposed) {
+      if (!identical(_workerThreads[member.name], existing)) {
+        attachWorkerThread(
+          member.name,
+          existing,
+          worktreePath: member.worktreePath,
+        );
+      }
       final session = existing.session;
       if (!_canDeliverNow(session)) {
         _deferredWorkerResumes[member.name] = (text: text);
@@ -1549,6 +1587,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _workerWasStreaming.remove(member.name);
     _lastWorkerSummaries.remove(member.name);
     _rateLimitInFlight.remove(member.name);
+    _adoptedAwaitingFirstTurnEndPosts.remove(member.name);
     _cancelReviveFor(member.name);
     final hadWakes = _pendingCoordinatorWakes.isNotEmpty;
     _pendingCoordinatorWakes.removeWhere((w) => w.from == member.name);
@@ -1557,7 +1596,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       SessionTools.unwatchReports(thread);
       if (thread.isOpen && !thread.session.isDisposed) {
         if (listener != null) thread.session.removeListener(listener);
-        _releaseWorkerThread(thread, force: true);
+        if (member.adopted) {
+          _stopWithoutForceRelease(thread);
+        } else {
+          _releaseWorkerThread(thread, force: true);
+        }
       }
     }
     if (clearedWakes) _runtime?.notifyLiveChanged(structural: true);
@@ -1575,16 +1618,21 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _reviveStartEndSeq.clear();
     _activeReviveThread.clear();
     _pendingRevives.clear();
+    _adoptedAwaitingFirstTurnEndPosts.clear();
     final clearedDelivering = _clearDeliveringWake();
     final hadWakes = _pendingCoordinatorWakes.isNotEmpty || clearedDelivering;
     _pendingCoordinatorWakes.clear();
     final releasedThreads = <AgentThread>{};
-    for (final thread in List.of(_workerThreads.values)) {
+    final runtime = _runtime;
+    for (final MapEntry(key: name, value: thread) in _workerThreads.entries) {
+      final member = runtime?.snapshot.memberByNameOrSession(name);
+      if (member?.adopted ?? false) continue;
       if (releasedThreads.add(thread)) {
         _releaseWorkerThread(thread, force: true);
       }
     }
-    for (final member in _runtime?.snapshot.members ?? const []) {
+    for (final member in runtime?.snapshot.members ?? const []) {
+      if (member.adopted) continue;
       final thread = _resolveLiveWorkerThread(member.name, member.sessionId);
       if (thread != null && releasedThreads.add(thread)) {
         _releaseWorkerThread(thread, force: true);
@@ -1642,17 +1690,26 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       final primarySid = SessionTools.idOf(thread).trim();
       if (primarySid.isEmpty) continue;
 
+      // Only adopt currently ACTIVE handed conversations (streaming or waiting
+      // on the user) — never sweep historical finished/closed chats into the
+      // board and expose them to teammates.
+      if (!thread.isOpen || thread.session.isDisposed) continue;
+      final session = thread.session;
+      final isWaitingOnUser =
+          thread.status == ThreadStatus.needsInput ||
+          session.pendingInteraction != null ||
+          session.canStartPlan;
+      final isStreamingNow = session.isStreaming;
+      if (!isStreamingNow && !isWaitingOnUser) continue;
+
       final baseName = OrchestratorRuntime.sanitizeAdoptedName(thread.title);
-      final reservation = runtime.reserveSpawn(requestedName: baseName);
+      OrchestratorSpawnReservation? reservation;
       _adoptingSessionIds.addAll(aliases);
       try {
-        final selectedId = thread.isOpen && !thread.session.isDisposed
-            ? (thread.session.models?.selected.id.trim() ?? '')
-            : '';
+        reservation = runtime.reserveSpawn(requestedName: baseName);
+        final selectedId = session.models?.selected.id.trim() ?? '';
         final pluginRef = parsePluginModelRef(selectedId);
-        final kernelId = thread.isOpen && !thread.session.isDisposed
-            ? thread.session.kernel.id
-            : thread.kernel.id;
+        final kernelId = session.kernel.id;
         final agentId = pluginRef != null
             ? canonicalOrchestratorAgentId(pluginRef.pluginId)
             : canonicalOrchestratorAgentId(kernelId);
@@ -1661,29 +1718,28 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
                   ? ''
                   : pluginRef.modelId)
             : selectedId;
-        final effort = thread.isOpen && !thread.session.isDisposed
-            ? (thread.session.selected(KernelChoiceKind.effort)?.trim() ?? '')
-            : '';
+        final effort = session.selected(KernelChoiceKind.effort)?.trim() ?? '';
 
-        // Preserve a real worktree path only when the thread runs outside its
-        // project root; avoid binding another project's root as a worktree so
-        // `_byCwd` never hijacks unrelated projects.
-        final rawCwd =
-            (thread.isOpen && !thread.session.isDisposed
-                ? thread.session.kernelContext.cwd
-                : thread.record?.cwd) ??
-            '';
-        final trimmedCwd = rawCwd.trim();
-        final trimmedProject = thread.project.path.trim();
+        // Record `worktreePath` only for genuine worktrees recorded by
+        // `SessionTools` (never treat arbitrary subdirs/other projects as
+        // worktrees in `_byCwd`). Keep `projectPath` separately for cold-start
+        // thread lookup fallback.
+        final recordedWorktree = SessionTools.worktreeOf(thread)?.path.trim();
         final worktreePath =
-            (trimmedCwd.isNotEmpty && trimmedCwd != trimmedProject)
-            ? trimmedCwd
+            (recordedWorktree != null && recordedWorktree.isNotEmpty)
+            ? recordedWorktree
+            : null;
+        final projectPath = thread.project.path.trim().isNotEmpty
+            ? thread.project.path.trim()
             : null;
 
-        final cleanTitle = thread.title.trim();
+        final cleanTitle = OrchestratorRuntime.sanitizeAdoptedTitle(
+          thread.title,
+          maxLength: 120,
+        );
         final brief = cleanTitle.isEmpty
-            ? 'Adopted existing conversation'
-            : 'Adopted existing conversation "$cleanTitle"';
+            ? 'Adopted active conversation'
+            : 'Adopted active conversation "$cleanTitle"';
 
         await runtime.recordSpawn(
           name: reservation.assignedName,
@@ -1692,17 +1748,26 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
           model: modelId,
           effort: effort,
           worktreePath: worktreePath,
+          projectPath: projectPath,
           brief: brief,
           adopted: true,
           reservation: reservation,
         );
+        if (_disposed || !runtime.isEnabled) break;
 
         // Stop legacy `_Reports` follow-up echoes now that this conversation
-        // reports through the shared board.
+        // is tracked on the shared board.
         SessionTools.unwatchReports(thread);
 
+        if (isStreamingNow &&
+            thread.isOpen &&
+            !thread.session.isDisposed &&
+            thread.session.isStreaming) {
+          _adoptedAwaitingFirstTurnEndPosts[reservation.assignedName] = 0;
+        }
+
         // Attach live observation without waking, messaging, or interrupting
-        // any in-flight turn; skip cold-opening closed threads.
+        // any in-flight turn.
         if (thread.isOpen && !thread.session.isDisposed) {
           attachWorkerThread(
             reservation.assignedName,
@@ -1711,8 +1776,12 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
           );
         }
         adoptedNames.add(reservation.assignedName);
+      } on Object catch (error) {
+        debugPrint(
+          'Orchestrator adoptHandedMembers($primarySid) skipped: $error',
+        );
       } finally {
-        reservation.release();
+        reservation?.release();
         _adoptingSessionIds.removeAll(aliases);
       }
     }
@@ -1731,12 +1800,27 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       if (!_closedWorkersReleased) {
         _closedWorkersReleased = true;
         final releasedThreads = <AgentThread>{};
-        for (final thread in List.of(_workerThreads.values)) {
+        for (final MapEntry(key: name, value: thread) in List.of(
+          _workerThreads.entries,
+        )) {
+          final member = snap.memberByNameOrSession(name);
+          if (member?.adopted ?? false) {
+            final listener = _workerListeners.remove(name);
+            _workerThreads.remove(name);
+            _adoptedAwaitingFirstTurnEndPosts.remove(name);
+            if (listener != null &&
+                thread.isOpen &&
+                !thread.session.isDisposed) {
+              thread.session.removeListener(listener);
+            }
+            continue;
+          }
           if (releasedThreads.add(thread)) {
             _releaseWorkerThread(thread, force: true);
           }
         }
         for (final member in snap.members) {
+          if (member.adopted) continue;
           final thread = _resolveLiveWorkerThread(
             member.name,
             member.sessionId,
@@ -1759,7 +1843,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _scheduleStallCheck();
   }
 
-  void _releaseWorkerThread(AgentThread thread, {required bool force}) {
+  void _stopWithoutForceRelease(AgentThread thread) {
     if (!thread.isOpen || thread.session.isDisposed) return;
     final session = thread.session;
     for (final (turnId, item) in List.of(session.queued)) {
@@ -1768,7 +1852,12 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     if (session.isStreaming) {
       session.stop();
     }
-    session.release(force: force);
+  }
+
+  void _releaseWorkerThread(AgentThread thread, {required bool force}) {
+    _stopWithoutForceRelease(thread);
+    if (!thread.isOpen || thread.session.isDisposed) return;
+    thread.session.release(force: force);
   }
 
   void _cancelDoneIdleTimer(String memberName) {
@@ -1828,6 +1917,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         (_deferredWorkerWakes[memberName]?.isNotEmpty ?? false);
     final eligible =
         resolved != null &&
+        !resolved.adopted &&
         resolved.taskDone &&
         resolved.status != OrchestratorLiveStatus.killed &&
         !resolved.paused &&
@@ -1878,20 +1968,26 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
     final session = thread.session;
 
-    // Auto-resolve stray interactive prompts in unattended background workers.
-    if (session.pendingInteraction case final pending?) {
-      final requestId = pending.id;
-      scheduleMicrotask(() {
-        if (session.isDisposed || session.pendingInteraction?.id != requestId) {
-          return;
-        }
-        switch (pending) {
-          case QuestionRequest():
-            session.answer(const QuestionAnswer([], skipped: true));
-          case ApprovalRequest():
-            session.answer(const ApprovalAnswer(ApprovalDecision.allowOnce));
-        }
-      });
+    // Auto-resolve stray interactive prompts ONLY in unattended internal
+    // background workers — NEVER auto-approve or auto-skip adopted user
+    // conversations.
+    final currentMember = runtime.snapshot.memberByNameOrSession(memberName);
+    if (currentMember != null && !currentMember.adopted) {
+      if (session.pendingInteraction case final pending?) {
+        final requestId = pending.id;
+        scheduleMicrotask(() {
+          if (session.isDisposed ||
+              session.pendingInteraction?.id != requestId) {
+            return;
+          }
+          switch (pending) {
+            case QuestionRequest():
+              session.answer(const QuestionAnswer([], skipped: true));
+            case ApprovalRequest():
+              session.answer(const ApprovalAnswer(ApprovalDecision.allowOnce));
+          }
+        });
+      }
     }
 
     _syncWorkerSessionId(memberName, thread);
@@ -2027,6 +2123,33 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         scheduledRateLimitHandover ||
         _rateLimitInFlight.containsKey(memberName);
     if (!isStreaming) {
+      if (wasStreaming && !justFinishedHistory) {
+        final startPosts = _adoptedAwaitingFirstTurnEndPosts.remove(memberName);
+        if (startPosts != null &&
+            currentMember != null &&
+            currentMember.adopted &&
+            currentMember.postsCount <= startPosts &&
+            !runtime.snapshot.closed &&
+            session.pendingInteraction == null &&
+            !session.canStartPlan) {
+          final reply = session.lastTurnReply?.trim() ?? '';
+          final summary = reply.isEmpty
+              ? 'turn ended without a reply'
+              : sanitizeWorkerErrorText(reply, maxLength: 240);
+          scheduleMicrotask(() {
+            if (_disposed || runtime.snapshot.closed) return;
+            unawaited(
+              runtime.postMessage(
+                from: orchestratorSystemName,
+                text:
+                    '@$orchestratorCoordinatorName Adopted session '
+                    '"${currentMember.name}" finished its in-flight turn: '
+                    '$summary',
+              ),
+            );
+          });
+        }
+      }
       if (!justFinishedHistory) {
         if (session.lastTurnUserStopped) {
           _consumeWorkerTurnError(memberName, session);
@@ -2385,6 +2508,21 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     OrchestratorBoardMessage message,
   ) {
     final safeFrom = message.from.replaceAll('"', "'");
+    final note = member.adopted
+        ? '<system-reminder>'
+              'You are "${member.name}" participating in the shared BaoCode '
+              'orchestration board. Use `board_read(since: ${member.lastReadSeq})` '
+              'for context, and share updates via `board_post` (mention '
+              '`@${message.from}` or `@$orchestratorCoordinatorName`; prefix '
+              '`[done]` when your slice is complete). Keep normal user '
+              'approvals and questions intact.'
+              '</system-reminder>'
+        : '<system-reminder>$orchestratorInternalSessionMarker'
+              'You are "${member.name}" on the shared BaoCode orchestration board. '
+              'Use `board_read(since: ${member.lastReadSeq})` if you need full context, '
+              'and reply via `board_post` (mention `@${message.from}` or `@指挥官`; '
+              'prefix `[done]` once your task is complete). Do NOT ask the user questions.'
+              '</system-reminder>';
     return session.send(
       ComposerMessage(
         text:
@@ -2392,14 +2530,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             'Board #${message.seq}: ${message.text}</agent-message>',
       ),
       now: true,
-      notes: [
-        '<system-reminder>$orchestratorInternalSessionMarker'
-            'You are "${member.name}" on the shared BaoCode orchestration board. '
-            'Use `board_read(since: ${member.lastReadSeq})` if you need full context, '
-            'and reply via `board_post` (mention `@${message.from}` or `@指挥官`; '
-            'prefix `[done]` once your task is complete). Do NOT ask the user questions.'
-            '</system-reminder>',
-      ],
+      notes: [note],
     );
   }
 
@@ -2414,19 +2545,24 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         : 'Resume your task for "${member.name}" from where you left off. '
               'Call `board_read(since: ${member.lastReadSeq})` if needed and '
               'post `@$orchestratorCoordinatorName [done] <summary>` when finished.';
+    final note = member.adopted
+        ? '<system-reminder>'
+              'Your conversation "${member.name}" has been resumed on the '
+              'orchestration board. Continue without repeating completed work; '
+              'coordinate via `board_post` / `board_read`.'
+              '</system-reminder>'
+        : '<system-reminder>$orchestratorInternalSessionMarker'
+              'Your worker session "${member.name}" has been resumed. Continue '
+              'directly without repeating completed work; coordinate via '
+              '`board_post` / `board_read` and never ask the user questions.'
+              '</system-reminder>';
     return session.send(
       ComposerMessage(
         text:
             '<agent-message from="$orchestratorCoordinatorName">$prompt</agent-message>',
       ),
       now: true,
-      notes: [
-        '<system-reminder>$orchestratorInternalSessionMarker'
-            'Your worker session "${member.name}" has been resumed. Continue '
-            'directly without repeating completed work; coordinate via '
-            '`board_post` / `board_read` and never ask the user questions.'
-            '</system-reminder>',
-      ],
+      notes: [note],
     );
   }
 
@@ -2681,7 +2817,63 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
   }
 
+  AgentThread? _findExistingThreadBySessionId(String? sessionId) {
+    final sid = sessionId?.trim();
+    if (sid == null || sid.isEmpty) return null;
+    for (final thread in workspace.threads) {
+      if (thread.id == sid ||
+          thread.record?.id == sid ||
+          (thread.isOpen && thread.session.sessionId == sid) ||
+          SessionTools.idOf(thread) == sid) {
+        return thread;
+      }
+    }
+    return null;
+  }
+
   AgentThread? _reviveWorkerThread(OrchestratorMemberView member) {
+    if (member.adopted) {
+      // Reuse the user's real existing conversation thread directly without
+      // escalating permissions, hiding it from the sidebar, or spawning a
+      // shadow worker.
+      final existing = _findExistingThreadBySessionId(member.sessionId);
+      if (existing != null) {
+        final _ = existing.session;
+        attachWorkerThread(
+          member.name,
+          existing,
+          worktreePath: member.worktreePath,
+        );
+        return existing;
+      }
+      final fallbackProjectPath = member.projectPath?.trim();
+      final project =
+          (fallbackProjectPath != null && fallbackProjectPath.isNotEmpty)
+          ? workspace.projectAt(fallbackProjectPath)
+          : _resolveProject();
+      final resumableId = _isResumableSessionId(member.sessionId)
+          ? member.sessionId!.trim()
+          : null;
+      if (project == null || resumableId == null) return null;
+      final restored = workspace.ensureOrchestratorWorkerThread(
+        project,
+        sessionId: resumableId,
+        title: member.name,
+        kernel: _findKernel(member.agent),
+        cwd: member.worktreePath ?? fallbackProjectPath ?? project.path,
+        parentSessionId: _runtime?.sessionId ?? coordinatorSessionId,
+        hideFromSidebar: false,
+      );
+      if (restored == null) return null;
+      final _ = restored.session;
+      attachWorkerThread(
+        member.name,
+        restored,
+        worktreePath: member.worktreePath,
+      );
+      return restored;
+    }
+
     final project = _resolveProject();
     if (project == null) return null;
     final workerCwd =
@@ -2739,6 +2931,14 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         message:
             'Cannot replace worker "${member.name}": orchestrator host is '
             'disposed.',
+      );
+    }
+    if (member.adopted) {
+      throw OrchestratorGateException(
+        code: 'adopted_member_no_replace',
+        message:
+            'Cannot replace adopted conversation "${member.name}" with a '
+            'hidden worker session.',
       );
     }
     final project = _resolveProject();
@@ -3268,9 +3468,14 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       );
     }
 
-    // (b) Member error / quota failure or unanswered @mention (ignoring paused).
+    // (b) Member error / quota failure or unanswered @mention (ignoring paused
+    // and members currently waiting on the user).
     for (final m in snap.members) {
-      if (m.status == OrchestratorLiveStatus.killed || m.paused) continue;
+      if (m.status == OrchestratorLiveStatus.killed ||
+          m.paused ||
+          m.waitingOnUser) {
+        continue;
+      }
       final failure = m.failure;
       if (failure != null && failure.isNotEmpty) {
         final isAuth = authFailurePattern.hasMatch(failure);
@@ -3312,8 +3517,10 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       for (final target in targetSet) {
         final member = snap.memberByNameOrSession(target);
         if (member != null &&
+            !(msg.isBrief && member.adopted) &&
             member.status != OrchestratorLiveStatus.killed &&
             !member.paused &&
+            !member.waitingOnUser &&
             !member.taskDone &&
             member.lastPostSeq < msg.seq) {
           return (

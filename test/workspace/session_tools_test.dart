@@ -945,204 +945,281 @@ void main() {
     expect(waitingTransport.closed, isFalse);
   });
 
-  test('orchestrator coordinator gets cross-project read-only access to '
-      'external sessions; writes and worker access are strictly blocked',
-      () async {
-    final otherDir = Directory.systemTemp
-        .createTempSync('session-tools-other')
-        .resolveSymbolicLinksSync();
-    addTearDown(() {
-      if (Directory(otherDir).existsSync()) {
-        Directory(otherDir).deleteSync(recursive: true);
+  test(
+    'orchestrator coordinator gets cross-project read-only access to '
+    'external sessions; writes and worker access are strictly blocked',
+    () async {
+      final otherDir = Directory.systemTemp
+          .createTempSync('session-tools-other')
+          .resolveSymbolicLinksSync();
+      addTearDown(() {
+        if (Directory(otherDir).existsSync()) {
+          Directory(otherDir).deleteSync(recursive: true);
+        }
+      });
+      await workspace.openFolder(otherDir);
+      final otherProject = workspace.projectAt(otherDir);
+
+      // Start coordinator + team worker in main project.
+      final coordThread = workspace.startAgent(workspace.projectAt(app));
+      coordThread.session.send(
+        const ComposerMessage(text: 'coord start (quick)'),
+      );
+      await settle(coordThread);
+      final coordId = coordThread.id!;
+
+      final workerThread = workspace.startAgent(
+        workspace.projectAt(app),
+        hideFromSidebar: true,
+        parentSessionId: coordId,
+        workerName: 'backend',
+      );
+      workerThread.session.send(
+        const ComposerMessage(text: 'worker start (quick)'),
+      );
+      await settle(workerThread);
+      final workerId = workerThread.id!;
+
+      // Start external sidebar conversation in ANOTHER project.
+      final extThread = workspace.startAgent(otherProject);
+      extThread.session.send(
+        const ComposerMessage(text: 'external task (quick)'),
+      );
+      await settle(extThread);
+      workspace.rename(extThread, 'External Alpha');
+      final extId = extThread.id!;
+
+      // Start archived external conversation (must remain hidden & unreadable).
+      final archThread = workspace.startAgent(otherProject);
+      archThread.session.send(
+        const ComposerMessage(text: 'archived task (quick)'),
+      );
+      await settle(archThread);
+      workspace.rename(archThread, 'Archived Beta');
+      workspace.setArchived(archThread, true);
+      final archId = archThread.id!;
+
+      // Start a separate orchestration's hidden worker (must remain hidden & unreadable).
+      final otherOrchWorker = workspace.startAgent(
+        otherProject,
+        hideFromSidebar: true,
+        parentSessionId: 'other-coord',
+        workerName: 'secret-worker',
+      );
+      otherOrchWorker.session.send(
+        const ComposerMessage(text: 'secret (quick)'),
+      );
+      await settle(otherOrchWorker);
+      final otherWorkerId = otherOrchWorker.id!;
+
+      // Start a separate orchestration (coordinator + adopted member) — both must remain hidden & unreadable.
+      final otherCoordThread = workspace.startAgent(otherProject);
+      otherCoordThread.session.send(
+        const ComposerMessage(text: 'other coord (quick)'),
+      );
+      await settle(otherCoordThread);
+      workspace.rename(otherCoordThread, 'Other Coord');
+      final otherCoordId = otherCoordThread.id!;
+
+      final otherAdoptedThread = workspace.startAgent(otherProject);
+      otherAdoptedThread.session.send(
+        const ComposerMessage(text: 'other adopted (quick)'),
+      );
+      await settle(otherAdoptedThread);
+      workspace.rename(otherAdoptedThread, 'Other Adopted');
+      final otherAdoptedId = otherAdoptedThread.id!;
+
+      final otherRuntime = OrchestratorRuntime(
+        host: NoopOrchestratorHostDelegate(),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: otherCoordId,
+        cwd: otherDir,
+      );
+      addTearDown(() {
+        otherRuntime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      otherRuntime.enter();
+      await otherRuntime.recordSpawn(
+        name: 'Other-Adopted',
+        sessionId: otherAdoptedId,
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'Adopted in other team',
+        adopted: true,
+      );
+
+      // AppFolder (bot) conversation must remain hidden & unreadable.
+      workspace.appFolderRoot = p.join(app, 'bots');
+      final botThread = workspace.startAgent(
+        workspace.projectAt(p.join(app, 'bots', 'mia')),
+      );
+      botThread.session.send(const ComposerMessage(text: 'bot hi (quick)'));
+      await settle(botThread);
+      final botId = botThread.id!;
+
+      final runtime = OrchestratorRuntime(
+        host: NoopOrchestratorHostDelegate(),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: coordId,
+        cwd: app,
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      runtime.enter();
+      await runtime.recordSpawn(
+        name: 'backend',
+        sessionId: workerId,
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'Backend task',
+      );
+
+      final prevBridge = SessionTools.orchestratorBridge;
+      SessionTools.orchestratorBridge = RuntimeOrchestratorSessionBridge(
+        workspace: workspace,
+        runtimeResolver: (sid, cwd) {
+          if (sid == coordId || sid == workerId) return runtime;
+          if (sid == otherCoordId || sid == otherAdoptedId) return otherRuntime;
+          if (cwd == app) return runtime;
+          if (cwd == otherDir) return otherRuntime;
+          return null;
+        },
+      );
+      addTearDown(() => SessionTools.orchestratorBridge = prevBridge);
+
+      Future<Map<String, Object?>> callRaw(
+        String tool,
+        Map<String, Object?> arguments, {
+        String? from,
+      }) async {
+        final answer = await ClaudeSdkTools.handle({
+          'jsonrpc': '2.0',
+          'id': 3,
+          'method': 'tools/call',
+          'params': {'name': tool, 'arguments': arguments},
+        }, ClaudeSdkCall(cwd: app, sessionId: from));
+        return answer['result'] as Map<String, Object?>;
       }
-    });
-    await workspace.openFolder(otherDir);
-    final otherProject = workspace.projectAt(otherDir);
 
-    // Start coordinator + team worker in main project.
-    final coordThread = workspace.startAgent(workspace.projectAt(app));
-    coordThread.session.send(const ComposerMessage(text: 'coord start (quick)'));
-    await settle(coordThread);
-    final coordId = coordThread.id!;
+      String textOf(Map<String, Object?> result) =>
+          ((result['content'] as List).single as Map)['text'] as String;
 
-    final workerThread = workspace.startAgent(
-      workspace.projectAt(app),
-      hideFromSidebar: true,
-      parentSessionId: coordId,
-      workerName: 'backend',
-    );
-    workerThread.session.send(const ComposerMessage(text: 'worker start (quick)'));
-    await settle(workerThread);
-    final workerId = workerThread.id!;
+      // 1. Default session_list stays strictly team-scoped.
+      final teamOnlyList = await call('session_list', {}, from: coordId);
+      expect(teamOnlyList, contains('backend'));
+      expect(teamOnlyList, isNot(contains('External Alpha')));
+      expect(teamOnlyList, isNot(contains('Archived Beta')));
+      expect(teamOnlyList, isNot(contains('secret-worker')));
 
-    // Start external sidebar conversation in ANOTHER project.
-    final extThread = workspace.startAgent(otherProject);
-    extThread.session.send(const ComposerMessage(text: 'external task (quick)'));
-    await settle(extThread);
-    workspace.rename(extThread, 'External Alpha');
-    final extId = extThread.id!;
-
-    // Start archived external conversation (must remain hidden & unreadable).
-    final archThread = workspace.startAgent(otherProject);
-    archThread.session.send(const ComposerMessage(text: 'archived task (quick)'));
-    await settle(archThread);
-    workspace.rename(archThread, 'Archived Beta');
-    workspace.setArchived(archThread, true);
-    final archId = archThread.id!;
-
-    // Start a separate orchestration's hidden worker (must remain hidden & unreadable).
-    final otherOrchWorker = workspace.startAgent(
-      otherProject,
-      hideFromSidebar: true,
-      parentSessionId: 'other-coord',
-      workerName: 'secret-worker',
-    );
-    otherOrchWorker.session.send(const ComposerMessage(text: 'secret (quick)'));
-    await settle(otherOrchWorker);
-    final otherWorkerId = otherOrchWorker.id!;
-
-    final runtime = OrchestratorRuntime(
-      host: NoopOrchestratorHostDelegate(),
-      boardStore: OrchestratorBoardStore(
-        storage: MemoryOrchestratorBoardStorage(),
-      ),
-      sessionId: coordId,
-      cwd: app,
-    );
-    addTearDown(() {
-      runtime.dispose();
-      OrchestratorRuntimeRegistry.clear();
-    });
-    runtime.enter();
-    await runtime.recordSpawn(
-      name: 'backend',
-      sessionId: workerId,
-      agent: 'claude-code',
-      model: 'claude-sonnet-4-6',
-      brief: 'Backend task',
-    );
-
-    final prevBridge = SessionTools.orchestratorBridge;
-    SessionTools.orchestratorBridge = RuntimeOrchestratorSessionBridge(
-      workspace: workspace,
-      runtimeResolver: (sid, cwd) =>
-          (sid == coordId || sid == workerId || cwd == app) ? runtime : null,
-    );
-    addTearDown(() => SessionTools.orchestratorBridge = prevBridge);
-
-    Future<Map<String, Object?>> callRaw(
-      String tool,
-      Map<String, Object?> arguments, {
-      String? from,
-    }) async {
-      final answer = await ClaudeSdkTools.handle({
-        'jsonrpc': '2.0',
-        'id': 3,
-        'method': 'tools/call',
-        'params': {'name': tool, 'arguments': arguments},
-      }, ClaudeSdkCall(cwd: app, sessionId: from));
-      return answer['result'] as Map<String, Object?>;
-    }
-
-    String textOf(Map<String, Object?> result) =>
-        ((result['content'] as List).single as Map)['text'] as String;
-
-    // 1. Default session_list stays strictly team-scoped.
-    final teamOnlyList = await call('session_list', {}, from: coordId);
-    expect(teamOnlyList, contains('backend'));
-    expect(teamOnlyList, isNot(contains('External Alpha')));
-    expect(teamOnlyList, isNot(contains('Archived Beta')));
-    expect(teamOnlyList, isNot(contains('secret-worker')));
-
-    // 2. Coordinator session_list(include_external: true) shows external unarchived
-    //    sidebar conversations across projects labeled `| external (read-only)`.
-    final extList = await call(
-      'session_list',
-      {'include_external': true},
-      from: coordId,
-    );
-    final extLines = extList.split('\n');
-    final backendLine = extLines.firstWhere((l) => l.startsWith('backend |'));
-    final externalLine = extLines.firstWhere(
-      (l) => l.contains('External Alpha'),
-    );
-    expect(backendLine, isNot(contains('external (read-only)')));
-    expect(externalLine, endsWith('| external (read-only)'));
-    expect(extList, isNot(contains('Archived Beta')));
-    expect(extList, isNot(contains(otherWorkerId)));
-    expect(extList, isNot(contains('secret-worker')));
-
-    // 3. Coordinator session_read & session_changes succeed on external unarchived conversation.
-    final readRes = await callRaw(
-      'session_read',
-      {'session': extId},
-      from: coordId,
-    );
-    expect(readRes['isError'], isNot(true));
-    expect(textOf(readRes), contains('External Alpha'));
-
-    final changesRes = await callRaw(
-      'session_changes',
-      {'session': extId},
-      from: coordId,
-    );
-    expect(changesRes['isError'], isNot(true));
-    expect(textOf(changesRes), isNotEmpty);
-
-    // 4. Coordinator cannot read archived or another orchestration's hidden worker.
-    final readArch = await callRaw(
-      'session_read',
-      {'session': archId},
-      from: coordId,
-    );
-    expect(readArch['isError'], isTrue);
-    final readOtherWorker = await callRaw(
-      'session_read',
-      {'session': otherWorkerId},
-      from: coordId,
-    );
-    expect(readOtherWorker['isError'], isTrue);
-
-    // 5. Coordinator write/control tools are strictly rejected on external conversation.
-    for (final writeCall in [
-      ('session_send', {'session': extId, 'text': 'hijack'}),
-      ('session_stop', {'session': extId}),
-      ('session_rename', {'session': extId, 'title': 'Renamed Externally'}),
-      ('session_merge', {'session': extId}),
-    ]) {
-      final res = await callRaw(writeCall.$1, writeCall.$2, from: coordId);
-      expect(res['isError'], isTrue, reason: '${writeCall.$1} must be blocked');
-      expect(textOf(res), contains('read-only'));
-    }
-    expect(extThread.title, 'External Alpha');
-
-    // 6. Worker is strictly blocked from listing or reading any external conversation.
-    final workerListExt = await callRaw(
-      'session_list',
-      {'include_external': true},
-      from: workerId,
-    );
-    expect(workerListExt['isError'], isTrue);
-    for (final workerAttempt in [
-      ('session_read', {'session': extId}),
-      ('session_changes', {'session': extId}),
-      ('session_send', {'session': extId, 'text': 'poke'}),
-      ('session_stop', {'session': extId}),
-      ('session_rename', {'session': extId, 'title': 'hack'}),
-      ('session_merge', {'session': extId}),
-    ]) {
-      final res = await callRaw(
-        workerAttempt.$1,
-        workerAttempt.$2,
-        from: workerId,
+      // 2. Coordinator session_list(include_external: true) shows external unarchived
+      //    sidebar conversations across projects labeled `| external (read-only)`.
+      final extList = await call('session_list', {
+        'include_external': true,
+      }, from: coordId);
+      final extLines = extList.split('\n');
+      final backendLine = extLines.firstWhere((l) => l.startsWith('backend |'));
+      final externalLine = extLines.firstWhere(
+        (l) => l.contains('External Alpha'),
       );
-      expect(
-        res['isError'],
-        isTrue,
-        reason: 'worker ${workerAttempt.$1} must be blocked on external session',
-      );
-    }
-  });
+      expect(backendLine, isNot(contains('external (read-only)')));
+      expect(externalLine, endsWith('| external (read-only)'));
+      expect(extList, isNot(contains('Archived Beta')));
+      expect(extList, isNot(contains(otherWorkerId)));
+      expect(extList, isNot(contains('secret-worker')));
+      expect(extList, isNot(contains('Other Coord')));
+      expect(extList, isNot(contains('Other Adopted')));
+      expect(extList, isNot(contains(botId)));
+
+      // 3. Coordinator session_read & session_changes succeed on external unarchived conversation.
+      final readRes = await callRaw('session_read', {
+        'session': extId,
+      }, from: coordId);
+      expect(readRes['isError'], isNot(true));
+      expect(textOf(readRes), contains('External Alpha'));
+
+      final changesRes = await callRaw('session_changes', {
+        'session': extId,
+      }, from: coordId);
+      expect(changesRes['isError'], isNot(true));
+      expect(textOf(changesRes), isNotEmpty);
+
+      // 4. Coordinator cannot read archived, appFolder, or any other orchestration's
+      //    hidden worker, adopted member, or coordinator.
+      for (final blockedId in [
+        archId,
+        otherWorkerId,
+        otherCoordId,
+        otherAdoptedId,
+        botId,
+      ]) {
+        final readBlocked = await callRaw('session_read', {
+          'session': blockedId,
+        }, from: coordId);
+        expect(
+          readBlocked['isError'],
+          isTrue,
+          reason: 'must block read of $blockedId',
+        );
+      }
+
+      // 5. Coordinator write/control tools (including session_wait, prefix, and title lookups)
+      //    are strictly rejected on external conversation.
+      final extPrefix = extId.length >= SessionTools.minShortPrefixLength
+          ? extId.substring(0, SessionTools.minShortPrefixLength)
+          : extId;
+      for (final writeCall in [
+        ('session_send', {'session': extId, 'text': 'hijack'}),
+        ('session_send', {'session': 'External Alpha', 'text': 'hijack title'}),
+        ('session_send', {'session': extPrefix, 'text': 'hijack prefix'}),
+        ('session_wait', {'session': extId, 'seconds': 10}),
+        ('session_stop', {'session': extId}),
+        ('session_rename', {'session': extId, 'title': 'Renamed Externally'}),
+        ('session_rename', {'session': 'External Alpha', 'title': 'By Title'}),
+        ('session_merge', {'session': extId}),
+      ]) {
+        final res = await callRaw(writeCall.$1, writeCall.$2, from: coordId);
+        expect(
+          res['isError'],
+          isTrue,
+          reason: '${writeCall.$1} ${writeCall.$2} must be blocked',
+        );
+      }
+      expect(extThread.title, 'External Alpha');
+
+      // 6. Worker is strictly blocked from listing or reading any external conversation.
+      final workerListExt = await callRaw('session_list', {
+        'include_external': true,
+      }, from: workerId);
+      expect(workerListExt['isError'], isTrue);
+      for (final workerAttempt in [
+        ('session_read', {'session': extId}),
+        ('session_changes', {'session': extId}),
+        ('session_send', {'session': extId, 'text': 'poke'}),
+        ('session_stop', {'session': extId}),
+        ('session_rename', {'session': extId, 'title': 'hack'}),
+        ('session_merge', {'session': extId}),
+      ]) {
+        final res = await callRaw(
+          workerAttempt.$1,
+          workerAttempt.$2,
+          from: workerId,
+        );
+        expect(
+          res['isError'],
+          isTrue,
+          reason:
+              'worker ${workerAttempt.$1} must be blocked on external session',
+        );
+      }
+    },
+  );
 }
 
 /// The mock's, each launch under a session id of its own. A message with

@@ -1129,7 +1129,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   }) {
     if (_removed.contains(session.id) ||
         _orchestratorWorkerIds.contains(session.id) ||
-        OrchestratorRuntimeRegistry.isWorkerSession(session.id)) {
+        OrchestratorRuntimeRegistry.isHiddenWorkerSession(session.id)) {
       return;
     }
     // Listed already, or it is an agent of this run.
@@ -1985,13 +1985,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final id = thread.id;
     if (id != null &&
         (_orchestratorWorkerIds.contains(id) ||
-            OrchestratorRuntimeRegistry.isWorkerSession(id))) {
+            OrchestratorRuntimeRegistry.isHiddenWorkerSession(id))) {
       return true;
     }
     final recordId = thread.record?.id;
     if (recordId != null &&
         (_orchestratorWorkerIds.contains(recordId) ||
-            OrchestratorRuntimeRegistry.isWorkerSession(recordId))) {
+            OrchestratorRuntimeRegistry.isHiddenWorkerSession(recordId))) {
       return true;
     }
     return false;
@@ -5299,6 +5299,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     String? cwd,
     String? parentSessionId,
     String? workerName,
+    bool hideFromSidebar = true,
   }) {
     final trimmedId = sessionId.trim();
     if (trimmedId.isEmpty) return null;
@@ -5306,8 +5307,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final trimmedParent = parentSessionId?.trim();
     for (final existing in _threads) {
       if (existing.id == trimmedId || existing.record?.id == trimmedId) {
-        _orchestratorWorkerThreads.add(existing);
-        markOrchestratorWorkerSession(trimmedId);
+        if (hideFromSidebar) {
+          _orchestratorWorkerThreads.add(existing);
+          markOrchestratorWorkerSession(trimmedId);
+        }
         if (trimmedTitle.isNotEmpty &&
             (!existing.titled || existing._title == 'New Chat')) {
           existing
@@ -5338,19 +5341,18 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       updatedAt: DateTime.now(),
       cwd: workerCwd,
     );
-    const workerDisallowedTools = [
-      'AskUserQuestion',
-      'EnterPlanMode',
-      'ExitPlanMode',
-    ];
+    final workerDisallowedTools = hideFromSidebar
+        ? const ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode']
+        : const <String>[];
     final settings = _sanitizeModeForAgent(
       _setUp(project.path, {
         ..._preferredSettingsFor(project.path),
         KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
         KernelChoiceKind.mode.name: 'agent',
-        KernelChoiceKind.permission.name: 'bypassPermissions',
+        if (hideFromSidebar)
+          KernelChoiceKind.permission.name: 'bypassPermissions',
       }),
-      disallowOrchestrator: true,
+      disallowOrchestrator: hideFromSidebar,
     );
     final thread = AgentThread._(
       project: project,
@@ -5367,8 +5369,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
           settings: settings,
           workspace: () => _buildAgentWorkspace(
             workerCwd,
-            approvesAll: true,
-            noQuestions: true,
+            approvesAll: hideFromSidebar,
+            noQuestions: hideFromSidebar,
             disallowedTools: workerDisallowedTools,
             parentSessionId: trimmedParent,
             workerName: trimmedTitle.isNotEmpty ? trimmedTitle : workerName,
@@ -5380,8 +5382,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     thread
       .._named = trimmedTitle.isNotEmpty
       .._wantsTitle = false;
-    _orchestratorWorkerThreads.add(thread);
-    markOrchestratorWorkerSession(trimmedId);
+    if (hideFromSidebar) {
+      _orchestratorWorkerThreads.add(thread);
+      markOrchestratorWorkerSession(trimmedId);
+    }
     if (trimmedParent != null && trimmedParent.isNotEmpty) {
       _orchestratorParentByThread[thread] = trimmedParent;
       recordOrchestratorParentSession(trimmedId, trimmedParent);
