@@ -15069,6 +15069,27 @@ class AppLocalizationsVi extends AppLocalizations {
   String get rewindFilesRemember => 'Hãy nhớ sự lựa chọn của tôi';
 
   @override
+  String get chatRewindToMessage => 'Quay lại đây';
+
+  @override
+  String get rewindHereConfirmTitle => 'Quay lại tin nhắn này?';
+
+  @override
+  String get rewindHereConfirmDetail =>
+      'Tin nhắn này và mọi thứ sau đó sẽ bị hủy bỏ. Tin nhắn được đưa trở lại ô nhập và không được gửi.';
+
+  @override
+  String get rewindHereRevertFiles =>
+      'Các thay đổi tệp sau tin nhắn này sẽ được hoàn tác.';
+
+  @override
+  String get rewindHereKeepFiles =>
+      'Các thay đổi tệp sau tin nhắn này sẽ được giữ lại.';
+
+  @override
+  String get rewindHereFailed => 'Không thể quay lại tin nhắn này.';
+
+  @override
   String get generalSettingsRewindFiles => 'Chỉnh sửa tin nhắn trước';
 
   @override

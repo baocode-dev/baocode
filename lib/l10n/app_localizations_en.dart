@@ -15017,6 +15017,27 @@ class AppLocalizationsEn extends AppLocalizations {
   String get rewindFilesRemember => 'Remember my choice';
 
   @override
+  String get chatRewindToMessage => 'Rewind to here';
+
+  @override
+  String get rewindHereConfirmTitle => 'Rewind to this message?';
+
+  @override
+  String get rewindHereConfirmDetail =>
+      'This message and everything after it will be discarded. It goes back to the input box and is not sent.';
+
+  @override
+  String get rewindHereRevertFiles =>
+      'The file changes made after this message will be undone.';
+
+  @override
+  String get rewindHereKeepFiles =>
+      'The file changes made after this message will be kept.';
+
+  @override
+  String get rewindHereFailed => 'Couldn\'t rewind to this message.';
+
+  @override
   String get generalSettingsRewindFiles => 'Edited Messages';
 
   @override
