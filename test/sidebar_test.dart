@@ -10,6 +10,7 @@ import 'package:baocode/chat/composer/composer_files.dart';
 import 'package:baocode/chat/composer/file_drop.dart';
 import 'package:baocode/workspace/islands.dart';
 import 'package:baocode/chat/widgets/hover_scroll_text.dart';
+import 'package:baocode/chat/widgets/inline_rename_field.dart';
 import 'package:baocode/chat/widgets/pixel_loader.dart';
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
@@ -36,6 +37,7 @@ import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/svg_icons.dart';
 import 'package:baocode/theme/theme_optical_widgets.dart';
 import 'package:baocode/theme/workbench_theme.dart';
+import 'package:baocode/workspace/agent_title.dart' show AgentTitler;
 import 'package:baocode/workspace/chat_grid_view.dart';
 import 'package:baocode/workspace/chat_drag.dart';
 import 'package:baocode/workspace/editor_launcher.dart';
@@ -132,6 +134,8 @@ Future<Workspace> pumpKept(
   WidgetTester tester,
   KeptCatalog catalog, {
   PreferenceStore? preferences,
+  AgentTitler? titler,
+  Future<List<Map<String, Object?>>> Function(SessionRecord)? readHistory,
 }) async {
   tester.view.physicalSize = const Size(1400, 900);
   tester.view.devicePixelRatio = 1;
@@ -143,10 +147,18 @@ Future<Workspace> pumpKept(
     icon: Icons.auto_awesome_rounded,
     description: '',
     catalog: catalog,
-    create: (context) =>
-        ClaudeCodeKernel(claude, context, start: MockClaudeCodeTransport.start),
+    create: (context) => ClaudeCodeKernel(
+      claude,
+      context,
+      start: MockClaudeCodeTransport.start,
+      readHistory: readHistory,
+    ),
   );
-  final workspace = Workspace(kernels: [claude], preferences: preferences);
+  final workspace = Workspace(
+    kernels: [claude],
+    preferences: preferences,
+    titler: titler,
+  );
   await tester.pumpWidget(BaoCodeApp(workspace: workspace));
   await tester.runAsync(workspace.load);
   await tester.pump();
@@ -4159,6 +4171,415 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     },
   );
+
+  testWidgets('sidebar inline rename summarizes into the field and saves on '
+      'Enter (#1640)', (tester) async {
+    final summary = Completer<String?>();
+    final asked = <String>[];
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/tmp/a', 1)]),
+      readHistory: (_) async => [
+        {
+          'type': 'user',
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'text', 'text': 'Fix login redirect loop'},
+            ],
+          },
+          'uuid': 'u1',
+          'sessionId': 'a1',
+          'cwd': '/tmp/a',
+          'timestamp': '2026-10-01T00:00:00.000Z',
+        },
+      ],
+      titler: (message, {model, location, session}) {
+        asked.add(message);
+        return summary.future;
+      },
+    );
+    final thread = keptThread(workspace, 'a1');
+    await tester.tap(
+      inSidebar(find.text('Chat a1')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Summarize into a new title'), findsOneWidget);
+    await tester.tap(find.text('Rename'));
+    await tester.pump();
+
+    final sparkle = find.descendant(
+      of: inSidebar(find.byType(InlineRenameField)),
+      matching: find.byIcon(Codicons.sparkle),
+    );
+    expect(sparkle, findsOneWidget);
+    await tester.tap(sparkle);
+    await tester.pump();
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsOneWidget);
+
+    summary.complete('Login redirect fix');
+    await tester.pump();
+    final field = tester.widget<TextField>(
+      inSidebar(find.byType(TextField)).last,
+    );
+    expect(field.controller!.text, 'Login redirect fix');
+    expect(asked, ['Fix login redirect loop']);
+    // Kept in the field until submitted.
+    expect(thread.title, 'Chat a1');
+
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(thread.title, 'Login redirect fix');
+    thread.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('sidebar context menu regenerates title directly, waits for '
+      'closed history, guards duplicate taps, and handles failures (#1640)', (
+    tester,
+  ) async {
+    var calls = 0;
+    final pending = <Completer<String?>>[];
+    final historyGate = Completer<List<Map<String, Object?>>>();
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/tmp/a', 1), kept('a2', '/tmp/a', 2)]),
+      readHistory: (_) => historyGate.future,
+      titler: (message, {model, location, session}) {
+        calls++;
+        final completer = Completer<String?>();
+        pending.add(completer);
+        return completer.future;
+      },
+    );
+    final thread = keptThread(workspace, 'a1');
+    expect(thread.isOpen, isFalse);
+
+    // Right-clicking unopened a1 offers summarize without opening it first.
+    expect(thread.isOpen, isFalse);
+    await tester.tap(
+      inSidebar(find.text('Chat a1')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Summarize into a new title'), findsOneWidget);
+    expect(thread.isOpen, isFalse);
+
+    await tester.tap(find.text('Summarize into a new title'));
+    await tester.pump();
+    expect(thread.isOpen, isTrue);
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsOneWidget);
+
+    // Re-opening the menu while generating shows Summarizing… and ignores tap.
+    await tester.tap(
+      inSidebar(find.text('Chat a1')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Summarizing…'), findsOneWidget);
+    await tester.tap(find.text('Summarizing…'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    historyGate.complete([
+      {
+        'type': 'user',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'Improve sidebar title menu'},
+          ],
+        },
+        'uuid': 'u1',
+        'sessionId': 'a1',
+        'cwd': '/tmp/a',
+        'timestamp': '2026-10-01T00:00:00.000Z',
+      },
+    ]);
+    await tester.pump();
+    expect(calls, 1);
+
+    pending.last.complete('Sidebar title menu');
+    await tester.pump();
+    expect(thread.title, 'Sidebar title menu');
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
+
+    // Null or error leaves the current title intact, shows a notice toast, and
+    // clears the spinner.
+    await tester.tap(
+      inSidebar(find.text('Sidebar title menu')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Summarize into a new title'));
+    await tester.pump();
+    expect(calls, 2);
+    pending.last.complete(null);
+    await tester.pump();
+    expect(thread.title, 'Sidebar title menu');
+    expect(find.text('No title could be had. Try again'), findsOneWidget);
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
+
+    await tester.tap(
+      inSidebar(find.text('Sidebar title menu')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Summarize into a new title'));
+    await tester.pump();
+    expect(calls, 3);
+    pending.last.completeError(StateError('boom'));
+    await tester.pump();
+    expect(thread.title, 'Sidebar title menu');
+    expect(find.text('No title could be had. Try again'), findsOneWidget);
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
+
+    // A manual rename while regeneration is in flight is not overwritten.
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(
+      inSidebar(find.text('Sidebar title menu')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Summarize into a new title'));
+    await tester.pump();
+    expect(calls, 4);
+    workspace.rename(thread, 'Manual user title');
+    await tester.pump();
+    pending.last.complete('Stale generated title');
+    await tester.pump();
+    expect(thread.title, 'Manual user title');
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
+
+    // Wait for the previous menu fade-out to complete.
+    await tester.pump(const Duration(milliseconds: 200));
+    // Multi-selection hides the single-thread summarize action.
+    await clickChat(tester, 'Manual user title');
+    await tester.pump();
+    await tester.sendKeyDownEvent(multiSelectKey);
+    await clickChat(tester, 'Chat a2');
+    await tester.sendKeyUpEvent(multiSelectKey);
+    await tester.pump();
+    await tester.tap(
+      inSidebar(find.text('Chat a2')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump();
+    expect(find.text('Summarize into a new title'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+
+    thread.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('hides summarize action and sparkle without titler or on an '
+      'empty chat in both sidebar and title bar (#1640)', (tester) async {
+    final workspace = await pumpApp(tester);
+    final thread = threadNamed(workspace, 'Rate limit per API key');
+    await tester.tap(
+      inSidebar(find.textContaining(thread.title)),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Summarize into a new title'), findsNothing);
+    await tester.tap(find.text('Rename'));
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: inSidebar(find.byType(InlineRenameField)),
+        matching: find.byIcon(Codicons.sparkle),
+      ),
+      findsNothing,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+
+    // Top title bar matches when titler is null.
+    await clickChat(tester, thread.title);
+    await tester.pump();
+    final title = find.descendant(
+      of: find.byType(ChatScreen),
+      matching: find.text(thread.title),
+    );
+    await tester.tap(title);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(title);
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: find.descendant(
+          of: find.byType(ChatScreen),
+          matching: find.byType(InlineRenameField),
+        ),
+        matching: find.byIcon(Codicons.sparkle),
+      ),
+      findsNothing,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(milliseconds: 500));
+  });
+
+  testWidgets('hides summarize action and sparkle on an empty chat even with '
+      'a titler configured (#1640)', (tester) async {
+    final withTitler = await pumpKept(
+      tester,
+      KeptCatalog([kept('a1', '/tmp/a', 1)]),
+      titler: (message, {model, location, session}) async => 'Unused',
+    );
+    final empty = withTitler.create(project: const Project('a', '/tmp/a'));
+    withTitler.rename(empty, 'Empty chat');
+    withTitler.select(empty);
+    await tester.pump();
+    await tester.tap(
+      inSidebar(find.textContaining('Empty chat')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Summarize into a new title'), findsNothing);
+    await tester.tap(find.text('Rename'));
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: inSidebar(find.byType(InlineRenameField)),
+        matching: find.byIcon(Codicons.sparkle),
+      ),
+      findsNothing,
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
+
+    // Top title bar matches on the same empty chat.
+    final title = find.descendant(
+      of: find.byType(ChatScreen),
+      matching: find.text('Empty chat'),
+    );
+    await tester.tap(title);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(title);
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: find.descendant(
+          of: find.byType(ChatScreen),
+          matching: find.byType(InlineRenameField),
+        ),
+        matching: find.byIcon(Codicons.sparkle),
+      ),
+      findsNothing,
+    );
+    empty.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('regenerated title survives non-manual title updates, keeps '
+      'running status and aside indent intact, and yields to manual rename '
+      '(#1640)', (tester) async {
+    final pending = <Completer<String?>>[];
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('parent', '/tmp/a', 1), kept('aside-1', '/tmp/a', 2)]),
+      readHistory: (_) async => [
+        {
+          'type': 'user',
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'text', 'text': 'Investigate sidebar title replay'},
+            ],
+          },
+          'uuid': 'u1',
+          'sessionId': 'aside-1',
+          'cwd': '/tmp/a',
+          'timestamp': '2026-10-01T00:00:00.000Z',
+        },
+      ],
+      titler: (message, {model, location, session}) {
+        final completer = Completer<String?>();
+        pending.add(completer);
+        return completer.future;
+      },
+    );
+
+    // 1. A non-manual automatic title update arriving while regeneration is
+    // in flight must not cause the user-requested title to be discarded, and
+    // a running thread must keep its leading running indicator alongside the
+    // trailing regeneration spinner.
+    final fresh = workspace.create(project: const Project('a', '/tmp/a'));
+    fresh.session.send(
+      const ComposerMessage(text: 'Investigate sidebar title race'),
+    );
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    // Once its CLI tells its id, _titleAfter enters [titler].
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(pending.length, 1);
+    expect(fresh.status, ThreadStatus.running);
+    expect(fresh.title, 'Investigate sidebar title race');
+
+    await tester.tap(
+      inSidebar(find.text('Investigate sidebar title race')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Summarize into a new title'));
+    await tester.pump();
+    expect(pending.length, 2);
+    // Leading PixelLoader and trailing loading spinner are both visible.
+    expect(inSidebar(find.byType(PixelLoader)), findsOneWidget);
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsOneWidget);
+
+    // Automatic titler finishes first and updates thread.title (non-manual).
+    pending[0].complete('Auto first title');
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(fresh.title, 'Auto first title');
+
+    // User-triggered regeneration finishes next and must still apply.
+    pending[1].complete('User regenerated title');
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(fresh.title, 'User regenerated title');
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
+    fresh.session.stop();
+    await tester.pump();
+
+    // 2. Regenerating an idle aside row must not shift its title indent, and
+    // an explicit manual rename in flight must still prevent overwriting.
+    final parent = keptThread(workspace, 'parent');
+    final aside = keptThread(workspace, 'aside-1');
+    workspace.attachChild(aside, parent);
+    await tester.pump();
+
+    final asideDxBefore = tester
+        .getTopLeft(inSidebar(find.text('Chat aside-1')))
+        .dx;
+    await tester.tap(
+      inSidebar(find.text('Chat aside-1')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Summarize into a new title'));
+    await tester.pump();
+    expect(pending.length, 3);
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsOneWidget);
+    expect(
+      tester.getTopLeft(inSidebar(find.text('Chat aside-1'))).dx,
+      asideDxBefore,
+    );
+
+    workspace.rename(aside, 'Pinned manual name');
+    await tester.pump();
+    pending[2].complete('Stale aside title');
+    await tester.pump();
+    expect(aside.title, 'Pinned manual name');
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
+
+    aside.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
 }
 
 class _OrchSidebarWorkerKernel implements AgentKernel {

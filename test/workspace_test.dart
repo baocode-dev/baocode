@@ -819,6 +819,86 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  testWidgets('canSummarizeTitle checks titler and history without opening '
+      'a closed session; summarizeTitle waits for history read', (
+    tester,
+  ) async {
+    final historyGate = Completer<List<Map<String, Object?>>>();
+    final asked = <String>[];
+    final record = SessionRecord(
+      id: 'kept-1',
+      title: 'Old kept title',
+      updatedAt: DateTime.now().subtract(const Duration(minutes: 5)),
+      cwd: '/tmp/a',
+    );
+    late final KernelDescriptor claude;
+    claude = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      catalog: _SingleCatalog(record),
+      create: (context) => ClaudeCodeKernel(
+        claude,
+        context,
+        start: MockClaudeCodeTransport.start,
+        readHistory: (_) => historyGate.future,
+      ),
+    );
+    final noTitler = Workspace(kernels: [claude]);
+    await tester.runAsync(noTitler.load);
+    final noTitlerKept = noTitler.threads.firstWhere(
+      (thread) => thread.record?.id == 'kept-1',
+    );
+    expect(noTitler.canSummarizeTitle(noTitlerKept), isFalse);
+    noTitler.dispose();
+
+    final workspace = Workspace(
+      kernels: [claude],
+      titler: (message, {model, location, session}) async {
+        asked.add(message);
+        return 'Refreshed title';
+      },
+    );
+    await tester.runAsync(workspace.load);
+    final kept = workspace.threads.firstWhere(
+      (thread) => thread.record?.id == 'kept-1',
+    );
+    expect(kept.isOpen, isFalse);
+    expect(workspace.canSummarizeTitle(kept), isTrue);
+    expect(kept.isOpen, isFalse);
+
+    final pending = workspace.summarizeTitle(kept);
+    expect(kept.isOpen, isTrue);
+    expect(kept.session.loadingHistory, isTrue);
+    expect(workspace.canSummarizeTitle(kept), isTrue);
+    historyGate.complete([
+      {
+        'type': 'user',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'Refactor title generation'},
+          ],
+        },
+        'uuid': 'u1',
+        'sessionId': 'kept-1',
+        'cwd': '/tmp/a',
+        'timestamp': '2026-10-01T00:00:00.000Z',
+      },
+    ]);
+    expect(await pending, 'Refreshed title');
+    expect(asked, ['Refactor title generation']);
+    kept.session.stop();
+
+    final empty = workspace.create(project: const Project('a', '/tmp/a'));
+    expect(workspace.canSummarizeTitle(empty), isFalse);
+    expect(await workspace.summarizeTitle(empty), isNull);
+    empty.session.stop();
+    workspace.dispose();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   testWidgets('renamed in Claude Code (/rename), it is named so here too '
       '(#171)', (tester) async {
     final renames = <String>[];
@@ -2038,6 +2118,23 @@ KernelDescriptor _deletingClaude(_DeletingCatalog catalog) {
       readHistory: _readHistory,
     ),
   );
+}
+
+class _SingleCatalog implements SessionCatalog {
+  _SingleCatalog(this.record);
+
+  final SessionRecord record;
+
+  @override
+  Future<List<ProjectRecord>> projects() async => [
+    ProjectRecord(path: record.cwd, sessions: [record]),
+  ];
+
+  @override
+  Future<List<SessionRecord>> sessionsIn(String cwd) async => const [];
+
+  @override
+  Future<void> delete(String id) async {}
 }
 
 class _FailingCatalog implements SessionCatalog {

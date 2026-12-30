@@ -276,6 +276,12 @@ class AgentThread {
   /// The user named it: a title generated meanwhile is dropped.
   bool _named = false;
 
+  /// Incremented on every explicit user rename (via [Workspace.rename] or a
+  /// live `/rename`), so in-flight title regeneration detects concurrent
+  /// manual renames without being fooled by history-replay title updates.
+  int _manualRenameVersion = 0;
+  int get manualRenameVersion => _manualRenameVersion;
+
   /// The app's auxiliary titler is generating a title for it.
   bool _titling = false;
 
@@ -4559,7 +4565,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       if (automatic) {
         _noteAutomaticTitle(thread, title);
       } else {
-        rename(thread, title);
+        _applyRename(thread, title, manual: !session.loadingHistory);
       }
     }
     // An agent of the app's own (a bot's) or an orchestrator worker is named
@@ -6055,19 +6061,32 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     });
   }
 
-  void rename(AgentThread thread, String title) {
+  void rename(AgentThread thread, String title) =>
+      _applyRename(thread, title, manual: true);
+
+  void _applyRename(AgentThread thread, String title, {required bool manual}) {
     final trimmed = title.trim();
     if (trimmed.isEmpty || trimmed == thread._title) return;
     thread
       .._named = true
       .._wantsTitle = false
       .._fallbackTitle = null;
+    if (manual) thread._manualRenameVersion++;
     // Kept here too: its CLI takes the name only once running.
     if (thread._id case final id?) {
       _names[id] = trimmed;
       _save();
     }
     _retitle(thread, trimmed);
+  }
+
+  /// Whether [summarizeTitle] has what it needs for [thread], without
+  /// opening a closed session (its history is read when asked).
+  bool canSummarizeTitle(AgentThread thread) {
+    if (titler == null) return false;
+    if (!thread.isOpen) return thread.id != null;
+    final session = thread.session;
+    return session.loadingHistory ? thread.id != null : hasAskedText(session);
   }
 
   /// A new title for [thread] by [titler], from what the user asked in it
@@ -6077,6 +6096,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final titler = this.titler;
     if (titler == null) return null;
     final session = thread.session;
+    if (session.loadingHistory) await _historyRead(session);
+    if (_disposed || !_threads.contains(thread)) return null;
     final text = askedText(session);
     if (text.isEmpty) return null;
     return titler(
