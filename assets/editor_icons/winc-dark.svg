@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="wincBg" x1="190" y1="52" x2="805" y2="970" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#323544"/>
+      <stop offset="1" stop-color="#151720"/>
+    </linearGradient>
+    <linearGradient id="wincRibbon" x1="480" y1="397" x2="480" y2="731" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="0.45" stop-color="#f8f8fa"/>
+      <stop offset="1" stop-color="#e4e5ea"/>
+    </linearGradient>
+    <linearGradient id="wincMiddle" x1="382" y1="548" x2="491" y2="583" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#a2a4af"/>
+      <stop offset="1" stop-color="#d2d3da"/>
+    </linearGradient>
+    <linearGradient id="wincRight" x1="773" y1="437" x2="686" y2="668" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8fb0ff"/>
+      <stop offset="1" stop-color="#3a66f5"/>
+    </linearGradient>
+    <clipPath id="wincClip">
+      <path d="M178 448C174 425 193 405 219 400C253 391 288 402 301 429C316 464 339 533 357 579L424 447C440 413 468 398 504 397C547 395 579 412 595 445C612 481 636 541 655 586L710 467C722 440 739 430 759 433C790 435 817 450 825 474C830 487 823 503 817 517L754 658C737 700 706 729 664 730C618 733 584 711 565 671C546 628 529 567 513 523L455 654C435 703 405 729 364 730C318 733 286 714 267 679C246 640 209 536 182 464C179 457 178 452 178 448Z"/>
+    </clipPath>
+  </defs>
+  <rect x="52" y="52" width="920" height="918" rx="222" fill="url(#wincBg)" stroke="#ffffff" stroke-opacity="0.24" stroke-width="28"/>
+  <g transform="translate(0, -28)">
+    <path d="M178 448C174 425 193 405 219 400C253 391 288 402 301 429C316 464 339 533 357 579L424 447C440 413 468 398 504 397C547 395 579 412 595 445C612 481 636 541 655 586L710 467C722 440 739 430 759 433C790 435 817 450 825 474C830 487 823 503 817 517L754 658C737 700 706 729 664 730C618 733 584 711 565 671C546 628 529 567 513 523L455 654C435 703 405 729 364 730C318 733 286 714 267 679C246 640 209 536 182 464C179 457 178 452 178 448Z" fill="url(#wincRibbon)"/>
+    <g clip-path="url(#wincClip)">
+      <path d="M357 579L424 447C429 437 435 430 442 427C461 423 479 442 491 467C500 486 507 506 513 523L450 663C437 669 422 667 409 662C386 653 371 618 357 579Z" fill="url(#wincMiddle)"/>
+      <path d="M655 586L710 467C722 440 739 430 759 433C790 435 817 450 825 474C830 487 823 503 817 517L754 658C751 664 744 667 736 668C714 672 696 661 682 645C671 632 662 608 655 586Z" fill="url(#wincRight)"/>
+    </g>
+  </g>
+</svg>

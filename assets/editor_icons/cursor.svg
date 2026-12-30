@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="curBot" x1="64" y1="64" x2="64" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0.16" stop-color="#18181B" stop-opacity="0.42"/>
+      <stop offset="0.66" stop-color="#18181B" stop-opacity="0.82"/>
+    </linearGradient>
+    <linearGradient id="curRight" x1="119.6" y1="32" x2="64" y2="64.8" gradientUnits="userSpaceOnUse">
+      <stop offset="0.18" stop-color="#18181B" stop-opacity="0.34"/>
+      <stop offset="0.72" stop-color="#18181B" stop-opacity="0.06"/>
+    </linearGradient>
+    <linearGradient id="curLeft" x1="64" y1="0" x2="8.4" y2="96" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#18181B" stop-opacity="0.64"/>
+      <stop offset="0.67" stop-color="#18181B" stop-opacity="0.24"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#curBot)" d="M64 128L119.6 96L64 64L8.4 96Z"/>
+  <path fill="url(#curRight)" d="M119.6 96V32L64 0V64Z"/>
+  <path fill="url(#curLeft)" d="M64 0L8.4 32V96L64 64Z"/>
+  <path fill="#52525B" d="M119.6 32L64 128V64Z"/>
+  <path fill="#18181B" d="M119.6 32L64 64L8.4 32Z"/>
+</svg>

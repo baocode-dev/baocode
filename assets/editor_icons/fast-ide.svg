@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="fiBg" x1="10" y1="4" x2="54" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#272932"/>
+      <stop offset="1" stop-color="#0D0E12"/>
+    </linearGradient>
+    <linearGradient id="fiGold" x1="32" y1="16" x2="32" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFF0A8"/>
+      <stop offset="0.55" stop-color="#FFD96B"/>
+      <stop offset="1" stop-color="#F2B438"/>
+    </linearGradient>
+  </defs>
+  <rect x="3" y="3" width="58" height="58" rx="14" fill="url(#fiBg)"/>
+  <g transform="translate(12, 17.5) scale(0.7143)">
+    <path d="M49 42H7V35H49V42ZM7 35H0V14H7V35ZM56 35H49V14H56V35ZM22 28H14V21H22V28ZM43 28H35V21H43V28ZM14 14H7V7H14V14ZM49 14H42V7H49V14ZM42 7H14V0H42V7Z" fill="url(#fiGold)"/>
+  </g>
+</svg>

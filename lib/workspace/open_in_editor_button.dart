@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../chat/chat_keys.dart';
 import '../chat/floating/floating_placement.dart';
 import '../chat/widgets/hover_builder.dart';
+import '../icons/editor_icons.dart';
 import '../ide/ide_hover.dart';
 import '../keybindings/chat_keybindings.dart';
 import '../l10n/l10n.dart';
@@ -106,13 +107,13 @@ class _OpenInEditorButtonState extends State<OpenInEditorButton> {
         for (final option in Editor.availableEditors)
           SidebarMenuItem(
             option.localizedPlatformLabel(context.l10n),
-            icon: option.icon,
+            leading: EditorIcon(option, size: 16),
             checked: option == widget.workspace.preferredEditor,
             onSelected: () => widget.workspace.preferredEditor = option,
           ),
         SidebarMenuItem(
           context.l10n.workspaceCopyPath,
-          icon: Codicons.copy,
+          leading: const CopyPathIcon(size: 16),
           onSelected: () =>
               Clipboard.setData(ClipboardData(text: widget.project.path)),
         ),
@@ -151,8 +152,8 @@ class _OpenInEditorButtonState extends State<OpenInEditorButton> {
                 childBuilder: (fg) => Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(editor.icon, size: 16, color: fg),
-                    const SizedBox(width: 4),
+                    EditorIcon(editor, size: 15),
+                    const SizedBox(width: 5),
                     Text(
                       editor.localizedPlatformLabel(context.l10n),
                       style: TextStyle(
