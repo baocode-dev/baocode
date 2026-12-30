@@ -60,7 +60,9 @@ class PluginKernel
   final String instanceId;
 
   final Map<String, String> _pendingSettings = {};
-  final Map<String, ({String id, String? model})> _pendingSelects = {};
+  final Map<String, ({String id, String? model, int seq})> _pendingSelects = {};
+  int _selectSeq = 0;
+  Future<void>? _selectChain;
   final Set<String> _sentTurnIds = {};
   final Set<String> _activeTurnIds = {};
   final Completer<void> _stopped = Completer<void>();
@@ -83,6 +85,15 @@ class PluginKernel
   /// Additional session creation options (`switches`, `persist`, `approvesAll`,
   /// `autocompact`, `permissionMode`, `effort`, `thinking`, `model`).
   Map<String, Object?>? launchOptions;
+
+  /// Dynamic provider for session creation options; when set, called on every
+  /// `session/create` so recreated/reconnected sessions never carry stale
+  /// snapshots (such as an outdated `permissionMode: 'plan'`).
+  Map<String, Object?> Function()? launchOptionsProvider;
+
+  /// Dynamic provider for base `settings` passed to `session/create` (merged
+  /// over [context.settings] and underneath explicit [_pendingSettings]).
+  Map<String, String> Function()? settingsProvider;
 
   /// Handler for `session/stream` notifications in `claude-stream` mode.
   void Function(Map<String, Object?> message)? onStream;
@@ -208,6 +219,13 @@ class PluginKernel
 
   Future<void> _sendAsync(KernelTurn turn) async {
     if (!await _ensureCreated() || _disposed) {
+      if (_activeTurnIds.remove(turn.id) && !_disposed) {
+        emit(TurnEnded(nextSeq, turn.id, interrupted: true));
+      }
+      return;
+    }
+    await flushPendingSelects();
+    if (_disposed || !_created) {
       if (_activeTurnIds.remove(turn.id) && !_disposed) {
         emit(TurnEnded(nextSeq, turn.id, interrupted: true));
       }
@@ -373,37 +391,64 @@ class PluginKernel
   /// Sets [model]'s fast-mode value directly (idempotent; does not toggle).
   void setFast(String model, String id) => _fast.selectValue(model, id);
 
+  /// Waits for any in-flight `session/create` and serialized `session/select`
+  /// RPCs to settle before responding to control requests or sending turns.
+  Future<void> flushPendingSelects() async {
+    if (_disposed) return;
+    if (_creating case final creating?) {
+      await creating;
+    }
+    while (!_disposed) {
+      final pending = _selectChain;
+      if (pending == null) break;
+      await pending;
+    }
+  }
+
+  Future<void> _enqueueSelect(Map<String, Object?> payload) {
+    final previous = _selectChain;
+    final Future<void> next;
+    if (previous == null) {
+      next = _fireAndIgnore(process.request('session/select', payload));
+    } else {
+      next = previous.then((_) {
+        if (_disposed || !_created) return Future<void>.value();
+        return _fireAndIgnore(process.request('session/select', payload));
+      });
+    }
+    late final Future<void> tracked;
+    tracked = next.whenComplete(() {
+      if (identical(_selectChain, tracked)) _selectChain = null;
+    });
+    _selectChain = tracked;
+    return tracked;
+  }
+
   void _select(String kind, String id) {
     _pendingSettings[kind] = id;
-    _pendingSelects[kind] = (id: id, model: null);
+    _pendingSelects[kind] = (id: id, model: null, seq: ++_selectSeq);
+    if (!_disposed && _created) {
+      unawaited(
+        _enqueueSelect({'instanceId': instanceId, 'kind': kind, 'id': id}),
+      );
+    }
     emitInfoChanged();
-    if (_disposed || !_created) return;
-    unawaited(
-      _fireAndIgnore(
-        process.request('session/select', {
-          'instanceId': instanceId,
-          'kind': kind,
-          'id': id,
-        }),
-      ),
-    );
   }
 
   void _selectForModel(String kind, String modelId, String id) {
     _pendingSettings[kind] = id;
-    _pendingSelects[kind] = (id: id, model: modelId);
-    emitInfoChanged();
-    if (_disposed || !_created) return;
-    unawaited(
-      _fireAndIgnore(
-        process.request('session/select', {
+    _pendingSelects[kind] = (id: id, model: modelId, seq: ++_selectSeq);
+    if (!_disposed && _created) {
+      unawaited(
+        _enqueueSelect({
           'instanceId': instanceId,
           'kind': kind,
           'model': modelId,
           'id': id,
         }),
-      ),
-    );
+      );
+    }
+    emitInfoChanged();
   }
 
   // --- Capabilities ----------------------------------------------------------
@@ -861,14 +906,20 @@ class PluginKernel
         process.detachSession(instanceId);
         return false;
       }
-      final settings = {...context.settings, ..._pendingSettings};
-      final sentSelects = Map<String, ({String id, String? model})>.of(
+      final settings = {
+        ...context.settings,
+        ...?settingsProvider?.call(),
+        ..._pendingSettings,
+      };
+      final sentSelects = Map<String, ({String id, String? model, int seq})>.of(
         _pendingSelects,
       );
+      final resolvedLaunchOptions =
+          launchOptionsProvider?.call() ?? launchOptions;
       final restore =
           _wasCreated &&
           _capabilities.contains(KernelCapability.loadHistory) &&
-          launchOptions?['persist'] != false;
+          resolvedLaunchOptions?['persist'] != false;
       final resume = restore
           ? _sessionId == null
                 ? null
@@ -895,7 +946,7 @@ class PluginKernel
         'brief': ?brief,
         'sessionId': ?sharedSessionId,
         'handoffDir': ?handoffDir,
-        ...?launchOptions,
+        ...?resolvedLaunchOptions,
       });
       if (_disposed) {
         if (process.isRunning) {
@@ -913,6 +964,10 @@ class PluginKernel
       }
       _created = true;
       _wasCreated = true;
+      final preApplySelects =
+          Map<String, ({String id, String? model, int seq})>.of(
+            _pendingSelects,
+          );
       var sessionIdChanged = false;
       if (result is Map) {
         if (result['sessionId'] case final String id
@@ -922,19 +977,19 @@ class PluginKernel
         }
         _applyStateRaw(result['state'] ?? result);
       }
-      // Replay any selections that arrived while session/create was in flight.
+      // Replay any selections that arrived while session/create was in flight
+      // (skipping any superseded synchronously during _applyStateRaw).
       for (final MapEntry(key: kind, value: pending)
-          in _pendingSelects.entries) {
+          in preApplySelects.entries) {
         if (sentSelects[kind] == pending) continue;
+        if (_pendingSelects[kind]?.seq != pending.seq) continue;
         unawaited(
-          _fireAndIgnore(
-            process.request('session/select', {
-              'instanceId': instanceId,
-              'kind': kind,
-              'id': pending.id,
-              'model': ?pending.model,
-            }),
-          ),
+          _enqueueSelect({
+            'instanceId': instanceId,
+            'kind': kind,
+            'id': pending.id,
+            'model': ?pending.model,
+          }),
         );
       }
       if (_health.status == KernelHealthStatus.starting) {

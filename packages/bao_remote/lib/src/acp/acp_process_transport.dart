@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../platform/process_tree.dart';
 import 'acp_connection.dart';
 
 /// An ACP process, its stdio as an [AcpTransport].
 class AcpProcessTransport implements AcpTransport {
   AcpProcessTransport(this._process, {void Function(int code)? onExit}) {
+    trackManagedChildProcess(_process.pid);
     _process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
@@ -86,20 +88,15 @@ class AcpProcessTransport implements AcpTransport {
 
   @override
   void close() {
-    if (_code != null) return;
+    if (_code != null || _closing) return;
     _closing = true;
-    unawaited(_process.stdin.close().catchError((_) {}));
-    if (Platform.isWindows) {
-      unawaited(
-        Process.run('taskkill', [
-          '/pid',
-          '${_process.pid}',
-          '/T',
-          '/F',
-        ]).then<void>((_) {}, onError: (Object _) => _process.kill()),
-      );
-    } else {
-      _process.kill();
-    }
+    unawaited(
+      stopProcessTree(
+        _process.pid,
+        exited: _process.exitCode.then<void>((_) {}),
+        timeout: const Duration(seconds: 2),
+        onSignaled: () => unawaited(_process.stdin.close().catchError((_) {})),
+      ),
+    );
   }
 }

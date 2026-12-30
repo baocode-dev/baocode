@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
+import '../platform/process_tree.dart';
 import 'claude_environment.dart';
 import 'claude_release.dart';
 import 'cli_locator.dart';
@@ -322,6 +323,7 @@ class ClaudeRuntime {
         includeParentEnvironment: Platform.isWindows,
         runInShell: cli.throughShell,
       );
+      trackManagedChildProcess(process.pid);
       unawaited(process.stdin.close().catchError((_) {}));
       unawaited(process.stderr.drain<void>().catchError((_) {}));
       final output = process.stdout
@@ -330,7 +332,13 @@ class ClaudeRuntime {
       final code = await process.exitCode.timeout(
         askTimeout,
         onTimeout: () {
-          process.kill(ProcessSignal.sigkill);
+          unawaited(
+            stopProcessTree(
+              process.pid,
+              exited: process.exitCode.then<void>((_) {}),
+              force: true,
+            ),
+          );
           return -1;
         },
       );

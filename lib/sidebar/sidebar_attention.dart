@@ -24,6 +24,7 @@ import '../theme/thickness_border.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/workspace.dart';
 import 'sidebar.dart' show SidebarIconButton, StatusIndicator, relativeTime;
+import 'thread_tag_view.dart';
 
 /// How long an idle thread completed in this run gets the live-completion boost.
 const sidebarAttentionRecentWindow = Duration(hours: 2);
@@ -198,7 +199,8 @@ SidebarAttentionSnapshot collectSidebarAttention(
     if (thread.archived ||
         workspace.isHidden(thread.project) ||
         !workspace.listsInSidebar(thread) ||
-        thread.untouched) {
+        thread.untouched ||
+        !workspace.matchesSidebarTagFilter(thread)) {
       continue;
     }
 
@@ -279,10 +281,8 @@ SidebarAttentionSnapshot collectSidebarAttention(
   }
 
   passive.sort(_compareEntries);
-  final baseEntries = [
-    ...active,
-    ...passive.take(sidebarAttentionMaxRecent),
-  ]..sort(_compareEntries);
+  final baseEntries = [...active, ...passive.take(sidebarAttentionMaxRecent)]
+    ..sort(_compareEntries);
 
   // Aggregate project groups strictly from the capped attention list so only
   // projects present in the total attention list appear as filter chips,
@@ -675,12 +675,58 @@ class _AttentionPopoverState extends State<_AttentionPopover> {
 
         final Widget body;
         if (!snapshot.hasAny) {
+          final tagFiltering = widget.workspace.hasSidebarTagFilter;
           body = Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
-            child: Text(
-              l10n.sidebarAttentionEmpty,
-              textAlign: TextAlign.center,
-              style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  tagFiltering
+                      ? l10n.sidebarTagFilterEmpty
+                      : l10n.sidebarAttentionEmpty,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+                ),
+                if (tagFiltering) ...[
+                  const SizedBox(height: 10),
+                  Semantics(
+                    button: true,
+                    label: l10n.sidebarTagFilterClear,
+                    child: HoverBuilder(
+                      cursor: SystemMouseCursors.click,
+                      builder: (context, hovered) => GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: widget.workspace.clearSidebarTagFilter,
+                        child: OpticalControlSurface(
+                          tier: OpticalControlTier.glass,
+                          hovered: hovered,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          fallbackDecoration: BoxDecoration(
+                            color: hovered
+                                ? AppColors.hover
+                                : Colors.transparent,
+                            border: Border.all(color: AppColors.border),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            l10n.sidebarTagFilterClear,
+                            style: TextStyle(
+                              color: hovered
+                                  ? AppColors.text
+                                  : AppColors.textMuted,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
           );
         } else {
@@ -1269,6 +1315,7 @@ class _AttentionRowState extends State<_AttentionRow> {
     final reasonColor = _reasonColor();
     final diff = thread.diff;
     final leading = _leadingIndicator();
+    final tags = widget.workspace.tagsOf(thread);
     final emphasized = entry.isActive || entry.pinned;
     final showInlinePin = entry.pinned && entry.isActive;
     final canPin =
@@ -1302,6 +1349,7 @@ class _AttentionRowState extends State<_AttentionRow> {
                 child: Row(
                   children: [
                     if (leading != null) ...[leading, const SizedBox(width: 6)],
+                    if (tags.isNotEmpty) ThreadTagStrip(tags: tags),
                     Expanded(
                       child: Text(
                         thread.localizedTitle(l10n),

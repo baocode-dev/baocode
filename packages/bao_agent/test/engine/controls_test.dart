@@ -722,5 +722,37 @@ void main() {
       await h.turn('ping');
       expect(jsonEncode(h.toolResults.single['content']), contains('pong'));
     });
+
+    test('UI set_permission_mode exiting plan injects planExitedReminder once on next turn', () async {
+      h = await Harness.start(
+        permissionMode: 'plan',
+        script: [
+          Reply.text('Drafted plan'),
+          Reply.text('Implemented'),
+          Reply.text('Follow up'),
+        ],
+      );
+
+      // Turn 1 in Plan mode gets planModeReminder.
+      await h.turn('make a plan');
+      expect(sentIn(h.model.turns[0]), contains('You are in plan mode'));
+      expect(sentIn(h.model.turns[0]), isNot(contains('Plan mode is over')));
+
+      // User switches out of Plan mode via UI control request.
+      final resp = await h.request('set_permission_mode', {
+        'mode': 'bypassPermissions',
+      });
+      expect(resp['mode'], 'bypassPermissions');
+
+      // Turn 2 injects planExitedReminder once.
+      await h.turn('now build it');
+      expect(sentIn(h.model.turns[1]), contains('Plan mode is over'));
+      expect(sentIn(h.model.turns[1]), isNot(contains('You are in plan mode')));
+
+      // Turn 3 must NOT inject planExitedReminder a second time.
+      await h.turn('continue');
+      expect(sentIn(h.model.turns[2]), isNot(contains('Plan mode is over')));
+      expect(sentIn(h.model.turns[2]), isNot(contains('You are in plan mode')));
+    });
   });
 }

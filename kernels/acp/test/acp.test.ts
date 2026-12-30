@@ -2200,4 +2200,144 @@ for await (const chunk of Bun.stdin.stream()) {
     const lines = readFileSync(envLog, "utf8").trim().split("\n");
     expect(lines).toEqual(["http://127.0.0.1:7890", "http://127.0.0.1:9999"]);
   });
+
+  test("injects per-session BAOCODE_SESSION_ID from ctx.sessionId or standalone ctx.resume.id", async () => {
+    const dir = makeTempDir();
+    const envLog = join(dir, "session-env.log");
+    const script = join(dir, "session-id-agent.js");
+    writeFileSync(
+      script,
+      `
+const fs = require("node:fs");
+const rl = require("node:readline").createInterface({ input: process.stdin });
+fs.appendFileSync(${JSON.stringify(envLog)}, (process.env.BAOCODE_SESSION_ID || "") + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } }) + "\\n");
+  } else if (msg.method === "session/new") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-new" } }) + "\\n");
+  } else if (msg.method === "session/load") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+  } else if (msg.method === "session/prompt") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+  }
+});
+`,
+    );
+
+    const kernel = createAcpKernel({
+      id: "session-env-acp",
+      binary: process.execPath,
+      args: ["run", script],
+    });
+    const { ctx: host } = makeHostCtx();
+    const emit = createSessionEmitter(() => {}, () => {});
+
+    const s1 = await kernel.createSession({
+      instanceId: "i1",
+      cwd: dir,
+      sessionId: "shared-sess-1",
+      settings: {},
+      host,
+      emit,
+      async beforeEdit() {},
+      async afterEdit() {},
+    });
+    await s1.send({ id: "t1", text: "hi" }, emit);
+    await s1.dispose!();
+
+    const s2 = await kernel.createSession({
+      instanceId: "i2",
+      cwd: dir,
+      resume: { id: "standalone-resume-2", title: "Resumed", updatedAt: new Date().toISOString(), cwd: dir },
+      settings: {},
+      host,
+      emit,
+      async beforeEdit() {},
+      async afterEdit() {},
+    });
+    await s2.send({ id: "t2", text: "hi again" }, emit);
+    await s2.dispose!();
+
+    const lines = readFileSync(envLog, "utf8").trim().split("\n");
+    expect(lines).toEqual(["shared-sess-1", "standalone-resume-2"]);
+  });
+
+  test("session/load omitting currentModeId sends session/set_mode('default') from permissionMode fallback, waits for startPromise in select(), and re-syncs drifted mode before session/prompt", async () => {
+    const dir = makeTempDir();
+    const logFile = join(dir, "mode-sync.log");
+    const script = join(dir, "mode-sync-agent.js");
+    writeFileSync(
+      script,
+      `
+const fs = require("node:fs");
+const rl = require("node:readline").createInterface({ input: process.stdin });
+let failedFirstDefault = false;
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  fs.appendFileSync(${JSON.stringify(logFile)}, msg.method + ":" + JSON.stringify(msg.params ?? {}) + "\\n");
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } }) + "\\n");
+  } else if (msg.method === "session/load") {
+    // Deliberately delay and omit modes.currentModeId to test startPromise wait + unknown mode sync.
+    setTimeout(() => {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { sessionId: msg.params.sessionId } }) + "\\n");
+    }, 30);
+  } else if (msg.method === "session/set_mode") {
+    if (msg.params.modeId === "default" && !failedFirstDefault) {
+      failedFirstDefault = true;
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "transient busy" } }) + "\\n");
+      return;
+    }
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+  } else if (msg.method === "session/prompt") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } }) + "\\n");
+  }
+});
+`,
+    );
+
+    const kernel = createAcpKernel({
+      id: "mode-sync-acp",
+      binary: process.execPath,
+      args: ["run", script],
+    });
+    const { ctx: host } = makeHostCtx();
+    const emit = createSessionEmitter(() => {}, () => {});
+
+    // 1. Resume with permissionMode='bypassPermissions' (no ctx.settings.mode) -> fallback 'default'.
+    const s1 = await kernel.createSession(
+      makeSessionCtx({
+        instanceId: "ms-1",
+        cwd: dir,
+        resume: { id: "saved-plan-acp", title: "Saved", updatedAt: 0, cwd: dir },
+        permissionMode: "bypassPermissions",
+        settings: {},
+        host,
+        emit,
+      }),
+    );
+
+    // Start prepare() and concurrently select mode='plan' then mode='default' while startPromise is in flight.
+    const prep = s1.prepare!(emit);
+    const selPlan = s1.select!("mode", "plan").catch(() => {});
+    const selDefault = s1.select!("mode", "default").catch(() => {});
+    await Promise.all([prep, selPlan, selDefault]);
+
+    // First session/set_mode('default') failed transiently -> send() MUST re-verify and re-send
+    // session/set_mode('default') strictly BEFORE session/prompt.
+    await s1.send({ id: "t1", text: "carry out plan" }, emit);
+    await s1.dispose!();
+
+    const calls = readFileSync(logFile, "utf-8").trim().split("\n");
+    const defaultModeIndices = calls
+      .map((c, idx) => (c.startsWith("session/set_mode:") && c.includes('"modeId":"default"') ? idx : -1))
+      .filter((i) => i >= 0);
+    const promptIndex = calls.findIndex((c) => c.startsWith("session/prompt:"));
+    expect(defaultModeIndices.length).toBeGreaterThanOrEqual(2);
+    expect(promptIndex).toBeGreaterThan(defaultModeIndices[defaultModeIndices.length - 1]!);
+  });
 });

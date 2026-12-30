@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -245,77 +246,78 @@ void main() {
       expect(MemoryLoader(paths).nested(p.join(cwd, 'lib'), {}), isEmpty);
     });
 
-    test('ForeignBrief includes auto memory index, instructions, and toggles', () {
-      final cwd = p.join(root.path, 'work', 'app');
-      Directory(cwd).createSync(recursive: true);
-      final env = {
-        'HOME': paths.home,
-        'CLAUDE_CONFIG_DIR': paths.configDir,
-      };
-      final realCwd = Directory(cwd).resolveSymbolicLinksSync();
-      final expectedDir = p.join(paths.projectDir(realCwd), 'memory');
+    test(
+      'ForeignBrief includes auto memory index, instructions, and toggles',
+      () {
+        final cwd = p.join(root.path, 'work', 'app');
+        Directory(cwd).createSync(recursive: true);
+        final env = {'HOME': paths.home, 'CLAUDE_CONFIG_DIR': paths.configDir};
+        final realCwd = Directory(cwd).resolveSymbolicLinksSync();
+        final expectedDir = p.join(paths.projectDir(realCwd), 'memory');
 
-      // prepareAutoMemory: false does not create the folder yet.
-      final dry = ForeignBrief.of(
-        environment: env,
-        cwd: cwd,
-        prepareAutoMemory: false,
-      );
-      expect(dry.autoMemoryDir, expectedDir);
-      expect(Directory(expectedDir).existsSync(), isFalse);
-      expect(dry.text, allOf(contains('# Memory'), contains(expectedDir)));
+        // prepareAutoMemory: false does not create the folder yet.
+        final dry = ForeignBrief.of(
+          environment: env,
+          cwd: cwd,
+          prepareAutoMemory: false,
+        );
+        expect(dry.autoMemoryDir, expectedDir);
+        expect(Directory(expectedDir).existsSync(), isFalse);
+        expect(dry.text, allOf(contains('# Memory'), contains(expectedDir)));
 
-      // Default prepares the folder and includes # Memory instructions.
-      final fresh = ForeignBrief.of(environment: env, cwd: cwd);
-      expect(Directory(expectedDir).existsSync(), isTrue);
-      expect(fresh.text, allOf(contains('# Memory'), contains(expectedDir)));
-      expect(fresh.files, isEmpty);
+        // Default prepares the folder and includes # Memory instructions.
+        final fresh = ForeignBrief.of(environment: env, cwd: cwd);
+        expect(Directory(expectedDir).existsSync(), isTrue);
+        expect(fresh.text, allOf(contains('# Memory'), contains(expectedDir)));
+        expect(fresh.files, isEmpty);
 
-      // Existing MEMORY.md is loaded as an auto memory file.
-      final indexFile = File(p.join(expectedDir, 'MEMORY.md'));
-      indexFile.writeAsStringSync('- [Prefs](prefs.md) — speak Chinese\n');
-      final loaded = ForeignBrief.of(environment: env, cwd: cwd);
-      expect(
-        loaded.files.any(
-          (f) => f.type == 'auto' && f.path == indexFile.path,
-        ),
-        isTrue,
-      );
-      expect(
-        loaded.text,
-        allOf(contains('speak Chinese'), contains('# Memory')),
-      );
+        // Existing MEMORY.md is loaded as an auto memory file.
+        final indexFile = File(p.join(expectedDir, 'MEMORY.md'));
+        indexFile.writeAsStringSync('- [Prefs](prefs.md) — speak Chinese\n');
+        final loaded = ForeignBrief.of(environment: env, cwd: cwd);
+        expect(
+          loaded.files.any((f) => f.type == 'auto' && f.path == indexFile.path),
+          isTrue,
+        );
+        expect(
+          loaded.text,
+          allOf(contains('speak Chinese'), contains('# Memory')),
+        );
 
-      // Disabled via flagSettings.autoMemoryEnabled = false.
-      final offBySetting = ForeignBrief.of(
-        environment: env,
-        cwd: cwd,
-        flagSettings: const {'autoMemoryEnabled': false},
-      );
-      expect(offBySetting.autoMemoryDir, isNull);
-      expect(offBySetting.files, isEmpty);
-      expect(offBySetting.text, isNull);
+        // Disabled via flagSettings.autoMemoryEnabled = false.
+        final offBySetting = ForeignBrief.of(
+          environment: env,
+          cwd: cwd,
+          flagSettings: const {'autoMemoryEnabled': false},
+        );
+        expect(offBySetting.autoMemoryDir, isNull);
+        expect(offBySetting.files, isEmpty);
+        expect(offBySetting.text, isNull);
 
-      // Disabled via CLAUDE_CODE_DISABLE_AUTO_MEMORY env var.
-      final offByEnv = ForeignBrief.of(
-        environment: {...env, 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'},
-        cwd: cwd,
-      );
-      expect(offByEnv.autoMemoryDir, isNull);
-      expect(offByEnv.text, isNull);
+        // Disabled via CLAUDE_CODE_DISABLE_AUTO_MEMORY env var.
+        final offByEnv = ForeignBrief.of(
+          environment: {...env, 'CLAUDE_CODE_DISABLE_AUTO_MEMORY': '1'},
+          cwd: cwd,
+        );
+        expect(offByEnv.autoMemoryDir, isNull);
+        expect(offByEnv.text, isNull);
 
-      // Custom autoMemoryDirectory setting.
-      final customDir = p.join(root.path, 'custom-mem');
-      Directory(customDir).createSync(recursive: true);
-      File(p.join(customDir, 'MEMORY.md')).writeAsStringSync('- [X](x.md)\n');
-      final custom = ForeignBrief.of(
-        environment: env,
-        cwd: cwd,
-        flagSettings: {'autoMemoryDirectory': customDir},
-      );
-      expect(custom.autoMemoryDir, p.normalize(customDir));
-      expect(custom.text, allOf(contains('- [X](x.md)'), contains(customDir)));
-    });
+        // Custom autoMemoryDirectory setting.
+        final customDir = p.join(root.path, 'custom-mem');
+        Directory(customDir).createSync(recursive: true);
+        File(p.join(customDir, 'MEMORY.md')).writeAsStringSync('- [X](x.md)\n');
+        final custom = ForeignBrief.of(
+          environment: env,
+          cwd: cwd,
+          flagSettings: {'autoMemoryDirectory': customDir},
+        );
+        expect(custom.autoMemoryDir, p.normalize(customDir));
+        expect(
+          custom.text,
+          allOf(contains('- [X](x.md)'), contains(customDir)),
+        );
+      },
+    );
   });
 
   group('settings', () {
@@ -641,6 +643,24 @@ void main() {
       );
     });
 
+    test('already-exited process with completed exited future does not '
+        'signal a reused PID', () async {
+      final unrelated = await Process.start('sleep', ['30']);
+      addTearDown(() async {
+        unrelated.kill(ProcessSignal.sigkill);
+        await unrelated.exitCode;
+      });
+      // Pass a completed exited future alongside an unrelated live PID to
+      // prove killTree never signals a recycled PID after root exit.
+      await killTree(
+        unrelated.pid,
+        exited: Future<void>.value(),
+        escalationDelay: const Duration(milliseconds: 50),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(posixIsProcessAlive(unrelated.pid), isTrue);
+    });
+
     test('Windows\' way, where there is no taskkill: the process', () async {
       final process = await Process.start('sleep', ['30']);
       await killTree(process.pid, windows: true);
@@ -650,6 +670,129 @@ void main() {
       );
     });
   }, skip: Platform.isWindows);
+
+  group('killTree Windows exit-timing guards', () {
+    test('completed exited future skips snapshot and taskkill on Windows '
+        'when no initialSnapshot is provided', () async {
+      var snapshotCalled = false;
+      var taskkillCalled = false;
+      var reapCalled = false;
+
+      await killTree(
+        42424,
+        windows: true,
+        exited: Future<void>.value(),
+        windowsSnapshot: (targetPid) {
+          snapshotCalled = true;
+          return ProcessTreeSnapshot(rootPid: targetPid);
+        },
+        windowsTaskkill: (_) async {
+          taskkillCalled = true;
+        },
+        windowsReapSurvivors: (_) {
+          reapCalled = true;
+        },
+      );
+
+      expect(snapshotCalled, isFalse);
+      expect(taskkillCalled, isFalse);
+      expect(reapCalled, isFalse);
+    });
+
+    test(
+      'chained completed exited future with pre-exit initialSnapshot skips '
+      'snapshot/taskkill and reaps only matching snapshot survivors',
+      () async {
+        var snapshotCalled = false;
+        var taskkillCalled = false;
+        final reaped = <ProcessTreeSnapshot>[];
+        final terminated = <int>[];
+
+        final preExitSnapshot = ProcessTreeSnapshot(
+          rootPid: 5000,
+          descendants: const [5001, 5002, 5003],
+          windowsCreationTimes: const {5001: 111, 5002: 222, 5003: 333},
+        );
+        // Simulates `process.exitCode.then<void>((_) {})` where the underlying
+        // exitCode is already resolved (requiring >1 microtask turn).
+        final chainedExited = Future<int>.value(0).then<void>((_) {});
+
+        await killTree(
+          5000,
+          windows: true,
+          exited: chainedExited,
+          initialSnapshot: preExitSnapshot,
+          windowsSnapshot: (targetPid) {
+            snapshotCalled = true;
+            return ProcessTreeSnapshot(rootPid: targetPid);
+          },
+          windowsTaskkill: (_) async {
+            taskkillCalled = true;
+          },
+          windowsReapSurvivors: (snapshot) {
+            reaped.add(snapshot);
+            reapWindowsSnapshotSurvivors(
+              snapshot,
+              identityOf: (targetPid) => switch (targetPid) {
+                // 5001 still running with exact creationTime -> must terminate.
+                5001 => (
+                  pid: 5001,
+                  creationTime: 111,
+                  executable: r'C:\node\node.exe',
+                ),
+                // 5002 recycled by a newer process -> must skip.
+                5002 => (
+                  pid: 5002,
+                  creationTime: 999,
+                  executable: r'C:\Windows\notepad.exe',
+                ),
+                // 5003 already exited -> must skip.
+                _ => null,
+              },
+              terminate: (targetPid) {
+                terminated.add(targetPid);
+                return true;
+              },
+            );
+          },
+        );
+
+        expect(snapshotCalled, isFalse);
+        expect(taskkillCalled, isFalse);
+        expect(reaped, [same(preExitSnapshot)]);
+        expect(terminated, [5001]);
+      },
+    );
+
+    test('running process (pending exited future) snapshots, runs taskkill, '
+        'and reaps survivors in order on Windows', () async {
+      final events = <String>[];
+      final pending = Completer<void>();
+      final captured = ProcessTreeSnapshot(
+        rootPid: 6000,
+        descendants: const [6001],
+        windowsCreationTimes: const {6001: 777},
+      );
+
+      await killTree(
+        6000,
+        windows: true,
+        exited: pending.future,
+        windowsSnapshot: (targetPid) {
+          events.add('snapshot:$targetPid');
+          return captured;
+        },
+        windowsTaskkill: (targetPid) async {
+          events.add('taskkill:$targetPid');
+        },
+        windowsReapSurvivors: (snapshot) {
+          events.add('reap:${snapshot.descendants.join(",")}');
+        },
+      );
+
+      expect(events, ['snapshot:6000', 'taskkill:6000', 'reap:6001']);
+    });
+  });
 
   test('a conversation told as text: tools, pictures, notes left out', () {
     final text = transcriptText([

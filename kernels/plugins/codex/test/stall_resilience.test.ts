@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -12,6 +12,7 @@ import {
 import plugin, { setCodexSessionTimingsForTest } from "../src/index.ts";
 import { prepareCodexMcpConfig, setCodexMcpRelayTimeoutsForTest } from "../src/mcp.ts";
 import { setModelRetryDelaysForTest } from "../src/models.ts";
+import { writeFakeExecutable } from "./harness.ts";
 
 const cleanup: Array<() => Promise<void>> = [];
 
@@ -25,9 +26,7 @@ afterEach(async () => {
 });
 
 function writeFakeCodexAppServer(dir: string, logPath: string): string {
-  const scriptPath = join(dir, "fake-codex-stall.mjs");
-  const script = `#!/usr/bin/env bun
-import { appendFileSync } from "node:fs";
+  const script = `import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const logPath = ${JSON.stringify(logPath)};
@@ -41,7 +40,7 @@ const pending = new Map();
 
 const event = (method, params) => send({ method, params: { threadId: tid, ...params } });
 
-for await (const line of createInterface({ input: process.stdin })) {
+for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
   if (!line.trim()) continue;
   const msg = JSON.parse(line);
   if (msg.id !== undefined && !msg.method) {
@@ -104,7 +103,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (text === "DRIP_PROGRESS") {
         (async () => {
           for (let i = 0; i < 5; i++) {
-            await Bun.sleep(45);
+            await new Promise((r) => setTimeout(r, 45));
             event("item/agentMessage/delta", { turnId: active, itemId: "m1", delta: "p" + i });
           }
           event("item/completed", { turnId: active, item: { id: "m1", type: "agentMessage", text: "p0p1p2p3p4" } });
@@ -136,28 +135,27 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
 }
 `;
-  writeFileSync(scriptPath, script, "utf8");
-  chmodSync(scriptPath, 0o755);
-  return scriptPath;
+  return writeFakeExecutable(dir, "fake-codex-stall", script);
 }
 
-function startSession(
+async function startSession(
   extraEnv: Record<string, string> = {},
-): {
+): Promise<{
   session: KernelSession;
   send: (id: string, text: string) => Promise<void>;
   events: KernelEvent[];
   logPath: string;
-} {
+}> {
   const dir = mkdtempSync(join(tmpdir(), "baocode-codex-stall-"));
   const logPath = join(dir, "codex.jsonl");
   const fakeBin = writeFakeCodexAppServer(dir, logPath);
   const events: KernelEvent[] = [];
   const emit = createSessionEmitter((ev) => events.push(ev), () => {});
 
+  const hostInfo = { isRemote: false, platform: process.platform, arch: process.arch };
   const host: KernelHostContext = {
     protocolVersion: 2,
-    appVersion: "1.0.0",
+    appVersion: "2.0.19",
     platform: process.platform,
     arch: process.arch,
     dataDir: dir,
@@ -167,7 +165,7 @@ function startSession(
     secrets: {},
     proxyEnv: {},
     env: { ...(process.env as Record<string, string | undefined>), ...extraEnv },
-    hostInfo: { isRemote: false, platform: process.platform, arch: process.arch },
+    hostInfo,
     log() {},
     async openUrl() {
       return true;
@@ -179,6 +177,7 @@ function startSession(
     },
     reportActionProgress() {},
     reportQuotaUpdated() {},
+    reportAccountsUpdated() {},
     reportStatusUpdated() {},
     reportModelsUpdated() {},
     async promptInput() {
@@ -199,8 +198,13 @@ function startSession(
     },
     storeNote() {},
     async readStoreChain() {
-      return [];
+      return { chain: [] };
     },
+    async getSecret() {
+      return null;
+    },
+    async setSecret() {},
+    async deleteSecret() {},
   };
 
   const ctx: KernelSessionContext = {
@@ -209,24 +213,28 @@ function startSession(
     settings: {},
     mcpServers: [],
     sdkServers: [],
+    hostInfo,
     host,
     emit,
+    emitStream() {},
     async beforeEdit() {},
     async afterEdit() {},
   };
 
-  const session = plugin.createSession(ctx);
+  const session = await plugin.createSession(ctx);
   cleanup.push(async () => {
-    await session.dispose();
+    await session.dispose?.();
     rmSync(dir, { recursive: true, force: true });
   });
-  const send = (id: string, text: string) => session.send({ id, text }, emit);
+  const send = async (id: string, text: string) => {
+    await session.send({ id, text }, emit);
+  };
   return { session, send, events, logPath };
 }
 
 describe("Codex plugin cancel and MCP relay resilience E2E", () => {
   test("live deltas and pending approval complete cleanly", async () => {
-    const { session, send, events } = startSession();
+    const { session, send, events } = await startSession();
 
     await send("t-drip", "DRIP_PROGRESS");
     const dripEnded = events.find(
@@ -260,7 +268,7 @@ describe("Codex plugin cancel and MCP relay resilience E2E", () => {
     setCodexSessionTimingsForTest({
       cancelGraceMs: 80,
     });
-    const { session, send, events, logPath } = startSession({ HUNG_INTERRUPT: "1" });
+    const { session, send, events, logPath } = await startSession({ HUNG_INTERRUPT: "1" });
 
     const first = send("t-1", "SILENT_HANG");
     const deadline = Date.now() + 3_000;

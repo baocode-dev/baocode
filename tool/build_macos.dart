@@ -100,6 +100,8 @@ const _required = [
   'Contents/Frameworks/bao_pty.framework',
   // The phones' link: iroh (bao_iroh's hook/build.dart builds it).
   'Contents/Frameworks/bao_iroh.framework',
+  // On-device speech recognition: tinyasr (bao_asr's hook/build.dart builds it).
+  'Contents/Frameworks/bao_asr.framework',
   // Finder's context menu (macos/FinderExtension), which Settings → General
   // turns on.
   'Contents/PlugIns/FinderExtension.appex',

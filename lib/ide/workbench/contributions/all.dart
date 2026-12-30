@@ -19,6 +19,7 @@ import 'quick_input.dart';
 import 'scm.dart';
 import 'search.dart';
 import 'terminal.dart';
+import 'todo_tree.dart';
 import 'window.dart';
 
 List<WorkbenchContribution> createWorkbenchContributions(
@@ -37,6 +38,7 @@ List<WorkbenchContribution> createWorkbenchContributions(
   LayoutContribution(services),
   QuickInputContribution(services),
   SearchContribution(services),
+  TodoTreeContribution(services),
   EditorCommandsContribution(services),
   WindowContribution(services),
   ExtensionsContribution(services),

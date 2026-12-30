@@ -25,6 +25,7 @@ add_executable(${BINARY_NAME} WIN32
   "stash_ocr.cpp"
   "utils.cpp"
   "view_window.cpp"
+  "voice_audio.cpp"
   "win32_window.cpp"
   "window_channel.cpp"
   "${FLUTTER_MANAGED_DIR}/generated_plugin_registrant.cc"

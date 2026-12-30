@@ -36,6 +36,30 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.0.20">
+    <h2 class="plain"><a href="#v2.0.20">2.0.20</a></h2>
+    <p>This release adds on-device long-press Space voice input, the built-in cross-plugin CLI scheduler baocode-schedule, a built-in Todo Tree panel with comment highlights, conversation color and text tags, drag-to-composer session references, unified Agent/Ask/Plan/Orchestrator mode persistence, Protocol v3 link and background tray hosting, native multi-field plugin forms and consented model proxying, per-model maxOutputTokens, per-host remote Claude Code model visibility, plus Codex v0.3.0 and Antigravity v0.1.7 plugin updates. It also bounds streaming memory usage, prevents orphan process tree leaks across all platforms, and fixes Codex account switching, Orchestrator, SSH, draft image, Stash, Markdown, and search issues.</p>
+    <p>New</p>
+    <ul>
+    <li>Voice input &amp; scheduler: add on-device voice input with automatic language detection and long-press Space dictation; ship the built-in cross-plugin CLI scheduler baocode-schedule with persistent delayed, scheduled, and recurring tasks that survive restarts.</li>
+    <li>Workspace &amp; sidebar: add a built-in Todo Tree sidebar panel with editor comment tag highlights; support color and text tags on conversations with a popover picker; drag sidebar conversations into the composer as inline session references; unify per-session persistence for Agent, Ask, Plan, and Orchestrator modes across restarts and switches, remembering Orchestrator for new chats.</li>
+    <li>Link v3 &amp; background hosting: introduce Protocol v3 multi-stream linking with dual-ALPN negotiation, incremental sync, content-addressed chunk transfers, remote host brokering, and pairing authorization; add system tray close-to-background hosting with OS sleep/wake hooks; hide or show remote Claude Code models per SSH host or from the model picker.</li>
+    <li>Plugins &amp; models: add native multi-field dialog forms via host.promptForm and user-consented host.modelProxy with per-provider approval and plugin-scoped usage attribution; support custom per-model maxOutputTokens; release Codex plugin v0.3.0 and Antigravity plugin v0.1.7 with security, stability, and parity updates.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Memory &amp; responsiveness: serialize usage trace writes through a bounded queue with 64 KiB chunked gzip streaming, atomic temp files, and tighter body budgets; release large proxy request payloads before streaming and skip cross-isolate copies when tracing is off, fixing Windows high-memory spikes and crashes during long concurrent streams; cache context usage summaries to cut rebuild jank.</li>
+    <li>Screen, link &amp; transport: route dual-stream remote screen over a dedicated media stream with closed-loop frame-rate pacing and bounded decode queues; add HTTP proxy passthrough, ping handling, wake refresh, and v3 online status, path, and RTT reporting; decouple remote transport abstractions and harden offline bundles.</li>
+    <li>Quota &amp; search ergonomics: unify the popover quota bar to used percentage; rank Files first for non-empty searches and keep the side panel file tree open from search results and conversation file links.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Processes, accounts &amp; proxy: prevent orphan process tree leaks across platforms with PID/PGID reuse guards and clean Windows PTY startup teardown; fix Codex live account switching with automatic quota failover and sync collaboration mode on the first turn after resume; map Responses context_length_exceeded errors to 400 and auto-compact once; resolve suffix-less explicit effort, preserve plugin upstream groups, ASCII-escape usage scope headers, guard proxy-only headers, and fail fast on local request errors.</li>
+    <li>Orchestrator &amp; plugins: release coordinator and working-directory scope when exiting idle orchestration; preserve session context when switching models with a reason; prioritize auth failures over quota with one alert per stall and ignore stale retry notices; allow panning wide Orchestrator graphs to all nodes with intact off-screen hit-testing; block pre-initialize RPC races and duplicate action progress bars; skip trailing live status items when detecting closing Bot replies; match truncated Antigravity background command arguments; defer Claude Code onboarding and isolate managed skills inside app data storage.</li>
+    <li>Link, SSH &amp; everyday editing: bridge paired phone permissions and screen toggles with immediate persisted unpair revocation, bounded pre-session media streams, upload limits, and legacy event push; trigger full remote re-bootstrap when the server binary is missing on resume; preserve queued images when restoring drafts after restart; keep Stash notes and attachments when a merge fails; show source when opening Markdown diffs or agent changes.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.0.19">
     <h2 class="plain"><a href="#v2.0.19">2.0.19</a></h2>
     <p>This release adds queued prompt holding, minimap message review marks, tab drag-to-split, optional project folder trees, unified model display names, Codex native integration, per-server Claude Code update channels, swarm deadlock recovery, and Winc project launch, while cutting typing and usage-flush overhead, tightening Orchestrator and plugin reliability, and fixing SSH, Markdown, and desktop UI edge cases.</p>

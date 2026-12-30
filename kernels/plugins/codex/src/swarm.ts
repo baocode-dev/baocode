@@ -157,19 +157,27 @@ export async function readSwarmTranscript(
       for (const turn of page.data ?? []) {
         for (const item of (turn.items ?? []).slice().reverse()) {
           const index = steps.length;
-          if (item.type === "agentMessage" && visibleMessage(item))
-            steps.push({ index, kind: "reply", title: "Codex", detail: visibleMessage(item) });
-          else if (
-            item.type === "reasoning" &&
-            Array.isArray(item.summary) &&
-            item.summary.length
-          ) {
-            steps.push({
-              index,
-              kind: "thought",
-              title: "Reasoning",
-              detail: item.summary.join("\n"),
-            });
+          if (item.type === "agentMessage") {
+            const visible = visibleMessage(item);
+            if (visible) {
+              steps.push({ index, kind: "reply", title: "Codex", detail: visible });
+            }
+          } else if (item.type === "reasoning") {
+            const summary = Array.isArray(item.summary)
+              ? item.summary.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+              : [];
+            const content = Array.isArray(item.content)
+              ? item.content.filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+              : [];
+            const detail = summary.length ? summary.join("\n") : content.join("\n");
+            if (detail) {
+              steps.push({
+                index,
+                kind: "thought",
+                title: "Reasoning",
+                detail,
+              });
+            }
           } else if (
             ["commandExecution", "mcpToolCall", "fileChange", "webSearch"].includes(
               String(item.type),

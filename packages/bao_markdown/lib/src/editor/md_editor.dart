@@ -176,6 +176,7 @@ typedef _RowKey = (
   bool hidden,
   int definitions,
   int look,
+  (int, int)? muted,
 );
 
 /// Block chrome a row asks the sliver to paint behind it, merged across
@@ -223,6 +224,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
   _Reveal? _reveal;
   int _seenVersion = -1;
   TextSelection _seenSelection = const TextSelection.collapsed(offset: -1);
+  TextRange? _seenMutedRange;
 
   // Breathing border pulse for revealed line ranges.
   AnimationController? _pulseController;
@@ -243,6 +245,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
     _focus.addListener(_focusChanged);
     _seenVersion = controller.textVersion;
     _seenSelection = controller.selection;
+    _seenMutedRange = controller.mutedRange;
     if (widget.autofocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) FocusScope.of(context).autofocus(_focus);
@@ -277,6 +280,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
       _clearRevealPulse();
       _seenVersion = controller.textVersion;
       _seenSelection = controller.selection;
+      _seenMutedRange = controller.mutedRange;
       _look++;
       _syncRemote();
     }
@@ -335,12 +339,17 @@ class MarkdownEditorState extends State<MarkdownEditor>
     final textChanged = controller.textVersion != _seenVersion;
     final selection = controller.selection;
     final selectionChanged = selection != _seenSelection;
+    final muted = controller.mutedRange;
+    final mutedChanged = muted != _seenMutedRange;
     _seenVersion = controller.textVersion;
     _seenSelection = selection;
+    _seenMutedRange = muted;
     _paint.changed();
-    if (textChanged) {
-      _clearRevealPulse();
-      if (_rows.length > controller.lines.lineCount + 512) _pruneRows();
+    if (textChanged || mutedChanged) {
+      if (textChanged) {
+        _clearRevealPulse();
+        if (_rows.length > controller.lines.lineCount + 512) _pruneRows();
+      }
       setState(() {});
     } else if (selectionChanged) {
       if (!_skipNextCaretReveal) _clearRevealPulse();
@@ -608,6 +617,18 @@ class MarkdownEditorState extends State<MarkdownEditor>
     final hidden =
         _isHiddenFrontMatter(index, info) ||
         (!inBlock && _isHiddenComment(index, info));
+    final mutedRange = controller.mutedRange;
+    (int, int)? muted;
+    if (mutedRange != null && mutedRange.isValid && !mutedRange.isCollapsed) {
+      final lineStart = controller.lineStart(index);
+      final lineEnd = controller.lineEnd(index);
+      if (mutedRange.start < lineEnd && mutedRange.end > lineStart) {
+        muted = (
+          math.max(mutedRange.start, lineStart) - lineStart,
+          math.min(mutedRange.end, lineEnd) - lineStart,
+        );
+      }
+    }
     return (
       text,
       info,
@@ -620,6 +641,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
       hidden,
       info.hasInline ? controller.blocks.definitionsVersion : 0,
       _look,
+      muted,
     );
   }
 
@@ -679,6 +701,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
         ),
       ),
       code: key.$7 as List<InlineSpan>?,
+      muted: key.$12,
     );
   }
 

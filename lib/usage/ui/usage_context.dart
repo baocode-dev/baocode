@@ -33,14 +33,36 @@ class UsageContextSection extends StatefulWidget {
     required this.summary,
     this.agentLabel,
     this.height = 170,
+    @visibleForTesting this.formatWhen,
   });
 
   final UsageSummary summary;
   final String Function(String agent)? agentLabel;
   final double height;
+  final String Function(DateTime at, {DateTime? now})? formatWhen;
 
   @override
   State<UsageContextSection> createState() => _UsageContextSectionState();
+}
+
+class _ContextAgentCache {
+  const _ContextAgentCache({
+    required this.agent,
+    required this.requests,
+    required this.peak,
+    required this.compactionCount,
+    required this.compactions,
+    required this.costText,
+    required this.columns,
+  });
+
+  final String agent;
+  final List<UsageCall> requests;
+  final int peak;
+  final int compactionCount;
+  final Map<int, String> compactions;
+  final String? costText;
+  final List<UsageColumn> columns;
 }
 
 class _UsageContextSectionState extends State<UsageContextSection> {
@@ -50,9 +72,68 @@ class _UsageContextSectionState extends State<UsageContextSection> {
   /// Its request picked; the latest while none is.
   int? _picked;
 
-  /// Each agent's requests that had a context: the main agent's own (and
-  /// its compactions), a subagent's or orchestrator worker's own.
-  Map<String, List<UsageCall>> get _byAgent {
+  UsageSummary? _groupedSummary;
+  Map<String, List<UsageCall>> _byAgentCache = const {};
+  List<String> _agentsCache = const [];
+
+  _ContextAgentCache? _agentCache;
+  Locale? _cachedLocale;
+  UsagePrices? _subscribedPrices;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncPricesSubscription();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final locale = Localizations.maybeLocaleOf(context);
+    if (locale != _cachedLocale) {
+      _cachedLocale = locale;
+      _agentCache = null;
+    }
+  }
+
+  @override
+  void didUpdateWidget(UsageContextSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.summary, widget.summary)) {
+      _groupedSummary = null;
+      _byAgentCache = const {};
+      _agentsCache = const [];
+      _agentCache = null;
+    } else if (oldWidget.formatWhen != widget.formatWhen) {
+      _agentCache = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _subscribedPrices?.removeListener(_onPricesChanged);
+    _subscribedPrices = null;
+    super.dispose();
+  }
+
+  void _syncPricesSubscription() {
+    final current = UsagePrices.current;
+    if (identical(_subscribedPrices, current)) return;
+    _subscribedPrices?.removeListener(_onPricesChanged);
+    _subscribedPrices = current;
+    current.addListener(_onPricesChanged);
+    _agentCache = null;
+  }
+
+  void _onPricesChanged() {
+    _agentCache = null;
+    if (mounted) setState(() {});
+  }
+
+  /// Ensures each agent's requests and sorted agent list are computed once per
+  /// [UsageSummary] instance.
+  void _ensureGrouped() {
+    if (identical(_groupedSummary, widget.summary)) return;
     final byAgent = <String, List<UsageCall>>{};
     for (final call in widget.summary.calls) {
       if (call.failed || call.cancelled || call.prompt <= 0) continue;
@@ -66,19 +147,6 @@ class _UsageContextSectionState extends State<UsageContextSection> {
       }
       (byAgent[agent] ??= []).add(call);
     }
-    return byAgent;
-  }
-
-  void _pick(String agent) => setState(() {
-    _agent = agent;
-    _picked = null;
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final byAgent = _byAgent;
-    if (byAgent.isEmpty) return const SizedBox.shrink();
     // The main agent first, then the subagents as they started.
     final agents = byAgent.keys.toList()
       ..sort((a, b) {
@@ -86,36 +154,31 @@ class _UsageContextSectionState extends State<UsageContextSection> {
         if (b.isEmpty) return 1;
         return byAgent[a]!.first.at.compareTo(byAgent[b]!.first.at);
       });
-    final agent = byAgent.containsKey(_agent) ? _agent : agents.first;
-    final requests = byAgent[agent]!;
-    // None picked: the latest, the context as it is now.
-    final picked = (_picked ?? requests.length - 1).clamp(
-      0,
-      requests.length - 1,
-    );
-    final call = requests[picked];
-    final peak = requests.fold(0, (top, c) => math.max(top, c.prompt));
-    final compactions = {
-      for (final (i, c) in requests.indexed)
-        if (c.requestClass == UsageClass.compaction)
-          i: l10n.ustatCompactedFrom(UsageFormat.tokens(c.prompt))
-        else if (c.compacted)
-          i: l10n.ustatCompactedAfter,
-    };
-    String label(String agent) {
-      if (agent.isEmpty) return l10n.ustatMainAgent;
-      if (widget.agentLabel case final cb?) return cb(agent);
-      if (UsageCall.isWorkerKey(agent)) {
-        final raw = agent.substring(UsageCall.workerKeyPrefix.length);
-        final first = byAgent[agent]?.firstOrNull;
-        final name = first?.effectiveWorkerName;
-        if (name != null && name.isNotEmpty) return name;
-        return raw.length > 8 ? raw.substring(0, 8) : raw;
-      }
-      return agent;
-    }
+    _groupedSummary = widget.summary;
+    _byAgentCache = byAgent;
+    _agentsCache = agents;
+    _agentCache = null;
+  }
 
-    final prices = UsagePrices.current;
+  _ContextAgentCache _ensureAgentCache(
+    String agent,
+    List<UsageCall> requests,
+    AppLocalizations l10n,
+    UsagePrices prices,
+  ) {
+    final cached = _agentCache;
+    if (cached != null && cached.agent == agent) return cached;
+    final peak = requests.fold(0, (top, c) => math.max(top, c.prompt));
+    var compactionCount = 0;
+    final compactions = <int, String>{};
+    for (final (i, c) in requests.indexed) {
+      if (c.requestClass == UsageClass.compaction) {
+        compactionCount++;
+        compactions[i] = l10n.ustatCompactedFrom(UsageFormat.tokens(c.prompt));
+      } else if (c.compacted) {
+        compactions[i] = l10n.ustatCompactedAfter;
+      }
+    }
     String? costOf(UsageCall c) => switch (prices.callCost(c)) {
       (:final amount, :final currency) => UsagePrices.money(amount, currency),
       null => null,
@@ -129,6 +192,70 @@ class _UsageContextSectionState extends State<UsageContextSection> {
     String time(DateTime at) => days
         ? '${UsageFormat.day(at)} ${UsageFormat.clock(at)}'
         : UsageFormat.clock(at);
+    final now = DateTime.now();
+    final formatWhen = widget.formatWhen ?? UsageFormat.when;
+    final columns = <UsageColumn>[
+      for (final (i, c) in requests.indexed)
+        (
+          label: time(c.at),
+          title: [
+            '#${i + 1}  ${formatWhen(c.at, now: now)}',
+            c.model,
+            ?costOf(c),
+            if (c.speed case final speed?) UsageFormat.speed(speed),
+          ].join('  ·  '),
+          values: _stack(c),
+        ),
+    ];
+    return _agentCache = _ContextAgentCache(
+      agent: agent,
+      requests: requests,
+      peak: peak,
+      compactionCount: compactionCount,
+      compactions: compactions,
+      costText: prices.costOf(requests).text,
+      columns: columns,
+    );
+  }
+
+  void _pick(String agent) => setState(() {
+    _agent = agent;
+    _picked = null;
+    if (_agentCache?.agent != agent) _agentCache = null;
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    _syncPricesSubscription();
+    _ensureGrouped();
+    final byAgent = _byAgentCache;
+    if (byAgent.isEmpty) return const SizedBox.shrink();
+    final agents = _agentsCache;
+    final agent = byAgent.containsKey(_agent) ? _agent : agents.first;
+    final requests = byAgent[agent]!;
+    // None picked: the latest, the context as it is now.
+    final picked = (_picked ?? requests.length - 1).clamp(
+      0,
+      requests.length - 1,
+    );
+    final call = requests[picked];
+    final prices = UsagePrices.current;
+    final view = _ensureAgentCache(agent, requests, l10n, prices);
+
+    String label(String agent) {
+      if (agent.isEmpty) return l10n.ustatMainAgent;
+      if (widget.agentLabel case final cb?) return cb(agent);
+      if (UsageCall.isWorkerKey(agent)) {
+        final raw = agent.substring(UsageCall.workerKeyPrefix.length);
+        final first = byAgent[agent]?.firstOrNull;
+        final name = first?.effectiveWorkerName;
+        if (name != null && name.isNotEmpty) return name;
+        return raw.length > 8 ? raw.substring(0, 8) : raw;
+      }
+      return agent;
+    }
+
     final series = [
       (label: l10n.ustatTokenCacheRead, color: UsagePalette.cacheRead),
       (label: l10n.ustatTokenInput, color: UsagePalette.input),
@@ -139,16 +266,11 @@ class _UsageContextSectionState extends State<UsageContextSection> {
       title: l10n.ustatContextGrowth,
       subtitle: [
         l10n.ustatContextNow(UsageFormat.tokens(requests.last.prompt)),
-        l10n.ustatContextPeak(UsageFormat.tokens(peak)),
+        l10n.ustatContextPeak(UsageFormat.tokens(view.peak)),
         l10n.ustatRequests(requests.length),
-        if (compactions.isNotEmpty)
-          l10n.ustatCompactions(
-            requests
-                .where((c) => c.requestClass == UsageClass.compaction)
-                .length,
-          ),
-        if (prices.costOf(requests).text case final cost?)
-          '${l10n.ustatCost} $cost',
+        if (view.compactions.isNotEmpty)
+          l10n.ustatCompactions(view.compactionCount),
+        if (view.costText case final cost?) '${l10n.ustatCost} $cost',
       ].join('  ·  '),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -184,25 +306,13 @@ class _UsageContextSectionState extends State<UsageContextSection> {
             series: series,
             format: UsageFormat.tokens,
             selected: _picked == null ? null : picked,
-            marks: compactions,
+            marks: view.compactions,
             hint: l10n.ustatContextPickHint,
             selectedHint: l10n.ustatContextUnpickHint,
             // The one picked, again: none picked.
             onTapColumn: (i) =>
                 setState(() => _picked = _picked == i ? null : i),
-            columns: [
-              for (final (i, c) in requests.indexed)
-                (
-                  label: time(c.at),
-                  title: [
-                    '#${i + 1}  ${UsageFormat.when(c.at)}',
-                    c.model,
-                    ?costOf(c),
-                    if (c.speed case final speed?) UsageFormat.speed(speed),
-                  ].join('  ·  '),
-                  values: _stack(c),
-                ),
-            ],
+            columns: view.columns,
           ),
           const SizedBox(height: 12),
           Container(height: 1, color: UsagePalette.grid),

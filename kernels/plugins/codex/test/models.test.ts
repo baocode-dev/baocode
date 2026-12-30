@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { KernelHostContext } from "@baocode/kernel-sdk";
@@ -11,9 +11,14 @@ import {
   DEFAULT_MODELS,
   getModels,
   listModels,
+  MODEL_DISCOVERY_TIMEOUT_MS,
+  readCachedModels,
   readLastModels,
   saveLastModels,
+  setModelDiscoveryTimeoutForTest,
 } from "../src/models.ts";
+import { codexClientRegistry, resolveCodexAuthConfig } from "../src/shared_contracts.ts";
+import { writeFakeExecutable } from "./harness.ts";
 
 function server(...responses: unknown[]) {
   const requests: unknown[] = [];
@@ -29,47 +34,79 @@ function server(...responses: unknown[]) {
 }
 
 const dirs: string[] = [];
-afterEach(() => {
+afterEach(async () => {
+  setModelDiscoveryTimeoutForTest();
+  await codexClientRegistry.stopAll();
+  codexClientRegistry.resetForTest();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function picker(mode: string) {
-  const dir = mkdtempSync(join(tmpdir(), "baocode-models-"));
-  dirs.push(dir);
+function picker(
+  mode: string,
+  opts?: {
+    delayMs?: number;
+    modelsJson?: string;
+    config?: Record<string, unknown>;
+    secrets?: Record<string, string>;
+    dir?: string;
+  },
+) {
+  const dir = opts?.dir ?? mkdtempSync(join(tmpdir(), "baocode-models-"));
+  if (!opts?.dir) dirs.push(dir);
   const log = join(dir, "calls.txt");
-  const binaryPath = join(dir, "fake-codex");
-  writeFileSync(
-    binaryPath,
-    `#!${process.execPath}
-    import { appendFileSync, writeFileSync } from "node:fs";
-    import { createInterface } from "node:readline";
-    writeFileSync(process.env.TEST_LOG + ".pid", String(process.pid));
-    for await (const line of createInterface({input: process.stdin})) {
-      const {method,id} = JSON.parse(line);
-      appendFileSync(process.env.TEST_LOG, method + "\\n");
-      if (id === undefined) continue;
-      if (method === "initialize") console.log(JSON.stringify({id, result: {}}));
-      else if (process.env.MODE === "normal") {
-        console.log(JSON.stringify({id, result: {data: [
-          {id:"a"}, {id:"b",isDefault:true,supportedReasoningEfforts:["max"]},
-        ]}}));
-      } else if (process.env.MODE !== "timeout") {
-        const code = process.env.MODE === "old" ? -32601 : -32000;
-        console.log(JSON.stringify({id, error:{code, message:"private information"}}));
-      }
-    }
-  `,
-    { mode: 0o755 },
+  const spawns = join(dir, "spawns.txt");
+  const binaryPath = writeFakeExecutable(
+    dir,
+    "fake-codex",
+    `import { appendFileSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+writeFileSync(process.env.TEST_LOG + ".pid", String(process.pid));
+appendFileSync(process.env.TEST_SPAWNS, String(process.pid) + "\\n");
+const delayMs = Number(process.env.TEST_DELAY_MS || "0");
+for await (const line of createInterface({ input: process.stdin })) {
+  if (!line.trim()) continue;
+  const { method, id } = JSON.parse(line);
+  appendFileSync(process.env.TEST_LOG, method + "\\n");
+  if (id === undefined) continue;
+  if (method === "initialize") {
+    console.log(JSON.stringify({ id, result: { userAgent: "fake/0.180.0", codexHome: process.env.CODEX_HOME } }));
+  } else if (process.env.MODE === "normal") {
+    if (delayMs > 0) await Bun.sleep(delayMs);
+    const data = process.env.TEST_MODELS_JSON
+      ? JSON.parse(process.env.TEST_MODELS_JSON)
+      : [{ id: "a" }, { id: "b", isDefault: true, supportedReasoningEfforts: ["max"] }];
+    console.log(JSON.stringify({ id, result: { data } }));
+  } else if (process.env.MODE !== "timeout") {
+    const code = process.env.MODE === "old" ? -32601 : -32000;
+    console.log(JSON.stringify({ id, error: { code, message: "private information" } }));
+  }
+}
+`,
   );
   const ctx = {
-    config: { binaryPath },
+    config: { binaryPath, ...(opts?.config ?? {}) },
+    secrets: { ...(opts?.secrets ?? {}) },
+    proxyEnv: {},
     appVersion: "test",
     pluginDataDir: dir,
-    env: { HOME: dir, CODEX_HOME: dir, TEST_LOG: log, MODE: mode },
+    env: {
+      HOME: dir,
+      USERPROFILE: dir,
+      CODEX_HOME: dir,
+      TEST_LOG: log,
+      TEST_SPAWNS: spawns,
+      MODE: mode,
+      ...(opts?.delayMs ? { TEST_DELAY_MS: String(opts.delayMs) } : {}),
+      ...(opts?.modelsJson ? { TEST_MODELS_JSON: opts.modelsJson } : {}),
+    },
   } as unknown as KernelHostContext;
   return {
+    dir,
     ctx,
-    calls: () => readFileSync(log, "utf8").trim().split("\n"),
+    binaryPath,
+    calls: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []),
+    spawnCount: () =>
+      existsSync(spawns) ? readFileSync(spawns, "utf8").trim().split("\n").filter(Boolean).length : 0,
     assertClosed() {
       const pid = Number(readFileSync(log + ".pid", "utf8"));
       expect(() => process.kill(pid, 0)).toThrow();
@@ -185,7 +222,7 @@ describe("Codex model discovery", () => {
     );
   });
 
-  test("extracts per-model fast service tiers across modern and legacy catalog shapes", async () => {
+  test("extracts per-model fast/ultrafast service tiers and 0.180.0 defaultServiceTier, inputModalities, upgradeInfo", async () => {
     const { client } = server({
       data: [
         {
@@ -193,8 +230,26 @@ describe("Codex model discovery", () => {
           displayName: "Modern Fast",
           serviceTiers: [
             { id: "priority", name: "Fast", description: "2x speed, increased usage" },
+            { id: "ultrafast", name: "Ultrafast", description: "4x speed, highest tier" },
           ],
-          additionalSpeedTiers: ["fast"],
+          additionalSpeedTiers: ["fast", "ultrafast"],
+          defaultServiceTier: "priority",
+          inputModalities: ["text", "image", "audio", "unknown"],
+          upgradeInfo: {
+            model: "gpt-6-codex",
+            upgradeCopy: "Switch to GPT-6 Codex",
+            modelLink: "https://openai.com/models/gpt-6-codex",
+            migrationMarkdown: "No breaking changes.",
+            retirementAt: 1893456000,
+          },
+        },
+        {
+          model: "ultrafast-only",
+          displayName: "Ultrafast Only",
+          additionalSpeedTiers: ["ultrafast"],
+          default_service_tier: "ultrafast",
+          input_modalities: ["text", "image"],
+          upgrade: "gpt-6-mini",
         },
         {
           model: "modern-no-fast",
@@ -226,8 +281,41 @@ describe("Codex model discovery", () => {
         description: "2x speed, increased usage",
         icon: "fast",
       },
+      {
+        id: "ultrafast",
+        label: "Ultrafast",
+        description: "4x speed, highest tier",
+        icon: "fast",
+      },
     ]);
     expect(result.fastWireTierByModel["modern-fast"]).toBe("priority");
+    expect(result.serviceTierWireByModel?.["modern-fast"]).toEqual({
+      fast: "priority",
+      ultrafast: "ultrafast",
+    });
+    expect(result.defaultServiceTierByModel?.["modern-fast"]).toBe("priority");
+    expect(result.inputModalitiesByModel?.["modern-fast"]).toEqual(["text", "image", "audio"]);
+    expect(result.upgradeInfoByModel?.["modern-fast"]).toEqual({
+      model: "gpt-6-codex",
+      upgradeCopy: "Switch to GPT-6 Codex",
+      modelLink: "https://openai.com/models/gpt-6-codex",
+      migrationMarkdown: "No breaking changes.",
+      retirementAt: 1893456000,
+    });
+
+    expect(result.fastByModel["ultrafast-only"]).toEqual([
+      {
+        id: "ultrafast",
+        label: "Ultrafast",
+        description: "Ultra-fast responses with highest priority tier",
+        icon: "fast",
+      },
+    ]);
+    expect(result.fastWireTierByModel["ultrafast-only"]).toBe("ultrafast");
+    expect(result.defaultServiceTierByModel?.["ultrafast-only"]).toBe("ultrafast");
+    expect(result.inputModalitiesByModel?.["ultrafast-only"]).toEqual(["text", "image"]);
+    expect(result.upgradeInfoByModel?.["ultrafast-only"]).toEqual({ model: "gpt-6-mini" });
+
     expect(result.fastByModel["modern-no-fast"]).toEqual([]);
     expect(result.fastWireTierByModel["modern-no-fast"]).toBeUndefined();
     expect(result.fastByModel["legacy-speed-tier"]).toEqual(DEFAULT_FAST);
@@ -242,15 +330,267 @@ describe("Codex model discovery", () => {
     ]);
     expect(result.fastWireTierByModel["snake-case-tier"]).toBe("priority");
     expect(result.fastByModel["no-tier-metadata"]).toBeUndefined();
+
+    // Round-trip 0.180.0 fields through disk cache via readCachedModels.
+    const cacheDir = mkdtempSync(join(tmpdir(), "baocode-models-0180-"));
+    dirs.push(cacheDir);
+    const cacheCtx = {
+      config: {},
+      secrets: {},
+      appVersion: "test",
+      pluginDataDir: cacheDir,
+      env: { CODEX_HOME: cacheDir },
+    } as unknown as KernelHostContext;
+    saveLastModels(cacheCtx, result);
+    const cached = readCachedModels(cacheCtx, cacheDir);
+    expect(cached?.defaultServiceTierByModel?.["modern-fast"]).toBe("priority");
+    expect(cached?.inputModalitiesByModel?.["modern-fast"]).toEqual(["text", "image", "audio"]);
+    expect(cached?.upgradeInfoByModel?.["modern-fast"]?.model).toBe("gpt-6-codex");
+    expect(cached?.serviceTierWireByModel?.["modern-fast"]).toEqual({
+      fast: "priority",
+      ultrafast: "ultrafast",
+    });
   });
 
-  test("interrupts a hung server within the desktop's five-second budget", async () => {
+  test("defaults discovery timeout to 12s and interrupts a hung server cleanly when no cache exists", async () => {
+    expect(MODEL_DISCOVERY_TIMEOUT_MS).toBe(12_000);
+    setModelDiscoveryTimeoutForTest(900);
     const { ctx, assertClosed } = picker("timeout");
     const start = Date.now();
     await expect(getModels(ctx)).rejects.toThrow("timed out");
-    expect(Date.now() - start).toBeLessThan(5_000);
+    expect(Date.now() - start).toBeLessThan(3_000);
     assertClosed();
-  }, 6_000);
+  }, 5_000);
+
+  test("deduplicates concurrent getModels calls via single-flight per cache key", async () => {
+    const { ctx, spawnCount } = picker("normal", { delayMs: 120 });
+    const [r1, r2, r3] = await Promise.all([
+      getModels(ctx),
+      getModels(ctx),
+      getModels(ctx, { refresh: true }),
+    ]);
+    expect(spawnCount()).toBe(1);
+    expect(r1.models.map((m) => m.id)).toEqual(["b", "a"]);
+    expect(r2.models.map((m) => m.id)).toEqual(["b", "a"]);
+    expect(r3.models.map((m) => m.id)).toEqual(["b", "a"]);
+  });
+
+  test("honors refresh:false without spawning and falls back to disk cache on refresh failure or timeout", async () => {
+    const p = picker("normal");
+    const first = await getModels(p.ctx);
+    expect(first.models.map((m) => m.id)).toEqual(["b", "a"]);
+    expect(p.spawnCount()).toBe(1);
+
+    // refresh:false returns valid disk cache immediately with zero new spawns.
+    const cachedImmediate = await getModels(p.ctx, { refresh: false });
+    expect(cachedImmediate.models.map((m) => m.id)).toEqual(["b", "a"]);
+    expect(p.spawnCount()).toBe(1);
+
+    // Live refresh error falls back to disk cache instead of throwing.
+    const errCtx = {
+      ...p.ctx,
+      env: { ...p.ctx.env, MODE: "error" },
+    } as KernelHostContext;
+    const fromErrorFallback = await getModels(errCtx, { refresh: true });
+    expect(fromErrorFallback.models.map((m) => m.id)).toEqual(["b", "a"]);
+    expect(p.spawnCount()).toBe(2);
+
+    // Live refresh timeout falls back to disk cache instead of throwing.
+    setModelDiscoveryTimeoutForTest(250);
+    const timeoutCtx = {
+      ...p.ctx,
+      env: { ...p.ctx.env, MODE: "timeout" },
+    } as KernelHostContext;
+    const fromTimeoutFallback = await getModels(timeoutCtx, { refresh: true });
+    expect(fromTimeoutFallback.models.map((m) => m.id)).toEqual(["b", "a"]);
+    expect(p.spawnCount()).toBe(3);
+  });
+
+  test("buckets apiKey mode caches by configFingerprint so switching gateway A->B never reuses stale models", async () => {
+    const sharedDir = mkdtempSync(join(tmpdir(), "baocode-models-gw-"));
+    dirs.push(sharedDir);
+
+    const pA = picker("normal", {
+      dir: sharedDir,
+      modelsJson: JSON.stringify([{ id: "gateway-a-model", isDefault: true }]),
+      config: { authMode: "apiKey", apiBaseUrl: "https://gw-a.example/v1" },
+      secrets: { apiKey: "sk-key-gateway-a-123456" },
+    });
+    const resA = await getModels(pA.ctx);
+    expect(resA.models.map((m) => m.id)).toEqual(["gateway-a-model"]);
+    const fpA = resolveCodexAuthConfig(pA.ctx).configFingerprint;
+    expect(existsSync(join(sharedDir, `last-models-apikey-${fpA}.json`))).toBe(true);
+
+    // Switch to Gateway B -> must NOT see Gateway A's cached models.
+    const pB = picker("normal", {
+      dir: sharedDir,
+      modelsJson: JSON.stringify([{ id: "gateway-b-model", isDefault: true }]),
+      config: { authMode: "apiKey", apiBaseUrl: "https://gw-b.example/v1" },
+      secrets: { apiKey: "sk-key-gateway-a-123456" },
+    });
+    const fpB = resolveCodexAuthConfig(pB.ctx).configFingerprint;
+    expect(fpB).not.toBe(fpA);
+    expect(readCachedModels(pB.ctx)).toBeUndefined();
+
+    // Even with refresh:false, Gateway B has no bucket yet so it queries live and writes bucket B.
+    const resB = await getModels(pB.ctx, { refresh: false });
+    expect(resB.models.map((m) => m.id)).toEqual(["gateway-b-model"]);
+    expect(existsSync(join(sharedDir, `last-models-apikey-${fpB}.json`))).toBe(true);
+
+    // Returning to Gateway A with refresh:false immediately reads bucket A without spawning.
+    const spawnsBefore = pA.spawnCount();
+    const resAAgain = await getModels(pA.ctx, { refresh: false });
+    expect(resAAgain.models.map((m) => m.id)).toEqual(["gateway-a-model"]);
+    expect(pA.spawnCount()).toBe(spawnsBefore);
+  });
+
+  test("prevents slow gateway-A response from polluting gateway-B cache when host ctx mutates in place", async () => {
+    const sharedDir = mkdtempSync(join(tmpdir(), "baocode-models-race-"));
+    dirs.push(sharedDir);
+
+    // Use a single mutable ctx object (mirroring runner.js in-place config updates).
+    const mutable = picker("normal", {
+      dir: sharedDir,
+      delayMs: 250,
+      modelsJson: JSON.stringify([{ id: "stale-gateway-a-model", isDefault: true }]),
+      config: { authMode: "apiKey", apiBaseUrl: "https://gw-a.example/v1" },
+      secrets: { apiKey: "sk-race-key-123456" },
+    });
+    const ctx = mutable.ctx;
+    const fpA = resolveCodexAuthConfig(ctx).configFingerprint;
+
+    // 1. Start slow discovery on Gateway A.
+    const slowA = getModels(ctx);
+    await Bun.sleep(40);
+
+    // 2. Mid-flight, mutate the SAME ctx in place to Gateway B (no B fetch yet).
+    ctx.config.apiBaseUrl = "https://gw-b.example/v1";
+    ctx.env.TEST_DELAY_MS = "0";
+    ctx.env.TEST_MODELS_JSON = JSON.stringify([{ id: "fresh-gateway-b-model", isDefault: true }]);
+    const fpB = resolveCodexAuthConfig(ctx).configFingerprint;
+    expect(fpB).not.toBe(fpA);
+
+    // 3. Concurrently run fast Gateway B discovery while A is still in flight.
+    const fastB = await getModels(ctx);
+    expect(fastB.models.map((m) => m.id)).toEqual(["fresh-gateway-b-model"]);
+
+    // 4. Slow A finishes after ctx switched to B: must discard stale A and return B's models (never A's).
+    const resA = await slowA;
+    expect(resA.models.map((m) => m.id)).toEqual(["fresh-gateway-b-model"]);
+
+    // Bucket B must NOT be overwritten by stale A, and stale A must not have created bucket A.
+    expect(readCachedModels(ctx)?.models.map((m) => m.id)).toEqual(["fresh-gateway-b-model"]);
+    expect(existsSync(join(sharedDir, `last-models-apikey-${fpA}.json`))).toBe(false);
+
+    // 5. Switching to uncached Gateway C mid-flight discards stale B and refreshes C cleanly.
+    const spawnsBeforeC = mutable.spawnCount();
+    ctx.env.TEST_DELAY_MS = "220";
+    ctx.env.TEST_MODELS_JSON = JSON.stringify([{ id: "stale-gateway-b-model", isDefault: true }]);
+    const slowB = getModels(ctx, { refresh: true });
+    while (mutable.spawnCount() < spawnsBeforeC + 1) await Bun.sleep(10);
+    ctx.config.apiBaseUrl = "https://gw-c.example/v1";
+    ctx.env.TEST_DELAY_MS = "0";
+    ctx.env.TEST_MODELS_JSON = JSON.stringify([{ id: "fresh-gateway-c-model", isDefault: true }]);
+    const fpC = resolveCodexAuthConfig(ctx).configFingerprint;
+    const resAfterSwitchToC = await slowB;
+    expect(resAfterSwitchToC.models.map((m) => m.id)).toEqual(["fresh-gateway-c-model"]);
+    expect(existsSync(join(sharedDir, `last-models-apikey-${fpC}.json`))).toBe(true);
+    expect(readCachedModels(ctx)?.models.map((m) => m.id)).toEqual(["fresh-gateway-c-model"]);
+
+    // 6. Double drift (C -> D -> E during retry, E uncached) stops retrying and throws rather than returning stale models.
+    const spawnsBeforeDouble = mutable.spawnCount();
+    ctx.env.TEST_DELAY_MS = "150";
+    ctx.env.TEST_MODELS_JSON = JSON.stringify([{ id: "stale-c", isDefault: true }]);
+    const doubleDrift = getModels(ctx, { refresh: true });
+    while (mutable.spawnCount() < spawnsBeforeDouble + 1) await Bun.sleep(10);
+    ctx.config.apiBaseUrl = "https://gw-d.example/v1";
+    ctx.env.TEST_DELAY_MS = "250";
+    ctx.env.TEST_MODELS_JSON = JSON.stringify([{ id: "stale-d", isDefault: true }]);
+    while (mutable.spawnCount() < spawnsBeforeDouble + 2) await Bun.sleep(10);
+    ctx.config.apiBaseUrl = "https://gw-e.example/v1";
+    const fpE = resolveCodexAuthConfig(ctx).configFingerprint;
+    await expect(doubleDrift).rejects.toThrow("configuration changed while loading models");
+    expect(existsSync(join(sharedDir, `last-models-apikey-${fpE}.json`))).toBe(false);
+    expect(readCachedModels(ctx)).toBeUndefined();
+  });
+
+  test("discards stale model response when binaryPath or extraArgs changes mid-flight on the same CODEX_HOME", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "baocode-models-cli-drift-"));
+    dirs.push(dir);
+    const oldSpawns = join(dir, "old-spawns.txt");
+    const newSpawns = join(dir, "new-spawns.txt");
+
+    const oldCli = writeFakeExecutable(
+      dir,
+      "codex-old",
+      `import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+appendFileSync(${JSON.stringify(oldSpawns)}, String(process.pid) + "\\n");
+for await (const line of createInterface({ input: process.stdin })) {
+  if (!line.trim()) continue;
+  const { method, id } = JSON.parse(line);
+  if (id === undefined) continue;
+  if (method === "initialize") console.log(JSON.stringify({ id, result: {} }));
+  else if (method === "model/list") {
+    await Bun.sleep(240);
+    console.log(JSON.stringify({ id, result: { data: [{ id: "stale-old-cli-model", isDefault: true }] } }));
+  }
+}
+`,
+    );
+
+    const newCli = writeFakeExecutable(
+      dir,
+      "codex-new",
+      `import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+appendFileSync(${JSON.stringify(newSpawns)}, process.argv.slice(2).join(" ") + "\\n");
+const delay = process.argv.includes("--slow") ? 240 : 0;
+const modelId = process.argv.includes("--v2") ? "extra-args-v2-model" : "fresh-new-cli-model";
+for await (const line of createInterface({ input: process.stdin })) {
+  if (!line.trim()) continue;
+  const { method, id } = JSON.parse(line);
+  if (id === undefined) continue;
+  if (method === "initialize") console.log(JSON.stringify({ id, result: {} }));
+  else if (method === "model/list") {
+    if (delay > 0) await Bun.sleep(delay);
+    console.log(JSON.stringify({ id, result: { data: [{ id: modelId, isDefault: true }] } }));
+  }
+}
+`,
+    );
+
+    const ctx = {
+      config: { binaryPath: oldCli },
+      secrets: {},
+      proxyEnv: {},
+      appVersion: "test",
+      pluginDataDir: dir,
+      env: { HOME: dir, USERPROFILE: dir, CODEX_HOME: dir },
+    } as unknown as KernelHostContext;
+
+    // 1. Switch binaryPath mid-flight while oldCli is slow (same authMode & CODEX_HOME).
+    const pendingSwitch = getModels(ctx);
+    while (!existsSync(oldSpawns)) await Bun.sleep(10);
+    ctx.config.binaryPath = newCli;
+
+    const switchedResult = await pendingSwitch;
+    expect(switchedResult.models.map((m) => m.id)).toEqual(["fresh-new-cli-model"]);
+    expect(readCachedModels(ctx)?.models.map((m) => m.id)).toEqual(["fresh-new-cli-model"]);
+
+    // 2. Switch extraArgs mid-flight while newCli (--slow) is running: discards slow response and retries with --v2.
+    ctx.config.extraArgs = "--slow";
+    const spawnsBeforeExtra = readFileSync(newSpawns, "utf8").trim().split("\n").length;
+    const pendingExtra = getModels(ctx, { refresh: true });
+    while (readFileSync(newSpawns, "utf8").trim().split("\n").length < spawnsBeforeExtra + 1) {
+      await Bun.sleep(10);
+    }
+    ctx.config.extraArgs = "--v2";
+
+    const extraResult = await pendingExtra;
+    expect(extraResult.models.map((m) => m.id)).toEqual(["extra-args-v2-model"]);
+    expect(readCachedModels(ctx)?.models.map((m) => m.id)).toEqual(["extra-args-v2-model"]);
+  });
 
   test("persists full model metadata scoped per account/CODEX_HOME and tolerates corrupt cache", async () => {
     const { ctx } = picker("normal");
@@ -260,7 +600,6 @@ describe("Codex model discovery", () => {
     expect(saved?.defaultModel).toBe("b");
     expect(saved?.effortsByModel.b).toEqual([{ id: "max", label: "Max" }]);
 
-    // Full snapshot preserves per-model fast tiers, empty opt-out arrays, and defaults
     saveLastModels(
       ctx,
       {
@@ -296,10 +635,10 @@ describe("Codex model discovery", () => {
     expect(acctA?.fastWireTierByModel["fast-pro"]).toBe("priority");
     expect(acctA?.defaults["fast-pro"]).toBe("xhigh");
 
-    // Account B does not inherit Account A's cached catalog
+    // Account B does not inherit Account A's cached catalog.
     expect(readLastModels(ctx, { accountId: "acct-b" })).toBeUndefined();
 
-    // Corrupt JSON returns undefined cleanly
+    // Corrupt JSON returns undefined cleanly (also exercises partial host context without secrets).
     const corruptDir = mkdtempSync(join(tmpdir(), "baocode-models-corrupt-"));
     dirs.push(corruptDir);
     const corruptCtx = {

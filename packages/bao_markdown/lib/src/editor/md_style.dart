@@ -45,6 +45,7 @@ class MarkdownEditorStyle {
     this.caret = const Color(0xFF3B82F6),
     this.caretWidth = 1.5,
     this.composing = const Color(0xFF808080),
+    this.muted,
     this.placeholder = const TextStyle(color: Color(0x80808080)),
     this.colorOf = _cssColor,
     this.table,
@@ -101,6 +102,9 @@ class MarkdownEditorStyle {
   /// The line under what an input method is composing.
   final Color composing;
 
+  /// Style merged over provisional muted text ([MarkdownController.mutedRange]).
+  final TextStyle? muted;
+
   final TextStyle placeholder;
 
   /// A color as `<span style="color: …">` has it written: a name, a
@@ -153,6 +157,7 @@ class MarkdownEditorStyle {
     Color? caret,
     double? caretWidth,
     Color? composing,
+    TextStyle? muted,
     TextStyle? placeholder,
     Color? Function(String css)? colorOf,
     MdTableStyle? table,
@@ -183,6 +188,7 @@ class MarkdownEditorStyle {
     caret: caret ?? this.caret,
     caretWidth: caretWidth ?? this.caretWidth,
     composing: composing ?? this.composing,
+    muted: muted ?? this.muted,
     placeholder: placeholder ?? this.placeholder,
     colorOf: colorOf ?? this.colorOf,
     table: table ?? this.table,
@@ -217,6 +223,7 @@ class MarkdownEditorStyle {
       other.caret == caret &&
       other.caretWidth == caretWidth &&
       other.composing == composing &&
+      other.muted == muted &&
       other.placeholder == placeholder &&
       other.colorOf == colorOf &&
       other.table == table;
@@ -249,6 +256,7 @@ class MarkdownEditorStyle {
     caret,
     caretWidth,
     composing,
+    muted,
     placeholder,
     colorOf,
     table,

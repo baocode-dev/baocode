@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:bao_iroh/bao_iroh.dart';
 import 'package:bao_proto/bao_proto.dart';
 
+import '../connection.dart';
 import 'v3_transport.dart';
 
 /// Wire ALPN token for BaoCode Protocol v3.
@@ -557,6 +558,41 @@ class IrohV3Connection implements V3Connection {
 
   /// Path-change notifications until closed.
   Stream<IrohPathInfo> get paths => _connection.watch();
+
+  /// Current selected path converted to a transport-agnostic [LinkPath].
+  Future<LinkPath> linkPath() async {
+    try {
+      return linkPathFromIroh(await _connection.info());
+    } on Object {
+      return LinkPath.none;
+    }
+  }
+
+  /// Deduplicated [LinkPath] updates until closed.
+  Stream<LinkPath> get linkPaths async* {
+    LinkPath? last;
+    await for (final info in _connection.watch()) {
+      final next = linkPathFromIroh(info);
+      if (next != last) yield last = next;
+    }
+  }
+
+  /// Converts an [IrohPathInfo] snapshot into a [LinkPath] using the same
+  /// LAN/direct/relay classification as legacy `IrohLinkConnection`.
+  static LinkPath linkPathFromIroh(IrohPathInfo info) =>
+      switch (info.selected) {
+        null => LinkPath.none,
+        final IrohPath p when p.isRelay => LinkPath(
+          LinkPathKind.relay,
+          rtt: p.rtt,
+          relay: p.addr,
+        ),
+        final IrohPath p => LinkPath(
+          isLanAddress(p.addr) ? LinkPathKind.lan : LinkPathKind.direct,
+          rtt: p.rtt,
+          addr: p.addr,
+        ),
+      };
 
   /// Enables or disables `hold_open` NAT keepalive probes on accepted links.
   bool setHoldOpen(bool enabled) => _connection.setHoldOpen(enabled);

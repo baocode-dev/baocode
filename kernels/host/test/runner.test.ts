@@ -1696,4 +1696,702 @@ describe("kernels/host runner", () => {
       expect(await harness.proc.exited).toBe(0);
     }
   });
+
+  test("rejects business RPCs with -32002 before initialize and allows shutdown", async () => {
+    const dir = makeTempDir("baocode-pre-init-gate-");
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { defineKernel } from "@baocode/kernel-sdk";
+
+      const calls: string[] = [];
+
+      export default defineKernel({
+        initialize(ctx) {
+          calls.push("initialize:" + ctx.dataDir);
+        },
+        async checkHealth() {
+          calls.push("checkHealth");
+          return { status: "ready" };
+        },
+        async getStatus(ctx) {
+          calls.push("getStatus:" + ctx.dataDir);
+          return { cards: [], actions: [], dataDir: ctx.dataDir, calls };
+        },
+        accounts: {
+          async list() {
+            calls.push("accounts.list");
+            return { accounts: [] };
+          },
+        },
+        warm() {
+          calls.push("warm");
+        },
+        createSession() {
+          calls.push("createSession");
+          return { send() {} };
+        },
+      });
+      `,
+    );
+
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+    });
+
+    for (const method of [
+      "plugin/status",
+      "plugin/accounts",
+      "plugin/warm",
+      "plugin/checkHealth",
+    ]) {
+      let caught: (Error & { code?: number }) | null = null;
+      try {
+        await harness.request(method);
+      } catch (err) {
+        caught = err as Error & { code?: number };
+      }
+      expect(caught, method).not.toBeNull();
+      expect(caught?.code, method).toBe(-32002);
+      expect(caught?.message, method).toContain("Server not initialized");
+    }
+
+    await harness.request("initialize", {
+      protocolVersion: 2,
+      dataDir: "/real/data-dir",
+    });
+
+    const status = (await harness.request("plugin/status")) as {
+      dataDir: string;
+      calls: string[];
+    };
+    expect(status.dataDir).toBe("/real/data-dir");
+    expect(status.calls).toEqual([
+      "initialize:/real/data-dir",
+      "getStatus:/real/data-dir",
+    ]);
+
+    await harness.request("shutdown");
+    expect(await harness.proc.exited).toBe(0);
+
+    // Shutdown must also succeed before initialize on a fresh runner.
+    const shutdownFirst = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+    });
+    const res = (await shutdownFirst.request("shutdown")) as { ok: boolean };
+    expect(res.ok).toBe(true);
+    expect(await shutdownFirst.proc.exited).toBe(0);
+  });
+
+  test("keeps runner uninitialized if plugin.initialize throws", async () => {
+    const dir = makeTempDir("baocode-init-throw-");
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { defineKernel } from "@baocode/kernel-sdk";
+
+      let attempts = 0;
+
+      export default defineKernel({
+        initialize(ctx) {
+          attempts++;
+          if (attempts === 1) throw new Error("boom");
+          if (!ctx.dataDir) throw new Error("missing dataDir");
+        },
+        async getStatus(ctx) {
+          return { cards: [], actions: [], dataDir: ctx.dataDir };
+        },
+        createSession() {
+          return { send() {} };
+        },
+      });
+      `,
+    );
+
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+    });
+
+    await expect(
+      harness.request("initialize", { protocolVersion: 2, dataDir: "" }),
+    ).rejects.toThrow("boom");
+
+    let caught: (Error & { code?: number }) | null = null;
+    try {
+      await harness.request("plugin/status");
+    } catch (err) {
+      caught = err as Error & { code?: number };
+    }
+    expect(caught?.code).toBe(-32002);
+
+    await harness.request("initialize", {
+      protocolVersion: 2,
+      dataDir: "/retry/data-dir",
+    });
+    const status = (await harness.request("plugin/status")) as {
+      dataDir: string;
+    };
+    expect(status.dataDir).toBe("/retry/data-dir");
+
+    await harness.request("shutdown");
+    expect(await harness.proc.exited).toBe(0);
+  });
+
+  test("blocks business RPCs and coalesces concurrent initialize while async plugin.initialize is pending", async () => {
+    const dir = makeTempDir("baocode-async-init-race-");
+    const initStarted = Promise.withResolvers<void>();
+    const releaseInit = Promise.withResolvers<void>();
+
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { defineKernel } from "@baocode/kernel-sdk";
+
+      let initCalls = 0;
+      const calls: string[] = [];
+
+      export default defineKernel({
+        capabilities: ["model"],
+        async initialize(ctx) {
+          initCalls++;
+          calls.push("initialize:" + initCalls + ":" + ctx.dataDir);
+          // Notify test harness that async initialize has started and block on host RPC.
+          await ctx.promptInput({ title: "hold-init" });
+          return {
+            capabilities: ["model", "accounts"],
+            descriptorOverrides: { label: "Custom Label" },
+          };
+        },
+        async getStatus(ctx) {
+          calls.push("getStatus:" + ctx.dataDir);
+          return { cards: [], actions: [], dataDir: ctx.dataDir, initCalls, calls };
+        },
+        accounts: {
+          async list() {
+            calls.push("accounts.list");
+            return { accounts: [] };
+          },
+        },
+        createSession() {
+          return { send() {} };
+        },
+      });
+      `,
+    );
+
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+      async onHostRequest(method) {
+        if (method === "host/promptInput") {
+          initStarted.resolve();
+          await releaseInit.promise;
+          return { value: "go" };
+        }
+        return {};
+      },
+    });
+
+    // Kick off first initialize without awaiting.
+    const init1 = harness.request("initialize", {
+      protocolVersion: 2,
+      dataDir: "/first/data-dir",
+    }) as Promise<{
+      protocolVersion: number;
+      capabilities: string[];
+      descriptorOverrides?: { label?: string };
+    }>;
+
+    // Wait until async plugin.initialize is actively suspended on await.
+    await initStarted.promise;
+
+    // Concurrent business RPCs must be rejected with -32002 while initialize is in flight.
+    for (const method of ["plugin/status", "plugin/accounts", "plugin/warm"]) {
+      let caught: (Error & { code?: number }) | null = null;
+      try {
+        await harness.request(method);
+      } catch (err) {
+        caught = err as Error & { code?: number };
+      }
+      expect(caught, method).not.toBeNull();
+      expect(caught?.code, method).toBe(-32002);
+      expect(caught?.message, method).toContain("Server not initialized");
+    }
+
+    // Concurrent second initialize must coalesce onto in-flight initPromise without
+    // overwriting hostCtx.dataDir or invoking plugin.initialize a second time.
+    const init2 = harness.request("initialize", {
+      protocolVersion: 2,
+      dataDir: "/second/should-not-overwrite",
+    }) as Promise<{
+      protocolVersion: number;
+      capabilities: string[];
+      descriptorOverrides?: { label?: string };
+    }>;
+
+    // Give init2 a tick to enter dispatch before releasing init1.
+    await Bun.sleep(20);
+    releaseInit.resolve();
+
+    const [res1, res2] = await Promise.all([init1, init2]);
+    expect(res1.capabilities).toEqual(["model", "accounts"]);
+    expect(res1.descriptorOverrides).toEqual({ label: "Custom Label" });
+    expect(res2).toEqual(res1);
+
+    // Business RPCs now succeed and see the first initialize's dataDir only.
+    const status = (await harness.request("plugin/status")) as {
+      dataDir: string;
+      initCalls: number;
+      calls: string[];
+    };
+    expect(status.dataDir).toBe("/first/data-dir");
+    expect(status.initCalls).toBe(1);
+    expect(status.calls).toEqual([
+      "initialize:1:/first/data-dir",
+      "getStatus:/first/data-dir",
+    ]);
+
+    // Subsequent initialize after completion also returns cached initResult without mutating hostCtx.
+    const init3 = (await harness.request("initialize", {
+      protocolVersion: 2,
+      dataDir: "/third/should-not-overwrite",
+    })) as typeof res1;
+    expect(init3).toEqual(res1);
+    const statusAfter = (await harness.request("plugin/status")) as typeof status;
+    expect(statusAfter.dataDir).toBe("/first/data-dir");
+    expect(statusAfter.initCalls).toBe(1);
+
+    await harness.request("shutdown");
+    expect(await harness.proc.exited).toBe(0);
+  });
+
+  test("rejects coalesced concurrent initialize callers and keeps gate closed when async init fails", async () => {
+    const dir = makeTempDir("baocode-async-init-fail-");
+    const initStarted = Promise.withResolvers<void>();
+    const releaseInit = Promise.withResolvers<void>();
+
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { defineKernel } from "@baocode/kernel-sdk";
+
+      let attempts = 0;
+
+      export default defineKernel({
+        async initialize(ctx) {
+          attempts++;
+          if (attempts === 1) {
+            await ctx.promptInput({ title: "hold-fail" });
+            throw new Error("async-boom:" + ctx.dataDir);
+          }
+          return {
+            capabilities: ["model"],
+            descriptorOverrides: { label: "Recovered:" + ctx.dataDir },
+          };
+        },
+        async getStatus(ctx) {
+          return { cards: [], actions: [], dataDir: ctx.dataDir };
+        },
+        createSession() {
+          return { send() {} };
+        },
+      });
+      `,
+    );
+
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+      async onHostRequest(method) {
+        if (method === "host/promptInput") {
+          initStarted.resolve();
+          await releaseInit.promise;
+          return { value: "fail" };
+        }
+        return {};
+      },
+    });
+
+    const init1 = harness.request("initialize", {
+      protocolVersion: 2,
+      dataDir: "/first",
+    });
+    await initStarted.promise;
+
+    const init2 = harness.request("initialize", {
+      protocolVersion: 2,
+      dataDir: "/second",
+    });
+    const init1Result = init1.then(
+      () => null,
+      (err: unknown) => err,
+    );
+    const init2Result = init2.then(
+      () => null,
+      (err: unknown) => err,
+    );
+    await Bun.sleep(20);
+    releaseInit.resolve();
+
+    const [err1, err2] = await Promise.all([init1Result, init2Result]);
+    expect(err1).toBeInstanceOf(Error);
+    expect((err1 as Error).message).toContain("async-boom:/first");
+    expect(err2).toBeInstanceOf(Error);
+    expect((err2 as Error).message).toContain("async-boom:/first");
+
+    let caught: (Error & { code?: number }) | null = null;
+    try {
+      await harness.request("plugin/status");
+    } catch (err) {
+      caught = err as Error & { code?: number };
+    }
+    expect(caught?.code).toBe(-32002);
+
+    const recovered = (await harness.request("initialize", {
+      protocolVersion: 2,
+      dataDir: "/recovered",
+    })) as { descriptorOverrides?: { label?: string } };
+    expect(recovered.descriptorOverrides).toEqual({
+      label: "Recovered:/recovered",
+    });
+
+    await harness.request("shutdown");
+    expect(await harness.proc.exited).toBe(0);
+  });
+
+  test("promptForm forwards validated schemas, returns typed values or null, and rejects malformed specs", async () => {
+    const dir = makeTempDir("runner-prompt-form");
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { defineKernel } from "@baocode/kernel-sdk";
+
+      export default defineKernel({
+        async runAction(ctx, actionId) {
+          if (actionId === "submit") {
+            const values = await ctx.promptForm({
+              title: { en: "Add Custom Model", zh: "添加自定义模型" },
+              message: { en: "Configure provider details." },
+              confirmLabel: { en: "Save" },
+              cancelLabel: { en: "Cancel" },
+              fields: [
+                {
+                  key: "modelId",
+                  type: "string",
+                  label: "Model ID",
+                  required: true,
+                  placeholder: "gpt-4o",
+                },
+                {
+                  key: "apiKey",
+                  type: "string",
+                  label: "API Key",
+                  secret: true,
+                  multiline: true,
+                },
+                {
+                  key: "notes",
+                  type: "string",
+                  label: "Notes",
+                  multiline: true,
+                },
+                {
+                  key: "maxTokens",
+                  type: "number",
+                  label: "Max Output Tokens",
+                  defaultValue: 8192,
+                  min: 1,
+                  max: 200000,
+                  integer: true,
+                },
+                {
+                  key: "protocol",
+                  type: "enum",
+                  label: "Protocol",
+                  required: true,
+                  defaultValue: "openai-chat",
+                  options: [
+                    { value: "openai-chat", label: "OpenAI Chat" },
+                    { value: "anthropic", label: "Anthropic" },
+                  ],
+                },
+                {
+                  key: "supportsTools",
+                  type: "boolean",
+                  label: "Tool Call",
+                  defaultValue: true,
+                },
+              ],
+            });
+            return { ok: true, data: { values } };
+          }
+          if (actionId === "cancel") {
+            const values = await ctx.promptForm({
+              title: "Cancel Test",
+              fields: [{ key: "name", type: "string", label: "Name" }],
+            });
+            return { ok: true, data: { values } };
+          }
+          if (actionId === "invalid") {
+            const errors: string[] = [];
+            const cases: Array<() => Promise<unknown>> = [
+              () => ctx.promptForm({ title: "Empty", fields: [] }),
+              () =>
+                ctx.promptForm({
+                  title: "Too many",
+                  fields: Array.from({ length: 51 }, (_, i) => ({
+                    key: "k" + i,
+                    type: "string" as const,
+                    label: "L" + i,
+                  })),
+                }),
+              () =>
+                ctx.promptForm({
+                  title: "Duplicate",
+                  fields: [
+                    { key: "dup", type: "string", label: "A" },
+                    { key: "dup", type: "boolean", label: "B" },
+                  ],
+                }),
+              () =>
+                ctx.promptForm({
+                  title: "Proto",
+                  fields: [{ key: "__proto__", type: "string", label: "P" }],
+                }),
+              () =>
+                ctx.promptForm({
+                  title: "Ctor",
+                  fields: [{ key: "constructor", type: "string", label: "C" }],
+                }),
+              () =>
+                ctx.promptForm({
+                  title: "Prototype",
+                  fields: [{ key: "prototype", type: "string", label: "P" }],
+                }),
+              () =>
+                ctx.promptForm({
+                  title: "BadType",
+                  fields: [
+                    { key: "x", type: "date" as unknown as "string", label: "X" },
+                  ],
+                }),
+              () =>
+                ctx.promptForm({
+                  title: "EmptyEnum",
+                  fields: [
+                    { key: "e", type: "enum", label: "E", options: [] },
+                  ],
+                }),
+              () =>
+                ctx.promptForm({
+                  title: "BadRange",
+                  fields: [
+                    { key: "n", type: "number", label: "N", min: 100, max: 10 },
+                  ],
+                }),
+            ];
+            for (const run of cases) {
+              try {
+                await run();
+                errors.push("UNEXPECTED_OK");
+              } catch (err) {
+                errors.push(err instanceof Error ? err.message : String(err));
+              }
+            }
+            return { ok: true, data: { errors } };
+          }
+          return { ok: false };
+        },
+        createSession() {
+          return { send() {} };
+        },
+      });
+      `,
+    );
+
+    const seenPayloads: unknown[] = [];
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+      onHostRequest(method, params) {
+        if (method === "host/promptForm") {
+          seenPayloads.push(params);
+          const rec = (params ?? {}) as Record<string, unknown>;
+          if (rec.title === "Cancel Test") {
+            return { values: null };
+          }
+          return {
+            values: {
+              modelId: "deepseek-chat",
+              apiKey: "sk-super-secret-value",
+              notes: "line1\nline2",
+              maxTokens: 16384,
+              protocol: "openai-chat",
+              supportsTools: true,
+              undeclared: "dropped",
+              ["__proto__"]: { polluted: true },
+            },
+          };
+        }
+        return {};
+      },
+    });
+
+    await harness.request("initialize", { protocolVersion: 2 });
+
+    const submitted = (await harness.request("plugin/action", {
+      actionId: "submit",
+    })) as { ok: boolean; data: { values: Record<string, unknown> } };
+    expect(submitted.ok).toBe(true);
+    expect(submitted.data.values).toEqual({
+      modelId: "deepseek-chat",
+      apiKey: "sk-super-secret-value",
+      notes: "line1\nline2",
+      maxTokens: 16384,
+      protocol: "openai-chat",
+      supportsTools: true,
+    });
+    expect("undeclared" in submitted.data.values).toBe(false);
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+
+    // Secret string fields strip multiline so host inputs never conflict.
+    const sentFields = (seenPayloads[0] as { fields: Array<Record<string, unknown>> }).fields;
+    const apiKeyField = sentFields.find((f) => f.key === "apiKey");
+    expect(apiKeyField?.secret).toBe(true);
+    expect(apiKeyField?.multiline).toBeUndefined();
+
+    const cancelled = (await harness.request("plugin/action", {
+      actionId: "cancel",
+    })) as { ok: boolean; data: { values: unknown } };
+    expect(cancelled.ok).toBe(true);
+    expect(cancelled.data.values).toBeNull();
+
+    const invalid = (await harness.request("plugin/action", {
+      actionId: "invalid",
+    })) as { ok: boolean; data: { errors: string[] } };
+    expect(invalid.ok).toBe(true);
+    expect(invalid.data.errors).toHaveLength(9);
+    for (const msg of invalid.data.errors) {
+      expect(msg).not.toBe("UNEXPECTED_OK");
+    }
+    // Invalid calls must fail client-side before sending any host RPC.
+    expect(seenPayloads).toHaveLength(2);
+
+    await harness.request("shutdown");
+    expect(await harness.proc.exited).toBe(0);
+  });
+
+  if (process.platform !== "win32") {
+    test("runner enters its own POSIX process group and sweeps leaked plugin subprocess trees on stdin EOF", async () => {
+      const dir = makeTempDir();
+      const pidFile = join(dir, "leaked.json");
+      writeFileSync(
+        join(dir, "index.ts"),
+        `
+        import { writeFileSync } from "node:fs";
+        import { spawnProcessTree } from "@baocode/kernel-sdk";
+
+        export default {
+          createSession() {
+            return {
+              async send(turn, emit) {
+                // Deliberately spawn a child -> SIGTERM-ignoring grandchild and
+                // NEVER dispose it in the plugin to verify runner.ts sweeps it.
+                const child = spawnProcessTree(
+                  ["/bin/sh", "-c", 'trap "" TERM; sleep 60 & echo GC:$!; wait'],
+                  { stdin: "ignore", stdout: "pipe", stderr: "ignore" },
+                );
+                const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
+                const decoder = new TextDecoder();
+                let gcPid = 0;
+                let text = "";
+                try {
+                  while (gcPid === 0) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    text += decoder.decode(value, { stream: true });
+                    const m = /GC:(\\d+)/.exec(text);
+                    if (m) gcPid = Number.parseInt(m[1], 10);
+                  }
+                } finally {
+                  reader.releaseLock();
+                }
+                writeFileSync(
+                  ${JSON.stringify(pidFile)},
+                  JSON.stringify({ childPid: child.pid, grandchildPid: gcPid }),
+                );
+                emit.turnStarted(turn.id);
+                emit.assistantDone(turn.id + ":a", "spawned");
+                emit.turnEnded(turn.id);
+              },
+            };
+          },
+        };
+        `,
+      );
+
+      const harness = new RunnerHarness({
+        pluginDir: dir,
+        entry: "./index.ts",
+        sdkPath: SDK_TS,
+        acpPath: ACP_TS,
+      });
+
+      await harness.request("initialize", {});
+
+      // Verify runner.ts isolated itself into its own PGID == runner.pid.
+      const pgidRes = Bun.spawnSync(["ps", "-o", "pgid=", "-p", String(harness.proc.pid)], {
+        stdout: "pipe",
+        stderr: "ignore",
+      });
+      const runnerPgid = Number.parseInt(new TextDecoder().decode(pgidRes.stdout).trim(), 10);
+      expect(runnerPgid).toBe(harness.proc.pid);
+
+      await harness.request("session/create", { instanceId: "leak-test" });
+      await harness.request("session/send", {
+        instanceId: "leak-test",
+        turn: { id: "t1", text: "spawn" },
+      });
+
+      const { childPid, grandchildPid } = JSON.parse(readFileSync(pidFile, "utf-8")) as {
+        childPid: number;
+        grandchildPid: number;
+      };
+      expect(childPid).toBeGreaterThan(1);
+      expect(grandchildPid).toBeGreaterThan(1);
+      expect(() => process.kill(grandchildPid, 0)).not.toThrow();
+
+      // Close stdin without calling shutdown; runner must sweep both child & grandchild.
+      harness.closeStdin();
+      expect(await harness.proc.exited).toBe(0);
+
+      const deadline = Date.now() + 5_000;
+      let gcAlive = true;
+      while (Date.now() < deadline) {
+        try {
+          process.kill(grandchildPid, 0);
+          await Bun.sleep(30);
+        } catch {
+          gcAlive = false;
+          break;
+        }
+      }
+      expect(gcAlive).toBe(false);
+    });
+  }
 });

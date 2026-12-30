@@ -4305,7 +4305,8 @@ void main() {
     expect(thread.title, 'Sidebar title menu');
     expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
 
-    // Null or error leaves the current title intact and clears the spinner.
+    // Null or error leaves the current title intact, shows a notice toast, and
+    // clears the spinner.
     await tester.tap(
       inSidebar(find.text('Sidebar title menu')),
       buttons: kSecondaryButton,
@@ -4317,6 +4318,7 @@ void main() {
     pending.last.complete(null);
     await tester.pump();
     expect(thread.title, 'Sidebar title menu');
+    expect(find.text('No title could be had. Try again'), findsOneWidget);
     expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
 
     await tester.tap(
@@ -4330,6 +4332,7 @@ void main() {
     pending.last.completeError(StateError('boom'));
     await tester.pump();
     expect(thread.title, 'Sidebar title menu');
+    expect(find.text('No title could be had. Try again'), findsOneWidget);
     expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
 
     // A manual rename while regeneration is in flight is not overwritten.
@@ -4467,6 +4470,114 @@ void main() {
       findsNothing,
     );
     empty.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('regenerated title survives non-manual title updates, keeps '
+      'running status and aside indent intact, and yields to manual rename '
+      '(#1640)', (tester) async {
+    final pending = <Completer<String?>>[];
+    final workspace = await pumpKept(
+      tester,
+      KeptCatalog([kept('parent', '/tmp/a', 1), kept('aside-1', '/tmp/a', 2)]),
+      readHistory: (_) async => [
+        {
+          'type': 'user',
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'text', 'text': 'Investigate sidebar title replay'},
+            ],
+          },
+          'uuid': 'u1',
+          'sessionId': 'aside-1',
+          'cwd': '/tmp/a',
+          'timestamp': '2026-10-01T00:00:00.000Z',
+        },
+      ],
+      titler: (message, {model, location, session}) {
+        final completer = Completer<String?>();
+        pending.add(completer);
+        return completer.future;
+      },
+    );
+
+    // 1. A non-manual automatic title update arriving while regeneration is
+    // in flight must not cause the user-requested title to be discarded, and
+    // a running thread must keep its leading running indicator alongside the
+    // trailing regeneration spinner.
+    final fresh = workspace.create(project: const Project('a', '/tmp/a'));
+    fresh.session.send(
+      const ComposerMessage(text: 'Investigate sidebar title race'),
+    );
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    // Once its CLI tells its id, _titleAfter enters [titler].
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(pending.length, 1);
+    expect(fresh.status, ThreadStatus.running);
+    expect(fresh.title, 'Investigate sidebar title race');
+
+    await tester.tap(
+      inSidebar(find.text('Investigate sidebar title race')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Summarize into a new title'));
+    await tester.pump();
+    expect(pending.length, 2);
+    // Leading PixelLoader and trailing loading spinner are both visible.
+    expect(inSidebar(find.byType(PixelLoader)), findsOneWidget);
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsOneWidget);
+
+    // Automatic titler finishes first and updates thread.title (non-manual).
+    pending[0].complete('Auto first title');
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(fresh.title, 'Auto first title');
+
+    // User-triggered regeneration finishes next and must still apply.
+    pending[1].complete('User regenerated title');
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(fresh.title, 'User regenerated title');
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
+    fresh.session.stop();
+    await tester.pump();
+
+    // 2. Regenerating an idle aside row must not shift its title indent, and
+    // an explicit manual rename in flight must still prevent overwriting.
+    final parent = keptThread(workspace, 'parent');
+    final aside = keptThread(workspace, 'aside-1');
+    workspace.attachChild(aside, parent);
+    await tester.pump();
+
+    final asideDxBefore = tester
+        .getTopLeft(inSidebar(find.text('Chat aside-1')))
+        .dx;
+    await tester.tap(
+      inSidebar(find.text('Chat aside-1')),
+      buttons: kSecondaryButton,
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('Summarize into a new title'));
+    await tester.pump();
+    expect(pending.length, 3);
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsOneWidget);
+    expect(
+      tester.getTopLeft(inSidebar(find.text('Chat aside-1'))).dx,
+      asideDxBefore,
+    );
+
+    workspace.rename(aside, 'Pinned manual name');
+    await tester.pump();
+    pending[2].complete('Stale aside title');
+    await tester.pump();
+    expect(aside.title, 'Pinned manual name');
+    expect(inSidebar(find.byIcon(Codicons.loading)), findsNothing);
+
+    aside.session.stop();
     await tester.pump(const Duration(seconds: 1));
   });
 }

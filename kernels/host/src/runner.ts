@@ -17,6 +17,12 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import {
+  enterOwnProcessGroup,
+  killAllTrackedProcessesSync,
+  terminateAllTrackedProcesses,
+} from "../../sdk/src/process.ts";
+
 import type {
   AccountBalancer as AccountBalancerClass,
   AuxiliaryPromptParams,
@@ -49,6 +55,10 @@ import type {
   PluginHostInfo,
   PluginQuotaSnapshot,
   PluginStatusPanel,
+  PromptFormEnumOption,
+  PromptFormField,
+  PromptFormOptions,
+  PromptFormValues,
   PromptInputOptions,
   RpcId,
   SessionEmitter,
@@ -98,6 +108,7 @@ const RPC_INVALID_REQUEST = -32600;
 const RPC_METHOD_NOT_FOUND = -32601;
 const RPC_INVALID_PARAMS = -32602;
 const RPC_INTERNAL_ERROR = -32603;
+const RPC_SERVER_NOT_INITIALIZED = -32002;
 const RPC_REQUEST_CANCELLED = -32800;
 
 const HOST_REQUEST_TIMEOUT_MS = 30_000;
@@ -210,6 +221,284 @@ function compactObject(
     if (v !== undefined) out[k] = v;
   }
   return out;
+}
+
+const MAX_PROMPT_FORM_FIELDS = 50;
+const FORBIDDEN_PROMPT_FORM_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
+const PROMPT_FORM_KEY_CONTROL_CHARS = /[\x00-\x1f\x7f]/;
+
+function isValidLocalizedText(
+  value: unknown,
+  requireNonEmpty = false,
+): value is LocalizedText {
+  if (typeof value === "string") {
+    return !requireNonEmpty || value.trim().length > 0;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  let hasNonEmpty = false;
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (k.trim().length === 0 || typeof v !== "string") return false;
+    if (v.trim().length > 0) hasNonEmpty = true;
+  }
+  return !requireNonEmpty || hasNonEmpty;
+}
+
+function sanitizePromptFormOptions(opts: PromptFormOptions): {
+  payload: Record<string, unknown>;
+  fields: PromptFormField[];
+} {
+  if (!opts || typeof opts !== "object" || Array.isArray(opts)) {
+    throw new Error("promptForm requires an options object");
+  }
+  if (!isValidLocalizedText(opts.title, true)) {
+    throw new Error('promptForm requires a non-empty "title"');
+  }
+  if (opts.message !== undefined && !isValidLocalizedText(opts.message)) {
+    throw new Error('promptForm "message" must be a string or locale map');
+  }
+  if (
+    opts.confirmLabel !== undefined &&
+    !isValidLocalizedText(opts.confirmLabel)
+  ) {
+    throw new Error('promptForm "confirmLabel" must be a string or locale map');
+  }
+  if (
+    opts.cancelLabel !== undefined &&
+    !isValidLocalizedText(opts.cancelLabel)
+  ) {
+    throw new Error('promptForm "cancelLabel" must be a string or locale map');
+  }
+  if (!Array.isArray(opts.fields) || opts.fields.length === 0) {
+    throw new Error('promptForm requires a non-empty "fields" array');
+  }
+  if (opts.fields.length > MAX_PROMPT_FORM_FIELDS) {
+    throw new Error(
+      `promptForm supports at most ${MAX_PROMPT_FORM_FIELDS} fields`,
+    );
+  }
+
+  const seenKeys = new Set<string>();
+  const sanitizedFields: PromptFormField[] = [];
+  for (let i = 0; i < opts.fields.length; i++) {
+    const raw = opts.fields[i] as unknown;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error(`promptForm field at index ${i} must be an object`);
+    }
+    const f = raw as Record<string, unknown>;
+    const key = f.key;
+    if (
+      typeof key !== "string" ||
+      key.trim().length === 0 ||
+      PROMPT_FORM_KEY_CONTROL_CHARS.test(key)
+    ) {
+      throw new Error(
+        `promptForm field at index ${i} must have a valid non-empty "key"`,
+      );
+    }
+    if (FORBIDDEN_PROMPT_FORM_KEYS.has(key)) {
+      throw new Error(`promptForm field key "${key}" is not allowed`);
+    }
+    if (seenKeys.has(key)) {
+      throw new Error(`Duplicate promptForm field key "${key}"`);
+    }
+    seenKeys.add(key);
+
+    if (!isValidLocalizedText(f.label, true)) {
+      throw new Error(`promptForm field "${key}" requires a non-empty "label"`);
+    }
+    if (f.description !== undefined && !isValidLocalizedText(f.description)) {
+      throw new Error(
+        `promptForm field "${key}" description must be a string or locale map`,
+      );
+    }
+
+    const type = f.type;
+    switch (type) {
+      case "string": {
+        if (
+          f.placeholder !== undefined &&
+          !isValidLocalizedText(f.placeholder)
+        ) {
+          throw new Error(
+            `promptForm field "${key}" placeholder must be a string or locale map`,
+          );
+        }
+        if (f.defaultValue !== undefined && typeof f.defaultValue !== "string") {
+          throw new Error(
+            `promptForm string field "${key}" defaultValue must be a string`,
+          );
+        }
+        const secret = f.secret === true;
+        const multiline = !secret && f.multiline === true;
+        sanitizedFields.push(
+          compactObject({
+            key,
+            type: "string",
+            label: f.label,
+            description: f.description,
+            placeholder: f.placeholder,
+            defaultValue: f.defaultValue,
+            required: f.required === true ? true : undefined,
+            secret: secret ? true : undefined,
+            multiline: multiline ? true : undefined,
+          }) as unknown as PromptFormField,
+        );
+        break;
+      }
+      case "number": {
+        if (
+          f.placeholder !== undefined &&
+          !isValidLocalizedText(f.placeholder)
+        ) {
+          throw new Error(
+            `promptForm field "${key}" placeholder must be a string or locale map`,
+          );
+        }
+        if (
+          f.defaultValue !== undefined &&
+          (typeof f.defaultValue !== "number" ||
+            !Number.isFinite(f.defaultValue))
+        ) {
+          throw new Error(
+            `promptForm number field "${key}" defaultValue must be a finite number`,
+          );
+        }
+        if (
+          f.min !== undefined &&
+          (typeof f.min !== "number" || !Number.isFinite(f.min))
+        ) {
+          throw new Error(
+            `promptForm number field "${key}" min must be a finite number`,
+          );
+        }
+        if (
+          f.max !== undefined &&
+          (typeof f.max !== "number" || !Number.isFinite(f.max))
+        ) {
+          throw new Error(
+            `promptForm number field "${key}" max must be a finite number`,
+          );
+        }
+        if (
+          typeof f.min === "number" &&
+          typeof f.max === "number" &&
+          f.min > f.max
+        ) {
+          throw new Error(
+            `promptForm number field "${key}" min cannot exceed max`,
+          );
+        }
+        sanitizedFields.push(
+          compactObject({
+            key,
+            type: "number",
+            label: f.label,
+            description: f.description,
+            placeholder: f.placeholder,
+            defaultValue: f.defaultValue,
+            required: f.required === true ? true : undefined,
+            min: f.min,
+            max: f.max,
+            integer: f.integer === true ? true : undefined,
+          }) as unknown as PromptFormField,
+        );
+        break;
+      }
+      case "boolean": {
+        if (
+          f.defaultValue !== undefined &&
+          typeof f.defaultValue !== "boolean"
+        ) {
+          throw new Error(
+            `promptForm boolean field "${key}" defaultValue must be a boolean`,
+          );
+        }
+        sanitizedFields.push(
+          compactObject({
+            key,
+            type: "boolean",
+            label: f.label,
+            description: f.description,
+            defaultValue: f.defaultValue,
+          }) as unknown as PromptFormField,
+        );
+        break;
+      }
+      case "enum": {
+        if (!Array.isArray(f.options) || f.options.length === 0) {
+          throw new Error(
+            `promptForm enum field "${key}" requires a non-empty "options" array`,
+          );
+        }
+        const seenValues = new Set<string>();
+        const options: PromptFormEnumOption[] = [];
+        for (let j = 0; j < f.options.length; j++) {
+          const opt = f.options[j] as unknown;
+          if (!opt || typeof opt !== "object" || Array.isArray(opt)) {
+            throw new Error(
+              `promptForm enum field "${key}" option at index ${j} must be an object`,
+            );
+          }
+          const rec = opt as Record<string, unknown>;
+          if (typeof rec.value !== "string" || rec.value.length === 0) {
+            throw new Error(
+              `promptForm enum field "${key}" option at index ${j} requires a non-empty string "value"`,
+            );
+          }
+          if (seenValues.has(rec.value)) {
+            throw new Error(
+              `promptForm enum field "${key}" has duplicate option value "${rec.value}"`,
+            );
+          }
+          seenValues.add(rec.value);
+          if (!isValidLocalizedText(rec.label, true)) {
+            throw new Error(
+              `promptForm enum field "${key}" option "${rec.value}" requires a non-empty "label"`,
+            );
+          }
+          options.push({ value: rec.value, label: rec.label });
+        }
+        if (f.defaultValue !== undefined && typeof f.defaultValue !== "string") {
+          throw new Error(
+            `promptForm enum field "${key}" defaultValue must be a string`,
+          );
+        }
+        sanitizedFields.push(
+          compactObject({
+            key,
+            type: "enum",
+            label: f.label,
+            description: f.description,
+            options,
+            defaultValue: f.defaultValue,
+            required: f.required === true ? true : undefined,
+          }) as unknown as PromptFormField,
+        );
+        break;
+      }
+      default:
+        throw new Error(
+          `promptForm field "${key}" has unsupported type "${String(type)}"`,
+        );
+    }
+  }
+
+  return {
+    payload: compactObject({
+      title: opts.title,
+      message: opts.message,
+      fields: sanitizedFields,
+      confirmLabel: opts.confirmLabel,
+      cancelLabel: opts.cancelLabel,
+    }),
+    fields: sanitizedFields,
+  };
 }
 
 function parseHostInfo(
@@ -495,6 +784,11 @@ async function loadPluginModule(entryPath: string): Promise<KernelDefinition> {
 }
 
 async function main(): Promise<void> {
+  // Place the plugin host runner in its own POSIX process group so BaoCode
+  // can safely reap the runner and any un-isolated plugin subprocesses as one
+  // unit without ever signaling BaoCode's own process group.
+  enterOwnProcessGroup();
+
   const args = parseArgs(process.argv.slice(2));
   const runnerDir = dirname(fileURLToPath(import.meta.url));
 
@@ -579,6 +873,25 @@ async function main(): Promise<void> {
   let shuttingDown = false;
   let teardownPromise: Promise<void> | null = null;
   let initialized = false;
+  let initPromise: Promise<InitializeResult | undefined> | null = null;
+  let cachedInitResult: InitializeResult | undefined;
+
+  function buildInitializeResponse(
+    initResult: InitializeResult | undefined,
+  ): Record<string, unknown> {
+    const capabilities =
+      initResult?.capabilities ?? plugin.capabilities ?? [];
+    const response: Record<string, unknown> = {
+      protocolVersion: PROTOCOL_VERSION,
+      capabilities,
+      hasCatalog: Boolean(plugin.catalog),
+      hasAccounts: Boolean(plugin.accounts),
+    };
+    if (initResult?.descriptorOverrides) {
+      response.descriptorOverrides = initResult.descriptorOverrides;
+    }
+    return response;
+  }
 
   function requestHost(
     method: string,
@@ -751,6 +1064,45 @@ async function main(): Promise<void> {
         return typeof value === "string" ? value : null;
       }
       return null;
+    },
+    async promptForm(opts: PromptFormOptions): Promise<PromptFormValues | null> {
+      const { payload, fields } = sanitizePromptFormOptions(opts);
+      const result = await requestHost(
+        "host/promptForm",
+        payload,
+        HOST_LONG_REQUEST_TIMEOUT_MS,
+      );
+      if (result === null || result === undefined) return null;
+      const raw =
+        result &&
+        typeof result === "object" &&
+        !Array.isArray(result) &&
+        "values" in result
+          ? (result as { values?: unknown }).values
+          : result;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        return null;
+      }
+      const src = raw as Record<string, unknown>;
+      const out: PromptFormValues = {};
+      for (const field of fields) {
+        if (!Object.prototype.hasOwnProperty.call(src, field.key)) continue;
+        const val = src[field.key];
+        if (field.type === "string" && typeof val === "string") {
+          out[field.key] = val;
+        } else if (
+          field.type === "number" &&
+          typeof val === "number" &&
+          Number.isFinite(val)
+        ) {
+          out[field.key] = val;
+        } else if (field.type === "boolean" && typeof val === "boolean") {
+          out[field.key] = val;
+        } else if (field.type === "enum" && typeof val === "string") {
+          out[field.key] = val;
+        }
+      }
+      return out;
     },
     async downloadAsset(
       opts: DownloadAssetOptions,
@@ -1182,6 +1534,15 @@ async function main(): Promise<void> {
       } catch (err) {
         writeStderr(`[kernel-host] Error during plugin.shutdown: ${String(err)}\n`);
       }
+      // Sweep any remaining subprocess trees spawned by the plugin or ACP
+      // bridge that were not already closed by dispose/shutdown.
+      try {
+        await terminateAllTrackedProcesses(1_500);
+      } catch (err) {
+        writeStderr(
+          `[kernel-host] Error sweeping tracked subprocesses: ${String(err)}\n`,
+        );
+      }
     })();
     return teardownPromise;
   }
@@ -1192,6 +1553,13 @@ async function main(): Promise<void> {
     signal: AbortSignal,
   ): Promise<unknown> {
     const params = asRecord(rawParams);
+
+    if (!initialized && method !== "initialize" && method !== "shutdown") {
+      throw new RpcMethodError(
+        RPC_SERVER_NOT_INITIALIZED,
+        `Server not initialized: cannot call "${method}" before "initialize"`,
+      );
+    }
 
     switch (method) {
       case "initialize": {
@@ -1204,6 +1572,13 @@ async function main(): Promise<void> {
             RPC_INVALID_PARAMS,
             `Unsupported protocolVersion: ${String(params.protocolVersion)}`,
           );
+        }
+        if (initPromise) {
+          const initResult = await initPromise;
+          return buildInitializeResponse(initResult);
+        }
+        if (initialized) {
+          return buildInitializeResponse(cachedInitResult);
         }
         hostCtx.protocolVersion =
           typeof params.protocolVersion === "number"
@@ -1236,27 +1611,25 @@ async function main(): Promise<void> {
           hostCtx.arch,
         );
 
-        let initResult: InitializeResult | undefined;
-        if (!initialized) {
-          initialized = true;
+        const pending = (async (): Promise<InitializeResult | undefined> => {
           const res = await plugin.initialize?.(hostCtx);
-          if (res && typeof res === "object") {
-            initResult = res;
+          const initResult =
+            res && typeof res === "object"
+              ? (res as InitializeResult)
+              : undefined;
+          cachedInitResult = initResult;
+          initialized = true;
+          return initResult;
+        })();
+        initPromise = pending;
+        try {
+          const initResult = await pending;
+          return buildInitializeResponse(initResult);
+        } finally {
+          if (initPromise === pending) {
+            initPromise = null;
           }
         }
-
-        const capabilities =
-          initResult?.capabilities ?? plugin.capabilities ?? [];
-        const response: Record<string, unknown> = {
-          protocolVersion: PROTOCOL_VERSION,
-          capabilities,
-          hasCatalog: Boolean(plugin.catalog),
-          hasAccounts: Boolean(plugin.accounts),
-        };
-        if (initResult?.descriptorOverrides) {
-          response.descriptorOverrides = initResult.descriptorOverrides;
-        }
-        return response;
       }
 
       case "shutdown": {
@@ -2055,7 +2428,17 @@ async function main(): Promise<void> {
   async function handleExitSignal(): Promise<void> {
     if (exitScheduled) return;
     exitScheduled = true;
-    await teardown();
+    const hardExitTimer = setTimeout(() => {
+      killAllTrackedProcessesSync();
+      process.exit(0);
+    }, 4_000);
+    hardExitTimer.unref?.();
+    try {
+      await teardown();
+    } finally {
+      clearTimeout(hardExitTimer);
+      killAllTrackedProcessesSync();
+    }
     process.exit(0);
   }
 
@@ -2064,6 +2447,17 @@ async function main(): Promise<void> {
   });
   process.on("SIGINT", () => {
     void handleExitSignal();
+  });
+  process.on("SIGHUP", () => {
+    void handleExitSignal();
+  });
+  process.on("beforeExit", () => {
+    if (!exitScheduled && shuttingDown) {
+      killAllTrackedProcessesSync();
+    }
+  });
+  process.on("exit", () => {
+    killAllTrackedProcessesSync();
   });
   process.on("unhandledRejection", (reason) => {
     const msg = reason instanceof Error ? reason.stack ?? reason.message : String(reason);

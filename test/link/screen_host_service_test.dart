@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:bao_link/bao_link.dart';
+import 'package:bao_link/v3.dart';
 import 'package:bao_screen/bao_screen.dart';
 import 'package:baocode/link/link_host.dart';
 import 'package:baocode/link/screen_host_service.dart';
@@ -1635,4 +1636,187 @@ void main() {
       expect(fakeHost.updateCalls, isEmpty);
     },
   );
+
+  test('v2 handleChannel closes inputChannel when session is cancelled after onOpenInputChannel', () async {
+    final fakeHost = _FakeBaoScreenHost();
+    final inputReady = Completer<LinkChannel>();
+    final openedInput = Completer<LinkChannel>();
+    final service = ScreenHostService(
+      host: fakeHost,
+      onOpenInputChannel: (peer, videoChannel) => inputReady.future,
+    )..setAllowView(true);
+    addTearDown(() async {
+      service.dispose();
+      await fakeHost.dispose();
+    });
+
+    final (client, server, _, _) = await _peerPair();
+    addTearDown(() async {
+      await client.close();
+      await server.close();
+    });
+
+    // Open a real secondary LinkChannel to return as the dedicated inputChannel.
+    client.onChannel = (method, params, channel) async => {'ok': true};
+    final serverInput = await server.openChannel('screenInput', const {});
+    openedInput.complete(serverInput);
+
+    server.onChannel = (method, params, channel) =>
+        service.handleChannel(server, 'iPhone', params, channel);
+
+    final openFut = client.openChannel(LinkMethods.screenStream, {
+      'mode': 'control',
+    });
+    await pumpEventQueue();
+    expect(fakeHost.startCalls, hasLength(1));
+
+    // Cancel while onOpenInputChannel is still pending, then resolve it.
+    service.setAllowView(false);
+    inputReady.complete(await openedInput.future);
+
+    await expectLater(
+      openFut,
+      throwsA(
+        isA<LinkRemoteException>().having((e) => e.code, 'code', 'cancelled'),
+      ),
+    );
+    await pumpEventQueue();
+    expect(serverInput.isClosed, isTrue);
+  });
+
+  test('v3 handleV3StreamPair does not append error JSON after ok handshake reply was written', () async {
+    final fakeHost = _FakeBaoScreenHost();
+    late final ScreenHostService service;
+    service = ScreenHostService(host: fakeHost)..setAllowView(true);
+    addTearDown(() async {
+      service.dispose();
+      await fakeHost.dispose();
+    });
+
+    final (clientCtrlRaw, serverCtrlInner) = MemoryV3RawStream.pair();
+    final (clientMediaRaw, serverMediaRaw) = MemoryV3RawStream.pair();
+    final serverCtrlWrapped = _InterceptWriteV3RawStream(
+      serverCtrlInner,
+      afterWrite: (_) {
+        // Simulate disabling viewing right after the ok JSON reply is sent.
+        service.setAllowView(false);
+      },
+    );
+
+    final clientChunks = <Uint8List>[];
+    final sub = clientCtrlRaw.bytes.listen(
+      clientChunks.add,
+      onError: (Object _) {},
+    );
+    addTearDown(sub.cancel);
+
+    await clientCtrlRaw.write(
+      Uint8List.fromList(utf8.encode(jsonEncode({'mode': 'preview'}))),
+    );
+
+    await service.handleV3StreamPair(
+      peerId: 'peer-post-write-cancel',
+      deviceName: 'iPhone',
+      controlStream: V3BufferedRawStream(serverCtrlWrapped),
+      mediaStream: V3BufferedRawStream(serverMediaRaw),
+    );
+    await pumpEventQueue();
+
+    // Client must have received only the ok handshake JSON, never a trailing
+    // `{"error": ...}` frame after ok.
+    expect(clientChunks, hasLength(1));
+    final first = jsonDecode(utf8.decode(clientChunks.single)) as Map;
+    expect(first['ok'], isTrue);
+    expect(first.containsKey('error'), isFalse);
+    expect(clientCtrlRaw.isClosed, isTrue);
+    expect(clientMediaRaw.isClosed, isTrue);
+  });
+
+  test('v3 handleV3StreamPair reassembles split handshake JSON and preserves coalesced packet', () async {
+    final fakeHost = _FakeBaoScreenHost();
+    final service = ScreenHostService(host: fakeHost)
+      ..setAllowView(true)
+      ..setAllowControl(true);
+    addTearDown(() async {
+      service.dispose();
+      await fakeHost.dispose();
+    });
+
+    final (clientCtrlRaw, serverCtrlRaw) = MemoryV3RawStream.pair();
+    final (clientMediaRaw, serverMediaRaw) = MemoryV3RawStream.pair();
+    final clientCtrlBuf = V3BufferedRawStream(clientCtrlRaw);
+    addTearDown(() {
+      clientCtrlBuf.reset();
+      clientMediaRaw.reset();
+    });
+
+    final pairFuture = service.handleV3StreamPair(
+      peerId: 'peer-split-handshake',
+      deviceName: 'iPhone',
+      controlStream: V3BufferedRawStream(serverCtrlRaw),
+      mediaStream: V3BufferedRawStream(serverMediaRaw),
+    );
+
+    // Write handshake JSON split across two chunks, with a binary InputEvent
+    // coalesced directly after the closing `}` of the second chunk.
+    final part1 = utf8.encode('{"mode":"con');
+    final part2 = utf8.encode('trol","display":"active"}');
+    final coalescedInput = const ShortcutEvent(shortcut: ScreenShortcut.copy)
+        .toWirePacket();
+
+    await clientCtrlBuf.write(Uint8List.fromList(part1));
+    await pumpEventQueue();
+    await clientCtrlBuf.write(
+      Uint8List.fromList([...part2, ...coalescedInput]),
+    );
+
+    await pairFuture;
+    final replyBytes = await clientCtrlBuf.readNextChunk(
+      timeout: const Duration(seconds: 2),
+    );
+    expect(replyBytes, isNotNull);
+    final reply = jsonDecode(utf8.decode(replyBytes!)) as Map;
+    expect(reply['ok'], isTrue);
+    expect(reply['mode'], 'control');
+    expect(reply['canControl'], isTrue);
+
+    // Coalesced InputEventPacket after the JSON handshake was NOT lost.
+    await pumpEventQueue();
+    expect(fakeHost.injectedInputs, hasLength(1));
+    expect(
+      ScreenInputEvent.fromNativePayload(fakeHost.injectedInputs.single),
+      const ShortcutEvent(shortcut: ScreenShortcut.copy),
+    );
+  });
+}
+
+class _InterceptWriteV3RawStream implements V3RawStream {
+  _InterceptWriteV3RawStream(this._inner, {required this.afterWrite});
+
+  final V3RawStream _inner;
+  final void Function(Uint8List bytes) afterWrite;
+
+  @override
+  bool get isEarlyData => _inner.isEarlyData;
+
+  @override
+  bool get isClosed => _inner.isClosed;
+
+  @override
+  void setPriority(int priority) => _inner.setPriority(priority);
+
+  @override
+  Future<void> write(Uint8List bytes) async {
+    await _inner.write(bytes);
+    afterWrite(bytes);
+  }
+
+  @override
+  Stream<Uint8List> get bytes => _inner.bytes;
+
+  @override
+  Future<void> finish() => _inner.finish();
+
+  @override
+  void reset() => _inner.reset();
 }

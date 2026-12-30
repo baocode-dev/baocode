@@ -374,9 +374,9 @@ class WorkspaceBridge {
         null => id,
       };
 
-  /// The index of [thread]'s user message that [params] names by its
-  /// `index` (counted from the phone's first item, as its updates are).
-  int _messageAt(AgentThread thread, Map<String, Object?> params) {
+  /// Captures the prompt in the phone's window. Recheck its position after
+  /// each await as the desktop may have loaded earlier turns meanwhile.
+  int Function() _editTarget(AgentThread thread, Map<String, Object?> params) {
     final session = thread.session;
     if (!session.canEditMessages) {
       throw const LinkRemoteException(
@@ -384,14 +384,32 @@ class WorkspaceBridge {
         'This agent cannot go back',
       );
     }
-    final index =
-        (_follows[idOf(thread)]?.from ?? 0) + (params['index'] as int? ?? -1);
-    if (index < 0 ||
-        index >= session.itemCount ||
-        session.itemAt(index) is! UserMessageItem) {
-      throw const LinkRemoteException(LinkErrors.notFound, 'No message there');
-    }
-    return index;
+    const missing = LinkRemoteException(
+      LinkErrors.notFound,
+      'No message there',
+    );
+    final offset = params['index'];
+    if (offset is! int || offset < 0) throw missing;
+    final index = (_follows[idOf(thread)]?.from ?? 0) + offset;
+    bool isPrompt(int at) =>
+        at >= 0 &&
+        at < session.itemCount &&
+        session.itemAt(at) is UserMessageItem;
+    if (!isPrompt(index)) throw missing;
+    final id = session.itemIdAt(index);
+    return () {
+      if (session.isDisposed ||
+          !identical(thread.session, session) ||
+          !workspace.threads.contains(thread)) {
+        throw missing;
+      }
+      // Only the fixed history prefix uses a position in place of an ID.
+      final at = id == null ? index : session.indexOfItem(id);
+      if (at == null || !isPrompt(at) || session.itemIdAt(at) != id) {
+        throw missing;
+      }
+      return at;
+    };
   }
 
   AgentThread _thread(Object? id) {
@@ -861,8 +879,9 @@ class WorkspaceBridge {
         }
       case LinkMethods.edit:
         final thread = _thread(params['session']);
-        final index = _messageAt(thread, params);
+        final requireIndex = _editTarget(thread, params);
         final images = await _compacted(params['images']);
+        final index = requireIndex();
         final message = _message(thread, params, images);
         if (message.isEmpty) return null;
         _follows[idOf(thread)]?.activate();
@@ -875,9 +894,10 @@ class WorkspaceBridge {
         return null;
       case LinkMethods.rewindPlan:
         final thread = _thread(params['session']);
+        final requireIndex = _editTarget(thread, params);
         await thread.session.ensureReview();
-        final index = _messageAt(thread, params);
-        final files = await thread.session.rewindPlanAt(index);
+        final files = await thread.session.rewindPlanAt(requireIndex());
+        requireIndex(); // The prompt must still exist when the plan arrives.
         return {
           'files': [
             for (final file in files)
@@ -1424,10 +1444,20 @@ class WorkspaceBridge {
     List<ImageAttachment> images,
   ) {
     var text = (params['text'] as String? ?? '').trim();
-    final named = [
+    final named = <String>[
       for (final mention in (params['mentions'] as List?) ?? const [])
         if (mention is String && mention.isNotEmpty) mention,
     ];
+    for (final file in (params['files'] as List?) ?? const []) {
+      final path = switch (file) {
+        final String p when p.isNotEmpty => p,
+        {'path': final String p} when p.isNotEmpty => p,
+        _ => null,
+      };
+      if (path != null && !named.contains(path)) {
+        named.add(path);
+      }
+    }
     // A workspace's files named from its folders' names: by their
     // paths, as its agent finds them.
     final mentions = <String>[];
@@ -1594,18 +1624,69 @@ class WorkspaceBridge {
     return {'path': path};
   }
 
+  /// Maximum raw byte payload accepted by [_uploadPieces] when passed inline
+  /// via `bytesBase64` over a Protocol v3 JSON-RPC frame (23 MiB expands to
+  /// ~30.67 MiB Base64, leaving comfortable headroom for JSON and envelope
+  /// overhead inside the 32 MiB `defaultMaxFrameBytes` ceiling).
+  static const int maxInlineUploadPiecesBytes = 23 * 1024 * 1024;
+
+  static const int _maxInlineUploadPiecesBase64Chars =
+      ((maxInlineUploadPiecesBytes + 2) ~/ 3) * 4;
+
   /// [_upload], the file's bytes in pieces after the request
-  /// ([LinkMethods.uploadPieces]): of any size, written as they come.
+  /// ([LinkMethods.uploadPieces]): of any size, written as they come. Also
+  /// accepts inline `bytesBase64` for Protocol v3 JSON-RPC callers.
   Future<Map<String, Object?>> _uploadPieces(
     Project project,
     Map<String, Object?> params,
   ) async {
-    final pieces =
-        LinkPeer.piecesOf(params) ??
-        (throw const LinkRemoteException('bad', 'No pieces'));
-    final (:files, :path) = await _uploadPath(project, params['name']);
-    await writePiecesThrough(files, path, pieces.bytes);
-    return {'path': path};
+    final pieces = LinkPeer.piecesOf(params);
+    if (pieces != null) {
+      final (:files, :path) = await _uploadPath(project, params['name']);
+      await writePiecesThrough(files, path, pieces.bytes);
+      return {'path': path};
+    }
+    final rawBase64 = params['bytesBase64'];
+    if (rawBase64 is String) {
+      final declaredSize = (params['size'] as num?)?.toInt();
+      if (declaredSize != null && declaredSize < 0) {
+        throw LinkRemoteException('bad', 'Negative size: $declaredSize');
+      }
+      if (declaredSize != null && declaredSize > maxInlineUploadPiecesBytes) {
+        return {'tooLarge': true, 'size': declaredSize};
+      }
+      if (rawBase64.length > _maxInlineUploadPiecesBase64Chars) {
+        final pad = rawBase64.endsWith('==')
+            ? 2
+            : rawBase64.endsWith('=')
+            ? 1
+            : 0;
+        final estimatedSize = (rawBase64.length ~/ 4) * 3 - pad;
+        return {
+          'tooLarge': true,
+          'size': declaredSize ?? (estimatedSize > 0 ? estimatedSize : 0),
+        };
+      }
+      final Uint8List bytes;
+      try {
+        bytes = await _decodeBytesAsync(rawBase64);
+      } on FormatException {
+        throw const LinkRemoteException('bad', 'Not base64');
+      }
+      if (declaredSize != null && declaredSize != bytes.length) {
+        throw LinkRemoteException(
+          'bad',
+          'Size mismatch: expected $declaredSize, got ${bytes.length}',
+        );
+      }
+      if (bytes.length > maxInlineUploadPiecesBytes) {
+        return {'tooLarge': true, 'size': bytes.length};
+      }
+      final (:files, :path) = await _uploadPath(project, params['name']);
+      await files.writeBytes(path, bytes);
+      return {'path': path};
+    }
+    throw const LinkRemoteException('bad', 'No pieces');
   }
 
   /// Where a file the phone sends, [name], goes for [project]'s agent

@@ -20,6 +20,34 @@ void showUndoToast(
   required VoidCallback onUndo,
   required Duration shown,
   Object? tapRegionGroupId,
+}) => _insertToast(
+  context,
+  message,
+  onUndo: onUndo,
+  shown: shown,
+  tapRegionGroupId: tapRegionGroupId,
+);
+
+/// A brief notice at the bottom of the window without an action button;
+/// replaces any toast currently showing and fades out after [shown].
+void showNoticeToast(
+  BuildContext context,
+  String message, {
+  Duration shown = const Duration(seconds: 3),
+  Object? tapRegionGroupId,
+}) => _insertToast(
+  context,
+  message,
+  shown: shown,
+  tapRegionGroupId: tapRegionGroupId,
+);
+
+void _insertToast(
+  BuildContext context,
+  String message, {
+  VoidCallback? onUndo,
+  required Duration shown,
+  Object? tapRegionGroupId,
 }) {
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return;
@@ -50,7 +78,7 @@ void showUndoToast(
 class _UndoToast extends StatefulWidget {
   const _UndoToast({
     required this.message,
-    required this.onUndo,
+    this.onUndo,
     required this.shown,
     required this.onDone,
     this.tapRegionGroupId,
@@ -60,7 +88,7 @@ class _UndoToast extends StatefulWidget {
   static VoidCallback? current;
 
   final String message;
-  final VoidCallback onUndo;
+  final VoidCallback? onUndo;
   final Duration shown;
   final VoidCallback onDone;
   final Object? tapRegionGroupId;
@@ -96,7 +124,7 @@ class _UndoToastState extends State<_UndoToast>
 
   void _undo() {
     if (_going) return;
-    widget.onUndo();
+    widget.onUndo?.call();
     unawaited(_go());
   }
 
@@ -116,9 +144,12 @@ class _UndoToastState extends State<_UndoToast>
       fontSize: 12.5,
       decoration: TextDecoration.none,
     );
+    final hasUndo = widget.onUndo != null;
     Widget surface = OpticalDialogSurface.wrap(
       constraints: const BoxConstraints(maxWidth: 360),
-      padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
+      padding: hasUndo
+          ? const EdgeInsets.fromLTRB(14, 4, 4, 4)
+          : const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
       borderRadius: BorderRadius.circular(8),
       showTopHighlight: false,
       showTopAura: false,
@@ -148,33 +179,35 @@ class _UndoToastState extends State<_UndoToast>
                 style: style,
               ),
             ),
-            const SizedBox(width: 10),
-            HoverBuilder(
-              cursor: SystemMouseCursors.click,
-              builder: (context, hovered) => GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: _undo,
-                child: OpticalControlSurface(
-                  tier: OpticalControlTier.row,
-                  hovered: hovered,
-                  height: 26,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  alignment: Alignment.center,
-                  borderRadius: BorderRadius.circular(5),
-                  fallbackDecoration: BoxDecoration(
-                    color: hovered ? AppColors.hover : Colors.transparent,
+            if (hasUndo) ...[
+              const SizedBox(width: 10),
+              HoverBuilder(
+                cursor: SystemMouseCursors.click,
+                builder: (context, hovered) => GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: _undo,
+                  child: OpticalControlSurface(
+                    tier: OpticalControlTier.row,
+                    hovered: hovered,
+                    height: 26,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    alignment: Alignment.center,
                     borderRadius: BorderRadius.circular(5),
-                  ),
-                  child: Text(
-                    context.l10n.commonUndo,
-                    style: style.copyWith(
-                      color: AppColors.accent,
-                      fontWeight: FontWeight.w600,
+                    fallbackDecoration: BoxDecoration(
+                      color: hovered ? AppColors.hover : Colors.transparent,
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: Text(
+                      context.l10n.commonUndo,
+                      style: style.copyWith(
+                        color: AppColors.accent,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
+            ],
           ],
         ),
       ),

@@ -1,0 +1,220 @@
+import 'package:bao_editor/monaco/flutter/editor_document_model.dart';
+import 'package:baocode/ide/search/text_search.dart';
+import 'package:baocode/ide/todo_tree/todo_editor_highlights.dart';
+import 'package:baocode/ide/todo_tree/todo_tag.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  group('normalizeTodoTags & parseTodoTagInput', () {
+    test('normalizes, deduplicates, and preserves order', () {
+      expect(parseTodoTagInput(' todo, fixme , PERF; todo  review_1 '), [
+        'TODO',
+        'FIXME',
+        'PERF',
+        'REVIEW_1',
+      ]);
+    });
+
+    test('drops invalid tokens and falls back to defaults when empty', () {
+      expect(parseTodoTagInput('123, !!!,   '), defaultTodoTags);
+      expect(parseTodoTagInput('123, custom-tag, bad!tag'), ['CUSTOM-TAG']);
+    });
+  });
+
+  group('TodoCommentMatcher', () {
+    final matcher = TodoCommentMatcher(defaultTodoTags);
+
+    test('matches common single-line and inline comment formats', () {
+      final cases = <(String line, String tag, String text)>[
+        ('// TODO: fix memory leak', 'TODO', 'fix memory leak'),
+        (
+          '/// TODO(alice): document parameter',
+          'TODO',
+          '(alice) document parameter',
+        ),
+        ('  // FIXME handle null pointer', 'FIXME', 'handle null pointer'),
+        (
+          'code(); // HACK: temporary workaround',
+          'HACK',
+          'temporary workaround',
+        ),
+        ('# FIXME(bob): handle timeout', 'FIXME', '(bob) handle timeout'),
+        ('/* NOTE: see RFC 123 */', 'NOTE', 'see RFC 123'),
+        (
+          ' * BUG: race condition on startup',
+          'BUG',
+          'race condition on startup',
+        ),
+        ('-- TODO: add composite index', 'TODO', 'add composite index'),
+        (
+          '<!-- XXX: remove temporary wrapper -->',
+          'XXX',
+          'remove temporary wrapper',
+        ),
+        ('; TODO: migrate config key', 'TODO', 'migrate config key'),
+        ('% NOTE: cite original paper', 'NOTE', 'cite original paper'),
+        ('// todo: lowercase with colon', 'TODO', 'lowercase with colon'),
+        ('// Note: capitalized with colon', 'NOTE', 'capitalized with colon'),
+      ];
+
+      for (final (line, expectedTag, expectedText) in cases) {
+        final matches = matcher.matchLine(line, 0);
+        expect(matches, hasLength(1), reason: 'line: $line');
+        expect(matches.first.tag, expectedTag, reason: 'line: $line');
+        expect(matches.first.text, expectedText, reason: 'line: $line');
+        final slice = line.substring(
+          matches.first.tagStart,
+          matches.first.tagEnd,
+        );
+        expect(slice.toUpperCase(), expectedTag, reason: 'line: $line');
+      }
+    });
+
+    test('avoids false positives in code, strings, URLs, and prose', () {
+      const nonMatches = [
+        'final todoCount = 1;',
+        'const TODO_LIMIT = 42;',
+        'class FixmeHandler {}',
+        'final message = "// TODO: not a real comment";',
+        "final single = '# FIXME: inside string';",
+        'final url = "https://todo.example.com/fixme";',
+        'final link = http://todo.local;',
+        '// Note that this function returns null.',
+        '// fix bug in the parser later',
+        '// this is a hack around layout',
+        'foo(); TODO: not a lisp comment',
+        'final rem = count % TODO;',
+        'int* todo = nullptr;',
+        '--todo;',
+      ];
+
+      for (final line in nonMatches) {
+        expect(matcher.matchLine(line, 0), isEmpty, reason: 'line: $line');
+      }
+    });
+
+    test('handles Rust lifetimes before trailing comments', () {
+      const line =
+          "fn parse<'a>(input: &'a str) -> &'a str { // TODO: zero-copy";
+      final matches = matcher.matchLine(line, 3);
+      expect(matches, hasLength(1));
+      expect(matches.first.tag, 'TODO');
+      expect(matches.first.line, 3);
+      expect(matches.first.text, 'zero-copy');
+    });
+
+    test('tracks multiline block comments and docstrings in matchText', () {
+      const doc = '''
+/*
+  TODO: handle multiline block comment
+  normal prose line
+*/
+final todo = 1;
+"""
+FIXME: update python docstring
+"""
+''';
+      final matches = matcher.matchText(doc);
+      expect(matches, hasLength(2));
+      expect(matches[0].tag, 'TODO');
+      expect(matches[0].line, 1);
+      expect(matches[0].text, 'handle multiline block comment');
+      expect(matches[1].tag, 'FIXME');
+      expect(matches[1].line, 6);
+      expect(matches[1].text, 'update python docstring');
+    });
+
+    test('supports custom tags', () {
+      final custom = TodoCommentMatcher(['PERF', 'REVIEW']);
+      expect(custom.matchLine('// TODO: ignored now', 0), isEmpty);
+      final matches = custom.matchLine('// PERF: avoid allocation', 0);
+      expect(matches, hasLength(1));
+      expect(matches.first.tag, 'PERF');
+      expect(matches.first.text, 'avoid allocation');
+    });
+
+    test('searchPattern stays single-line for IdeTextQuery', () {
+      expect(
+        IdeTextQuery(
+          matcher.searchPattern,
+          isRegExp: true,
+          isCaseSensitive: true,
+        ).isMultiline,
+        isFalse,
+      );
+    });
+  });
+
+  group('TodoEditorHighlightCache & todoDecorationsForSnapshot', () {
+    test('computes exact UTF-16 offset ranges and adapts to light/dark themes', () {
+      const source =
+          'void main() {\n  // TODO: alpha\n  final todo = 1;\n  # FIXME: beta\n}\n';
+      final snapshot = EditorDocumentModel(source).snapshot;
+
+      final dark = todoDecorationsForSnapshot(
+        snapshot,
+        tags: defaultTodoTags,
+        isDark: true,
+      );
+      final light = todoDecorationsForSnapshot(
+        snapshot,
+        tags: defaultTodoTags,
+        isDark: false,
+      );
+
+      expect(dark, hasLength(2));
+      expect(source.substring(dark[0].start, dark[0].end), 'TODO');
+      expect(source.substring(dark[1].start, dark[1].end), 'FIXME');
+      expect(dark[0].backgroundColor, isNotNull);
+      expect(dark[0].textStyle?.color, isNotNull);
+      expect(dark[0].overviewRulerColor, isNotNull);
+      expect(dark[0].textStyle?.color, isNot(light[0].textStyle?.color));
+    });
+
+    test('caches decorations by snapshot identity, tags, and brightness', () {
+      final cache = TodoEditorHighlightCache();
+      final snap1 = EditorDocumentModel('// TODO: first\n// PERF: second\n')
+          .snapshot;
+      final snap2 = EditorDocumentModel('// TODO: first\n// PERF: second\n')
+          .snapshot;
+
+      final first = cache.decorationsFor(
+        snap1,
+        tags: defaultTodoTags,
+        isDark: true,
+      );
+      final second = cache.decorationsFor(
+        snap1,
+        tags: defaultTodoTags,
+        isDark: true,
+      );
+      expect(identical(first, second), isTrue);
+      expect(first, hasLength(1));
+
+      // Brightness change invalidates cache.
+      final light = cache.decorationsFor(
+        snap1,
+        tags: defaultTodoTags,
+        isDark: false,
+      );
+      expect(identical(first, light), isFalse);
+
+      // Custom tag list invalidates cache.
+      final custom = cache.decorationsFor(
+        snap1,
+        tags: const ['TODO', 'PERF'],
+        isDark: false,
+      );
+      expect(custom, hasLength(2));
+
+      // New snapshot invalidates cache.
+      final nextSnap = cache.decorationsFor(
+        snap2,
+        tags: const ['TODO', 'PERF'],
+        isDark: false,
+      );
+      expect(identical(custom, nextSnap), isFalse);
+      expect(nextSnap, hasLength(2));
+    });
+  });
+}

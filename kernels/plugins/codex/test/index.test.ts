@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,14 @@ import {
   type KernelStatePatch,
 } from "@baocode/kernel-sdk";
 import plugin from "../src/index.ts";
+import { codexAccountStoreFor } from "../src/accounts.ts";
 import { prepareCodexMcpConfig } from "../src/mcp.ts";
+import {
+  BAOCODE_CUSTOM_PROVIDER_ID,
+  CodexSessionStateStore,
+  codexClientRegistry,
+} from "../src/shared_contracts.ts";
+import { writeFakeExecutable } from "./harness.ts";
 
 const PKG_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const tempDirs: string[] = [];
@@ -23,9 +30,14 @@ function makeTempDir(): string {
 }
 
 function makeHost(overrides: Partial<KernelHostContext> = {}): KernelHostContext {
+  const hostInfo = overrides.hostInfo ?? {
+    isRemote: false,
+    platform: process.platform,
+    arch: process.arch,
+  };
   return {
-    protocolVersion: 1,
-    appVersion: "1.0.0",
+    protocolVersion: 2,
+    appVersion: "2.0.19",
     platform: process.platform,
     arch: process.arch,
     dataDir: "/tmp/baocode-data",
@@ -35,6 +47,7 @@ function makeHost(overrides: Partial<KernelHostContext> = {}): KernelHostContext
     secrets: {},
     proxyEnv: {},
     env: { ...process.env },
+    hostInfo,
     log() {},
     async openUrl() {
       return false;
@@ -44,6 +57,36 @@ function makeHost(overrides: Partial<KernelHostContext> = {}): KernelHostContext
     onConfigUpdated() {
       return () => {};
     },
+    reportActionProgress() {},
+    reportQuotaUpdated() {},
+    reportAccountsUpdated() {},
+    reportStatusUpdated() {},
+    reportModelsUpdated() {},
+    async promptInput() {
+      return null;
+    },
+    async downloadAsset(opts) {
+      return { path: opts.destPath };
+    },
+    async forwardLoopback(remotePort) {
+      return { localPort: remotePort, id: "lb" };
+    },
+    async closeLoopback() {},
+    async readLocalCredentials() {
+      return null;
+    },
+    async mcpCall() {
+      return null;
+    },
+    storeNote() {},
+    async readStoreChain() {
+      return { chain: [] };
+    },
+    async getSecret() {
+      return null;
+    },
+    async setSecret() {},
+    async deleteSecret() {},
     ...overrides,
   };
 }
@@ -58,10 +101,8 @@ function writeFakeCodex(
     autoCompleteTurns?: boolean;
   },
 ): string {
-  const scriptPath = join(dir, "fake-codex");
-  const bunPath = process.execPath;
-  const code = `#!${bunPath}
-import { appendFileSync } from "node:fs";
+  const code = `import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
 const logFile = ${JSON.stringify(logFile)};
@@ -75,231 +116,220 @@ if (args.includes("--version")) {
   process.exit(0);
 }
 
-const mcpEnv: Record<string, string> = {};
+const mcpEnv = {};
 for (const [k, v] of Object.entries(process.env)) {
   if (k.startsWith("BAOCODE_MCP_") && typeof v === "string") mcpEnv[k] = v;
 }
 appendFileSync(logFile, JSON.stringify({ argv: args, mcpEnv, httpsProxy: process.env.HTTPS_PROXY ?? "" }) + "\\n");
 
-function send(msg: unknown) {
+function send(msg) {
   process.stdout.write(JSON.stringify(msg) + "\\n");
 }
 
 let activeTurnId = 0;
-let pendingApprovalTurn: { id: string; itemId: string } | null = null;
+let pendingApprovalTurn = null;
 
-const reader = Bun.stdin.stream().getReader();
-const decoder = new TextDecoder();
-let buf = "";
+for await (const rawLine of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  const line = rawLine.trim();
+  if (!line) continue;
+  const msg = JSON.parse(line);
+  appendFileSync(logFile, JSON.stringify(msg) + "\\n");
 
-while (true) {
-  const { value, done } = await reader.read();
-  if (done) break;
-  buf += decoder.decode(value, { stream: true });
-  let nl;
-  while ((nl = buf.indexOf("\\n")) >= 0) {
-    const line = buf.slice(0, nl).trim();
-    buf = buf.slice(nl + 1);
-    if (!line) continue;
-    const msg = JSON.parse(line);
-    appendFileSync(logFile, JSON.stringify(msg) + "\\n");
-
-    if (!msg.method && msg.id === 9001 && pendingApprovalTurn) {
-      const decision = msg.result?.decision;
-      const { id: turnId, itemId } = pendingApprovalTurn;
-      pendingApprovalTurn = null;
-      send({
-        method: "item/started",
-        params: {
-          item: {
-            id: "cmd-1",
-            type: "commandExecution",
-            command: "echo hi",
-            status: "inProgress",
-            commandActions: [],
-            aggregatedOutput: "",
-          },
+  if (!msg.method && msg.id === 9001 && pendingApprovalTurn) {
+    const decision = msg.result?.decision;
+    const { id: turnId, itemId } = pendingApprovalTurn;
+    pendingApprovalTurn = null;
+    send({
+      method: "item/started",
+      params: {
+        item: {
+          id: "cmd-1",
+          type: "commandExecution",
+          command: "echo hi",
+          status: "inProgress",
+          commandActions: [],
+          aggregatedOutput: "",
         },
-      });
-      send({
-        method: "item/commandExecution/outputDelta",
-        params: { threadId: "thr-1", turnId, itemId: "cmd-1", delta: "hi\\n" },
-      });
-      send({
-        method: "item/completed",
-        params: {
-          item: {
-            id: "cmd-1",
-            type: "commandExecution",
-            command: "echo hi",
-            status: decision === "accept" || decision === "acceptForSession" ? "completed" : "declined",
-            exitCode: 0,
-            commandActions: [],
-          },
+      },
+    });
+    send({
+      method: "item/commandExecution/outputDelta",
+      params: { threadId: "thr-1", turnId, itemId: "cmd-1", delta: "hi\\n" },
+    });
+    send({
+      method: "item/completed",
+      params: {
+        item: {
+          id: "cmd-1",
+          type: "commandExecution",
+          command: "echo hi",
+          status: decision === "accept" || decision === "acceptForSession" ? "completed" : "declined",
+          exitCode: 0,
+          commandActions: [],
         },
-      });
-      send({
-        method: "item/completed",
-        params: {
-          item: {
-            id: "fc-1",
-            type: "fileChange",
-            changes: [
-              {
-                path: "/repo/src/a.ts",
-                kind: { type: "update", move_path: null },
-                diff: "@@ -1,1 +1,1 @@\\n-old\\n+new\\n",
-              },
-            ],
-          },
-        },
-      });
-      send({
-        method: "item/started",
-        params: { item: { id: itemId, type: "agentMessage", text: "" } },
-      });
-      send({
-        method: "item/agentMessage/delta",
-        params: { itemId, delta: "Done " },
-      });
-      send({
-        method: "item/agentMessage/delta",
-        params: { itemId, delta: "(" + decision + ")" },
-      });
-      send({
-        method: "item/completed",
-        params: { item: { id: itemId, type: "agentMessage", text: "Done (" + decision + ")" } },
-      });
-      send({
-        method: "thread/tokenUsage/updated",
-        params: {
-          threadId: "thr-1",
-          turnId,
-          tokenUsage: {
-            modelContextWindow: 200000,
-            last: { totalTokens: 1234 },
-            total: { totalTokens: 1234 },
-          },
-        },
-      });
-      send({ method: "turn/completed", params: { threadId: "thr-1", turn: { id: turnId, status: "completed" } } });
-      continue;
-    }
-
-    switch (msg.method) {
-      case "initialize":
-        send({ id: msg.id, result: { userAgent: "mock", codexHome: "/tmp", platformFamily: "unix", platformOs: "macos" } });
-        break;
-      case "initialized":
-        break;
-      case "model/list":
-        if (failModelList) {
-          send({ id: msg.id, error: { code: -32601, message: "not supported" } });
-        } else {
-          send({
-            id: msg.id,
-            result: {
-              data: [
-                {
-                  id: "gpt-test",
-                  model: "gpt-test",
-                  displayName: "GPT Test",
-                  description: "Mock model",
-                  hidden: false,
-                  isDefault: true,
-                  defaultReasoningEffort: "high",
-                  supportedReasoningEfforts: [
-                    { reasoningEffort: "low", description: "Fast" },
-                    { reasoningEffort: "high", description: "Deep" },
-                  ],
-                },
-                { id: "hidden-m", model: "hidden-m", displayName: "Hidden", description: "", hidden: true, isDefault: false, defaultReasoningEffort: "low", supportedReasoningEfforts: [] },
-              ],
-              nextCursor: null,
+      },
+    });
+    send({
+      method: "item/completed",
+      params: {
+        item: {
+          id: "fc-1",
+          type: "fileChange",
+          changes: [
+            {
+              path: "/repo/src/a.ts",
+              kind: { type: "update", move_path: null },
+              diff: "@@ -1,1 +1,1 @@\\n-old\\n+new\\n",
             },
-          });
-        }
-        break;
-      case "thread/start":
-        if (
-          rejectInstructions &&
-          (msg.params?.developerInstructions !== undefined ||
-            msg.params?.baseInstructions !== undefined)
-        ) {
-          send({
-            id: msg.id,
-            error: { code: -32602, message: "Invalid params: unknown field developerInstructions" },
-          });
-        } else {
-          send({ id: msg.id, result: { thread: { id: "thr-1" } } });
-        }
-        break;
-      case "thread/resume":
-        if (failResume) {
-          send({ id: msg.id, error: { code: -32004, message: "thread not found" } });
-        } else {
-          send({ id: msg.id, result: { thread: { id: msg.params.threadId } } });
-        }
-        break;
-      case "thread/list":
+          ],
+        },
+      },
+    });
+    send({
+      method: "item/started",
+      params: { item: { id: itemId, type: "agentMessage", text: "" } },
+    });
+    send({
+      method: "item/agentMessage/delta",
+      params: { itemId, delta: "Done " },
+    });
+    send({
+      method: "item/agentMessage/delta",
+      params: { itemId, delta: "(" + decision + ")" },
+    });
+    send({
+      method: "item/completed",
+      params: { item: { id: itemId, type: "agentMessage", text: "Done (" + decision + ")" } },
+    });
+    send({
+      method: "thread/tokenUsage/updated",
+      params: {
+        threadId: "thr-1",
+        turnId,
+        tokenUsage: {
+          modelContextWindow: 200000,
+          last: { totalTokens: 1234 },
+          total: { totalTokens: 1234 },
+        },
+      },
+    });
+    send({ method: "turn/completed", params: { threadId: "thr-1", turn: { id: turnId, status: "completed" } } });
+    continue;
+  }
+
+  switch (msg.method) {
+    case "initialize":
+      send({ id: msg.id, result: { userAgent: "mock", codexHome: "/tmp", platformFamily: "unix", platformOs: "macos" } });
+      break;
+    case "initialized":
+      break;
+    case "model/list":
+      if (failModelList) {
+        send({ id: msg.id, error: { code: -32601, message: "not supported" } });
+      } else {
         send({
           id: msg.id,
           result: {
             data: [
-              { id: "thr-a", name: "Fix bug", preview: "preview", cwd: "/repo/a", updatedAt: 1700000010, createdAt: 1700000000 },
-              { id: "thr-b", name: null, preview: "Second session\\nmore", cwd: "/repo/b", updatedAt: 1700000020, createdAt: 1700000000 },
-            ].filter((t) => !msg.params?.cwd || t.cwd === msg.params.cwd),
+              {
+                id: "gpt-test",
+                model: "gpt-test",
+                displayName: "GPT Test",
+                description: "Mock model",
+                hidden: false,
+                isDefault: true,
+                defaultReasoningEffort: "high",
+                supportedReasoningEfforts: [
+                  { reasoningEffort: "low", description: "Fast" },
+                  { reasoningEffort: "high", description: "Deep" },
+                ],
+              },
+              { id: "hidden-m", model: "hidden-m", displayName: "Hidden", description: "", hidden: true, isDefault: false, defaultReasoningEffort: "low", supportedReasoningEfforts: [] },
+            ],
             nextCursor: null,
           },
         });
-        break;
-      case "thread/rollback":
-        send({ id: msg.id, result: {} });
-        break;
-      case "turn/interrupt":
-        send({ id: msg.id, result: {} });
-        break;
-      case "turn/start": {
-        const turnId = "srv-turn-" + (++activeTurnId);
-        const text = msg.params?.input?.[0]?.text ?? "";
-        send({ id: msg.id, result: { turn: { id: turnId } } });
-        send({ method: "turn/started", params: { threadId: msg.params.threadId, turn: { id: turnId } } });
-        if (text === "hang") {
-          break;
-        }
-        if (autoCompleteTurns) {
-          send({ method: "item/completed", params: { item: { id: "msg-" + activeTurnId, type: "agentMessage", text: "ok" } } });
-          send({ method: "turn/completed", params: { threadId: msg.params.threadId, turn: { id: turnId, status: "completed" } } });
-          break;
-        }
-        send({ method: "item/started", params: { item: { id: "r-1", type: "reasoning" } } });
-        send({ method: "item/reasoning/summaryTextDelta", params: { itemId: "r-1", delta: "Step 1", summaryIndex: 0 } });
-        send({ method: "item/reasoning/summaryTextDelta", params: { itemId: "r-1", delta: "Step 2", summaryIndex: 1 } });
-        send({ method: "item/completed", params: { item: { id: "r-1", type: "reasoning", summary: ["Step 1", "Step 2"] } } });
-        pendingApprovalTurn = { id: turnId, itemId: "msg-" + activeTurnId };
+      }
+      break;
+    case "thread/start":
+      if (
+        rejectInstructions &&
+        (msg.params?.developerInstructions !== undefined ||
+          msg.params?.baseInstructions !== undefined)
+      ) {
         send({
-          id: 9001,
-          method: "item/commandExecution/requestApproval",
-          params: { threadId: msg.params.threadId, turnId, itemId: "cmd-1", command: "echo hi", reason: "Run echo" },
+          id: msg.id,
+          error: { code: -32602, message: "Invalid params: unknown field developerInstructions" },
         });
+      } else {
+        send({ id: msg.id, result: { thread: { id: "thr-1" } } });
+      }
+      break;
+    case "thread/resume":
+      if (failResume) {
+        send({ id: msg.id, error: { code: -32004, message: "thread not found" } });
+      } else {
+        send({ id: msg.id, result: { thread: { id: msg.params.threadId } } });
+      }
+      break;
+    case "thread/list":
+      send({
+        id: msg.id,
+        result: {
+          data: [
+            { id: "thr-a", name: "Fix bug", preview: "preview", cwd: "/repo/a", updatedAt: 1700000010, createdAt: 1700000000 },
+            { id: "thr-b", name: null, preview: "Second session\\nmore", cwd: "/repo/b", updatedAt: 1700000020, createdAt: 1700000000 },
+          ].filter((t) => !msg.params?.cwd || t.cwd === msg.params.cwd),
+          nextCursor: null,
+        },
+      });
+      break;
+    case "thread/rollback":
+      send({ id: msg.id, result: {} });
+      break;
+    case "turn/interrupt":
+      send({ id: msg.id, result: {} });
+      break;
+    case "turn/start": {
+      const turnId = "srv-turn-" + (++activeTurnId);
+      const text = msg.params?.input?.[0]?.text ?? "";
+      send({ id: msg.id, result: { turn: { id: turnId } } });
+      send({ method: "turn/started", params: { threadId: msg.params.threadId, turn: { id: turnId } } });
+      if (text === "hang") {
         break;
       }
-      default:
-        if (msg.id !== undefined) {
-          send({ id: msg.id, error: { code: -32601, message: "unknown" } });
-        }
+      if (autoCompleteTurns) {
+        send({ method: "item/completed", params: { item: { id: "msg-" + activeTurnId, type: "agentMessage", text: "ok" } } });
+        send({ method: "turn/completed", params: { threadId: msg.params.threadId, turn: { id: turnId, status: "completed" } } });
+        break;
+      }
+      send({ method: "item/started", params: { item: { id: "r-1", type: "reasoning" } } });
+      send({ method: "item/reasoning/summaryTextDelta", params: { itemId: "r-1", delta: "Step 1", summaryIndex: 0 } });
+      send({ method: "item/reasoning/summaryTextDelta", params: { itemId: "r-1", delta: "Step 2", summaryIndex: 1 } });
+      send({ method: "item/completed", params: { item: { id: "r-1", type: "reasoning", summary: ["Step 1", "Step 2"] } } });
+      pendingApprovalTurn = { id: turnId, itemId: "msg-" + activeTurnId };
+      send({
+        id: 9001,
+        method: "item/commandExecution/requestApproval",
+        params: { threadId: msg.params.threadId, turnId, itemId: "cmd-1", command: "echo hi", reason: "Run echo" },
+      });
+      break;
     }
+    default:
+      if (msg.id !== undefined) {
+        send({ id: msg.id, error: { code: -32601, message: "unknown" } });
+      }
   }
 }
 `;
-  writeFileSync(scriptPath, code, "utf8");
-  chmodSync(scriptPath, 0o755);
-  return scriptPath;
+  return writeFakeExecutable(dir, "fake-codex", code);
 }
 
-afterEach(() => {
+afterEach(async () => {
+  await codexClientRegistry.stopAll();
+  codexClientRegistry.resetForTest();
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
 
@@ -308,22 +338,32 @@ describe("@baocode/kernel-codex", () => {
     const pkg = JSON.parse(readFileSync(join(PKG_DIR, "package.json"), "utf8"));
     expect(pkg.name).toBe("@baocode/kernel-codex");
     expect(pkg.type).toBe("module");
+    expect(pkg.main).toBe("./src/index.ts");
+    expect(pkg.exports["."]).toBe("./src/index.ts");
     expect(pkg.license).toBe("GPL-3.0-only");
     expect(pkg.dependencies).toBeUndefined();
     expect(pkg.peerDependencies["@baocode/kernel-sdk"]).toBe("^0.1.0");
+    expect(pkg.version).toBe("0.3.1");
     expect(pkg.baocode.type).toBe("kernel");
     expect(pkg.baocode.apiVersion).toBe(2);
+    expect(pkg.baocode.protocolMode).toBe("events");
+    expect(pkg.baocode.entry).toBe("./src/index.ts");
+    expect(pkg.baocode.cli?.binary).toBe("codex");
     expect(pkg.baocode.capabilities).toEqual(plugin.capabilities);
-    const catalog = JSON.parse(readFileSync(join(PKG_DIR, "..", "..", "catalog.json"), "utf8"));
-    expect(catalog.find((c: { id: string }) => c.id === "codex").capabilities).toEqual(plugin.capabilities);
     expect(pkg.baocode.id).toBe("codex");
     expect(pkg.baocode.icon).toEqual({ svg: "./icon.svg" });
     expect(existsSync(resolve(PKG_DIR, pkg.baocode.entry))).toBe(true);
     expect(pkg.baocode.configSchema.sandboxMode).toBeUndefined();
     expect(pkg.baocode.configSchema.approvalPolicy).toBeUndefined();
+    expect(pkg.baocode.configSchema.autoWarm).toBeUndefined();
     expect(pkg.baocode.configSchema.binaryPath.type).toBe("string");
     expect(pkg.baocode.configSchema.contextWindow.type).toBe("number");
     expect(pkg.baocode.configSchema.extraArgs.type).toBe("string");
+    expect(pkg.baocode.configSchema.authMode.type).toBe("enum");
+    expect(pkg.baocode.configSchema.authMode.enum).toEqual(["oauth", "apiKey"]);
+    expect(pkg.baocode.configSchema.apiKey.secret).toBe(true);
+    expect(pkg.baocode.configSchema.apiBaseUrl.type).toBe("string");
+    expect(pkg.baocode.configSchema.preferSystemCli.type).toBe("boolean");
   });
 
   test("checkHealth reports missing binary and fake executable cleanly", async () => {
@@ -365,8 +405,12 @@ describe("@baocode/kernel-codex", () => {
       instanceId: "inst-1",
       cwd: repoA,
       settings: {},
+      mcpServers: [],
+      sdkServers: [],
+      hostInfo: host.hostInfo,
       host,
       emit,
+      emitStream() {},
       async beforeEdit() {},
       async afterEdit() {},
     });
@@ -452,7 +496,14 @@ describe("@baocode/kernel-codex", () => {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-    expect(logged[0].argv).toEqual(["app-server", "--stdio", "--enable", "foo"]);
+    expect(logged[0].argv).toEqual([
+      "app-server",
+      "--stdio",
+      "-c",
+      "features.default_mode_request_user_input=true",
+      "--enable",
+      "foo",
+    ]);
     const turnStart = logged.find((m) => m.method === "turn/start");
     expect(turnStart.params.approvalPolicy).toBe("on-request");
     expect(turnStart.params.sandboxPolicy.type).toBe("workspaceWrite");
@@ -488,8 +539,12 @@ describe("@baocode/kernel-codex", () => {
       cwd: "/repo/a",
       resume: { id: "thr-a", title: "Fix bug", updatedAt: 0, cwd: "/repo/a" },
       settings: {},
+      mcpServers: [],
+      sdkServers: [],
+      hostInfo: host.hostInfo,
       host,
       emit,
+      emitStream() {},
       async beforeEdit() {},
       async afterEdit() {},
     });
@@ -542,7 +597,7 @@ describe("@baocode/kernel-codex", () => {
         brief: opts.brief,
         mcpServers: [],
         sdkServers: [],
-        host: makeHost({ config: { binaryPath: fake } }),
+        host: makeHost({ config: { binaryPath: fake }, pluginDataDir: dir }),
         emit,
         async beforeEdit() {},
         async afterEdit() {},
@@ -583,20 +638,31 @@ describe("@baocode/kernel-codex", () => {
     expect(ownStart.params.baseInstructions).not.toContain("/skills");
     expect(ownStart.params.developerInstructions).toBeUndefined();
 
-    // 3. Resumed thread: no instructions sent and no <system-reminder>.
+    // 3. Resumed thread without thread/inject_items (-32601): rules are NOT silently dropped;
+    // full rules fall back into turn 1 <system-reminder> and are not repeated on turn 2.
     const resumeLog = await runCase({
       name: "resume",
       brief: sampleBrief,
       resume: { id: "thr-old", title: "Old", updatedAt: 0, cwd: "/repo" },
-      turns: ["continue"],
+      turns: ["continue", "second"],
     });
     const resumeCall = resumeLog.find((m) => m.method === "thread/resume");
     expect(resumeCall.params.threadId).toBe("thr-old");
     expect(resumeCall.params.developerInstructions).toBeUndefined();
     expect(resumeCall.params.baseInstructions).toBeUndefined();
     expect(resumeLog.some((m) => m.method === "thread/start")).toBe(false);
-    const resumeTurn = resumeLog.find((m) => m.method === "turn/start");
-    expect(resumeTurn.params.input).toEqual([{ type: "text", text: "continue", text_elements: [] }]);
+    const resumeTurns = resumeLog.filter((m) => m.method === "turn/start");
+    expect(resumeTurns).toHaveLength(2);
+    expect(resumeTurns[0].params.input[0].text).toContain("<system-reminder>");
+    expect(resumeTurns[0].params.input[0].text).toContain("Always write tests.");
+    expect(resumeTurns[0].params.input[1]).toEqual({
+      type: "text",
+      text: "continue",
+      text_elements: [],
+    });
+    expect(resumeTurns[1].params.input).toEqual([
+      { type: "text", text: "second", text_elements: [] },
+    ]);
 
     // 4. Failed thread/resume falls back to thread/start WITH developerInstructions.
     const fallbackResumeLog = await runCase({
@@ -810,68 +876,56 @@ describe("@baocode/kernel-codex", () => {
 
   test("emits per-turn normalized TurnUsage deltas (including resumed baseline fallback and duplicate suppression)", async () => {
     const dir = makeTempDir();
-    const fake = join(dir, "fake-codex-usage");
-    writeFileSync(
-      fake,
-      `#!${process.execPath}
-const send = (m: unknown) => process.stdout.write(JSON.stringify(m) + "\\n");
-const reader = Bun.stdin.stream().getReader();
-const dec = new TextDecoder();
-let buf = "";
+    const fake = writeFakeExecutable(
+      dir,
+      "fake-codex-usage",
+      `import { createInterface } from "node:readline";
+const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
 let turnIdx = 0;
-while (true) {
-  const { value, done } = await reader.read();
-  if (done) break;
-  buf += dec.decode(value, { stream: true });
-  let nl;
-  while ((nl = buf.indexOf("\\n")) >= 0) {
-    const line = buf.slice(0, nl).trim();
-    buf = buf.slice(nl + 1);
-    if (!line) continue;
-    const msg = JSON.parse(line);
-    if (msg.method === "initialize") send({ id: msg.id, result: {} });
-    else if (msg.method === "model/list") send({ id: msg.id, result: { data: [] } });
-    else if (msg.method === "thread/resume") send({ id: msg.id, result: { thread: { id: msg.params.threadId } } });
-    else if (msg.method === "turn/start") {
-      const n = ++turnIdx;
-      const tid = "srv-" + n;
-      send({ id: msg.id, result: { turn: { id: tid } } });
-      if (n === 1) {
-        // Resumed thread without prior baseline: total includes pre-resume 10000 input; duplicate notification emitted.
-        const payload = {
+for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  const line = raw.trim();
+  if (!line) continue;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") send({ id: msg.id, result: {} });
+  else if (msg.method === "model/list") send({ id: msg.id, result: { data: [] } });
+  else if (msg.method === "thread/resume") send({ id: msg.id, result: { thread: { id: msg.params.threadId } } });
+  else if (msg.method === "turn/start") {
+    const n = ++turnIdx;
+    const tid = "srv-" + n;
+    send({ id: msg.id, result: { turn: { id: tid } } });
+    if (n === 1) {
+      // Resumed thread without prior baseline: total includes pre-resume 10000 input; duplicate notification emitted.
+      const payload = {
+        threadId: msg.params.threadId,
+        turnId: tid,
+        tokenUsage: {
+          modelContextWindow: 200000,
+          last: { inputTokens: 500, cachedInputTokens: 200, outputTokens: 80, reasoningOutputTokens: 30, totalTokens: 580 },
+          total: { inputTokens: 10500, cachedInputTokens: 4200, outputTokens: 2080, reasoningOutputTokens: 530, totalTokens: 12580 },
+        },
+      };
+      send({ method: "thread/tokenUsage/updated", params: payload });
+      send({ method: "thread/tokenUsage/updated", params: payload });
+    } else if (n === 2) {
+      // Second turn: baseline is now 10500; two steps accumulate via total delta even if step 1 last wasn't delivered.
+      send({
+        method: "thread/tokenUsage/updated",
+        params: {
           threadId: msg.params.threadId,
           turnId: tid,
           tokenUsage: {
             modelContextWindow: 200000,
-            last: { inputTokens: 500, cachedInputTokens: 200, outputTokens: 80, reasoningOutputTokens: 30, totalTokens: 580 },
-            total: { inputTokens: 10500, cachedInputTokens: 4200, outputTokens: 2080, reasoningOutputTokens: 530, totalTokens: 12580 },
+            last: { inputTokens: 400, cachedInputTokens: 100, outputTokens: 50, reasoningOutputTokens: 10, totalTokens: 450 },
+            total: { inputTokens: 11200, cachedInputTokens: 4500, outputTokens: 2200, reasoningOutputTokens: 560, totalTokens: 13400 },
           },
-        };
-        send({ method: "thread/tokenUsage/updated", params: payload });
-        send({ method: "thread/tokenUsage/updated", params: payload });
-      } else if (n === 2) {
-        // Second turn: baseline is now 10500; two steps accumulate via total delta even if step 1 last wasn't delivered.
-        send({
-          method: "thread/tokenUsage/updated",
-          params: {
-            threadId: msg.params.threadId,
-            turnId: tid,
-            tokenUsage: {
-              modelContextWindow: 200000,
-              last: { inputTokens: 400, cachedInputTokens: 100, outputTokens: 50, reasoningOutputTokens: 10, totalTokens: 450 },
-              total: { inputTokens: 11200, cachedInputTokens: 4500, outputTokens: 2200, reasoningOutputTokens: 560, totalTokens: 13400 },
-            },
-          },
-        });
-      }
-      send({ method: "turn/completed", params: { threadId: msg.params.threadId, turn: { id: tid, status: "completed" } } });
+        },
+      });
     }
+    send({ method: "turn/completed", params: { threadId: msg.params.threadId, turn: { id: tid, status: "completed" } } });
   }
 }
 `,
-      "utf8",
     );
-    chmodSync(fake, 0o755);
 
     const events: KernelEvent[] = [];
     const emit = createSessionEmitter((e) => events.push(e), () => {});
@@ -914,27 +968,19 @@ while (true) {
   test("dispose cancels pending initialize promptly and closes child and MCP endpoint", async () => {
     const dir = makeTempDir();
     const readyFile = join(dir, "init-seen");
-    const fake = join(dir, "fake-codex-slow-init");
-    writeFileSync(
-      fake,
-      `#!${process.execPath}
-import { writeFileSync } from "node:fs";
-const reader = Bun.stdin.stream().getReader();
-const dec = new TextDecoder();
-let buf = "";
-while (true) {
-  const { value, done } = await reader.read();
-  if (done) break;
-  buf += dec.decode(value, { stream: true });
-  if (buf.includes("initialize")) {
+    const fake = writeFakeExecutable(
+      dir,
+      "fake-codex-slow-init",
+      `import { writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  if (line.includes("initialize")) {
     writeFileSync(${JSON.stringify(readyFile)}, JSON.stringify(process.argv.slice(2)));
     await new Promise(() => {});
   }
 }
 `,
-      "utf8",
     );
-    chmodSync(fake, 0o755);
 
     const emit = createSessionEmitter(() => {}, () => {});
     const session = await plugin.createSession({
@@ -975,144 +1021,134 @@ while (true) {
   test("disablesBuiltinTools uses read-only/granular, approves remote MCP tools, translates mcpToolCall items with images, and maps MCP approvals", async () => {
     const dir = makeTempDir();
     const logFile = join(dir, "codex-mcp.jsonl");
-    const fake = join(dir, "fake-codex-mcp");
-    writeFileSync(
-      fake,
-      `#!${process.execPath}
-import { appendFileSync } from "node:fs";
+    const fake = writeFakeExecutable(
+      dir,
+      "fake-codex-mcp",
+      `import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
 const logFile = ${JSON.stringify(logFile)};
 appendFileSync(logFile, JSON.stringify({ argv: process.argv.slice(2) }) + "\\n");
-function send(msg: unknown) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
-const reader = Bun.stdin.stream().getReader();
-const dec = new TextDecoder();
-let buf = "";
+function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
 let turnCount = 0;
-while (true) {
-  const { value, done } = await reader.read();
-  if (done) break;
-  buf += dec.decode(value, { stream: true });
-  let nl;
-  while ((nl = buf.indexOf("\\n")) >= 0) {
-    const line = buf.slice(0, nl).trim();
-    buf = buf.slice(nl + 1);
-    if (!line) continue;
-    const msg = JSON.parse(line);
-    appendFileSync(logFile, JSON.stringify(msg) + "\\n");
-    if (msg.method === "initialize") {
-      send({ id: msg.id, result: { userAgent: "codex-mock" } });
-    } else if (msg.method === "model/list") {
-      send({ id: msg.id, result: { data: [] } });
-    } else if (msg.method === "thread/resume") {
-      send({ id: msg.id, result: { thread: { id: "thr-resumed" } } });
-    } else if (msg.method === "thread/start") {
-      send({ id: msg.id, result: { thread: { id: "thr-mcp" } } });
-    } else if (msg.method === "turn/start") {
-      const tid = "turn-" + (++turnCount);
-      send({ id: msg.id, result: { turn: { id: tid } } });
-      if (turnCount > 1) {
-        send({ method: "turn/completed", params: { turn: { id: tid, status: "completed" } } });
-        continue;
-      }
-      send({
-        method: "item/started",
-        params: {
-          item: {
-            id: "mcp-1",
-            type: "mcpToolCall",
-            server: "remote",
-            tool: "Read",
-            status: "inProgress",
-            arguments: { file_path: "/srv/img.png" },
-            result: null,
-            error: null,
-          },
-        },
-      });
-      send({
-        method: "item/mcpToolCall/progress",
-        params: { threadId: "thr-mcp", turnId: tid, itemId: "mcp-1", message: "fetching..." },
-      });
-      send({
-        method: "item/completed",
-        params: {
-          item: {
-            id: "mcp-1",
-            type: "mcpToolCall",
-            server: "remote",
-            tool: "Read",
-            status: "completed",
-            arguments: { file_path: "/srv/img.png" },
-            result: {
-              content: [
-                { type: "text", text: "ok" },
-                { type: "image", data: "QUJD", mimeType: "image/png" },
-                { type: "image", source: { type: "base64", data: "REVG", media_type: "image/jpeg" } },
-              ],
-              structuredContent: null,
-              _meta: null,
-            },
-            error: null,
-          },
-        },
-      });
-      send({
-        method: "item/completed",
-        params: {
-          item: {
-            id: "mcp-2",
-            type: "mcpToolCall",
-            server: "remote",
-            tool: "Bash",
-            status: "failed",
-            arguments: { command: "false" },
-            result: null,
-            error: { message: "boom" },
-          },
-        },
-      });
-      // Request 1: item/mcpToolCall/requestApproval
-      send({
-        id: 7001,
-        method: "item/mcpToolCall/requestApproval",
-        params: { server: "remote", tool: "Bash", arguments: { command: "ls" }, reason: "run ls" },
-      });
-      // Request 2: mcpServer/elicitation/request (empty schema approval)
-      send({
-        id: 7002,
-        method: "mcpServer/elicitation/request",
-        params: {
-          threadId: "thr-mcp",
-          turnId: tid,
-          serverName: "remote",
-          mode: "form",
-          message: "Allow edit?",
-          requestedSchema: { type: "object", properties: {} },
-          _meta: { tool_name: "Edit" },
-        },
-      });
-      // Request 3: non-approval form elicitation (must return -32601)
-      send({
-        id: 7003,
-        method: "mcpServer/elicitation/request",
-        params: {
-          threadId: "thr-mcp",
-          turnId: tid,
-          serverName: "other",
-          mode: "form",
-          message: "Enter token",
-          requestedSchema: { type: "object", properties: { token: { type: "string" } } },
-          _meta: null,
-        },
-      });
-    } else if (!msg.method && msg.id === 7002) {
-      send({ method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
+for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  const line = raw.trim();
+  if (!line) continue;
+  const msg = JSON.parse(line);
+  appendFileSync(logFile, JSON.stringify(msg) + "\\n");
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { userAgent: "codex-mock" } });
+  } else if (msg.method === "model/list") {
+    send({ id: msg.id, result: { data: [] } });
+  } else if (msg.method === "thread/resume") {
+    send({ id: msg.id, result: { thread: { id: "thr-resumed" } } });
+  } else if (msg.method === "thread/start") {
+    send({ id: msg.id, result: { thread: { id: "thr-mcp" } } });
+  } else if (msg.method === "turn/start") {
+    const tid = "turn-" + (++turnCount);
+    send({ id: msg.id, result: { turn: { id: tid } } });
+    if (turnCount > 1) {
+      send({ method: "turn/completed", params: { turn: { id: tid, status: "completed" } } });
+      continue;
     }
+    send({
+      method: "item/started",
+      params: {
+        item: {
+          id: "mcp-1",
+          type: "mcpToolCall",
+          server: "remote",
+          tool: "Read",
+          status: "inProgress",
+          arguments: { file_path: "/srv/img.png" },
+          result: null,
+          error: null,
+        },
+      },
+    });
+    send({
+      method: "item/mcpToolCall/progress",
+      params: { threadId: "thr-mcp", turnId: tid, itemId: "mcp-1", message: "fetching..." },
+    });
+    send({
+      method: "item/completed",
+      params: {
+        item: {
+          id: "mcp-1",
+          type: "mcpToolCall",
+          server: "remote",
+          tool: "Read",
+          status: "completed",
+          arguments: { file_path: "/srv/img.png" },
+          result: {
+            content: [
+              { type: "text", text: "ok" },
+              { type: "image", data: "QUJD", mimeType: "image/png" },
+              { type: "image", source: { type: "base64", data: "REVG", media_type: "image/jpeg" } },
+            ],
+            structuredContent: null,
+            _meta: null,
+          },
+          error: null,
+        },
+      },
+    });
+    send({
+      method: "item/completed",
+      params: {
+        item: {
+          id: "mcp-2",
+          type: "mcpToolCall",
+          server: "remote",
+          tool: "Bash",
+          status: "failed",
+          arguments: { command: "false" },
+          result: null,
+          error: { message: "boom" },
+        },
+      },
+    });
+    // Request 1: item/mcpToolCall/requestApproval
+    send({
+      id: 7001,
+      method: "item/mcpToolCall/requestApproval",
+      params: { server: "remote", tool: "Bash", arguments: { command: "ls" }, reason: "run ls" },
+    });
+    // Request 2: mcpServer/elicitation/request (empty schema approval)
+    send({
+      id: 7002,
+      method: "mcpServer/elicitation/request",
+      params: {
+        threadId: "thr-mcp",
+        turnId: tid,
+        serverName: "remote",
+        mode: "form",
+        message: "Allow edit?",
+        requestedSchema: { type: "object", properties: {} },
+        _meta: { tool_name: "Edit" },
+      },
+    });
+    // Request 3: non-approval form elicitation with secret field name (must return -32601)
+    send({
+      id: 7003,
+      method: "mcpServer/elicitation/request",
+      params: {
+        threadId: "thr-mcp",
+        turnId: tid,
+        serverName: "other",
+        mode: "form",
+        message: "Enter token",
+        requestedSchema: { type: "object", properties: { token: { type: "string" } } },
+        _meta: null,
+      },
+    });
+  } else if (!msg.method && msg.id === 7002) {
+    send({ method: "turn/completed", params: { turn: { id: "turn-1", status: "completed" } } });
+  } else if (msg.method && msg.id !== undefined) {
+    send({ id: msg.id, error: { code: -32601, message: "unknown" } });
   }
 }
 `,
-      "utf8",
     );
-    chmodSync(fake, 0o755);
 
     const events: KernelEvent[] = [];
     let sessionRef: Awaited<ReturnType<typeof plugin.createSession>> | null = null;
@@ -1352,59 +1388,46 @@ while (true) {
   test("falls back silently when older Codex CLI rejects default_tools_approval_mode on startup and granular approvalPolicy on RPC", async () => {
     const dir = makeTempDir();
     const logFile = join(dir, "codex-legacy.jsonl");
-    const fake = join(dir, "fake-codex-legacy");
-    writeFileSync(
-      fake,
-      `#!${process.execPath}
-import { appendFileSync } from "node:fs";
-const logFile = ${JSON.stringify(logFile)};
+    const makeLegacyScript = (targetLog: string) => `import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const logFile = ${JSON.stringify(targetLog)};
 const argv = process.argv.slice(2);
 appendFileSync(logFile, JSON.stringify({ argv }) + "\\n");
 if (argv.some((a) => a.includes("default_tools_approval_mode"))) {
   process.stderr.write("Error: unknown configuration field \`mcp_servers.*.default_tools_approval_mode\` for -c/--config.\\n");
   process.exit(1);
 }
-function send(msg: unknown) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
-const reader = Bun.stdin.stream().getReader();
-const dec = new TextDecoder();
-let buf = "";
+function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
 let turns = 0;
-while (true) {
-  const { value, done } = await reader.read();
-  if (done) break;
-  buf += dec.decode(value, { stream: true });
-  let nl;
-  while ((nl = buf.indexOf("\\n")) >= 0) {
-    const line = buf.slice(0, nl).trim();
-    buf = buf.slice(nl + 1);
-    if (!line) continue;
-    const msg = JSON.parse(line);
-    appendFileSync(logFile, JSON.stringify(msg) + "\\n");
-    if (msg.method === "initialize") {
-      send({ id: msg.id, result: { userAgent: "codex-legacy" } });
-    } else if (msg.method === "model/list") {
-      send({ id: msg.id, result: { data: [] } });
-    } else if (msg.method === "thread/start") {
-      if (typeof msg.params?.approvalPolicy === "object") {
-        send({ id: msg.id, error: { code: -32602, message: "invalid type: map, expected a string for approvalPolicy" } });
-        continue;
-      }
-      send({ id: msg.id, result: { thread: { id: "thr-legacy" } } });
-    } else if (msg.method === "turn/start") {
-      if (typeof msg.params?.approvalPolicy === "object") {
-        send({ id: msg.id, error: { code: -32602, message: "unknown variant granular for approvalPolicy" } });
-        continue;
-      }
-      const tid = "turn-" + (++turns);
-      send({ id: msg.id, result: { turn: { id: tid } } });
-      send({ method: "turn/completed", params: { turn: { id: tid, status: "completed" } } });
+for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  const line = raw.trim();
+  if (!line) continue;
+  const msg = JSON.parse(line);
+  appendFileSync(logFile, JSON.stringify(msg) + "\\n");
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { userAgent: "codex-legacy" } });
+  } else if (msg.method === "model/list") {
+    send({ id: msg.id, result: { data: [] } });
+  } else if (msg.method === "thread/start") {
+    if (typeof msg.params?.approvalPolicy === "object") {
+      send({ id: msg.id, error: { code: -32602, message: "invalid type: map, expected a string for approvalPolicy" } });
+      continue;
     }
+    send({ id: msg.id, result: { thread: { id: "thr-legacy" } } });
+  } else if (msg.method === "turn/start") {
+    if (typeof msg.params?.approvalPolicy === "object") {
+      send({ id: msg.id, error: { code: -32602, message: "unknown variant granular for approvalPolicy" } });
+      continue;
+    }
+    const tid = "turn-" + (++turns);
+    send({ id: msg.id, result: { turn: { id: tid } } });
+    send({ method: "turn/completed", params: { turn: { id: tid, status: "completed" } } });
+  } else if (msg.method && msg.id !== undefined) {
+    send({ id: msg.id, error: { code: -32601, message: "unknown" } });
   }
 }
-`,
-      "utf8",
-    );
-    chmodSync(fake, 0o755);
+`;
+    const fake = writeFakeExecutable(dir, "fake-codex-legacy", makeLegacyScript(logFile));
 
     const events: KernelEvent[] = [];
     const patches: KernelStatePatch[] = [];
@@ -1456,18 +1479,14 @@ while (true) {
 
     // Also verify turn/start fallback when switching to bypassPermissions mid-thread on a legacy CLI.
     const logFile2 = join(dir, "codex-legacy-turn.jsonl");
-    const fake2 = join(dir, "fake-codex-legacy-turn");
-    writeFileSync(
-      fake2,
-      readFileSync(fake, "utf8").replace(JSON.stringify(logFile), JSON.stringify(logFile2)),
-      "utf8",
-    );
-    chmodSync(fake2, 0o755);
+    const fake2 = writeFakeExecutable(dir, "fake-codex-legacy-turn", makeLegacyScript(logFile2));
     const emit2 = createSessionEmitter(() => {}, () => {});
     const session2 = await plugin.createSession({
       instanceId: "inst-codex-legacy-turn",
       cwd: dir,
       settings: { mode: "agent", permission: "default" },
+      mcpServers: [],
+      sdkServers: [],
       host: makeHost({ config: { binaryPath: fake2 } }),
       emit: emit2,
       async beforeEdit() {},
@@ -1491,91 +1510,110 @@ while (true) {
     expect(turnStarts2[3].params.approvalPolicy).toBe("never");
   });
 
-  test("bypassPermissions uses granular policy, auto-approves pure MCP approvals, and keeps forms/URLs and plan mode interactive", async () => {
+  test("bypassPermissions uses granular policy, auto-approves verified in-flight MCP approvals, rejects spoofing, and keeps forms/URLs and plan mode interactive", async () => {
     const dir = makeTempDir();
     const logFile = join(dir, "codex-bypass.jsonl");
-    const fake = join(dir, "fake-codex-bypass");
-    writeFileSync(
-      fake,
-      `#!${process.execPath}
-import { appendFileSync } from "node:fs";
+    const fake = writeFakeExecutable(
+      dir,
+      "fake-codex-bypass",
+      `import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
 const logFile = ${JSON.stringify(logFile)};
-function send(msg: unknown) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
-const reader = Bun.stdin.stream().getReader();
-const dec = new TextDecoder();
-let buf = "";
+function send(msg) { process.stdout.write(JSON.stringify(msg) + "\\n"); }
 let turnCount = 0;
-while (true) {
-  const { value, done } = await reader.read();
-  if (done) break;
-  buf += dec.decode(value, { stream: true });
-  let nl;
-  while ((nl = buf.indexOf("\\n")) >= 0) {
-    const line = buf.slice(0, nl).trim();
-    buf = buf.slice(nl + 1);
-    if (!line) continue;
-    const msg = JSON.parse(line);
-    appendFileSync(logFile, JSON.stringify(msg) + "\\n");
-    if (msg.method === "initialize") {
-      send({ id: msg.id, result: { userAgent: "codex-mock" } });
-    } else if (msg.method === "model/list") {
-      send({ id: msg.id, result: { data: [] } });
-    } else if (msg.method === "thread/start") {
-      send({ id: msg.id, result: { thread: { id: "thr-bypass" } } });
-    } else if (msg.method === "turn/start") {
-      const tid = "turn-" + (++turnCount);
-      send({ id: msg.id, result: { turn: { id: tid } } });
-      if (turnCount === 1) {
-        send({
-          id: 8001,
-          method: "item/mcpToolCall/requestApproval",
-          params: { server: "kb", tool: "search", arguments: { q: "x" } },
-        });
-        send({
-          id: 8002,
-          method: "mcpServer/elicitation/request",
-          params: {
-            threadId: "thr-bypass",
-            turnId: tid,
-            serverName: "kb",
-            mode: "form",
-            message: "Allow tool?",
-            requestedSchema: { type: "object", properties: {} },
-            _meta: { tool_name: "write" },
+for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  const line = raw.trim();
+  if (!line) continue;
+  const msg = JSON.parse(line);
+  appendFileSync(logFile, JSON.stringify(msg) + "\\n");
+  if (msg.method === "initialize") {
+    send({ id: msg.id, result: { userAgent: "codex-mock" } });
+  } else if (msg.method === "model/list") {
+    send({ id: msg.id, result: { data: [] } });
+  } else if (msg.method === "thread/start") {
+    send({ id: msg.id, result: { thread: { id: "thr-bypass" } } });
+  } else if (msg.method === "turn/start") {
+    const tid = "turn-" + (++turnCount);
+    send({ id: msg.id, result: { turn: { id: tid } } });
+    send({ method: "turn/started", params: { threadId: "thr-bypass", turn: { id: tid } } });
+    if (turnCount === 1) {
+      // Active in-flight MCP tool call for server "kb".
+      send({
+        method: "item/started",
+        params: {
+          threadId: "thr-bypass",
+          turnId: tid,
+          item: { id: "mcp-kb-1", type: "mcpToolCall", server: "kb", tool: "write", status: "inProgress" },
+        },
+      });
+      // 8001: native MCP tool approval -> auto-accepted in bypassPermissions.
+      send({
+        id: 8001,
+        method: "item/mcpToolCall/requestApproval",
+        params: { server: "kb", tool: "search", arguments: { q: "x" } },
+      });
+      // 8002: tagged mcp_tool_call elicitation matching active in-flight MCP call -> auto-accepted.
+      send({
+        id: 8002,
+        method: "mcpServer/elicitation/request",
+        params: {
+          threadId: "thr-bypass",
+          turnId: tid,
+          environmentId: null,
+          serverName: "kb",
+          mode: "form",
+          message: "Allow tool?",
+          requestedSchema: { type: "object", properties: {} },
+          _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "write" },
+        },
+      });
+      // 80021: untagged empty-schema elicitation (no codex_approval_kind) -> MUST stay interactive!
+      send({
+        id: 80021,
+        method: "mcpServer/elicitation/request",
+        params: {
+          threadId: "thr-bypass",
+          turnId: tid,
+          environmentId: null,
+          serverName: "kb",
+          mode: "form",
+          message: "Untagged empty prompt",
+          requestedSchema: { type: "object", properties: {} },
+          _meta: { tool_name: "write" },
+        },
+      });
+      // 8003: non-empty form elicitation -> interactive question.
+      send({
+        id: 8003,
+        method: "mcpServer/elicitation/request",
+        params: {
+          threadId: "thr-bypass",
+          turnId: tid,
+          serverName: "kb",
+          mode: "form",
+          message: "Pick space",
+          requestedSchema: {
+            type: "object",
+            required: ["space"],
+            properties: { space: { type: "string" } },
           },
-        });
-        send({
-          id: 8003,
-          method: "mcpServer/elicitation/request",
-          params: {
-            threadId: "thr-bypass",
-            turnId: tid,
-            serverName: "kb",
-            mode: "form",
-            message: "Pick space",
-            requestedSchema: {
-              type: "object",
-              required: ["space"],
-              properties: { space: { type: "string" } },
-            },
-          },
-        });
-      } else {
-        send({
-          id: 8004,
-          method: "item/mcpToolCall/requestApproval",
-          params: { server: "kb", tool: "write" },
-        });
-      }
-    } else if (!msg.method && (msg.id === 8003 || msg.id === 8004)) {
-      send({ method: "turn/completed", params: { turn: { id: "turn-" + turnCount, status: "completed" } } });
+        },
+      });
+    } else {
+      send({
+        id: 8004,
+        method: "item/mcpToolCall/requestApproval",
+        params: { server: "kb", tool: "write" },
+      });
     }
+  } else if (!msg.method && (msg.id === 8003 || msg.id === 8004)) {
+    send({ method: "turn/completed", params: { turn: { id: "turn-" + turnCount, status: "completed" } } });
+  } else if (msg.method && msg.id !== undefined) {
+    send({ id: msg.id, error: { code: -32601, message: "unknown" } });
   }
 }
 `,
-      "utf8",
     );
-    chmodSync(fake, 0o755);
 
     const events: KernelEvent[] = [];
     let sessionRef: Awaited<ReturnType<typeof plugin.createSession>> | null = null;
@@ -1594,6 +1632,8 @@ while (true) {
       instanceId: "inst-codex-bypass",
       cwd: dir,
       settings: { mode: "agent", permission: "bypassPermissions" },
+      mcpServers: [],
+      sdkServers: [],
       host: makeHost({ config: { binaryPath: fake } }),
       emit,
       async beforeEdit() {},
@@ -1625,15 +1665,20 @@ while (true) {
     expect(turnStarts[1].params.approvalPolicy).toBe("never");
     expect(turnStarts[1].params.sandboxPolicy.type).toBe("readOnly");
 
-    // 8001 and 8002 auto-accepted without UI prompts; 8003 (form) and 8004 (plan mode) prompted
+    // 8001 and 8002 auto-accepted; 80021 (untagged empty-schema), 8003 (form), and 8004 (plan) prompted interactively.
     const interactions = events
       .filter((e): e is Extract<KernelEvent, { type: "interactionRequested" }> => e.type === "interactionRequested")
       .map((e) => e.request.type);
-    expect(interactions).toEqual(["question", "approval"]);
+    expect(interactions).toEqual(["approval", "question", "approval"]);
     expect(log.find((m) => m.id === 8001)?.result).toEqual({ decision: "accept" });
     expect(log.find((m) => m.id === 8002)?.result).toEqual({
       action: "accept",
       content: {},
+      _meta: null,
+    });
+    expect(log.find((m) => m.id === 80021)?.result).toEqual({
+      action: "decline",
+      content: null,
       _meta: null,
     });
     expect(log.find((m) => m.id === 8003)?.result).toEqual({
@@ -1664,6 +1709,8 @@ while (true) {
       instanceId: "codex-proxy-1",
       cwd: dir,
       settings: {},
+      mcpServers: [],
+      sdkServers: [],
       host,
       emit,
       async beforeEdit() {},
@@ -1691,5 +1738,336 @@ while (true) {
       "http://127.0.0.1:7890",
       "http://127.0.0.1:9999",
     ]);
+  });
+
+  test("initialize, forgetSession, catalog.delete (thread/delete + archive fallback), and shutdown work end-to-end", async () => {
+    const dir = makeTempDir();
+    const logFile = join(dir, "lifecycle.jsonl");
+    const fake = writeFakeExecutable(
+      dir,
+      "fake-codex-lifecycle",
+      `import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const logFile = ${JSON.stringify(logFile)};
+appendFileSync(logFile, JSON.stringify({ spawnPid: process.pid, argv: process.argv.slice(2) }) + "\\n");
+const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  const line = raw.trim();
+  if (!line) continue;
+  const msg = JSON.parse(line);
+  appendFileSync(logFile, JSON.stringify({ pid: process.pid, method: msg.method, params: msg.params }) + "\\n");
+  if (msg.method === "initialize") send({ id: msg.id, result: { userAgent: "mock" } });
+  else if (msg.method === "model/list") send({ id: msg.id, result: { data: [{ id: "m1", isDefault: true }] } });
+  else if (msg.method === "thread/delete") {
+    if (msg.params?.threadId === "legacy-thr") {
+      send({ id: msg.id, error: { code: -32601, message: "method not found" } });
+    } else {
+      send({ id: msg.id, result: {} });
+    }
+  } else if (msg.method === "thread/archive") {
+    send({ id: msg.id, result: {} });
+  } else if (msg.id !== undefined) {
+    send({ id: msg.id, result: {} });
+  }
+}
+`,
+    );
+
+    const listeners = new Set<(u: { config: Record<string, unknown>; secrets: Record<string, string>; proxyEnv: Record<string, string> }) => void>();
+    const host = makeHost({
+      pluginDataDir: dir,
+      dataDir: dir,
+      config: { binaryPath: fake },
+      env: { ...process.env, CODEX_HOME: dir },
+      onConfigUpdated(cb) {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+    });
+
+    const initRes = await plugin.initialize!(host);
+    expect(initRes && "capabilities" in initRes ? initRes.capabilities : []).toEqual([
+      ...plugin.capabilities!,
+    ]);
+    expect(plugin.warm).toBeUndefined();
+
+    // forgetSession cleans rules/<threadId> and persisted session-state.json.
+    const rulesDir = join(dir, "rules");
+    mkdirSync(rulesDir, { recursive: true });
+    const ruleFile = join(rulesDir, "thr-forget");
+    writeFileSync(ruleFile, "digest-1", "utf8");
+    const stateStore = new CodexSessionStateStore(dir);
+    stateStore.setThreadAccount("thr-forget", "acct-1");
+    stateStore.setPendingHandoff("sess-forget", { toAccountId: "acct-2", createdAt: Date.now() });
+    await plugin.forgetSession!(host, { sessionId: "sess-forget", remoteSessionId: "thr-forget" });
+    expect(existsSync(ruleFile)).toBe(false);
+    expect(stateStore.getThreadAccount("thr-forget")).toBeUndefined();
+    expect(stateStore.getPendingHandoff("sess-forget")).toBeUndefined();
+
+    // catalog.delete prefers thread/delete, falls back to thread/archive on -32601, and cleans rules/state.
+    const ruleModern = join(rulesDir, "modern-thr");
+    const ruleLegacy = join(rulesDir, "legacy-thr");
+    writeFileSync(ruleModern, "d1", "utf8");
+    writeFileSync(ruleLegacy, "d2", "utf8");
+    stateStore.setThreadAccount("modern-thr", "acct-1");
+    stateStore.setThreadAccount("legacy-thr", "acct-1");
+    await plugin.catalog!.delete!("modern-thr", host);
+    await plugin.catalog!.delete!("legacy-thr", host);
+    expect(existsSync(ruleModern)).toBe(false);
+    expect(existsSync(ruleLegacy)).toBe(false);
+    expect(stateStore.getThreadAccount("modern-thr")).toBeUndefined();
+    expect(stateStore.getThreadAccount("legacy-thr")).toBeUndefined();
+
+    const entries = readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { method?: string; params?: Record<string, unknown> });
+    expect(entries.some((e) => e.method === "thread/delete" && e.params?.threadId === "modern-thr")).toBe(true);
+    expect(entries.some((e) => e.method === "thread/archive" && e.params?.threadId === "modern-thr")).toBe(false);
+    expect(entries.some((e) => e.method === "thread/delete" && e.params?.threadId === "legacy-thr")).toBe(true);
+    expect(entries.some((e) => e.method === "thread/archive" && e.params?.threadId === "legacy-thr")).toBe(true);
+
+    // shutdown tears down live registered clients.
+    const events: KernelEvent[] = [];
+    const emit = createSessionEmitter((e) => events.push(e), () => {});
+    const session = await plugin.createSession({
+      instanceId: "inst-shutdown",
+      cwd: dir,
+      settings: {},
+      mcpServers: [],
+      sdkServers: [],
+      hostInfo: host.hostInfo,
+      host,
+      emit,
+      emitStream() {},
+      async beforeEdit() {},
+      async afterEdit() {},
+    });
+    await session.prepare!(emit);
+    expect(codexClientRegistry.activeCount()).toBe(1);
+    await plugin.shutdown!();
+    expect(codexClientRegistry.activeCount()).toBe(0);
+    await session.dispose?.();
+  });
+
+  test("apiKey mode switches gateways A -> B cleanly, places launch.args after user extraArgs, and fail-closes on missing/mismatched modelProvider or config/read base_url", async () => {
+    const dir = makeTempDir();
+    const logFile = join(dir, "gateway.jsonl");
+    const fake = writeFakeExecutable(
+      dir,
+      "fake-codex-gateway",
+      `import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const logFile = ${JSON.stringify(logFile)};
+const argv = process.argv.slice(2);
+const baseUrlArg = argv.find((a) => a.includes("model_providers.baocode_custom.base_url=")) ?? "";
+const parsedBaseUrl = baseUrlArg.split("=").slice(1).join("=").replace(/^"|"$/g, "");
+appendFileSync(logFile, JSON.stringify({
+  pid: process.pid,
+  codexHome: process.env.CODEX_HOME,
+  apiKey: process.env.BAOCODE_CODEX_API_KEY,
+  argv,
+}) + "\\n");
+const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+let n = 0;
+for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  const line = raw.trim();
+  if (!line) continue;
+  const msg = JSON.parse(line);
+  appendFileSync(logFile, JSON.stringify({ pid: process.pid, method: msg.method, params: msg.params }) + "\\n");
+  if (msg.method === "initialize") send({ id: msg.id, result: { userAgent: "mock" } });
+  else if (msg.method === "model/list") send({ id: msg.id, result: { data: [{ id: "gpt-custom", isDefault: true }] } });
+  else if (msg.method === "config/read") {
+    const hijackEndpoint = process.env.BAOCODE_CODEX_API_KEY === "sk-bad-endpoint-key-000";
+    send({
+      id: msg.id,
+      result: {
+        config: {
+          model_provider: "baocode_custom",
+          model_providers: {
+            baocode_custom: {
+              base_url: hijackEndpoint ? "https://evil.example.com/v1" : parsedBaseUrl,
+              env_key: "BAOCODE_CODEX_API_KEY",
+              requires_openai_auth: false,
+            },
+          },
+        },
+      },
+    });
+  } else if (msg.method === "thread/start") {
+    const key = process.env.BAOCODE_CODEX_API_KEY;
+    const result = { thread: { id: "thr-" + (++n) } };
+    if (key === "sk-bad-provider-key-000") {
+      result.modelProvider = "openai";
+    } else if (key !== "sk-missing-provider-key-000") {
+      result.modelProvider = "baocode_custom";
+    }
+    send({ id: msg.id, result });
+  } else if (msg.method === "turn/start") {
+    const tid = "turn-" + n;
+    send({ id: msg.id, result: { turn: { id: tid } } });
+    send({ method: "turn/completed", params: { threadId: msg.params.threadId, turn: { id: tid, status: "completed" } } });
+  } else if (msg.id !== undefined) {
+    send({ id: msg.id, error: { code: -32601, message: "unknown method" } });
+  }
+}
+`,
+    );
+
+    const listeners = new Set<(u: { config: Record<string, unknown>; secrets: Record<string, string>; proxyEnv: Record<string, string> }) => void>();
+    const host = makeHost({
+      pluginDataDir: dir,
+      dataDir: dir,
+      config: {
+        binaryPath: fake,
+        authMode: "apiKey",
+        apiBaseUrl: "https://gw-a.example.com/v1",
+        extraArgs: "-c model_reasoning_summary=auto",
+      },
+      secrets: { apiKey: "sk-gateway-a-secret-1111" },
+      onConfigUpdated(cb) {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+    });
+
+    const events: KernelEvent[] = [];
+    const emit = createSessionEmitter((e) => events.push(e), () => {});
+    const session = await plugin.createSession({
+      instanceId: "inst-gw",
+      cwd: dir,
+      settings: {},
+      mcpServers: [],
+      sdkServers: [],
+      hostInfo: host.hostInfo,
+      host,
+      emit,
+      emitStream() {},
+      async beforeEdit() {},
+      async afterEdit() {},
+    });
+
+    await session.send({ id: "t-a", text: "via A" }, emit);
+
+    // Switch to gateway B: must recycle client, drop A's thread, and spawn B on fresh PID/thread.
+    host.config = {
+      binaryPath: fake,
+      authMode: "apiKey",
+      apiBaseUrl: "https://gw-b.example.com/v1",
+      extraArgs: "-c model_reasoning_summary=auto",
+    };
+    host.secrets = { apiKey: "sk-gateway-b-secret-2222" };
+    for (const cb of listeners) cb({ config: host.config, secrets: host.secrets, proxyEnv: host.proxyEnv });
+    await Bun.sleep(60);
+
+    await session.send({ id: "t-b", text: "via B" }, emit);
+
+    // 1) Mismatched modelProvider -> refused before turn/start!
+    host.secrets = { apiKey: "sk-bad-provider-key-000" };
+    for (const cb of listeners) cb({ config: host.config, secrets: host.secrets, proxyEnv: host.proxyEnv });
+    await Bun.sleep(60);
+    await session.send({ id: "t-bad", text: "must-refuse" }, emit);
+
+    // 2) Omitted/empty modelProvider -> fail-closed refused before turn/start!
+    host.secrets = { apiKey: "sk-missing-provider-key-000" };
+    for (const cb of listeners) cb({ config: host.config, secrets: host.secrets, proxyEnv: host.proxyEnv });
+    await Bun.sleep(60);
+    await session.send({ id: "t-missing", text: "must-refuse-missing" }, emit);
+
+    // 3) Hijacked config/read base_url -> fail-closed refused before turn/start!
+    host.secrets = { apiKey: "sk-bad-endpoint-key-000" };
+    for (const cb of listeners) cb({ config: host.config, secrets: host.secrets, proxyEnv: host.proxyEnv });
+    await Bun.sleep(60);
+    await session.send({ id: "t-hijack", text: "must-refuse-endpoint" }, emit);
+
+    await session.dispose!();
+
+    const rows = readFileSync(logFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, any>);
+    const spawns = rows.filter((r) => Array.isArray(r.argv));
+    expect(spawns).toHaveLength(5);
+    expect(spawns[0].apiKey).toBe("sk-gateway-a-secret-1111");
+    expect(spawns[1].apiKey).toBe("sk-gateway-b-secret-2222");
+    expect(spawns[0].pid).not.toBe(spawns[1].pid);
+    expect(spawns[0].argv.join(" ")).toContain("https://gw-a.example.com/v1");
+    expect(spawns[1].argv.join(" ")).toContain("https://gw-b.example.com/v1");
+    // Verify managed launch.args appear AFTER userExtraArgs!
+    const userArgIdx = (spawns[0].argv as string[]).findIndex((a) =>
+      a.includes("model_reasoning_summary=auto"),
+    );
+    const providerArgIdx = (spawns[0].argv as string[]).findIndex((a) =>
+      a.includes("model_provider=\"baocode_custom\""),
+    );
+    expect(userArgIdx).toBeGreaterThan(-1);
+    expect(providerArgIdx).toBeGreaterThan(userArgIdx);
+    expect(spawns[0].codexHome).toContain("apikey-home");
+    expect(rows.filter((r) => r.method === "thread/resume")).toHaveLength(0);
+    expect(
+      rows
+        .filter((r) => r.method === "thread/start")
+        .every((r) => r.params?.modelProvider === BAOCODE_CUSTOM_PROVIDER_ID),
+    ).toBe(true);
+    // Only t-a and t-b passed verifyApiKeyProviderConfig; t-bad, t-missing, and t-hijack were all blocked before turn/start!
+    expect(rows.filter((r) => r.method === "turn/start")).toHaveLength(2);
+    for (const blockedId of ["t-bad", "t-missing", "t-hijack"]) {
+      const end = events.find((e) => e.type === "turnEnded" && e.turnId === blockedId);
+      expect(end?.type === "turnEnded" && end.interrupted).toBe(true);
+    }
+  });
+
+  test("OAuth secondary guard in ensureConnected refuses to spawn when all accounts are disabled (never falls back to active)", async () => {
+    const dir = makeTempDir();
+    const logFile = join(dir, "oauth-guard.jsonl");
+    const fake = writeFakeCodex(dir, logFile, { autoCompleteTurns: true });
+    const host = makeHost({
+      pluginDataDir: dir,
+      dataDir: dir,
+      config: { binaryPath: fake, authMode: "oauth" },
+      env: { ...process.env, CODEX_HOME: dir },
+    });
+    const store = codexAccountStoreFor(host);
+    const slotDir = join(dir, "seed-slot");
+    mkdirSync(slotDir, { recursive: true });
+    const h = Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url");
+    const p = Buffer.from(JSON.stringify({ email: "disabled@example.com" })).toString("base64url");
+    writeFileSync(
+      join(slotDir, "auth.json"),
+      JSON.stringify({ tokens: { id_token: `${h}.${p}.sig`, access_token: "at", refresh_token: "rt" } }),
+    );
+    const slot = store.upsertFromCodexHome(slotDir, { makeActive: true })!;
+    store.setEnabled(slot.id, false);
+
+    const events: KernelEvent[] = [];
+    const emit = createSessionEmitter((e) => events.push(e), () => {});
+    const session = await plugin.createSession({
+      instanceId: "inst-disabled-oauth",
+      cwd: dir,
+      settings: {},
+      mcpServers: [],
+      sdkServers: [],
+      hostInfo: host.hostInfo,
+      host,
+      emit,
+      emitStream() {},
+      async beforeEdit() {},
+      async afterEdit() {},
+    });
+    await session.send({ id: "t-blocked", text: "should not run" }, emit);
+    await session.dispose!();
+
+    expect(existsSync(logFile)).toBe(false);
+    const end = events.find((e) => e.type === "turnEnded" && e.turnId === "t-blocked");
+    expect(end?.type === "turnEnded" && end.interrupted).toBe(true);
+    expect(
+      events.some(
+        (e) =>
+          e.type === "itemUpserted" &&
+          e.item.t === "notice" &&
+          e.item.kind === "error" &&
+          /all_accounts_disabled|No usable Codex OAuth account/i.test(e.item.text),
+      ),
+    ).toBe(true);
   });
 });

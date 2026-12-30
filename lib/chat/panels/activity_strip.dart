@@ -677,6 +677,11 @@ class _TaskRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final elapsed = DateTime.now().difference(task.startedAt);
     final l10n = context.l10n;
+    final model = switch (task.model?.trim()) {
+      final value? when value.isNotEmpty => value,
+      _ => null,
+    };
+    final modelInfo = model == null ? null : AgentStep.modelName(model);
     return _StripRow(
       onTap: onOpen,
       semanticLabel: onOpen == null
@@ -714,25 +719,53 @@ class _TaskRow extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (detail case final detail?)
-                  // At most half of it, the description having the rest.
+                // At most half of it, the description having the rest.
+                if (model != null || detail != null)
                   ConstrainedBox(
                     constraints: BoxConstraints(
                       maxWidth: constraints.maxWidth / 2,
                     ),
                     child: Padding(
                       padding: const EdgeInsets.only(left: 6),
-                      child: FlipSwitcher(
-                        child: Text(
-                          '· $detail',
-                          key: ValueKey(detail),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: AppColors.textFaint,
-                            fontSize: DockBar.fontSize,
-                          ),
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (modelInfo case (:final label, :final upstream))
+                            // The model it runs on, faint: as the agent step
+                            // and handed row say theirs (see
+                            // [AgentStep.modelName]); the full id on hover.
+                            Flexible(
+                              child: IdeHover(
+                                message: [?upstream, model!].join(' · '),
+                                child: Text(
+                                  '· $label',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: AppColors.textFaint,
+                                    fontSize: DockBar.fontSize,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (model != null && detail != null)
+                            const SizedBox(width: 6),
+                          if (detail case final detail?)
+                            Flexible(
+                              child: FlipSwitcher(
+                                child: Text(
+                                  '· $detail',
+                                  key: ValueKey(detail),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: AppColors.textFaint,
+                                    fontSize: DockBar.fontSize,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),

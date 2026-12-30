@@ -118,6 +118,7 @@ import 'remote/remote_location.dart';
 import 'remote/remote_plugin_host.dart' show RemotePluginHost;
 import 'remote/remote_skills.dart';
 import 'remote/ssh_host.dart';
+import 'scheduler/builtin_scheduler.dart';
 import 'search/claude_conversation_search.dart';
 import 'search/conversation_search.dart';
 import 'channel/account/account_send.dart';
@@ -138,6 +139,7 @@ import 'forge/forge_io_stub.dart'
     show IoForgeHttp;
 import 'stash/stash_controller.dart';
 import 'stash/stash_forge.dart';
+import 'voice/voice_runtime.dart';
 import 'stash/stash_disk.dart';
 import 'stash/stash_panel_view.dart';
 import 'stash/stash_settings.dart';
@@ -247,7 +249,16 @@ Future<void> main(List<String> arguments) async {
   final locale = AppLocale(storage: files?.argv);
   // The agents to go on once the usage limit resets, kept beside
   // state.json: one due while the app was closed goes on as it opens.
+  BuiltinScheduler? scheduler;
   if (!kIsWeb) {
+    try {
+      scheduler = await BuiltinScheduler.start(
+        dataDir: DataDirectory.current.path,
+        bun: BunRuntime.instance,
+      );
+    } on Object catch (error, stack) {
+      debugPrint('Built-in scheduler failed to start: $error\n$stack');
+    }
     final pluginManager = KernelPluginManager.current =
         createKernelPluginManager(
           settings: files?.settings,
@@ -377,6 +388,7 @@ Future<void> main(List<String> arguments) async {
   // is settings.json's `workbench.colorTheme`, the theme's colors the
   // workspace's state.
   await workspace.restored;
+  scheduler?.attachWorkspace(workspace);
   // The app's windows: the chat's, and the IDE's own, one per folder,
   // where the system can open them (see lib/window/).
   final windows = AppWindows(
@@ -1119,12 +1131,16 @@ class _BaoCodeAppState extends State<BaoCodeApp>
       // What is queued behind the turns stopped, back in the composers.
       await _workspace.keepQueued();
       await Future.wait([
+        BuiltinScheduler.stopCurrent().catchError((Object error) {
+          debugPrint('Built-in scheduler stop failed: $error');
+        }),
         stopClaudeProcesses(),
         RemoteClaudeTransport.stopAll(),
         stopModelProxy(),
         stopLspProcesses(),
         ?widget.themeExtensions?.dispose(),
         stopPtyProcesses(),
+        VoiceRuntime.disposeShared(),
         (KernelPluginManager.current?.disposeAll() ??
                 disposeAllPluginProcesses())
             .catchError((Object error) {

@@ -498,6 +498,7 @@ class HookRunner {
       },
       includeParentEnvironment: false,
     );
+    trackManagedChildProcess(process.pid);
     final stdout = process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .join();
@@ -528,7 +529,7 @@ class HookRunner {
     final code = await ended.future;
     timer.cancel();
     if (code == null || code == -1) {
-      await killTree(process.pid);
+      await killTree(process.pid, exited: process.exitCode.then<void>((_) {}));
       if (code == -1) throw Cancelled(cancel.reason);
       return HookResult(
         error:
