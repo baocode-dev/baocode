@@ -4,15 +4,16 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
   findExecutable,
+  killProcessTreeBestEffort,
   parseCliArgs,
   resolveSpawnCommand,
+  spawnProcessTree,
   type HealthCheckResult,
   type KernelHostContext,
 } from "@baocode/kernel-sdk";
 import {
   CodexClient,
   CodexRpcError,
-  killWindowsProcessTree,
   resolveCodexSpawnCommand,
   type CodexClientOptions,
   type CodexInitializeResponse,
@@ -65,6 +66,7 @@ export function collectHostSecrets(ctx: KernelHostContext | undefined): string[]
     add(ctx.env[BAOCODE_API_KEY_ENV]);
     add(ctx.env.OPENAI_API_KEY);
     add(ctx.env.CODEX_API_KEY);
+    add(ctx.env.BAOCODE_SCHEDULE_TOKEN);
   }
   return [...out];
 }
@@ -109,7 +111,7 @@ export function redactDiagnostics(
       "$1[REDACTED]",
     )
     .replace(
-      /(\b(?:BAOCODE_CODEX_API_KEY|OPENAI_API_KEY|CODEX_API_KEY|BAOCODE_MCP_TOKEN_[A-Za-z0-9_]+)["']?\s*[:=]\s*["']?)[^\s"',;}{]+/gi,
+      /(\b(?:BAOCODE_CODEX_API_KEY|BAOCODE_SCHEDULE_TOKEN|OPENAI_API_KEY|CODEX_API_KEY|BAOCODE_MCP_TOKEN_[A-Za-z0-9_]+)["']?\s*[:=]\s*["']?)[^\s"',;}{]+/gi,
       "$1[REDACTED]",
     )
     .replace(
@@ -632,13 +634,13 @@ export async function checkCodexHealth(ctx: KernelHostContext): Promise<HealthCh
   try {
     const spawnSpec = resolveCodexSpawnCommand(executable, ["--version"], { env: ctx.env });
     const mergedEnv = spawnSpec.env ? { ...ctx.env, ...spawnSpec.env } : ctx.env;
-    proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
+    proc = spawnProcessTree([spawnSpec.command, ...spawnSpec.args], {
       env: cleanSpawnEnv(mergedEnv),
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
       windowsHide: true,
-    });
+    }) as Bun.Subprocess<"ignore", "pipe", "pipe">;
   } catch (err) {
     return {
       status: "failed",
@@ -655,23 +657,7 @@ export async function checkCodexHealth(ctx: KernelHostContext): Promise<HealthCh
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
-    if (process.platform === "win32") {
-      void killWindowsProcessTree(proc.pid).then((killed) => {
-        if (!killed) {
-          try {
-            proc.kill();
-          } catch {
-            // Ignore already-exited process.
-          }
-        }
-      });
-    } else {
-      try {
-        proc.kill();
-      } catch {
-        // Ignore already-exited process.
-      }
-    }
+    killProcessTreeBestEffort(proc, { signal: "SIGTERM" });
   }, VERSION_TIMEOUT_MS);
 
   try {

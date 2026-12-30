@@ -28,6 +28,7 @@ abstract final class V3PushSubscriptions {
   static const int board = 3;
   static const int presence = 4;
   static const int interaction = 5;
+  static const int legacyEvent = 6;
 }
 
 /// Fail-closed [BlobScopeAuthorizer] backed by explicit per-peer session and
@@ -233,6 +234,7 @@ class V3WorkspaceService {
     this.onResolveInteraction,
     this.staticResourceLoader,
     this.fallbackRpcHandler,
+    this.onPeerAwayChanged,
     this.throttle = const Duration(milliseconds: 100),
     int Function()? nowMs,
   }) : blobAuthorizer = _resolveAuthorizer(blobStore, blobAuthorizer),
@@ -294,6 +296,7 @@ class V3WorkspaceService {
   final V3ResolveInteractionHandler? onResolveInteraction;
   final V3StaticResourceLoader? staticResourceLoader;
   final V3WorkspaceRpcFallback? fallbackRpcHandler;
+  final void Function(String peerId, bool away)? onPeerAwayChanged;
   final Duration throttle;
   final int Function() _nowMs;
   final BlobTransferSession _blobTransfer;
@@ -776,6 +779,30 @@ class V3WorkspaceService {
     syncHub.publishPresence(presence);
   }
 
+  /// Enqueues a legacy bridge event (`state`, `session`, `earlier`, `group`,
+  /// `output`, `resync`, `unpaired`, etc.) onto [peerId]'s `STREAM_KIND_PUSH`
+  /// stream using [V3PushSubscriptions.legacyEvent] (`6`), method
+  /// `'legacy.event'`, and UTF-8 JSON payload `{"event": event, "data": data}`.
+  bool sendLegacyEvent(
+    String peerId,
+    String event,
+    Object? data, {
+    bool allowWhenAway = false,
+  }) {
+    final attached = _peers[peerId] ?? _peers[peerId.toLowerCase()];
+    if (attached == null) return false;
+    if (attached.away && !allowWhenAway) return false;
+    final payload = Uint8List.fromList(
+      utf8.encode(jsonEncode({'event': event, 'data': data})),
+    );
+    attached.enqueuePush(
+      V3PushSubscriptions.legacyEvent,
+      payload,
+      method: 'legacy.event',
+    );
+    return true;
+  }
+
   /// Broadcasts an [InteractionResolution] dismissal event to active peers
   /// authorized for the resolution's owning session (`#520`).
   void broadcastInteractionResolved(InteractionResolution resolution) {
@@ -1040,6 +1067,7 @@ class V3WorkspaceService {
       if (attached != null) {
         attached.away = hello.away;
       }
+      onPeerAwayChanged?.call(peerId, hello.away);
       if (_peers.containsKey(peerId)) {
         syncHub.setPeerAway(peerId, away: hello.away);
         syncHub.subscribe(
@@ -1342,10 +1370,13 @@ class V3WorkspaceService {
           } on LinkRemoteException catch (error) {
             throw _mapLinkRemoteException(error);
           }
+          final encodable = result is LinkPieces
+              ? await materializeLinkPiecesForV3(result)
+              : result;
           return _encodeJson(
-            result is Map<String, Object?>
-                ? result
-                : <String, Object?>{'result': result},
+            encodable is Map<String, Object?>
+                ? encodable
+                : <String, Object?>{'result': encodable},
           );
         }
         throw V3ProtocolException(
@@ -1790,7 +1821,12 @@ class V3WorkspaceService {
       peerId: peerId,
       clientOpId: opId,
       action: () async {
-        final turnId = await _dispatchSend(peerId, sessionId, params);
+        final turnId = await _dispatchSend(
+          peerId,
+          sessionId,
+          params,
+          clientOpId: opId,
+        );
         final engine = syncHub.sessionEngine(sessionId);
         return OpReceipt(
           peerId: peerId,
@@ -1811,10 +1847,30 @@ class V3WorkspaceService {
   Future<String?> _dispatchSend(
     String peerId,
     String sessionId,
-    Map<String, Object?> params,
-  ) async {
+    Map<String, Object?> params, {
+    String? clientOpId,
+  }) async {
     if (onSendMessage != null) {
       return onSendMessage!(peerId, sessionId, params);
+    }
+    final fallback = fallbackRpcHandler;
+    if (fallback != null) {
+      final legacyParams = <String, Object?>{
+        ...params,
+        'session': sessionId,
+        if (params['id'] == null && clientOpId != null && clientOpId.isNotEmpty)
+          'id': clientOpId,
+      };
+      final Object? result;
+      try {
+        result = await fallback(peerId, LinkMethods.send, legacyParams);
+      } on LinkRemoteException catch (error) {
+        throw _mapLinkRemoteException(error);
+      }
+      return switch (result) {
+        {'turn': final String turn} => turn,
+        _ => null,
+      };
     }
     final thread = _findThread(sessionId);
     if (thread == null) {
@@ -1824,7 +1880,16 @@ class V3WorkspaceService {
       );
     }
     final text = (params['text'] as String? ?? '').trim();
-    if (text.isEmpty) return null;
+    final mentions = <String>[
+      for (final m in (params['mentions'] as List?) ?? const [])
+        if (m is String && m.isNotEmpty) m,
+      for (final f in (params['files'] as List?) ?? const [])
+        if (f is String && f.isNotEmpty)
+          f
+        else if (f case {'path': final String path} when path.isNotEmpty)
+          path,
+    ];
+    if (text.isEmpty && mentions.isEmpty) return null;
     if (!thread.session.canSend) {
       throw const V3ProtocolException(
         proto.ErrorCode.ERROR_CODE_BUSY,
@@ -1833,7 +1898,7 @@ class V3WorkspaceService {
       );
     }
     return thread.session.send(
-      ComposerMessage(text: text),
+      ComposerMessage(text: text, mentions: mentions),
       now: params['now'] == true,
       from: bots?.botAt(thread.project.path) == null ? UserPlace.phone : null,
       fromUser: true,
@@ -2047,6 +2112,7 @@ class V3WorkspaceService {
       attached.away = away;
     }
     syncHub.setPeerAway(peerId, away: away);
+    onPeerAwayChanged?.call(peerId, away);
     return _encodeJson({'ok': true, 'away': away});
   }
 
@@ -2280,6 +2346,45 @@ class V3WorkspaceService {
 
   static Uint8List _encodeJson(Map<String, Object?> map) =>
       Uint8List.fromList(utf8.encode(jsonEncode(map)));
+
+  /// Materializes a legacy [LinkPieces] stream into a JSON-encodable map for
+  /// Protocol v3 JSON-RPC replies without ever throwing
+  /// `JsonUnsupportedObjectError`. Files larger than [maxBytes] cancel the
+  /// stream immediately without buffering and return `{'tooLarge': true, ...}`.
+  static Future<Map<String, Object?>> materializeLinkPiecesForV3(
+    LinkPieces pieces, {
+    int maxBytes = LinkLimits.download,
+  }) async {
+    if (pieces.size > maxBytes) {
+      final sub = pieces.bytes.listen((_) {}, onError: (Object _) {});
+      await sub.cancel();
+      return {'tooLarge': true, 'size': pieces.totalSize ?? pieces.size};
+    }
+    final builder = BytesBuilder(copy: false);
+    final iterator = StreamIterator<Uint8List>(pieces.bytes);
+    try {
+      while (await iterator.moveNext()) {
+        final chunk = iterator.current;
+        if (builder.length + chunk.length > maxBytes) {
+          await iterator.cancel();
+          return {
+            'tooLarge': true,
+            'size': pieces.totalSize ?? (builder.length + chunk.length),
+          };
+        }
+        builder.add(chunk);
+      }
+    } finally {
+      await iterator.cancel();
+    }
+    final bytes = builder.takeBytes();
+    return {
+      'data': base64Encode(bytes),
+      'size': bytes.length,
+      if (pieces.offset > 0) 'offset': pieces.offset,
+      if (pieces.totalSize != null) 'totalSize': pieces.totalSize,
+    };
+  }
 
   static bool _listEquals(List<String> a, List<String> b) {
     if (a.length != b.length) return false;

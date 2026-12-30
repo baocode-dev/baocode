@@ -16038,6 +16038,31 @@ class AppLocalizationsVi extends AppLocalizations {
   String get pluginsPromptHideSecret => 'Ẩn';
 
   @override
+  String pluginsPromptFormRequired(String field) {
+    return '$field là bắt buộc.';
+  }
+
+  @override
+  String pluginsPromptFormInvalidInteger(String field) {
+    return '$field phải là một số nguyên.';
+  }
+
+  @override
+  String pluginsPromptFormNumberMin(String field, String min) {
+    return '$field phải lớn hơn hoặc bằng $min.';
+  }
+
+  @override
+  String pluginsPromptFormNumberMax(String field, String max) {
+    return '$field phải nhỏ hơn hoặc bằng $max.';
+  }
+
+  @override
+  String pluginsPromptFormNumberRange(String field, String min, String max) {
+    return '$field phải nằm trong khoảng từ $min đến $max.';
+  }
+
+  @override
   String get pluginsStatusHeading => 'Trạng thái';
 
   @override
@@ -16551,5 +16576,157 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String pluginsModelProxyAccountPool(String protocol, int count) {
     return 'Nhóm tài khoản $protocol · $count tài khoản';
+  }
+
+  @override
+  String get sidebarTags => 'Thẻ';
+
+  @override
+  String get sidebarAddTag => 'Thêm thẻ…';
+
+  @override
+  String get sidebarNewTag => 'Thẻ mới…';
+
+  @override
+  String get sidebarEditTags => 'Chỉnh sửa thẻ…';
+
+  @override
+  String get tagPickerTitle => 'Thẻ';
+
+  @override
+  String get tagPickerEditTitle => 'Sửa thẻ';
+
+  @override
+  String get tagPickerNameHint => 'Tên thẻ (để trống cho chấm màu)';
+
+  @override
+  String get tagPickerAdd => 'Thêm';
+
+  @override
+  String get tagPickerClear => 'Xóa hết';
+
+  @override
+  String get tagPickerEdit => 'Sửa';
+
+  @override
+  String get tagPickerExisting => 'Thẻ hiện có';
+
+  @override
+  String get tagPickerColorDot => 'Chấm màu';
+
+  @override
+  String get tagPickerColorRed => 'Đỏ';
+
+  @override
+  String get tagPickerColorOrange => 'Cam';
+
+  @override
+  String get tagPickerColorYellow => 'Vàng';
+
+  @override
+  String get tagPickerColorGreen => 'Xanh lá';
+
+  @override
+  String get tagPickerColorCyan => 'Lục lam';
+
+  @override
+  String get tagPickerColorBlue => 'Xanh dương';
+
+  @override
+  String get tagPickerColorPurple => 'Tím';
+
+  @override
+  String get tagPickerColorMagenta => 'Hồng đậm';
+
+  @override
+  String get tagPickerColorNeutral => 'Trung tính';
+
+  @override
+  String get cmdShowTodoTree => 'Hiện cây Todo';
+
+  @override
+  String get todoTreeTitle => 'Cây Todo';
+
+  @override
+  String get todoTreeGroupByFile => 'Nhóm theo tệp';
+
+  @override
+  String get todoTreeGroupByTag => 'Nhóm theo thẻ';
+
+  @override
+  String get todoTreeConfigureTags => 'Cấu hình thẻ';
+
+  @override
+  String get todoTreeTagsLabel => 'Thẻ (ngăn cách bằng dấu phẩy)';
+
+  @override
+  String get todoTreeApplyTags => 'Áp dụng thẻ';
+
+  @override
+  String get todoTreeResetTags => 'Khôi phục thẻ mặc định';
+
+  @override
+  String get todoTreeFilterPlaceholder => 'Lọc mục todo...';
+
+  @override
+  String get todoTreeClearFilter => 'Xóa bộ lọc';
+
+  @override
+  String get todoTreeEmpty => 'Không tìm thấy chú thích TODO nào.';
+
+  @override
+  String get todoTreeNoMatches => 'Không có chú thích TODO phù hợp.';
+
+  @override
+  String get todoTreeLimitHit => 'Đã đạt giới hạn kết quả';
+
+  @override
+  String todoTreeSummaryFiles(int items, int files) {
+    return '$items mục trong $files tệp';
+  }
+
+  @override
+  String todoTreeSummaryTags(int items, int tags) {
+    return '$items mục thuộc $tags thẻ';
+  }
+
+  @override
+  String voiceModelDownloading(String model) {
+    return 'Đang tải $model…';
+  }
+
+  @override
+  String voiceModelUnpacking(String model) {
+    return 'Đang chuẩn bị $model…';
+  }
+
+  @override
+  String voiceAutoDetectLanguage(String language) {
+    return 'Tự động · $language';
+  }
+
+  @override
+  String get voiceListening => 'Đang nghe…';
+
+  @override
+  String get voiceFinalizing => 'Đang hoàn tất…';
+
+  @override
+  String get voiceReleaseSpaceHint => 'Thả Space để xong · Esc để hủy';
+
+  @override
+  String get voiceMicPermissionDenied =>
+      'Quyền micro bị từ chối. Hãy bật trong cài đặt quyền riêng tư của hệ thống.';
+
+  @override
+  String get voiceNoMicDevice => 'Không tìm thấy thiết bị micro khả dụng.';
+
+  @override
+  String get voiceNoLinuxAudioBackend =>
+      'Không tìm thấy công cụ thu âm Linux. Hãy cài đặt PipeWire (pw-record), PulseAudio (parec) hoặc ALSA (arecord).';
+
+  @override
+  String voiceInputFailed(String error) {
+    return 'Nhập giọng nói thất bại: $error';
   }
 }

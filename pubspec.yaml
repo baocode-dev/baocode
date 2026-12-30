@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 2.0.19+52
+version: 2.0.20+53
 
 environment:
   sdk: ^3.13.4
@@ -25,6 +25,7 @@ environment:
 # pub.dev yet): see each one's HANDOFF.md.
 workspace:
   - packages/bao_agent
+  - packages/bao_asr
   - packages/bao_conpty
   - packages/bao_editor
   - packages/bao_iroh
@@ -47,6 +48,8 @@ workspace:
 dependencies:
   bao_agent:
     path: packages/bao_agent
+  bao_asr:
+    path: packages/bao_asr
   bao_editor:
     path: packages/bao_editor
   bao_link:

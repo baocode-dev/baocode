@@ -1073,6 +1073,73 @@ export interface PromptInputOptions {
   defaultValue?: string;
   secret?: boolean;
   confirmLabel?: LocalizedText;
+  cancelLabel?: LocalizedText;
+}
+
+export type PromptFormValue = string | number | boolean;
+
+export type PromptFormValues = Record<string, PromptFormValue>;
+
+export interface PromptFormEnumOption {
+  value: string;
+  label: LocalizedText;
+}
+
+export interface PromptFormStringField {
+  key: string;
+  type: "string";
+  label: LocalizedText;
+  description?: LocalizedText;
+  placeholder?: LocalizedText;
+  defaultValue?: string;
+  required?: boolean;
+  secret?: boolean;
+  multiline?: boolean;
+}
+
+export interface PromptFormNumberField {
+  key: string;
+  type: "number";
+  label: LocalizedText;
+  description?: LocalizedText;
+  placeholder?: LocalizedText;
+  defaultValue?: number;
+  required?: boolean;
+  min?: number;
+  max?: number;
+  integer?: boolean;
+}
+
+export interface PromptFormBooleanField {
+  key: string;
+  type: "boolean";
+  label: LocalizedText;
+  description?: LocalizedText;
+  defaultValue?: boolean;
+}
+
+export interface PromptFormEnumField {
+  key: string;
+  type: "enum";
+  label: LocalizedText;
+  description?: LocalizedText;
+  options: PromptFormEnumOption[];
+  defaultValue?: string;
+  required?: boolean;
+}
+
+export type PromptFormField =
+  | PromptFormStringField
+  | PromptFormNumberField
+  | PromptFormBooleanField
+  | PromptFormEnumField;
+
+export interface PromptFormOptions {
+  title: LocalizedText;
+  message?: LocalizedText;
+  fields: PromptFormField[];
+  confirmLabel?: LocalizedText;
+  cancelLabel?: LocalizedText;
 }
 
 export interface DownloadAssetOptions {
@@ -1195,6 +1262,7 @@ export interface KernelHostContext {
   reportStatusUpdated(status: PluginStatusPanel): void;
   reportModelsUpdated(result: ModelListResult): void;
   promptInput(opts: PromptInputOptions): Promise<string | null>;
+  promptForm(opts: PromptFormOptions): Promise<PromptFormValues | null>;
   downloadAsset(
     opts: DownloadAssetOptions,
   ): Promise<{ path: string; size?: number }>;

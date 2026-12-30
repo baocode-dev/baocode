@@ -2,10 +2,428 @@
 // host/src/runner.ts
 import { existsSync } from "fs";
 import { dirname, isAbsolute, join, resolve } from "path";
-import process from "process";
+import process2 from "process";
 import { fileURLToPath, pathToFileURL } from "url";
-var rawStdoutWrite = process.stdout.write.bind(process.stdout);
-var rawStderrWrite = process.stderr.write.bind(process.stderr);
+
+// sdk/src/process.ts
+import { dlopen, FFIType } from "bun:ffi";
+var WIN32_TASKKILL_TIMEOUT_MS = 4000;
+var DEFAULT_GRACE_MS = 1500;
+var FORCE_EXIT_WAIT_MS = 500;
+var TRACKED_PROCESSES_KEY = Symbol.for("baocode.kernel.trackedProcesses");
+var trackedProcesses = (() => {
+  const g = globalThis;
+  const existing = g[TRACKED_PROCESSES_KEY];
+  if (existing instanceof Map) {
+    return existing;
+  }
+  const map = new Map;
+  g[TRACKED_PROCESSES_KEY] = map;
+  return map;
+})();
+var posixPgrpAttempted = false;
+var posixPgrpLib = null;
+var cachedOwnPgid = null;
+function loadPosixPgrpLib() {
+  if (process.platform === "win32")
+    return null;
+  if (posixPgrpAttempted)
+    return posixPgrpLib;
+  posixPgrpAttempted = true;
+  const candidates = process.platform === "darwin" ? ["libSystem.B.dylib"] : ["libc.so.6", "libc.musl-x86_64.so.1", "libc.musl-aarch64.so.1", null];
+  for (const name of candidates) {
+    try {
+      const lib = dlopen(name, {
+        setpgid: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+        getpgrp: { args: [], returns: FFIType.i32 }
+      });
+      posixPgrpLib = {
+        setpgid: (p, g) => lib.symbols.setpgid(p, g),
+        getpgrp: () => lib.symbols.getpgrp()
+      };
+      return posixPgrpLib;
+    } catch {}
+  }
+  return null;
+}
+function getOwnProcessGroupId() {
+  if (process.platform === "win32")
+    return null;
+  const lib = loadPosixPgrpLib();
+  if (!lib)
+    return cachedOwnPgid;
+  try {
+    const pgid = lib.getpgrp();
+    if (pgid > 1) {
+      cachedOwnPgid = pgid;
+      return pgid;
+    }
+  } catch {}
+  return cachedOwnPgid;
+}
+function enterOwnProcessGroup() {
+  if (process.platform === "win32")
+    return null;
+  const lib = loadPosixPgrpLib();
+  if (!lib)
+    return null;
+  try {
+    const before = lib.getpgrp();
+    if (before === process.pid) {
+      cachedOwnPgid = before;
+      return before;
+    }
+    const rc = lib.setpgid(0, 0);
+    const after = lib.getpgrp();
+    if (rc === 0 || after === process.pid) {
+      cachedOwnPgid = after > 1 ? after : process.pid;
+      return cachedOwnPgid;
+    }
+    if (before > 1)
+      cachedOwnPgid = before;
+  } catch {}
+  return null;
+}
+function isSafeExternalPgid(pgid, ownPgid = getOwnProcessGroupId()) {
+  if (process.platform === "win32")
+    return false;
+  if (!Number.isInteger(pgid) || pgid <= 1)
+    return false;
+  if (pgid === process.pid)
+    return false;
+  if (process.ppid > 1 && pgid === process.ppid)
+    return false;
+  if (ownPgid === null || !Number.isInteger(ownPgid) || ownPgid <= 1 || pgid === ownPgid) {
+    return false;
+  }
+  return true;
+}
+function isSinglePidAlive(pid) {
+  if (process.platform === "win32" || !Number.isInteger(pid) || pid <= 1) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = err?.code;
+    return code === "EPERM";
+  }
+}
+function hasSubprocessExited(proc) {
+  return proc.exitCode !== null || proc.signalCode !== null;
+}
+function killProcessGroupSafe(pgid, signal = "SIGTERM") {
+  if (!isSafeExternalPgid(pgid))
+    return false;
+  try {
+    process.kill(-pgid, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function isProcessGroupAlive(pgid) {
+  if (!isSafeExternalPgid(pgid))
+    return false;
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (err) {
+    const code = err?.code;
+    return code === "EPERM";
+  }
+}
+async function settledWithin(promise, ms) {
+  if (ms <= 0)
+    return false;
+  let timer;
+  try {
+    return await Promise.race([
+      promise.then(() => true, () => true),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(false), ms);
+        timer.unref?.();
+      })
+    ]);
+  } finally {
+    if (timer !== undefined)
+      clearTimeout(timer);
+  }
+}
+async function killWindowsProcessTree(pid, timeoutMs = WIN32_TASKKILL_TIMEOUT_MS) {
+  if (process.platform !== "win32" || !Number.isInteger(pid) || pid <= 1) {
+    return false;
+  }
+  try {
+    const killer = Bun.spawn(["taskkill", "/pid", String(pid), "/T", "/F"], {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      windowsHide: true
+    });
+    const settled = await settledWithin(killer.exited, timeoutMs);
+    if (!settled) {
+      try {
+        killer.kill();
+      } catch {}
+      return false;
+    }
+    return await killer.exited.catch(() => -1) === 0;
+  } catch {
+    return false;
+  }
+}
+function listPosixDescendantsSync(rootPid) {
+  if (process.platform === "win32" || !Number.isInteger(rootPid) || rootPid <= 1) {
+    return [];
+  }
+  try {
+    const res = Bun.spawnSync(["ps", "-eo", "pid=,ppid="], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore"
+    });
+    if (res.exitCode !== 0)
+      return [];
+    const text = new TextDecoder().decode(res.stdout);
+    const childrenByParent = new Map;
+    for (const rawLine of text.split(`
+`)) {
+      const line = rawLine.trim();
+      if (!line)
+        continue;
+      const parts = line.split(/\s+/);
+      if (parts.length < 2)
+        continue;
+      const child = Number.parseInt(parts[0], 10);
+      const parent = Number.parseInt(parts[1], 10);
+      if (!Number.isInteger(child) || !Number.isInteger(parent) || child <= 1 || child === process.pid) {
+        continue;
+      }
+      const list = childrenByParent.get(parent);
+      if (list)
+        list.push(child);
+      else
+        childrenByParent.set(parent, [child]);
+    }
+    const out = [];
+    const visited = new Set([rootPid]);
+    const queue = [rootPid];
+    for (let head = 0;head < queue.length; head++) {
+      const cur = queue[head];
+      const children = childrenByParent.get(cur);
+      if (!children)
+        continue;
+      for (const child of children) {
+        if (!visited.has(child)) {
+          visited.add(child);
+          out.push(child);
+          queue.push(child);
+        }
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+async function terminateProcessTree(proc, opts) {
+  const pid = proc.pid;
+  const candidate = trackedProcesses.get(pid);
+  const record = candidate?.proc === proc ? candidate : undefined;
+  const graceMs = opts?.graceMs ?? DEFAULT_GRACE_MS;
+  const force = opts?.force === true;
+  const detached = opts?.detached ?? record?.detached ?? process.platform !== "win32";
+  const alreadyExited = hasSubprocessExited(proc) || record?.exited === true;
+  if (alreadyExited && !record) {
+    return true;
+  }
+  if (alreadyExited && record) {
+    if (process.platform === "win32") {
+      trackedProcesses.delete(pid);
+      return true;
+    }
+    if (detached && isSafeExternalPgid(pid) && !isSinglePidAlive(pid) && isProcessGroupAlive(pid)) {
+      killProcessGroupSafe(pid, force ? "SIGKILL" : "SIGTERM");
+      if (!force) {
+        const deadline = Date.now() + Math.min(graceMs, 400);
+        while (Date.now() < deadline && !isSinglePidAlive(pid) && isProcessGroupAlive(pid)) {
+          await Bun.sleep(25);
+        }
+        if (!isSinglePidAlive(pid) && isProcessGroupAlive(pid)) {
+          killProcessGroupSafe(pid, "SIGKILL");
+        }
+      }
+    }
+    if (trackedProcesses.get(pid) === record) {
+      trackedProcesses.delete(pid);
+    }
+    return true;
+  }
+  const closeStdinQuietly = () => {
+    if (opts?.closeStdin) {
+      try {
+        Promise.resolve(opts.closeStdin()).catch(() => {});
+      } catch {}
+      return;
+    }
+    const stdin = proc.stdin;
+    if (stdin && typeof stdin !== "number" && typeof stdin.end === "function") {
+      try {
+        Promise.resolve(stdin.end()).catch(() => {});
+      } catch {}
+    }
+  };
+  if (process.platform === "win32") {
+    const killed = await killWindowsProcessTree(pid);
+    closeStdinQuietly();
+    let dead = killed && await settledWithin(proc.exited, graceMs);
+    if (!dead && !hasSubprocessExited(proc)) {
+      try {
+        proc.kill();
+      } catch {}
+      dead = await settledWithin(proc.exited, graceMs);
+    }
+    if (trackedProcesses.get(pid) === record) {
+      trackedProcesses.delete(pid);
+    }
+    return dead;
+  }
+  closeStdinQuietly();
+  const useGroupKill = detached && isSafeExternalPgid(pid);
+  const initialSignal = force ? "SIGKILL" : "SIGTERM";
+  const preDescendants = useGroupKill ? [] : listPosixDescendantsSync(pid);
+  for (let i = preDescendants.length - 1;i >= 0; i--) {
+    try {
+      process.kill(preDescendants[i], initialSignal);
+    } catch {}
+  }
+  if (useGroupKill) {
+    killProcessGroupSafe(pid, initialSignal);
+  }
+  try {
+    proc.kill(initialSignal);
+  } catch {}
+  if (force) {
+    const dead = await settledWithin(proc.exited, FORCE_EXIT_WAIT_MS);
+    const canKillGroup = useGroupKill && (!dead || !isSinglePidAlive(pid)) && isProcessGroupAlive(pid);
+    if (canKillGroup) {
+      killProcessGroupSafe(pid, "SIGKILL");
+    }
+    if (trackedProcesses.get(pid) === record && (!useGroupKill || isSinglePidAlive(pid) || !isProcessGroupAlive(pid))) {
+      trackedProcesses.delete(pid);
+    }
+    return dead;
+  }
+  let dead = await settledWithin(proc.exited, graceMs);
+  if (dead && useGroupKill && !isSinglePidAlive(pid) && isProcessGroupAlive(pid)) {
+    const deadline = Date.now() + Math.min(graceMs, 400);
+    while (Date.now() < deadline && !isSinglePidAlive(pid) && isProcessGroupAlive(pid)) {
+      await Bun.sleep(25);
+    }
+  }
+  const groupSurvivors = useGroupKill && (!dead || !isSinglePidAlive(pid)) && isProcessGroupAlive(pid);
+  const remainingDescendants = useGroupKill || dead ? [] : listPosixDescendantsSync(pid);
+  if (!dead || groupSurvivors || remainingDescendants.length > 0) {
+    for (let i = remainingDescendants.length - 1;i >= 0; i--) {
+      try {
+        process.kill(remainingDescendants[i], "SIGKILL");
+      } catch {}
+    }
+    if (!dead) {
+      for (let i = preDescendants.length - 1;i >= 0; i--) {
+        try {
+          process.kill(preDescendants[i], "SIGKILL");
+        } catch {}
+      }
+    }
+    if (groupSurvivors) {
+      killProcessGroupSafe(pid, "SIGKILL");
+    }
+    if (!dead) {
+      try {
+        proc.kill("SIGKILL");
+      } catch {}
+      dead = await settledWithin(proc.exited, FORCE_EXIT_WAIT_MS);
+    }
+  }
+  if (trackedProcesses.get(pid) === record && (!useGroupKill || isSinglePidAlive(pid) || !isProcessGroupAlive(pid))) {
+    trackedProcesses.delete(pid);
+  }
+  return dead;
+}
+function killProcessTreeSync(pid, opts) {
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid)
+    return;
+  const leaderExited = opts?.leaderExited === true;
+  if (process.platform === "win32") {
+    if (leaderExited)
+      return;
+    try {
+      Bun.spawnSync(["taskkill", "/pid", String(pid), "/T", "/F"], {
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+        windowsHide: true
+      });
+    } catch {
+      try {
+        process.kill(pid);
+      } catch {}
+    }
+    return;
+  }
+  const detached = opts?.detached ?? true;
+  const useGroupKill = detached && isSafeExternalPgid(pid);
+  if (leaderExited) {
+    if (useGroupKill && !isSinglePidAlive(pid) && isProcessGroupAlive(pid)) {
+      killProcessGroupSafe(pid, "SIGKILL");
+    }
+    return;
+  }
+  if (useGroupKill) {
+    killProcessGroupSafe(pid, "SIGKILL");
+  } else {
+    for (const desc of listPosixDescendantsSync(pid).reverse()) {
+      try {
+        process.kill(desc, "SIGKILL");
+      } catch {}
+    }
+  }
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {}
+}
+async function terminateAllTrackedProcesses(graceMs = DEFAULT_GRACE_MS) {
+  const records = [...trackedProcesses.values()];
+  if (records.length === 0)
+    return;
+  await Promise.allSettled(records.map(async (record) => {
+    await terminateProcessTree(record.proc, {
+      graceMs,
+      detached: record.detached
+    });
+  }));
+}
+function killAllTrackedProcessesSync() {
+  const records = [...trackedProcesses.values()];
+  trackedProcesses.clear();
+  for (const record of records) {
+    const leaderExited = record.exited || hasSubprocessExited(record.proc);
+    if (leaderExited) {
+      if (process.platform !== "win32" && record.detached && !isSinglePidAlive(record.pid) && isProcessGroupAlive(record.pid)) {
+        killProcessTreeSync(record.pid, { detached: true, leaderExited: true });
+      }
+      continue;
+    }
+    killProcessTreeSync(record.pid, { detached: record.detached });
+  }
+}
+
+// host/src/runner.ts
+var rawStdoutWrite = process2.stdout.write.bind(process2.stdout);
+var rawStderrWrite = process2.stderr.write.bind(process2.stderr);
 function writeStderr(chunk) {
   try {
     return rawStderrWrite(chunk);
@@ -22,7 +440,7 @@ var redirectStdout = (chunk, encodingOrCb, cb) => {
   }
   return rawStderrWrite(chunk);
 };
-process.stdout.write = redirectStdout;
+process2.stdout.write = redirectStdout;
 var stderrLog = console.error.bind(console);
 console.log = (...args) => stderrLog(...args);
 console.info = (...args) => stderrLog(...args);
@@ -134,6 +552,196 @@ function compactObject(obj) {
       out[k] = v;
   }
   return out;
+}
+var MAX_PROMPT_FORM_FIELDS = 50;
+var FORBIDDEN_PROMPT_FORM_KEYS = new Set([
+  "__proto__",
+  "constructor",
+  "prototype"
+]);
+var PROMPT_FORM_KEY_CONTROL_CHARS = /[\x00-\x1f\x7f]/;
+function isValidLocalizedText(value, requireNonEmpty = false) {
+  if (typeof value === "string") {
+    return !requireNonEmpty || value.trim().length > 0;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  let hasNonEmpty = false;
+  for (const [k, v] of Object.entries(value)) {
+    if (k.trim().length === 0 || typeof v !== "string")
+      return false;
+    if (v.trim().length > 0)
+      hasNonEmpty = true;
+  }
+  return !requireNonEmpty || hasNonEmpty;
+}
+function sanitizePromptFormOptions(opts) {
+  if (!opts || typeof opts !== "object" || Array.isArray(opts)) {
+    throw new Error("promptForm requires an options object");
+  }
+  if (!isValidLocalizedText(opts.title, true)) {
+    throw new Error('promptForm requires a non-empty "title"');
+  }
+  if (opts.message !== undefined && !isValidLocalizedText(opts.message)) {
+    throw new Error('promptForm "message" must be a string or locale map');
+  }
+  if (opts.confirmLabel !== undefined && !isValidLocalizedText(opts.confirmLabel)) {
+    throw new Error('promptForm "confirmLabel" must be a string or locale map');
+  }
+  if (opts.cancelLabel !== undefined && !isValidLocalizedText(opts.cancelLabel)) {
+    throw new Error('promptForm "cancelLabel" must be a string or locale map');
+  }
+  if (!Array.isArray(opts.fields) || opts.fields.length === 0) {
+    throw new Error('promptForm requires a non-empty "fields" array');
+  }
+  if (opts.fields.length > MAX_PROMPT_FORM_FIELDS) {
+    throw new Error(`promptForm supports at most ${MAX_PROMPT_FORM_FIELDS} fields`);
+  }
+  const seenKeys = new Set;
+  const sanitizedFields = [];
+  for (let i = 0;i < opts.fields.length; i++) {
+    const raw = opts.fields[i];
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error(`promptForm field at index ${i} must be an object`);
+    }
+    const f = raw;
+    const key = f.key;
+    if (typeof key !== "string" || key.trim().length === 0 || PROMPT_FORM_KEY_CONTROL_CHARS.test(key)) {
+      throw new Error(`promptForm field at index ${i} must have a valid non-empty "key"`);
+    }
+    if (FORBIDDEN_PROMPT_FORM_KEYS.has(key)) {
+      throw new Error(`promptForm field key "${key}" is not allowed`);
+    }
+    if (seenKeys.has(key)) {
+      throw new Error(`Duplicate promptForm field key "${key}"`);
+    }
+    seenKeys.add(key);
+    if (!isValidLocalizedText(f.label, true)) {
+      throw new Error(`promptForm field "${key}" requires a non-empty "label"`);
+    }
+    if (f.description !== undefined && !isValidLocalizedText(f.description)) {
+      throw new Error(`promptForm field "${key}" description must be a string or locale map`);
+    }
+    const type = f.type;
+    switch (type) {
+      case "string": {
+        if (f.placeholder !== undefined && !isValidLocalizedText(f.placeholder)) {
+          throw new Error(`promptForm field "${key}" placeholder must be a string or locale map`);
+        }
+        if (f.defaultValue !== undefined && typeof f.defaultValue !== "string") {
+          throw new Error(`promptForm string field "${key}" defaultValue must be a string`);
+        }
+        const secret = f.secret === true;
+        const multiline = !secret && f.multiline === true;
+        sanitizedFields.push(compactObject({
+          key,
+          type: "string",
+          label: f.label,
+          description: f.description,
+          placeholder: f.placeholder,
+          defaultValue: f.defaultValue,
+          required: f.required === true ? true : undefined,
+          secret: secret ? true : undefined,
+          multiline: multiline ? true : undefined
+        }));
+        break;
+      }
+      case "number": {
+        if (f.placeholder !== undefined && !isValidLocalizedText(f.placeholder)) {
+          throw new Error(`promptForm field "${key}" placeholder must be a string or locale map`);
+        }
+        if (f.defaultValue !== undefined && (typeof f.defaultValue !== "number" || !Number.isFinite(f.defaultValue))) {
+          throw new Error(`promptForm number field "${key}" defaultValue must be a finite number`);
+        }
+        if (f.min !== undefined && (typeof f.min !== "number" || !Number.isFinite(f.min))) {
+          throw new Error(`promptForm number field "${key}" min must be a finite number`);
+        }
+        if (f.max !== undefined && (typeof f.max !== "number" || !Number.isFinite(f.max))) {
+          throw new Error(`promptForm number field "${key}" max must be a finite number`);
+        }
+        if (typeof f.min === "number" && typeof f.max === "number" && f.min > f.max) {
+          throw new Error(`promptForm number field "${key}" min cannot exceed max`);
+        }
+        sanitizedFields.push(compactObject({
+          key,
+          type: "number",
+          label: f.label,
+          description: f.description,
+          placeholder: f.placeholder,
+          defaultValue: f.defaultValue,
+          required: f.required === true ? true : undefined,
+          min: f.min,
+          max: f.max,
+          integer: f.integer === true ? true : undefined
+        }));
+        break;
+      }
+      case "boolean": {
+        if (f.defaultValue !== undefined && typeof f.defaultValue !== "boolean") {
+          throw new Error(`promptForm boolean field "${key}" defaultValue must be a boolean`);
+        }
+        sanitizedFields.push(compactObject({
+          key,
+          type: "boolean",
+          label: f.label,
+          description: f.description,
+          defaultValue: f.defaultValue
+        }));
+        break;
+      }
+      case "enum": {
+        if (!Array.isArray(f.options) || f.options.length === 0) {
+          throw new Error(`promptForm enum field "${key}" requires a non-empty "options" array`);
+        }
+        const seenValues = new Set;
+        const options = [];
+        for (let j = 0;j < f.options.length; j++) {
+          const opt = f.options[j];
+          if (!opt || typeof opt !== "object" || Array.isArray(opt)) {
+            throw new Error(`promptForm enum field "${key}" option at index ${j} must be an object`);
+          }
+          const rec = opt;
+          if (typeof rec.value !== "string" || rec.value.length === 0) {
+            throw new Error(`promptForm enum field "${key}" option at index ${j} requires a non-empty string "value"`);
+          }
+          if (seenValues.has(rec.value)) {
+            throw new Error(`promptForm enum field "${key}" has duplicate option value "${rec.value}"`);
+          }
+          seenValues.add(rec.value);
+          if (!isValidLocalizedText(rec.label, true)) {
+            throw new Error(`promptForm enum field "${key}" option "${rec.value}" requires a non-empty "label"`);
+          }
+          options.push({ value: rec.value, label: rec.label });
+        }
+        if (f.defaultValue !== undefined && typeof f.defaultValue !== "string") {
+          throw new Error(`promptForm enum field "${key}" defaultValue must be a string`);
+        }
+        sanitizedFields.push(compactObject({
+          key,
+          type: "enum",
+          label: f.label,
+          description: f.description,
+          options,
+          defaultValue: f.defaultValue,
+          required: f.required === true ? true : undefined
+        }));
+        break;
+      }
+      default:
+        throw new Error(`promptForm field "${key}" has unsupported type "${String(type)}"`);
+    }
+  }
+  return {
+    payload: compactObject({
+      title: opts.title,
+      message: opts.message,
+      fields: sanitizedFields,
+      confirmLabel: opts.confirmLabel,
+      cancelLabel: opts.cancelLabel
+    }),
+    fields: sanitizedFields
+  };
 }
 function parseHostInfo(raw, fallbackPlatform, fallbackArch) {
   const rec = asRecord(raw);
@@ -323,7 +931,8 @@ async function loadPluginModule(entryPath) {
   return candidate;
 }
 async function main() {
-  const args = parseArgs(process.argv.slice(2));
+  enterOwnProcessGroup();
+  const args = parseArgs(process2.argv.slice(2));
   const runnerDir = dirname(fileURLToPath(import.meta.url));
   const sdkPath = firstExisting([
     args.sdkPath,
@@ -442,7 +1051,7 @@ async function main() {
     "no_proxy"
   ];
   const baseEnv = {
-    ...process.env
+    ...process2.env
   };
   const appliedProxyKeys = new Set;
   function buildMergedEnv(proxyEnv) {
@@ -456,11 +1065,11 @@ async function main() {
     if (resetManaged) {
       for (const k of PROXY_ENV_KEYS) {
         delete baseEnv[k];
-        delete process.env[k];
+        delete process2.env[k];
       }
       for (const k of appliedProxyKeys) {
         delete baseEnv[k];
-        delete process.env[k];
+        delete process2.env[k];
       }
       appliedProxyKeys.clear();
     }
@@ -468,9 +1077,9 @@ async function main() {
       for (const [k, v] of Object.entries(nextProxyEnv)) {
         appliedProxyKeys.add(k);
         if (v === "") {
-          delete process.env[k];
+          delete process2.env[k];
         } else {
-          process.env[k] = v;
+          process2.env[k] = v;
         }
       }
     }
@@ -480,8 +1089,8 @@ async function main() {
   const hostCtx = {
     protocolVersion: PROTOCOL_VERSION,
     appVersion: "0.0.0",
-    platform: process.platform,
-    arch: process.arch,
+    platform: process2.platform,
+    arch: process2.arch,
     dataDir: "",
     pluginDataDir: "",
     locale: "en",
@@ -491,8 +1100,8 @@ async function main() {
     env: buildMergedEnv({}),
     hostInfo: {
       isRemote: false,
-      platform: process.platform,
-      arch: process.arch
+      platform: process2.platform,
+      arch: process2.arch
     },
     log,
     async openUrl(url) {
@@ -548,6 +1157,33 @@ async function main() {
         return typeof value === "string" ? value : null;
       }
       return null;
+    },
+    async promptForm(opts) {
+      const { payload, fields } = sanitizePromptFormOptions(opts);
+      const result = await requestHost("host/promptForm", payload, HOST_LONG_REQUEST_TIMEOUT_MS);
+      if (result === null || result === undefined)
+        return null;
+      const raw = result && typeof result === "object" && !Array.isArray(result) && "values" in result ? result.values : result;
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        return null;
+      }
+      const src = raw;
+      const out = {};
+      for (const field of fields) {
+        if (!Object.prototype.hasOwnProperty.call(src, field.key))
+          continue;
+        const val = src[field.key];
+        if (field.type === "string" && typeof val === "string") {
+          out[field.key] = val;
+        } else if (field.type === "number" && typeof val === "number" && Number.isFinite(val)) {
+          out[field.key] = val;
+        } else if (field.type === "boolean" && typeof val === "boolean") {
+          out[field.key] = val;
+        } else if (field.type === "enum" && typeof val === "string") {
+          out[field.key] = val;
+        }
+      }
+      return out;
     },
     async downloadAsset(opts) {
       const result = await requestHost("host/downloadAsset", compactObject({ ...opts }), HOST_LONG_REQUEST_TIMEOUT_MS);
@@ -835,6 +1471,12 @@ async function main() {
         writeStderr(`[kernel-host] Error during plugin.shutdown: ${String(err)}
 `);
       }
+      try {
+        await terminateAllTrackedProcesses(1500);
+      } catch (err) {
+        writeStderr(`[kernel-host] Error sweeping tracked subprocesses: ${String(err)}
+`);
+      }
     })();
     return teardownPromise;
   }
@@ -897,7 +1539,7 @@ async function main() {
       }
       case "shutdown": {
         await teardown(signal);
-        setTimeout(() => process.exit(0), 20);
+        setTimeout(() => process2.exit(0), 20);
         return { ok: true };
       }
       case "plugin/checkHealth": {
@@ -1503,22 +2145,43 @@ async function main() {
     if (exitScheduled)
       return;
     exitScheduled = true;
-    await teardown();
-    process.exit(0);
+    const hardExitTimer = setTimeout(() => {
+      killAllTrackedProcessesSync();
+      process2.exit(0);
+    }, 4000);
+    hardExitTimer.unref?.();
+    try {
+      await teardown();
+    } finally {
+      clearTimeout(hardExitTimer);
+      killAllTrackedProcessesSync();
+    }
+    process2.exit(0);
   }
-  process.on("SIGTERM", () => {
+  process2.on("SIGTERM", () => {
     handleExitSignal();
   });
-  process.on("SIGINT", () => {
+  process2.on("SIGINT", () => {
     handleExitSignal();
   });
-  process.on("unhandledRejection", (reason) => {
+  process2.on("SIGHUP", () => {
+    handleExitSignal();
+  });
+  process2.on("beforeExit", () => {
+    if (!exitScheduled && shuttingDown) {
+      killAllTrackedProcessesSync();
+    }
+  });
+  process2.on("exit", () => {
+    killAllTrackedProcessesSync();
+  });
+  process2.on("unhandledRejection", (reason) => {
     const msg = reason instanceof Error ? reason.stack ?? reason.message : String(reason);
     writeStderr(`[kernel-host] Unhandled rejection: ${msg}
 `);
     log("error", "Unhandled promise rejection in plugin", { message: msg });
   });
-  process.on("uncaughtException", (err) => {
+  process2.on("uncaughtException", (err) => {
     const msg = err.stack ?? err.message;
     writeStderr(`[kernel-host] Uncaught exception: ${msg}
 `);
@@ -1543,7 +2206,7 @@ async function main() {
       flush(tail);
     handleExitSignal();
   };
-  process.stdin.on("data", (chunk) => {
+  process2.stdin.on("data", (chunk) => {
     const text = typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
     let start = 0;
     let newlineIndex = text.indexOf(`
@@ -1557,13 +2220,13 @@ async function main() {
     if (start < text.length)
       parts.push(text.slice(start));
   });
-  process.stdin.on("end", onStdinEnded);
-  process.stdin.on("close", onStdinEnded);
-  process.stdin.resume();
+  process2.stdin.on("end", onStdinEnded);
+  process2.stdin.on("close", onStdinEnded);
+  process2.stdin.resume();
 }
 main().catch((err) => {
   const msg = err instanceof Error ? err.stack ?? err.message : String(err);
   writeStderr(`[kernel-host] Fatal startup error: ${msg}
 `);
-  process.exit(1);
+  process2.exit(1);
 });

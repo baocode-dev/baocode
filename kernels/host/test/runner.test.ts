@@ -2071,4 +2071,327 @@ describe("kernels/host runner", () => {
     await harness.request("shutdown");
     expect(await harness.proc.exited).toBe(0);
   });
+
+  test("promptForm forwards validated schemas, returns typed values or null, and rejects malformed specs", async () => {
+    const dir = makeTempDir("runner-prompt-form");
+    writeFileSync(
+      join(dir, "index.ts"),
+      `
+      import { defineKernel } from "@baocode/kernel-sdk";
+
+      export default defineKernel({
+        async runAction(ctx, actionId) {
+          if (actionId === "submit") {
+            const values = await ctx.promptForm({
+              title: { en: "Add Custom Model", zh: "添加自定义模型" },
+              message: { en: "Configure provider details." },
+              confirmLabel: { en: "Save" },
+              cancelLabel: { en: "Cancel" },
+              fields: [
+                {
+                  key: "modelId",
+                  type: "string",
+                  label: "Model ID",
+                  required: true,
+                  placeholder: "gpt-4o",
+                },
+                {
+                  key: "apiKey",
+                  type: "string",
+                  label: "API Key",
+                  secret: true,
+                  multiline: true,
+                },
+                {
+                  key: "notes",
+                  type: "string",
+                  label: "Notes",
+                  multiline: true,
+                },
+                {
+                  key: "maxTokens",
+                  type: "number",
+                  label: "Max Output Tokens",
+                  defaultValue: 8192,
+                  min: 1,
+                  max: 200000,
+                  integer: true,
+                },
+                {
+                  key: "protocol",
+                  type: "enum",
+                  label: "Protocol",
+                  required: true,
+                  defaultValue: "openai-chat",
+                  options: [
+                    { value: "openai-chat", label: "OpenAI Chat" },
+                    { value: "anthropic", label: "Anthropic" },
+                  ],
+                },
+                {
+                  key: "supportsTools",
+                  type: "boolean",
+                  label: "Tool Call",
+                  defaultValue: true,
+                },
+              ],
+            });
+            return { ok: true, data: { values } };
+          }
+          if (actionId === "cancel") {
+            const values = await ctx.promptForm({
+              title: "Cancel Test",
+              fields: [{ key: "name", type: "string", label: "Name" }],
+            });
+            return { ok: true, data: { values } };
+          }
+          if (actionId === "invalid") {
+            const errors: string[] = [];
+            const cases: Array<() => Promise<unknown>> = [
+              () => ctx.promptForm({ title: "Empty", fields: [] }),
+              () =>
+                ctx.promptForm({
+                  title: "Too many",
+                  fields: Array.from({ length: 51 }, (_, i) => ({
+                    key: "k" + i,
+                    type: "string" as const,
+                    label: "L" + i,
+                  })),
+                }),
+              () =>
+                ctx.promptForm({
+                  title: "Duplicate",
+                  fields: [
+                    { key: "dup", type: "string", label: "A" },
+                    { key: "dup", type: "boolean", label: "B" },
+                  ],
+                }),
+              () =>
+                ctx.promptForm({
+                  title: "Proto",
+                  fields: [{ key: "__proto__", type: "string", label: "P" }],
+                }),
+              () =>
+                ctx.promptForm({
+                  title: "Ctor",
+                  fields: [{ key: "constructor", type: "string", label: "C" }],
+                }),
+              () =>
+                ctx.promptForm({
+                  title: "Prototype",
+                  fields: [{ key: "prototype", type: "string", label: "P" }],
+                }),
+              () =>
+                ctx.promptForm({
+                  title: "BadType",
+                  fields: [
+                    { key: "x", type: "date" as unknown as "string", label: "X" },
+                  ],
+                }),
+              () =>
+                ctx.promptForm({
+                  title: "EmptyEnum",
+                  fields: [
+                    { key: "e", type: "enum", label: "E", options: [] },
+                  ],
+                }),
+              () =>
+                ctx.promptForm({
+                  title: "BadRange",
+                  fields: [
+                    { key: "n", type: "number", label: "N", min: 100, max: 10 },
+                  ],
+                }),
+            ];
+            for (const run of cases) {
+              try {
+                await run();
+                errors.push("UNEXPECTED_OK");
+              } catch (err) {
+                errors.push(err instanceof Error ? err.message : String(err));
+              }
+            }
+            return { ok: true, data: { errors } };
+          }
+          return { ok: false };
+        },
+        createSession() {
+          return { send() {} };
+        },
+      });
+      `,
+    );
+
+    const seenPayloads: unknown[] = [];
+    const harness = new RunnerHarness({
+      pluginDir: dir,
+      entry: "./index.ts",
+      sdkPath: SDK_TS,
+      acpPath: ACP_TS,
+      onHostRequest(method, params) {
+        if (method === "host/promptForm") {
+          seenPayloads.push(params);
+          const rec = (params ?? {}) as Record<string, unknown>;
+          if (rec.title === "Cancel Test") {
+            return { values: null };
+          }
+          return {
+            values: {
+              modelId: "deepseek-chat",
+              apiKey: "sk-super-secret-value",
+              notes: "line1\nline2",
+              maxTokens: 16384,
+              protocol: "openai-chat",
+              supportsTools: true,
+              undeclared: "dropped",
+              ["__proto__"]: { polluted: true },
+            },
+          };
+        }
+        return {};
+      },
+    });
+
+    await harness.request("initialize", { protocolVersion: 2 });
+
+    const submitted = (await harness.request("plugin/action", {
+      actionId: "submit",
+    })) as { ok: boolean; data: { values: Record<string, unknown> } };
+    expect(submitted.ok).toBe(true);
+    expect(submitted.data.values).toEqual({
+      modelId: "deepseek-chat",
+      apiKey: "sk-super-secret-value",
+      notes: "line1\nline2",
+      maxTokens: 16384,
+      protocol: "openai-chat",
+      supportsTools: true,
+    });
+    expect("undeclared" in submitted.data.values).toBe(false);
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
+
+    // Secret string fields strip multiline so host inputs never conflict.
+    const sentFields = (seenPayloads[0] as { fields: Array<Record<string, unknown>> }).fields;
+    const apiKeyField = sentFields.find((f) => f.key === "apiKey");
+    expect(apiKeyField?.secret).toBe(true);
+    expect(apiKeyField?.multiline).toBeUndefined();
+
+    const cancelled = (await harness.request("plugin/action", {
+      actionId: "cancel",
+    })) as { ok: boolean; data: { values: unknown } };
+    expect(cancelled.ok).toBe(true);
+    expect(cancelled.data.values).toBeNull();
+
+    const invalid = (await harness.request("plugin/action", {
+      actionId: "invalid",
+    })) as { ok: boolean; data: { errors: string[] } };
+    expect(invalid.ok).toBe(true);
+    expect(invalid.data.errors).toHaveLength(9);
+    for (const msg of invalid.data.errors) {
+      expect(msg).not.toBe("UNEXPECTED_OK");
+    }
+    // Invalid calls must fail client-side before sending any host RPC.
+    expect(seenPayloads).toHaveLength(2);
+
+    await harness.request("shutdown");
+    expect(await harness.proc.exited).toBe(0);
+  });
+
+  if (process.platform !== "win32") {
+    test("runner enters its own POSIX process group and sweeps leaked plugin subprocess trees on stdin EOF", async () => {
+      const dir = makeTempDir();
+      const pidFile = join(dir, "leaked.json");
+      writeFileSync(
+        join(dir, "index.ts"),
+        `
+        import { writeFileSync } from "node:fs";
+        import { spawnProcessTree } from "@baocode/kernel-sdk";
+
+        export default {
+          createSession() {
+            return {
+              async send(turn, emit) {
+                // Deliberately spawn a child -> SIGTERM-ignoring grandchild and
+                // NEVER dispose it in the plugin to verify runner.ts sweeps it.
+                const child = spawnProcessTree(
+                  ["/bin/sh", "-c", 'trap "" TERM; sleep 60 & echo GC:$!; wait'],
+                  { stdin: "ignore", stdout: "pipe", stderr: "ignore" },
+                );
+                const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
+                const decoder = new TextDecoder();
+                let gcPid = 0;
+                let text = "";
+                try {
+                  while (gcPid === 0) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    text += decoder.decode(value, { stream: true });
+                    const m = /GC:(\\d+)/.exec(text);
+                    if (m) gcPid = Number.parseInt(m[1], 10);
+                  }
+                } finally {
+                  reader.releaseLock();
+                }
+                writeFileSync(
+                  ${JSON.stringify(pidFile)},
+                  JSON.stringify({ childPid: child.pid, grandchildPid: gcPid }),
+                );
+                emit.turnStarted(turn.id);
+                emit.assistantDone(turn.id + ":a", "spawned");
+                emit.turnEnded(turn.id);
+              },
+            };
+          },
+        };
+        `,
+      );
+
+      const harness = new RunnerHarness({
+        pluginDir: dir,
+        entry: "./index.ts",
+        sdkPath: SDK_TS,
+        acpPath: ACP_TS,
+      });
+
+      await harness.request("initialize", {});
+
+      // Verify runner.ts isolated itself into its own PGID == runner.pid.
+      const pgidRes = Bun.spawnSync(["ps", "-o", "pgid=", "-p", String(harness.proc.pid)], {
+        stdout: "pipe",
+        stderr: "ignore",
+      });
+      const runnerPgid = Number.parseInt(new TextDecoder().decode(pgidRes.stdout).trim(), 10);
+      expect(runnerPgid).toBe(harness.proc.pid);
+
+      await harness.request("session/create", { instanceId: "leak-test" });
+      await harness.request("session/send", {
+        instanceId: "leak-test",
+        turn: { id: "t1", text: "spawn" },
+      });
+
+      const { childPid, grandchildPid } = JSON.parse(readFileSync(pidFile, "utf-8")) as {
+        childPid: number;
+        grandchildPid: number;
+      };
+      expect(childPid).toBeGreaterThan(1);
+      expect(grandchildPid).toBeGreaterThan(1);
+      expect(() => process.kill(grandchildPid, 0)).not.toThrow();
+
+      // Close stdin without calling shutdown; runner must sweep both child & grandchild.
+      harness.closeStdin();
+      expect(await harness.proc.exited).toBe(0);
+
+      const deadline = Date.now() + 5_000;
+      let gcAlive = true;
+      while (Date.now() < deadline) {
+        try {
+          process.kill(grandchildPid, 0);
+          await Bun.sleep(30);
+        } catch {
+          gcAlive = false;
+          break;
+        }
+      }
+      expect(gcAlive).toBe(false);
+    });
+  }
 });

@@ -588,200 +588,23 @@ class ModelProxy {
   Future<void> _answer(HttpRequest request) async {
     final slot = _slot!;
     final response = request.response;
-    UsageMeter? meter;
-    UsageLedger? ledger;
-    String? trackedPluginId;
     try {
-      final caller = _authenticate(request);
-      if (caller == null) {
-        return await _fail(response, 401, 'Not this proxy\'s token');
+      final opened = await _prepareAndOpenUpstream(request, response, slot);
+      if (opened != null) {
+        await _streamUpstream(opened, response);
       }
-      final pluginGrant = caller is _PluginCaller ? caller.grant : null;
-      if (pluginGrant != null) {
-        slot.enableRevocation();
-        trackedPluginId = pluginGrant.pluginId;
-        (_pluginSlots[trackedPluginId] ??= {}).add(slot);
-      }
-      final segments = request.uri.pathSegments;
-      if (request.method != 'POST' ||
-          segments.length < 4 ||
-          segments[0] != 'p' ||
-          segments[2] != 'v1' ||
-          segments[3] != 'messages') {
-        return await _fail(
-          response,
-          404,
-          'No such endpoint: ${request.uri.path}',
-        );
-      }
-      final providerId = segments[1];
-      if (pluginGrant != null) slot.pathProviderId = providerId;
-      final countTokens = segments.length == 5 && segments[4] == 'count_tokens';
-      if (segments.length != 4 && !countTokens) {
-        return await _fail(
-          response,
-          404,
-          'No such endpoint: ${request.uri.path}',
-        );
-      }
-      final (text, body) = await _readJson(request, timeout: errorBodyTimeout);
-      if (body is! Map<String, Object?>) {
-        return await _fail(response, 400, 'The request is not a JSON object');
-      }
-      // A model of another upstream (a subagent's, `@<id>/<model>`): to
-      // that one, by its own name.
-      final ref = parseModelRef('${body['model'] ?? ''}');
-      final wanted = ref?.provider ?? providerId;
-      if (pluginGrant != null) {
-        slot.targetProviderId = wanted;
-        final activeGrant = _pluginGrants[pluginGrant.pluginId];
-        if (activeGrant == null) {
-          return await _fail(response, 401, 'Not this proxy\'s token');
-        }
-        // Uniform 403 before _provider() lookup prevents enumerating providers.
-        final pathAllowed = activeGrant.allowedProviders.contains(providerId);
-        final targetAllowed = activeGrant.allowedProviders.contains(wanted);
-        if (!pathAllowed || !targetAllowed || wanted == builtinProviderId) {
-          return await _fail(
-            response,
-            403,
-            'Provider is not allowed for this plugin',
-          );
-        }
-      }
-      final found = wanted == builtinProviderId ? null : _provider(wanted);
-      if (found == null) {
-        if (pluginGrant != null) {
-          return await _fail(
-            response,
-            403,
-            'Provider is not allowed for this plugin',
-          );
-        }
-        return await _fail(response, 404, 'No such provider: $wanted');
-      }
-      if (pluginGrant != null && !found.enabled) {
-        return await _fail(
-          response,
-          403,
-          'Provider is not allowed for this plugin',
-        );
-      }
-      // A model of an endpoint of its own (a relay's Claude at its Messages
-      // API): spoken to there, its effort after its name as ever.
-      final requested = parseSuffix(ref?.model ?? '${body['model'] ?? ''}');
-      final provider = found.speakingFor(requested.modelName.trim());
-      final modelName = requested.modelName.trim();
-      // What the model asks for as its most output tokens: asked over it,
-      // the request comes down to it, for whatever protocol is spoken.
-      // Runs before effort resolution so plugin thinking budgets reflect
-      // the capped/disabled value. A count of tokens is left as it came
-      // (its `max_tokens` has no part in what it answers).
-      if (!countTokens) capMaxTokens(body, found.model(modelName));
-      final allowBodyThinking = pluginGrant != null;
-      if (provider.protocol.proxied && !requested.hasSuffix) {
-        final efforts =
-            found.model(modelName)?.effortLevels ??
-            ProviderModel.defaultEfforts;
-        final resolved = resolveBodyEffort(
-          body,
-          efforts,
-          acceptThinkingBudget: allowBodyThinking,
-        );
-        final baseModel = ref?.model ?? modelName;
-        body['model'] = resolved.isEmpty ? baseModel : '$baseModel($resolved)';
-      } else if (ref != null) {
-        body['model'] = ref.model;
-      }
-      // A web search tool's own request: plugins are denied before probing.
-      final search = countTokens ? null : onlyWebSearchTool(body);
-      if (pluginGrant != null && search != null) {
-        return await _fail(
-          response,
-          403,
-          'Web search proxy is not allowed for plugins',
-        );
-      }
-      final native = search == null
-          ? null
-          : _runsWebSearch(provider, modelName);
-      if (search != null && native == false) {
-        return await _searchHere(body, search, response);
-      }
-      // Not known: found out from its answer.
-      final probe = search != null && native == null
-          ? (search: search, model: modelName)
-          : null;
-      if (!countTokens) {
-        ledger = _usage?.call();
-        if (ledger != null && ledger.enabled) {
-          final followed = meter = _meter(
-            provider,
-            body,
-            request,
-            text.length,
-            ledger.detailed,
-            pluginGrant: pluginGrant,
-          );
-          ledger.begin(followed, () => followed.progress);
-          if (ledger.trace) {
-            final trace = UsageTrace(UsageTrace.newId(DateTime.now()))
-              ..asked(
-                method: request.method,
-                url: request.uri.toString(),
-                headers: UsageTraceMessage.headersOf(request.headers.forEach),
-                body: text,
-              );
-            meter.trace = trace;
-            slot.trace = trace;
-          }
-        }
-      }
-      if (provider.protocol == ProviderProtocol.anthropic) {
-        return await _passThrough(
-          provider,
-          body,
-          request,
-          response,
-          countTokens: countTokens,
-          meter: meter,
-          search: search,
-          probe: probe,
-          pluginGrant: pluginGrant,
-        );
-      }
-      if (countTokens) {
-        return await _json(response, 200, {
-          'input_tokens': await _estimate(body),
-        });
-      }
-      await _forward(
-        provider,
-        body,
-        response,
-        sessionHeader: pluginGrant == null
-            ? request.headers.value(sessionHeaderName)
-            : null,
-        sessionOverride: pluginGrant == null
-            ? null
-            : 'plugin:${pluginGrant.pluginId}',
-        meter: meter,
-        search: search,
-        probe: probe,
-        allowBodyThinking: allowBodyThinking,
-      );
     } on FormatException catch (error) {
-      meter?.fail('The request is not JSON: ${error.message}');
+      slot.meter?.fail('The request is not JSON: ${error.message}');
       await _fail(response, 400, 'The request is not JSON: ${error.message}');
     } on Object catch (error) {
       if (slot.left || error is _ClientGone) {
         // Given up on by Claude Code, its upstream request with it; closed
         // for the server to let its connection go.
-        meter?.cancel();
+        slot.meter?.cancel();
         await response.close().catchError((_) {});
       } else {
         debugPrint('Model proxy: $error');
-        meter?.fail('$error');
+        slot.meter?.fail('$error');
         if (slot.eventsStarted) {
           await _failStream(response, error);
         } else if (slot.headersSent) {
@@ -792,11 +615,14 @@ class ModelProxy {
         }
       }
     } finally {
+      final trackedPluginId = slot.trackedPluginId;
       if (trackedPluginId != null) {
         final set = _pluginSlots[trackedPluginId];
         set?.remove(slot);
         if (set != null && set.isEmpty) _pluginSlots.remove(trackedPluginId);
       }
+      final meter = slot.meter;
+      final ledger = slot.ledger;
       final trace = meter?.trace;
       trace?.finish(
         response.statusCode,
@@ -806,7 +632,253 @@ class ModelProxy {
         ledger?.record(call, trace: trace);
       }
       if (meter != null) ledger?.end(meter);
+      slot
+        ..meter = null
+        ..ledger = null
+        ..trace = null;
     }
+  }
+
+  /// Parses, authenticates, translates, and sends the upstream request, then
+  /// returns a lightweight [_OpenedUpstream] handle so large temporary objects
+  /// (`text`, `body`, `outgoing`, `payload`, `encoded`) fall out of scope and
+  /// become GC-eligible before entering long-running `await for` stream loops.
+  Future<_OpenedUpstream?> _prepareAndOpenUpstream(
+    HttpRequest request,
+    HttpResponse response,
+    _Slot slot,
+  ) async {
+    final caller = _authenticate(request);
+    if (caller == null) {
+      await _fail(response, 401, 'Not this proxy\'s token');
+      return null;
+    }
+    final pluginGrant = caller is _PluginCaller ? caller.grant : null;
+    if (pluginGrant != null) {
+      slot.enableRevocation();
+      slot.trackedPluginId = pluginGrant.pluginId;
+      (_pluginSlots[pluginGrant.pluginId] ??= {}).add(slot);
+    }
+    final segments = request.uri.pathSegments;
+    if (request.method != 'POST' ||
+        segments.length < 4 ||
+        segments[0] != 'p' ||
+        segments[2] != 'v1' ||
+        segments[3] != 'messages') {
+      await _fail(response, 404, 'No such endpoint: ${request.uri.path}');
+      return null;
+    }
+    final providerId = segments[1];
+    if (pluginGrant != null) slot.pathProviderId = providerId;
+    final countTokens = segments.length == 5 && segments[4] == 'count_tokens';
+    if (segments.length != 4 && !countTokens) {
+      await _fail(response, 404, 'No such endpoint: ${request.uri.path}');
+      return null;
+    }
+    final ledger = countTokens ? null : _usage?.call();
+    final keepTraceText = ledger != null && ledger.enabled && ledger.trace;
+    var (textLength, text, rawBody) = await _readJson(
+      request,
+      timeout: errorBodyTimeout,
+      keepText: keepTraceText,
+    );
+    if (rawBody is! Map<String, Object?>) {
+      await _fail(response, 400, 'The request is not a JSON object');
+      return null;
+    }
+    Map<String, Object?>? body = rawBody;
+    rawBody = null;
+    // A model of another upstream (a subagent's, `@<id>/<model>`): to
+    // that one, by its own name.
+    final ref = parseModelRef('${body['model'] ?? ''}');
+    final wanted = ref?.provider ?? providerId;
+    if (pluginGrant != null) {
+      slot.targetProviderId = wanted;
+      final activeGrant = _pluginGrants[pluginGrant.pluginId];
+      if (activeGrant == null) {
+        await _fail(response, 401, 'Not this proxy\'s token');
+        return null;
+      }
+      // Uniform 403 before _provider() lookup prevents enumerating providers.
+      final pathAllowed = activeGrant.allowedProviders.contains(providerId);
+      final targetAllowed = activeGrant.allowedProviders.contains(wanted);
+      if (!pathAllowed || !targetAllowed || wanted == builtinProviderId) {
+        await _fail(response, 403, 'Provider is not allowed for this plugin');
+        return null;
+      }
+    }
+    final found = wanted == builtinProviderId ? null : _provider(wanted);
+    if (found == null) {
+      if (pluginGrant != null) {
+        await _fail(response, 403, 'Provider is not allowed for this plugin');
+        return null;
+      }
+      await _fail(response, 404, 'No such provider: $wanted');
+      return null;
+    }
+    if (pluginGrant != null && !found.enabled) {
+      await _fail(response, 403, 'Provider is not allowed for this plugin');
+      return null;
+    }
+    // A model of an endpoint of its own (a relay's Claude at its Messages
+    // API): spoken to there, its effort after its name as ever.
+    final requested = parseSuffix(ref?.model ?? '${body['model'] ?? ''}');
+    final provider = found.speakingFor(requested.modelName.trim());
+    final modelName = requested.modelName.trim();
+    // What the model asks for as its most output tokens: asked over it,
+    // the request comes down to it, for whatever protocol is spoken.
+    // Runs before effort resolution so plugin thinking budgets reflect
+    // the capped/disabled value. A count of tokens is left as it came
+    // (its `max_tokens` has no part in what it answers).
+    if (!countTokens) capMaxTokens(body, found.model(modelName));
+    final allowBodyThinking = pluginGrant != null;
+    if (provider.protocol.proxied && !requested.hasSuffix) {
+      final efforts =
+          found.model(modelName)?.effortLevels ?? ProviderModel.defaultEfforts;
+      final resolved = resolveBodyEffort(
+        body,
+        efforts,
+        acceptThinkingBudget: allowBodyThinking,
+      );
+      final baseModel = ref?.model ?? modelName;
+      body['model'] = resolved.isEmpty ? baseModel : '$baseModel($resolved)';
+    } else if (ref != null) {
+      body['model'] = ref.model;
+    }
+    // A web search tool's own request: plugins are denied before probing.
+    final searchTool = countTokens ? null : onlyWebSearchTool(body);
+    if (pluginGrant != null && searchTool != null) {
+      await _fail(response, 403, 'Web search proxy is not allowed for plugins');
+      return null;
+    }
+    final search = searchTool == null
+        ? null
+        : (
+            query: webSearchQueryOf(body),
+            model: '${body['model'] ?? ''}',
+            stream: body['stream'] == true,
+            tool: searchTool,
+          );
+    final native = search == null ? null : _runsWebSearch(provider, modelName);
+    if (search != null && native == false) {
+      body = null;
+      text = null;
+      await _searchHere(search, response);
+      return null;
+    }
+    // Not known: found out from its answer.
+    final probe = search != null && native == null
+        ? (search: search, model: modelName)
+        : null;
+    UsageMeter? meter;
+    if (!countTokens && ledger != null && ledger.enabled) {
+      final followed = meter = _meter(
+        provider,
+        body,
+        request,
+        textLength,
+        ledger.detailed,
+        pluginGrant: pluginGrant,
+      );
+      slot
+        ..meter = followed
+        ..ledger = ledger;
+      ledger.begin(followed, () => followed.progress);
+      if (ledger.trace) {
+        final trace = UsageTrace(UsageTrace.newId(DateTime.now()))
+          ..asked(
+            method: request.method,
+            url: request.uri.toString(),
+            headers: UsageTraceMessage.headersOf(request.headers.forEach),
+            body: text ?? '',
+            fullLength: textLength,
+          );
+        meter.trace = trace;
+        slot.trace = trace;
+      }
+    }
+    text = null;
+    if (provider.protocol == ProviderProtocol.anthropic) {
+      final openFuture = _openPassThrough(
+        provider,
+        body,
+        request,
+        response,
+        countTokens: countTokens,
+        meter: meter,
+        search: search,
+        probe: probe,
+        pluginGrant: pluginGrant,
+      );
+      body = null;
+      return openFuture;
+    }
+    if (countTokens) {
+      final tokens = await _estimate(body);
+      body = null;
+      await _json(response, 200, {'input_tokens': tokens});
+      return null;
+    }
+    final openFuture = _openForward(
+      provider,
+      body,
+      response,
+      sessionHeader: pluginGrant == null
+          ? request.headers.value(sessionHeaderName)
+          : null,
+      sessionOverride: pluginGrant == null
+          ? null
+          : 'plugin:${pluginGrant.pluginId}',
+      meter: meter,
+      search: search,
+      probe: probe,
+      allowBodyThinking: allowBodyThinking,
+    );
+    body = null;
+    return openFuture;
+  }
+
+  Future<void> _streamUpstream(_OpenedUpstream opened, HttpResponse response) =>
+      switch (opened) {
+        final _OpenedPassThrough passThrough => _streamPassThrough(
+          passThrough,
+          response,
+        ),
+        final _OpenedOpenAIChat chat => _streamOpenAIChat(chat, response),
+        final _OpenedResponses responses => _streamResponses(
+          responses,
+          response,
+        ),
+        final _OpenedAntigravity antigravity => _streamAntigravity(
+          antigravity,
+          response,
+        ),
+        final _OpenedGemini gemini => _streamGemini(gemini, response),
+      };
+
+  /// Minimal request projection needed by response translators (`stream` flag
+  /// and declared tool names only — zero messages, system prompts, or schemas).
+  static Map<String, Object?> _translatorRequestMeta(
+    Map<String, Object?> body, {
+    required bool stream,
+  }) {
+    final rawTools = body['tools'];
+    final tools = rawTools is List
+        ? <Map<String, Object?>>[
+            for (final tool in rawTools)
+              if (tool is Map)
+                {
+                  if (tool['name'] is String) 'name': tool['name'],
+                  if (tool['function'] case final Map fn
+                      when fn['name'] is String)
+                    'function': {'name': fn['name']},
+                },
+          ]
+        : null;
+    return {
+      'stream': stream,
+      if (tools != null && tools.isNotEmpty) 'tools': tools,
+    };
   }
 
   /// Follows [body]'s request to [provider] for the [UsageLedger].
@@ -944,21 +1016,21 @@ class ModelProxy {
     return best ?? '';
   }
 
-  Future<void> _forward(
+  Future<_OpenedUpstream?> _openForward(
     ModelProvider provider,
-    Map<String, Object?> body,
+    Map<String, Object?>? body,
     HttpResponse response, {
     String? sessionHeader,
     String? sessionOverride,
     UsageMeter? meter,
-    Map<String, Object?>? search,
+    _SearchContext? search,
     _Probe? probe,
     bool allowBodyThinking = false,
   }) async {
     // Claude Code's session id, for the custom headers' variables
     // ({{CLAUDE_SESSION_ID}}): fixed to `plugin:<id>` for plugin callers.
-    final session = sessionOverride ?? sessionId(body, header: sessionHeader);
-    final requested = parseSuffix('${body['model'] ?? ''}');
+    final session = sessionOverride ?? sessionId(body!, header: sessionHeader);
+    final requested = parseSuffix('${body!['model'] ?? ''}');
     final modelId = requested.modelName.trim();
     final suffix = requested.hasSuffix ? requested.rawSuffix.trim() : '';
     final fast = suffix.endsWith(fastModelSuffix);
@@ -980,7 +1052,7 @@ class ModelProxy {
     final thinking = effort.isNotEmpty && effort != ThinkingLevel.none;
     final stream = body['stream'] == true;
     if (provider.protocol == ProviderProtocol.antigravity) {
-      return _forwardAntigravity(
+      final future = _openAntigravity(
         provider,
         body,
         response,
@@ -991,9 +1063,11 @@ class ModelProxy {
         sessionOverride: sessionOverride,
         meter: meter,
       );
+      body = null;
+      return future;
     }
     if (provider.protocol == ProviderProtocol.gemini) {
-      return _forwardGemini(
+      final future = _openGemini(
         provider,
         body,
         response,
@@ -1005,8 +1079,14 @@ class ModelProxy {
         search: search,
         probe: probe,
       );
+      body = null;
+      return future;
     }
-    final Map<String, Object?> outgoing;
+    final requestMeta = _translatorRequestMeta(body, stream: stream);
+    final cacheKey = sessionOverride != null
+        ? promptCacheKeyOf(sessionOverride)
+        : promptCacheKey(body, header: sessionHeader);
+    Map<String, Object?>? outgoing;
     if (provider.protocol == ProviderProtocol.openaiChat) {
       outgoing = convertClaudeRequestToOpenAI(
         modelId,
@@ -1037,156 +1117,209 @@ class ModelProxy {
         outgoing['service_tier'] = 'priority';
       }
     }
-    if (provider.promptCacheKey) {
-      final cacheKey = sessionOverride != null
-          ? promptCacheKeyOf(sessionOverride)
-          : promptCacheKey(body, header: sessionHeader);
-      if (cacheKey != null) {
-        outgoing['prompt_cache_key'] = cacheKey;
-      }
+    if (provider.promptCacheKey && cacheKey != null) {
+      outgoing['prompt_cache_key'] = cacheKey;
     }
+    body = null;
 
-    final HttpClientResponse? upstream;
-    final Stream<String> lines;
     if (provider.protocol == ProviderProtocol.codex) {
-      upstream = null;
-      final opened = await _openCodex(
+      final codexFuture = _openCodex(
         provider,
-        body,
         outgoing,
         response,
         modelId,
         session,
-        sessionHeader,
+        cacheKey,
         meter,
-        sessionOverride: sessionOverride,
       );
-      if (opened == null) return;
-      lines = opened;
-    } else {
-      final url = UpstreamUrls.conversation(provider);
-      if (url == null) {
-        return _fail(response, 400, '${provider.name} has no valid base URL');
-      }
-      final client = await _upstream();
-      final key = await _awaitWhileClient(_key(provider.id));
-      final (payload, encoded) = await _encodeJson(outgoing);
-      final answer = upstream = await _sendUpstream(
-        client,
-        url,
-        response,
-        body: encoded,
-        prepare: (upstreamRequest) {
-          upstreamHeaders(provider, key).forEach(upstreamRequest.headers.set);
-          // The user's own headers after them: a name that may not be set is
-          // left out, so none of the above is overwritten.
-          customUpstreamHeaders(
-            provider,
-            session: session,
-            model: modelId,
-          ).forEach(upstreamRequest.headers.set);
-          upstreamRequest.headers
-            ..contentType = ContentType.json
-            ..set(
-              HttpHeaders.acceptHeader,
-              stream || provider.protocol == ProviderProtocol.openaiResponses
-                  ? 'text/event-stream'
-                  : 'application/json',
-            );
-          meter?.trace?.sending(
-            method: 'POST',
-            url: url,
-            headers: UsageTraceMessage.headersOf(
-              upstreamRequest.headers.forEach,
-            ),
-            body: payload,
-          );
-        },
-      );
-      meter?.answered();
-      meter?.trace?.answered(
-        answer.statusCode,
-        UsageTraceMessage.headersOf(answer.headers.forEach),
-      );
-      if (answer.statusCode >= 400) {
-        final text = await _readErrorBody(answer, upstreamName: provider.name);
-        meter?.trace?.upstreamText(text);
-        if (search != null) {
-          return _searchRefused(provider, probe, answer.statusCode, text, () {
-            return _searchHere(body, search, response, meter: meter);
-          });
-        }
-        final message = upstreamErrorMessage(answer.statusCode, text);
-        meter?.fail(message);
-        _onError?.call(provider.id, message);
-        return _json(
-          response,
-          answer.statusCode,
-          anthropicError(answer.statusCode, message),
-        );
-      }
-      _onError?.call(provider.id, null);
-      lines = _watchUpstreamLines(
-        answer,
-        upstreamName: provider.name,
-        isProgress: provider.protocol == ProviderProtocol.openaiChat
-            ? _isOpenAIChatProgressLine
-            : _isResponsesProgressLine,
+      outgoing = null;
+      final opened = await codexFuture;
+      if (opened == null) return null;
+      return _OpenedResponses(
+        provider: provider,
+        lines: opened,
+        stream: stream,
+        requestMeta: requestMeta,
+        meter: meter,
+        probe: probe,
       );
     }
-    // The upstream's own lines, as they came, while debugging.
+
+    final url = UpstreamUrls.conversation(provider);
+    if (url == null) {
+      await _fail(response, 400, '${provider.name} has no valid base URL');
+      return null;
+    }
+    final client = await _upstream();
+    final key = await _awaitWhileClient(_key(provider.id));
+    final encodeFuture = _encodeJson(
+      outgoing,
+      keepPayload: meter?.trace != null,
+    );
+    outgoing = null;
+    var (payload, payloadLength, encoded) = await encodeFuture;
+    final sendFuture = _sendUpstream(
+      client,
+      url,
+      response,
+      body: encoded,
+      prepare: (upstreamRequest) {
+        upstreamHeaders(provider, key).forEach(upstreamRequest.headers.set);
+        // The user's own headers after them: a name that may not be set is
+        // left out, so none of the above is overwritten.
+        customUpstreamHeaders(
+          provider,
+          session: session,
+          model: modelId,
+        ).forEach(upstreamRequest.headers.set);
+        upstreamRequest.headers
+          ..contentType = ContentType.json
+          ..set(
+            HttpHeaders.acceptHeader,
+            stream || provider.protocol == ProviderProtocol.openaiResponses
+                ? 'text/event-stream'
+                : 'application/json',
+          );
+        meter?.trace?.sending(
+          method: 'POST',
+          url: url,
+          headers: UsageTraceMessage.headersOf(upstreamRequest.headers.forEach),
+          body: payload ?? '',
+          fullLength: payloadLength,
+        );
+        payload = null;
+      },
+    );
+    encoded = const [];
+    final answer = await sendFuture;
+    meter?.answered();
+    meter?.trace?.answered(
+      answer.statusCode,
+      UsageTraceMessage.headersOf(answer.headers.forEach),
+    );
+    if (answer.statusCode >= 400) {
+      final text = await _readErrorBody(answer, upstreamName: provider.name);
+      meter?.trace?.upstreamText(text);
+      if (search != null) {
+        await _searchRefused(provider, probe, answer.statusCode, text, () {
+          return _searchHere(search, response, meter: meter);
+        });
+        return null;
+      }
+      final message = upstreamErrorMessage(answer.statusCode, text);
+      meter?.fail(message);
+      _onError?.call(provider.id, message);
+      await _json(
+        response,
+        answer.statusCode,
+        anthropicError(answer.statusCode, message),
+      );
+      return null;
+    }
+    _onError?.call(provider.id, null);
+    if (provider.protocol == ProviderProtocol.openaiChat) {
+      return _OpenedOpenAIChat(
+        provider: provider,
+        upstream: answer,
+        stream: stream,
+        requestMeta: requestMeta,
+        meter: meter,
+      );
+    }
+    final lines = _watchUpstreamLines(
+      answer,
+      upstreamName: provider.name,
+      isProgress: _isResponsesProgressLine,
+    );
+    return _OpenedResponses(
+      provider: provider,
+      lines: lines,
+      stream: stream,
+      requestMeta: requestMeta,
+      meter: meter,
+      probe: probe,
+    );
+  }
+
+  Future<void> _streamOpenAIChat(
+    _OpenedOpenAIChat opened,
+    HttpResponse response,
+  ) async {
+    final provider = opened.provider;
+    final meter = opened.meter;
     final trace = meter?.trace;
+    if (!opened.stream) {
+      final text = await utf8.decodeStream(
+        _watchUpstream(opened.upstream, upstreamName: provider.name),
+      );
+      trace?.upstreamText(text);
+      meter?.upstreamLine(text);
+      final message = convertOpenAIResponseToClaudeNonStream(
+        opened.requestMeta,
+        text,
+      );
+      meter?.message(message);
+      return _json(response, 200, message);
+    }
+    final lines = _watchUpstreamLines(
+      opened.upstream,
+      upstreamName: provider.name,
+      isProgress: _isOpenAIChatProgressLine,
+    );
     final upstreamLines = trace == null
         ? lines
         : lines.map((line) {
             trace.upstreamText('$line\n');
             return line;
           });
-
-    if (provider.protocol == ProviderProtocol.openaiChat) {
-      if (!stream) {
-        final text = await utf8.decodeStream(
-          _watchUpstream(upstream!, upstreamName: provider.name),
-        );
-        trace?.upstreamText(text);
-        meter?.upstreamLine(text);
-        final message = convertOpenAIResponseToClaudeNonStream(body, text);
-        meter?.message(message);
-        return _json(response, 200, message);
+    _startEvents(response);
+    final translator = OpenAIChatResponseTranslator(opened.requestMeta);
+    var done = false;
+    await for (final line in upstreamLines) {
+      if (line.trim() == 'data: [DONE]') done = true;
+      meter?.upstreamLine(line);
+      for (final frame in translator.convert(line)) {
+        response.write(frame);
+        meter?.events(frame);
       }
-      _startEvents(response);
-      final translator = OpenAIChatResponseTranslator(body);
-      var done = false;
-      await for (final line in upstreamLines) {
-        if (line.trim() == 'data: [DONE]') done = true;
-        meter?.upstreamLine(line);
-        for (final frame in translator.convert(line)) {
-          response.write(frame);
-          meter?.events(frame);
-        }
-        await response.flush();
-      }
-      if (!done && !translator.messageStarted) {
-        throw HttpException('${provider.name} ended without a reply');
-      }
-      if (!done &&
-          translator.finishReason.isEmpty &&
-          !translator.messageStopSent) {
-        throw HttpException(
-          '${provider.name} stream ended before finish_reason or [DONE]',
-        );
-      }
-      if (!done) {
-        for (final frame in translator.convert('data: [DONE]')) {
-          response.write(frame);
-          meter?.events(frame);
-        }
-      }
-      return response.close();
+      await response.flush();
     }
+    if (!done && !translator.messageStarted) {
+      throw HttpException('${provider.name} ended without a reply');
+    }
+    if (!done &&
+        translator.finishReason.isEmpty &&
+        !translator.messageStopSent) {
+      throw HttpException(
+        '${provider.name} stream ended before finish_reason or [DONE]',
+      );
+    }
+    if (!done) {
+      for (final frame in translator.convert('data: [DONE]')) {
+        response.write(frame);
+        meter?.events(frame);
+      }
+    }
+    return response.close();
+  }
 
+  Future<void> _streamResponses(
+    _OpenedResponses opened,
+    HttpResponse response,
+  ) async {
+    final provider = opened.provider;
+    final meter = opened.meter;
+    final probe = opened.probe;
+    final trace = meter?.trace;
+    // The upstream's own lines, as they came, while debugging.
+    final upstreamLines = trace == null
+        ? opened.lines
+        : opened.lines.map((line) {
+            trace.upstreamText('$line\n');
+            return line;
+          });
     // Responses: the upstream streams either way.
-    if (!stream) {
+    if (!opened.stream) {
       await for (final line in upstreamLines) {
         if (!line.startsWith('data:')) continue;
         meter?.upstreamLine(line);
@@ -1195,12 +1328,15 @@ class ModelProxy {
           meter?.fail(message);
           return _fail(response, status, message);
         }
-        final message = convertResponsesResponseToClaudeNonStream(body, data);
+        final message = convertResponsesResponseToClaudeNonStream(
+          opened.requestMeta,
+          data,
+        );
         if (message != null) {
           meter?.message(message);
           if (probe != null &&
               !_searched(provider, probe, jsonEncode(message))) {
-            return _searchHere(body, probe.search, response);
+            return _searchHere(probe.search, response);
           }
           return _json(response, 200, message);
         }
@@ -1208,7 +1344,7 @@ class ModelProxy {
       meter?.fail('${provider.name} ended without a reply');
       return _fail(response, 502, '${provider.name} ended without a reply');
     }
-    final translator = ResponsesResponseTranslator(body);
+    final translator = ResponsesResponseTranslator(opened.requestMeta);
     if (probe != null) {
       // Whether it searched is seen once it has answered: held till then.
       final held = StringBuffer();
@@ -1225,7 +1361,7 @@ class ModelProxy {
         );
       }
       if (!_searched(provider, probe, '$held')) {
-        return _searchHere(body, probe.search, response);
+        return _searchHere(probe.search, response);
       }
       _startEvents(response);
       response.write(held);
@@ -1305,32 +1441,33 @@ class ModelProxy {
     return searchHere();
   }
 
-  /// [body], a web search tool's request ([tool] its tool), answered by a
-  /// search made here, as the API's own search would answer it.
+  /// A web search tool's request ([search]), answered by a search made here,
+  /// as the API's own search would answer it.
   Future<void> _searchHere(
-    Map<String, Object?> body,
-    Map<String, Object?> tool,
+    _SearchContext search,
     HttpResponse response, {
     UsageMeter? meter,
   }) async {
-    final query = webSearchQueryOf(body);
-    final model = '${body['model'] ?? ''}';
     Map<String, Object?> message;
     try {
       final hits = await _webSearch.search(
-        query,
-        allowedDomains: toolDomains(tool, 'allowed_domains'),
-        blockedDomains: toolDomains(tool, 'blocked_domains'),
+        search.query,
+        allowedDomains: toolDomains(search.tool, 'allowed_domains'),
+        blockedDomains: toolDomains(search.tool, 'blocked_domains'),
       );
-      message = localSearchMessage(model: model, query: query, hits: hits);
+      message = localSearchMessage(
+        model: search.model,
+        query: search.query,
+        hits: hits,
+      );
     } on SearchException catch (error) {
       message = localSearchMessage(
-        model: model,
-        query: query,
+        model: search.model,
+        query: search.query,
         error: 'Web search found nothing: ${error.message}',
       );
     }
-    if (body['stream'] != true) return _json(response, 200, message);
+    if (!search.stream) return _json(response, 200, message);
     final frames = sseFrames(messageEvents(message));
     _startEvents(response);
     response.write(frames);
@@ -1369,23 +1506,26 @@ class ModelProxy {
 
   /// [body] to [provider], one of Anthropic's API, as Claude Code asked it
   /// (its headers too: its version, its betas), with the key and the
-  /// provider's own headers set here; its answer back as it comes.
+  /// provider's own headers set here; returns a lightweight handle for
+  /// [_streamPassThrough] so request payloads drop out of scope before the
+  /// long-lived stream loop.
   ///
   /// A count of tokens the upstream refuses (many have none) is estimated.
-  Future<void> _passThrough(
+  Future<_OpenedPassThrough?> _openPassThrough(
     ModelProvider provider,
-    Map<String, Object?> body,
+    Map<String, Object?>? body,
     HttpRequest request,
     HttpResponse response, {
     required bool countTokens,
     UsageMeter? meter,
-    Map<String, Object?>? search,
+    _SearchContext? search,
     _Probe? probe,
     PluginProxyGrant? pluginGrant,
   }) async {
     final messages = UpstreamUrls.messages(provider);
     if (messages == null) {
-      return _fail(response, 400, '${provider.name} has no valid base URL');
+      await _fail(response, 400, '${provider.name} has no valid base URL');
+      return null;
     }
     final path = countTokens
         ? messages.replace(path: '${messages.path}/count_tokens')
@@ -1404,28 +1544,39 @@ class ModelProxy {
     final client = await _upstream();
     final key = await _awaitWhileClient(_key(provider.id));
     final opencode = isOpenCode(provider);
-    final requested = parseSuffix('${body['model'] ?? ''}');
+    final rawModel = '${body!['model'] ?? ''}';
+    final requested = parseSuffix(rawModel);
     final modelId = requested.modelName.trim();
     final fast =
         requested.hasSuffix && requested.rawSuffix.trim() == fastModelSuffix;
     final info = fast ? provider.model(modelId) : null;
-    final tools = body['tools'];
-    final stripTools = opencode && tools is List && tools.isEmpty;
+    final stripTools =
+        opencode && body['tools'] is List && (body['tools']! as List).isEmpty;
     final injectFast =
         !countTokens &&
         fast &&
         provider.followsMagpie &&
         info?.fast == true &&
         !body.containsKey('speed');
-    final outgoing = !stripTools && !fast
+    final customSession = pluginGrant != null
+        ? 'plugin:${pluginGrant.pluginId}'
+        : sessionId(body, header: request.headers.value(sessionHeaderName));
+    final customModel = fast ? modelId : rawModel;
+    Map<String, Object?>? outgoing = !stripTools && !fast
         ? body
         : ({
             ...body,
             if (fast) 'model': modelId,
             if (injectFast) 'speed': 'fast',
           }..removeWhere((key, _) => stripTools && key == 'tools'));
-    final (payload, encoded) = await _encodeJson(outgoing);
-    final answer = await _sendUpstream(
+    final encodeFuture = _encodeJson(
+      outgoing,
+      keepPayload: meter?.trace != null,
+    );
+    outgoing = null;
+    if (!countTokens) body = null;
+    var (payload, payloadLength, encoded) = await encodeFuture;
+    final sendFuture = _sendUpstream(
       client,
       url,
       response,
@@ -1451,23 +1602,22 @@ class ModelProxy {
         });
         customUpstreamHeaders(
           provider,
-          session: pluginGrant != null
-              ? 'plugin:${pluginGrant.pluginId}'
-              : sessionId(
-                  body,
-                  header: request.headers.value(sessionHeaderName),
-                ),
-          model: fast ? modelId : '${body['model'] ?? ''}',
+          session: customSession,
+          model: customModel,
         ).forEach(upstreamRequest.headers.set);
         upstreamRequest.headers.contentType = ContentType.json;
         meter?.trace?.sending(
           method: 'POST',
           url: url,
           headers: UsageTraceMessage.headersOf(upstreamRequest.headers.forEach),
-          body: payload,
+          body: payload ?? '',
+          fullLength: payloadLength,
         );
+        payload = null;
       },
     );
+    encoded = const [];
+    final answer = await sendFuture;
     meter?.answered();
     meter?.trace?.answered(
       answer.statusCode,
@@ -1479,21 +1629,40 @@ class ModelProxy {
         ?..upstreamText(text)
         ..passedOn = true;
       if (countTokens) {
-        return _json(response, 200, {'input_tokens': await _estimate(body)});
+        await _json(response, 200, {'input_tokens': await _estimate(body!)});
+        return null;
       }
       if (search != null) {
-        return _searchRefused(provider, probe, answer.statusCode, text, () {
-          return _searchHere(body, search, response, meter: meter);
+        await _searchRefused(provider, probe, answer.statusCode, text, () {
+          return _searchHere(search, response, meter: meter);
         });
+        return null;
       }
       final message = upstreamErrorMessage(answer.statusCode, text);
       meter?.fail(message);
       _onError?.call(provider.id, message);
       _answerAs(response, answer);
       response.write(text);
-      return response.close();
+      await response.close();
+      return null;
     }
     if (!countTokens) _onError?.call(provider.id, null);
+    return _OpenedPassThrough(
+      provider: provider,
+      answer: answer,
+      meter: meter,
+      probe: probe,
+    );
+  }
+
+  Future<void> _streamPassThrough(
+    _OpenedPassThrough opened,
+    HttpResponse response,
+  ) async {
+    final provider = opened.provider;
+    final answer = opened.answer;
+    final meter = opened.meter;
+    final probe = opened.probe;
     if (probe != null) {
       // Whether it searched is seen once it has answered: held till then.
       final held = BytesBuilder(copy: false);
@@ -1510,7 +1679,7 @@ class ModelProxy {
         probe,
         utf8.decode(bytes, allowMalformed: true),
       )) {
-        return _searchHere(body, probe.search, response);
+        return _searchHere(probe.search, response);
       }
       _answerAs(response, answer);
       response.add(bytes);
@@ -1578,15 +1747,13 @@ class ModelProxy {
   /// account taking it cannot read it (another's).
   Future<Stream<String>?> _openCodex(
     ModelProvider provider,
-    Map<String, Object?> body,
     Map<String, Object?> outgoing,
     HttpResponse response,
     String modelId,
     String? session,
-    String? sessionHeader,
-    UsageMeter? meter, {
-    String? sessionOverride,
-  }) async {
+    String? cacheKey,
+    UsageMeter? meter,
+  ) async {
     final codex = _codex;
     if (codex == null) {
       await _fail(response, 501, 'ChatGPT accounts are not available here');
@@ -1596,9 +1763,6 @@ class ModelProxy {
       outgoing,
       supportedEfforts: provider.model(modelId)?.efforts,
     );
-    final cacheKey = sessionOverride != null
-        ? promptCacheKeyOf(sessionOverride)
-        : promptCacheKey(body, header: sessionHeader);
     // The user's own headers on the Codex backend too, with the same
     // session and model variables.
     final custom = customUpstreamHeaders(
@@ -1658,8 +1822,11 @@ class ModelProxy {
           tried.add(account.id);
           break;
         }
-        final (payload, encoded) = await _encodeJson(outgoing);
-        final upstream = await _sendUpstream(
+        var (payload, payloadLength, encoded) = await _encodeJson(
+          outgoing,
+          keepPayload: meter?.trace != null,
+        );
+        final sendFuture = _sendUpstream(
           client,
           codex.endpoints.responses,
           response,
@@ -1677,10 +1844,14 @@ class ModelProxy {
               method: 'POST',
               url: codex.endpoints.responses,
               headers: UsageTraceMessage.headersOf(request.headers.forEach),
-              body: payload,
+              body: payload ?? '',
+              fullLength: payloadLength,
             );
+            payload = null;
           },
         );
+        encoded = const [];
+        final upstream = await sendFuture;
         codex.record(provider, account, upstream.headers.value);
         final status = upstream.statusCode;
         meter?.trace?.answered(
@@ -1779,7 +1950,7 @@ class ModelProxy {
   /// keeps one session ([antigravitySessionId]) and, while it can, one
   /// account: its prompt is cached there. An account out of quota on the
   /// model, or signed out, gives way to the next.
-  Future<void> _forwardAntigravity(
+  Future<_OpenedAntigravity?> _openAntigravity(
     ModelProvider provider,
     Map<String, Object?> body,
     HttpResponse response, {
@@ -1792,12 +1963,10 @@ class ModelProxy {
   }) async {
     final accounts = _antigravity;
     if (accounts == null) {
-      return _fail(
-        response,
-        501,
-        'Antigravity accounts are not available here',
-      );
+      await _fail(response, 501, 'Antigravity accounts are not available here');
+      return null;
     }
+    final displayModel = '${body['model'] ?? modelId}';
     final session = sessionOverride ?? sessionId(body, header: sessionHeader);
     final cacheKey = sessionOverride != null
         ? promptCacheKeyOf(sessionOverride)
@@ -1849,7 +2018,8 @@ class ModelProxy {
         if (back != null) response.headers.set('x-should-retry', 'false');
         meter?.fail(message);
         _onError?.call(provider.id, message);
-        return _json(response, lastStatus, anthropicError(lastStatus, message));
+        await _json(response, lastStatus, anthropicError(lastStatus, message));
+        return null;
       }
       final String project;
       final List<String> ids;
@@ -1867,20 +2037,22 @@ class ModelProxy {
         modelId,
         effort.isEmpty ? null : effort,
       );
-      final request = convertClaudeRequestToAntigravity(
+      Map<String, Object?>? request = convertClaudeRequestToAntigravity(
         body,
         model: sent,
         effort: effort.isEmpty ? null : effort,
         store: _signatures,
       )..['sessionId'] = conversation;
-      final (payload, encoded, gzipped) = await _encodeJsonGzipped({
+      final encodeFuture = _encodeJsonGzipped({
         'model': sent,
         'project': project,
         'userAgent': 'antigravity',
         'requestType': 'agent',
         'requestId': 'agent-${_uuid()}',
         'request': request,
-      });
+      }, keepPayload: meter?.trace != null);
+      request = null;
+      final (payload, payloadLength, encoded, gzipped) = await encodeFuture;
       String? rejected;
       var waited = false;
       for (var attempt = 0; attempt < 3; attempt++) {
@@ -1918,7 +2090,8 @@ class ModelProxy {
               headers: UsageTraceMessage.headersOf(
                 upstreamRequest.headers.forEach,
               ),
-              body: payload,
+              body: payload ?? '',
+              fullLength: payloadLength,
             );
           },
         );
@@ -1958,76 +2131,89 @@ class ModelProxy {
           }
           meter?.fail(message);
           _onError?.call(provider.id, message);
-          return _json(response, status, anthropicError(status, message));
+          await _json(response, status, anthropicError(status, message));
+          return null;
         }
         accounts.markError(provider, account, null);
         _onError?.call(provider.id, null);
         meter
           ?..answered()
           ..account = account.displayName;
-        final trace = meter?.trace;
-        final lines = _watchUpstreamLines(
-          upstream,
-          upstreamName: provider.name,
-          isProgress: _isGeminiProgressLine,
+        return _OpenedAntigravity(
+          provider: provider,
+          upstream: upstream,
+          displayModel: displayModel,
+          stream: stream,
+          meter: meter,
         );
-        final translator = AntigravityResponseTranslator(
-          model: '${body['model'] ?? modelId}',
-          store: _signatures,
-        );
-        if (!stream) {
-          await for (final line in lines) {
-            trace?.upstreamText('$line\n');
-            meter?.upstreamLine(line);
-            translator.convert(line);
-          }
-          translator.finish();
-          final message = antigravityMessage(translator.events);
-          if (message == null) {
-            meter?.fail('${provider.name} ended without a reply');
-            return _fail(
-              response,
-              502,
-              '${provider.name} ended without a reply',
-            );
-          }
-          meter?.message(message);
-          return _json(response, 200, message);
-        }
-        _startEvents(response);
-        await for (final line in lines) {
-          trace?.upstreamText('$line\n');
-          meter?.upstreamLine(line);
-          final frames = translator.convert(line);
-          if (frames.isEmpty) continue;
-          response.write(frames);
-          meter?.events(frames);
-          await response.flush();
-        }
-        final end = translator.finish();
-        if (end.isNotEmpty) {
-          response.write(end);
-          meter?.events(end);
-        }
-        return response.close();
       }
       tried.add(account.id);
     }
   }
 
+  Future<void> _streamAntigravity(
+    _OpenedAntigravity opened,
+    HttpResponse response,
+  ) async {
+    final provider = opened.provider;
+    final meter = opened.meter;
+    final trace = meter?.trace;
+    final lines = _watchUpstreamLines(
+      opened.upstream,
+      upstreamName: provider.name,
+      isProgress: _isGeminiProgressLine,
+    );
+    final translator = AntigravityResponseTranslator(
+      model: opened.displayModel,
+      store: _signatures,
+    );
+    if (!opened.stream) {
+      await for (final line in lines) {
+        trace?.upstreamText('$line\n');
+        meter?.upstreamLine(line);
+        translator.convert(line);
+      }
+      translator.finish();
+      final message = antigravityMessage(translator.events);
+      if (message == null) {
+        meter?.fail('${provider.name} ended without a reply');
+        return _fail(response, 502, '${provider.name} ended without a reply');
+      }
+      meter?.message(message);
+      return _json(response, 200, message);
+    }
+    _startEvents(response);
+    await for (final line in lines) {
+      trace?.upstreamText('$line\n');
+      meter?.upstreamLine(line);
+      final frames = translator.convert(line);
+      if (frames.isEmpty) continue;
+      response.write(frames);
+      meter?.events(frames);
+      await response.flush();
+    }
+    final end = translator.finish();
+    if (end.isNotEmpty) {
+      response.write(end);
+      meter?.events(end);
+    }
+    return response.close();
+  }
+
   /// [body] to a Gemini-compatible provider (`generateContent` /
   /// `streamGenerateContent?alt=sse`), using its API key (`x-goog-api-key`),
-  /// translated back into Anthropic Messages SSE or JSON.
-  Future<void> _forwardGemini(
+  /// returning a lightweight handle so request payloads are released before
+  /// streaming.
+  Future<_OpenedGemini?> _openGemini(
     ModelProvider provider,
-    Map<String, Object?> body,
+    Map<String, Object?>? body,
     HttpResponse response, {
     required String modelId,
     required String effort,
     required bool stream,
     String? session,
     UsageMeter? meter,
-    Map<String, Object?>? search,
+    _SearchContext? search,
     _Probe? probe,
   }) async {
     final url = UpstreamUrls.geminiEndpoint(
@@ -2036,21 +2222,29 @@ class ModelProxy {
       stream: true,
     );
     if (url == null) {
-      return _fail(response, 400, '${provider.name} has no valid base URL');
+      await _fail(response, 400, '${provider.name} has no valid base URL');
+      return null;
     }
-    final outgoing = convertClaudeRequestToGemini(
+    final displayModel = '${body!['model'] ?? modelId}';
+    Map<String, Object?>? outgoing = convertClaudeRequestToGemini(
       body,
       model: modelId,
       effort: effort.isEmpty ? null : effort,
       store: _signatures,
     );
+    body = null;
     final client = await _upstream();
     final key = await _awaitWhileClient(_key(provider.id));
     final expectsSse =
         url.path.endsWith(':streamGenerateContent') &&
         url.queryParameters['alt'] == 'sse';
-    final (payload, encoded) = await _encodeJson(outgoing);
-    final answer = await _sendUpstream(
+    final encodeFuture = _encodeJson(
+      outgoing,
+      keepPayload: meter?.trace != null,
+    );
+    outgoing = null;
+    var (payload, payloadLength, encoded) = await encodeFuture;
+    final sendFuture = _sendUpstream(
       client,
       url,
       response,
@@ -2072,10 +2266,14 @@ class ModelProxy {
           method: 'POST',
           url: url,
           headers: UsageTraceMessage.headersOf(upstreamRequest.headers.forEach),
-          body: payload,
+          body: payload ?? '',
+          fullLength: payloadLength,
         );
+        payload = null;
       },
     );
+    encoded = const [];
+    final answer = await sendFuture;
     meter?.answered();
     meter?.trace?.answered(
       answer.statusCode,
@@ -2085,31 +2283,52 @@ class ModelProxy {
       final text = await _readErrorBody(answer, upstreamName: provider.name);
       meter?.trace?.upstreamText(text);
       if (search != null) {
-        return _searchRefused(provider, probe, answer.statusCode, text, () {
-          return _searchHere(body, search, response, meter: meter);
+        await _searchRefused(provider, probe, answer.statusCode, text, () {
+          return _searchHere(search, response, meter: meter);
         });
+        return null;
       }
       final message = upstreamErrorMessage(answer.statusCode, text);
       meter?.fail(message);
       _onError?.call(provider.id, message);
-      return _json(
+      await _json(
         response,
         answer.statusCode,
         anthropicError(answer.statusCode, message),
       );
+      return null;
     }
     _onError?.call(provider.id, null);
+    return _OpenedGemini(
+      provider: provider,
+      answer: answer,
+      displayModel: displayModel,
+      stream: stream,
+      expectsSse: expectsSse,
+      meter: meter,
+      probe: probe,
+    );
+  }
 
+  Future<void> _streamGemini(
+    _OpenedGemini opened,
+    HttpResponse response,
+  ) async {
+    final provider = opened.provider;
+    final answer = opened.answer;
+    final meter = opened.meter;
+    final probe = opened.probe;
+    final stream = opened.stream;
     final trace = meter?.trace;
     final translator = AntigravityResponseTranslator(
-      model: '${body['model'] ?? modelId}',
+      model: opened.displayModel,
       store: _signatures,
       errorFallback: '${provider.name} failed',
     );
     final contentType = answer.headers.contentType?.mimeType.toLowerCase();
     final isJsonBody =
         contentType == 'application/json' ||
-        (!expectsSse && contentType != 'text/event-stream');
+        (!opened.expectsSse && contentType != 'text/event-stream');
 
     if (isJsonBody) {
       final text = await utf8.decodeStream(
@@ -2137,12 +2356,12 @@ class ModelProxy {
         }
         meter?.message(message);
         if (probe != null && !_searched(provider, probe, jsonEncode(message))) {
-          return _searchHere(body, probe.search, response, meter: meter);
+          return _searchHere(probe.search, response, meter: meter);
         }
         return _json(response, 200, message);
       }
       if (probe != null && !_searched(provider, probe, frames)) {
-        return _searchHere(body, probe.search, response, meter: meter);
+        return _searchHere(probe.search, response, meter: meter);
       }
       _startEvents(response);
       if (frames.isNotEmpty) {
@@ -2202,7 +2421,7 @@ class ModelProxy {
       }
       meter?.message(message);
       if (probe != null && !_searched(provider, probe, jsonEncode(message))) {
-        return _searchHere(body, probe.search, response, meter: meter);
+        return _searchHere(probe.search, response, meter: meter);
       }
       return _json(response, 200, message);
     }
@@ -2223,7 +2442,7 @@ class ModelProxy {
         meter?.events(end);
       }
       if (!_searched(provider, probe, '$held')) {
-        return _searchHere(body, probe.search, response, meter: meter);
+        return _searchHere(probe.search, response, meter: meter);
       }
       _startEvents(response);
       response.write(held);
@@ -2298,10 +2517,13 @@ class ModelProxy {
   /// megabytes, ~70ms of it each, at every call the agent makes.
   static const _offThread = 256 * 1024;
 
-  /// [request]'s body, as text and decoded.
-  static Future<(String, Object?)> _readJson(
+  /// [request]'s body, decoded; raw text (capped at [UsageTraceMessage.maxBody])
+  /// is returned only when [keepText] is true so non-traced requests never copy
+  /// multi-MB strings across isolates.
+  static Future<(int, String?, Object?)> _readJson(
     HttpRequest request, {
     required Duration timeout,
+    required bool keepText,
   }) async {
     final bytes = BytesBuilder(copy: false);
     final watched = watchHttpResponseStream(
@@ -2313,9 +2535,15 @@ class ModelProxy {
     );
     await watched.forEach(bytes.add);
     final read = bytes.takeBytes();
-    (String, Object?) decode() {
+    (int, String?, Object?) decode() {
       final text = utf8.decode(read);
-      return (text, jsonDecode(text));
+      final parsed = jsonDecode(text);
+      final kept = !keepText
+          ? null
+          : text.length > UsageTraceMessage.maxBody
+          ? text.substring(0, UsageTraceMessage.maxBody)
+          : text;
+      return (text.length, kept, parsed);
     }
 
     if (read.length < _offThread) return decode();
@@ -2323,32 +2551,72 @@ class ModelProxy {
     return Isolate.run(decode);
   }
 
-  /// [json] encoded, as text (for the trace) and bytes (to send): off the
-  /// UI isolate for a large request's.
-  static Future<(String, List<int>)> _encodeJson(Object? json) async {
-    (String, List<int>) encode() {
+  /// [json] encoded as bytes (to send), plus capped text (for trace) only when
+  /// [keepPayload] is true: off the UI isolate for a large request.
+  static Future<(String?, int, List<int>)> _encodeJson(
+    Object? json, {
+    required bool keepPayload,
+  }) async {
+    (String?, int, List<int>) encode() {
+      if (!keepPayload) {
+        final encoded = JsonUtf8Encoder(null, null, 65536).convert(json);
+        return (null, encoded.length, encoded);
+      }
       final text = jsonEncode(json);
-      return (text, utf8.encode(text));
+      final encoded = utf8.encode(text);
+      final kept = text.length > UsageTraceMessage.maxBody
+          ? text.substring(0, UsageTraceMessage.maxBody)
+          : text;
+      return (kept, text.length, encoded);
     }
 
     return _slot?.large ?? false ? Isolate.run(encode) : encode();
   }
 
-  /// [json] as [_encodeJson] gives it, its bytes gzipped (and true) when
+  /// [json] as [_encodeJson] gives it, its bytes chunk-gzipped (and true) when
   /// large enough to be worth it: for an upstream that takes a gzipped
   /// request (Antigravity), whose long conversations, their screenshots
   /// sent again each turn, run to megabytes.
-  static Future<(String, List<int>, bool)> _encodeJsonGzipped(
-    Object? json,
-  ) async {
-    (String, List<int>, bool) encode() {
-      final text = jsonEncode(json);
-      final bytes = utf8.encode(text);
-      if (bytes.length < 16 * 1024) return (text, bytes, false);
-      return (text, GZipCodec(level: 1).encode(bytes), true);
+  static Future<(String?, int, List<int>, bool)> _encodeJsonGzipped(
+    Object? json, {
+    required bool keepPayload,
+  }) async {
+    (String?, int, List<int>, bool) encode() {
+      final String? kept;
+      final int textLength;
+      final List<int> bytes;
+      if (keepPayload) {
+        final text = jsonEncode(json);
+        textLength = text.length;
+        kept = text.length > UsageTraceMessage.maxBody
+            ? text.substring(0, UsageTraceMessage.maxBody)
+            : text;
+        bytes = utf8.encode(text);
+      } else {
+        kept = null;
+        bytes = JsonUtf8Encoder(null, null, 65536).convert(json);
+        textLength = bytes.length;
+      }
+      if (bytes.length < 16 * 1024) return (kept, textLength, bytes, false);
+      return (kept, textLength, _gzipChunked(bytes, level: 1), true);
     }
 
     return _slot?.large ?? false ? Isolate.run(encode) : encode();
+  }
+
+  /// Compresses [bytes] in 64 KiB slices so zlib never allocates a single
+  /// multi-MB native buffer in `Builtin_Filter_Process`.
+  static List<int> _gzipChunked(List<int> bytes, {int level = 1}) {
+    const chunkBytes = 64 * 1024;
+    final output = BytesBuilder(copy: false);
+    final sink = GZipCodec(level: level).encoder
+        .startChunkedConversion(_BytesBuilderSink(output));
+    for (var offset = 0; offset < bytes.length; offset += chunkBytes) {
+      final end = min(offset + chunkBytes, bytes.length);
+      sink.addSlice(bytes, offset, end, false);
+    }
+    sink.close();
+    return output.takeBytes();
   }
 
   /// [estimateInputTokens], off the UI isolate for a large request.
@@ -2542,9 +2810,128 @@ class _LineSink implements Sink<String> {
   void close() {}
 }
 
+class _BytesBuilderSink extends ByteConversionSinkBase {
+  _BytesBuilderSink(this._builder);
+
+  final BytesBuilder _builder;
+
+  @override
+  void add(List<int> chunk) {
+    if (chunk.isNotEmpty) _builder.add(chunk);
+  }
+
+  @override
+  void addSlice(List<int> chunk, int start, int end, bool isLast) {
+    if (end > start) _builder.add(chunk.sublist(start, end));
+  }
+
+  @override
+  void close() {}
+}
+
+/// Lightweight local web-search parameters extracted before releasing the
+/// full request `body` map.
+typedef _SearchContext = ({
+  String query,
+  String model,
+  bool stream,
+  Map<String, Object?> tool,
+});
+
 /// A web search tool's request whose model is not known to run the tool
-/// itself or not: its tool, and the model.
-typedef _Probe = ({Map<String, Object?> search, String model});
+/// itself or not: its extracted search context, and the model.
+typedef _Probe = ({_SearchContext search, String model});
+
+/// Plain value handles returned once an upstream response has been opened so
+/// request-preparation locals (`text`, `body`, `outgoing`, `payload`,
+/// `encoded`) exit scope before long-running stream loops begin.
+sealed class _OpenedUpstream {
+  const _OpenedUpstream();
+}
+
+final class _OpenedPassThrough extends _OpenedUpstream {
+  const _OpenedPassThrough({
+    required this.provider,
+    required this.answer,
+    required this.meter,
+    required this.probe,
+  });
+
+  final ModelProvider provider;
+  final HttpClientResponse answer;
+  final UsageMeter? meter;
+  final _Probe? probe;
+}
+
+final class _OpenedOpenAIChat extends _OpenedUpstream {
+  const _OpenedOpenAIChat({
+    required this.provider,
+    required this.upstream,
+    required this.stream,
+    required this.requestMeta,
+    required this.meter,
+  });
+
+  final ModelProvider provider;
+  final HttpClientResponse upstream;
+  final bool stream;
+  final Map<String, Object?> requestMeta;
+  final UsageMeter? meter;
+}
+
+final class _OpenedResponses extends _OpenedUpstream {
+  const _OpenedResponses({
+    required this.provider,
+    required this.lines,
+    required this.stream,
+    required this.requestMeta,
+    required this.meter,
+    required this.probe,
+  });
+
+  final ModelProvider provider;
+  final Stream<String> lines;
+  final bool stream;
+  final Map<String, Object?> requestMeta;
+  final UsageMeter? meter;
+  final _Probe? probe;
+}
+
+final class _OpenedAntigravity extends _OpenedUpstream {
+  const _OpenedAntigravity({
+    required this.provider,
+    required this.upstream,
+    required this.displayModel,
+    required this.stream,
+    required this.meter,
+  });
+
+  final ModelProvider provider;
+  final HttpClientResponse upstream;
+  final String displayModel;
+  final bool stream;
+  final UsageMeter? meter;
+}
+
+final class _OpenedGemini extends _OpenedUpstream {
+  const _OpenedGemini({
+    required this.provider,
+    required this.answer,
+    required this.displayModel,
+    required this.stream,
+    required this.expectsSse,
+    required this.meter,
+    required this.probe,
+  });
+
+  final ModelProvider provider;
+  final HttpClientResponse answer;
+  final String displayModel;
+  final bool stream;
+  final bool expectsSse;
+  final UsageMeter? meter;
+  final _Probe? probe;
+}
 
 /// Caps [body]'s `max_tokens` at what [model] asks for as its most output
 /// tokens (a positive [maxOutputTokens]), as the model the session is on
@@ -2592,6 +2979,9 @@ class _Slot {
   /// Provider IDs targeted by a plugin request (URL path and `@<id>/<model>`).
   String? pathProviderId;
   String? targetProviderId;
+  String? trackedPluginId;
+  UsageMeter? meter;
+  UsageLedger? ledger;
 
   /// Lazily enables token revocation signalling for plugin callers so app
   /// keep-alive requests avoid allocating a [Completer] and [Future.any].

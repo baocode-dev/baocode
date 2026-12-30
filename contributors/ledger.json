@@ -5,20 +5,20 @@
     "leookun",
     "kun6687"
   ],
-  "updatedAt": "2026-12-29T09:26:27.019Z",
+  "updatedAt": "2026-12-29T13:45:20.480Z",
   "summary": {
-    "totalContributors": 99,
-    "totalContributions": 345,
+    "totalContributors": 100,
+    "totalContributions": 347,
     "totalPrs": 173,
     "totalMergedPrs": 173,
-    "totalIssues": 172,
+    "totalIssues": 174,
     "totalRootCauseIssues": 49,
-    "totalPoints": 12776.1,
+    "totalPoints": 12786.1,
     "tiers": {
       "S": 10,
       "A": 13,
       "B": 20,
-      "C": 56
+      "C": 57
     }
   },
   "contributors": [
@@ -1815,6 +1815,24 @@
       "highlights": []
     },
     {
+      "login": "Apcan",
+      "tier": "C",
+      "totalPoints": 15,
+      "prPoints": 0,
+      "issuePoints": 15,
+      "prCount": 0,
+      "mergedPrCount": 0,
+      "supersededPrCount": 0,
+      "issueCount": 3,
+      "rootCauseIssueCount": 0,
+      "avgQuality": null,
+      "avgDesign": null,
+      "cleanMergeRate": null,
+      "specialties": [],
+      "lastActiveAt": "2026-12-29T12:49:05Z",
+      "highlights": []
+    },
+    {
       "login": "226961",
       "tier": "C",
       "totalPoints": 12,
@@ -2010,24 +2028,6 @@
       "cleanMergeRate": null,
       "specialties": [],
       "lastActiveAt": "2026-12-29T07:36:11Z",
-      "highlights": []
-    },
-    {
-      "login": "Apcan",
-      "tier": "C",
-      "totalPoints": 10,
-      "prPoints": 0,
-      "issuePoints": 10,
-      "prCount": 0,
-      "mergedPrCount": 0,
-      "supersededPrCount": 0,
-      "issueCount": 2,
-      "rootCauseIssueCount": 0,
-      "avgQuality": null,
-      "avgDesign": null,
-      "cleanMergeRate": null,
-      "specialties": [],
-      "lastActiveAt": "2026-12-03T12:51:47Z",
       "highlights": []
     },
     {
@@ -2316,6 +2316,24 @@
       "cleanMergeRate": null,
       "specialties": [],
       "lastActiveAt": "2026-11-30T02:19:38Z",
+      "highlights": []
+    },
+    {
+      "login": "hulisang",
+      "tier": "C",
+      "totalPoints": 5,
+      "prPoints": 0,
+      "issuePoints": 5,
+      "prCount": 0,
+      "mergedPrCount": 0,
+      "supersededPrCount": 0,
+      "issueCount": 1,
+      "rootCauseIssueCount": 0,
+      "avgQuality": null,
+      "avgDesign": null,
+      "cleanMergeRate": null,
+      "specialties": [],
+      "lastActiveAt": "2026-12-29T13:43:38Z",
       "highlights": []
     },
     {
@@ -2752,6 +2770,24 @@
     }
   ],
   "contributions": [
+    {
+      "id": "issue#1909",
+      "kind": "issue",
+      "number": 1909,
+      "author": "Apcan",
+      "title": "[功能建议] 编辑器内置 Todo Tree：扫描 TODO/FIXME 注释并在侧边栏树形展示",
+      "state": "closed",
+      "createdAt": "2026-12-29T10:43:03Z",
+      "closedAt": "2026-12-29T12:49:05Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_standard",
+      "scoringMode": "ai",
+      "scoredBy": "neon+deepseek",
+      "summary": "编辑器内置 Todo Tree 功能建议，范围克制清晰、贴合产品审美（按文件/标签分组计数、跳行、高亮与 .gitignore 排除），已在 #1917 落地实现。",
+      "points": 5
+    },
     {
       "id": "pr#1899",
       "kind": "pr",
@@ -3302,6 +3338,24 @@
       "scoredBy": "neon+deepseek",
       "summary": "提供可复现路径并精准定位取消后迟到 result 误杀新轮次，以及事件插件跳过 OutputReported 与硬编码 output_tokens: 0 两处核心根因。",
       "points": 12
+    },
+    {
+      "id": "issue#1835",
+      "kind": "issue",
+      "number": 1835,
+      "author": "hulisang",
+      "title": "[Feature Request] Add native multi-field form dialog (promptForm) to plugin host API",
+      "state": "closed",
+      "createdAt": "2026-12-28T11:06:12Z",
+      "closedAt": "2026-12-29T13:43:38Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_standard",
+      "scoringMode": "ai",
+      "scoredBy": "neon+deepseek",
+      "summary": "插件宿主原生多字段表单 host.promptForm API 提案，接口设计完整、直击多步骤弹窗配置痛点，已在 #1918 落地实现。",
+      "points": 5
     },
     {
       "id": "pr#1834",

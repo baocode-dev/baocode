@@ -25926,6 +25926,36 @@ abstract class AppLocalizations {
   /// **'Hide'**
   String get pluginsPromptHideSecret;
 
+  /// No description provided for @pluginsPromptFormRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} is required.'**
+  String pluginsPromptFormRequired(String field);
+
+  /// No description provided for @pluginsPromptFormInvalidInteger.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be a whole number.'**
+  String pluginsPromptFormInvalidInteger(String field);
+
+  /// No description provided for @pluginsPromptFormNumberMin.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be at least {min}.'**
+  String pluginsPromptFormNumberMin(String field, String min);
+
+  /// No description provided for @pluginsPromptFormNumberMax.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be at most {max}.'**
+  String pluginsPromptFormNumberMax(String field, String max);
+
+  /// No description provided for @pluginsPromptFormNumberRange.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be between {min} and {max}.'**
+  String pluginsPromptFormNumberRange(String field, String min, String max);
+
   /// No description provided for @pluginsStatusHeading.
   ///
   /// In en, this message translates to:
@@ -26807,6 +26837,282 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{protocol} account pool · {count, plural, =1{1 account} other{{count} accounts}}'**
   String pluginsModelProxyAccountPool(String protocol, int count);
+
+  /// No description provided for @sidebarTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Tags'**
+  String get sidebarTags;
+
+  /// No description provided for @sidebarAddTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Add Tag…'**
+  String get sidebarAddTag;
+
+  /// No description provided for @sidebarNewTag.
+  ///
+  /// In en, this message translates to:
+  /// **'New Tag…'**
+  String get sidebarNewTag;
+
+  /// No description provided for @sidebarEditTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit Tags…'**
+  String get sidebarEditTags;
+
+  /// No description provided for @tagPickerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Tags'**
+  String get tagPickerTitle;
+
+  /// No description provided for @tagPickerEditTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit Tag'**
+  String get tagPickerEditTitle;
+
+  /// No description provided for @tagPickerNameHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Tag name (empty for dot)'**
+  String get tagPickerNameHint;
+
+  /// No description provided for @tagPickerAdd.
+  ///
+  /// In en, this message translates to:
+  /// **'Add'**
+  String get tagPickerAdd;
+
+  /// No description provided for @tagPickerClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear'**
+  String get tagPickerClear;
+
+  /// No description provided for @tagPickerEdit.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit'**
+  String get tagPickerEdit;
+
+  /// No description provided for @tagPickerExisting.
+  ///
+  /// In en, this message translates to:
+  /// **'Tags'**
+  String get tagPickerExisting;
+
+  /// No description provided for @tagPickerColorDot.
+  ///
+  /// In en, this message translates to:
+  /// **'Color dot'**
+  String get tagPickerColorDot;
+
+  /// No description provided for @tagPickerColorRed.
+  ///
+  /// In en, this message translates to:
+  /// **'Red'**
+  String get tagPickerColorRed;
+
+  /// No description provided for @tagPickerColorOrange.
+  ///
+  /// In en, this message translates to:
+  /// **'Orange'**
+  String get tagPickerColorOrange;
+
+  /// No description provided for @tagPickerColorYellow.
+  ///
+  /// In en, this message translates to:
+  /// **'Yellow'**
+  String get tagPickerColorYellow;
+
+  /// No description provided for @tagPickerColorGreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Green'**
+  String get tagPickerColorGreen;
+
+  /// No description provided for @tagPickerColorCyan.
+  ///
+  /// In en, this message translates to:
+  /// **'Cyan'**
+  String get tagPickerColorCyan;
+
+  /// No description provided for @tagPickerColorBlue.
+  ///
+  /// In en, this message translates to:
+  /// **'Blue'**
+  String get tagPickerColorBlue;
+
+  /// No description provided for @tagPickerColorPurple.
+  ///
+  /// In en, this message translates to:
+  /// **'Purple'**
+  String get tagPickerColorPurple;
+
+  /// No description provided for @tagPickerColorMagenta.
+  ///
+  /// In en, this message translates to:
+  /// **'Magenta'**
+  String get tagPickerColorMagenta;
+
+  /// No description provided for @tagPickerColorNeutral.
+  ///
+  /// In en, this message translates to:
+  /// **'Neutral'**
+  String get tagPickerColorNeutral;
+
+  /// No description provided for @cmdShowTodoTree.
+  ///
+  /// In en, this message translates to:
+  /// **'Show Todo Tree'**
+  String get cmdShowTodoTree;
+
+  /// No description provided for @todoTreeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Todo Tree'**
+  String get todoTreeTitle;
+
+  /// No description provided for @todoTreeGroupByFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Group by File'**
+  String get todoTreeGroupByFile;
+
+  /// No description provided for @todoTreeGroupByTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Group by Tag'**
+  String get todoTreeGroupByTag;
+
+  /// No description provided for @todoTreeConfigureTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Configure Tags'**
+  String get todoTreeConfigureTags;
+
+  /// No description provided for @todoTreeTagsLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Tags (comma-separated)'**
+  String get todoTreeTagsLabel;
+
+  /// No description provided for @todoTreeApplyTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Apply Tags'**
+  String get todoTreeApplyTags;
+
+  /// No description provided for @todoTreeResetTags.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset to Default Tags'**
+  String get todoTreeResetTags;
+
+  /// No description provided for @todoTreeFilterPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Filter todos...'**
+  String get todoTreeFilterPlaceholder;
+
+  /// No description provided for @todoTreeClearFilter.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear Filter'**
+  String get todoTreeClearFilter;
+
+  /// No description provided for @todoTreeEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No TODO comments found.'**
+  String get todoTreeEmpty;
+
+  /// No description provided for @todoTreeNoMatches.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching TODO comments.'**
+  String get todoTreeNoMatches;
+
+  /// No description provided for @todoTreeLimitHit.
+  ///
+  /// In en, this message translates to:
+  /// **'Result limit reached'**
+  String get todoTreeLimitHit;
+
+  /// No description provided for @todoTreeSummaryFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'{items, plural, =1{1 item} other{{items} items}} in {files, plural, =1{1 file} other{{files} files}}'**
+  String todoTreeSummaryFiles(int items, int files);
+
+  /// No description provided for @todoTreeSummaryTags.
+  ///
+  /// In en, this message translates to:
+  /// **'{items, plural, =1{1 item} other{{items} items}} across {tags, plural, =1{1 tag} other{{tags} tags}}'**
+  String todoTreeSummaryTags(int items, int tags);
+
+  /// No description provided for @voiceModelDownloading.
+  ///
+  /// In en, this message translates to:
+  /// **'Downloading {model}…'**
+  String voiceModelDownloading(String model);
+
+  /// No description provided for @voiceModelUnpacking.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing {model}…'**
+  String voiceModelUnpacking(String model);
+
+  /// No description provided for @voiceAutoDetectLanguage.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-detect · {language}'**
+  String voiceAutoDetectLanguage(String language);
+
+  /// No description provided for @voiceListening.
+  ///
+  /// In en, this message translates to:
+  /// **'Listening…'**
+  String get voiceListening;
+
+  /// No description provided for @voiceFinalizing.
+  ///
+  /// In en, this message translates to:
+  /// **'Finalizing…'**
+  String get voiceFinalizing;
+
+  /// No description provided for @voiceReleaseSpaceHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Release Space to finish · Esc to cancel'**
+  String get voiceReleaseSpaceHint;
+
+  /// No description provided for @voiceMicPermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Microphone access is denied. Enable it in system privacy settings.'**
+  String get voiceMicPermissionDenied;
+
+  /// No description provided for @voiceNoMicDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'No active microphone input device found.'**
+  String get voiceNoMicDevice;
+
+  /// No description provided for @voiceNoLinuxAudioBackend.
+  ///
+  /// In en, this message translates to:
+  /// **'No Linux audio capture tool found. Install PipeWire (pw-record), PulseAudio (parec), or ALSA (arecord).'**
+  String get voiceNoLinuxAudioBackend;
+
+  /// No description provided for @voiceInputFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice input failed: {error}'**
+  String voiceInputFailed(String error);
 }
 
 class _AppLocalizationsDelegate

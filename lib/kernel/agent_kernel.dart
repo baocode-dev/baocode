@@ -617,19 +617,37 @@ mixin KernelEventSource {
     sync: true,
   );
   int _seq = 0;
+  bool _emitting = false;
+  final List<KernelEvent> _queuedEvents = [];
 
   Stream<KernelEvent> get events => _events.stream;
 
   int get nextSeq => ++_seq;
 
   void emit(KernelEvent event) {
-    if (!_events.isClosed) _events.add(event);
+    if (_events.isClosed) return;
+    if (_emitting) {
+      _queuedEvents.add(event);
+      return;
+    }
+    _emitting = true;
+    try {
+      _events.add(event);
+      while (_queuedEvents.isNotEmpty && !_events.isClosed) {
+        _events.add(_queuedEvents.removeAt(0));
+      }
+    } finally {
+      _emitting = false;
+    }
   }
 
   /// Tells listeners the kernel's own state changed.
   void emitInfoChanged() => emit(KernelInfoChanged(nextSeq));
 
-  void closeEvents() => _events.close();
+  void closeEvents() {
+    _queuedEvents.clear();
+    _events.close();
+  }
 }
 
 /// A [KernelChoiceSource] over a list the kernel keeps, for kernels that

@@ -780,6 +780,7 @@ class ServerPlugins {
     } on ProcessException catch (error) {
       throw StateError('Failed to start plugin "$pluginId": ${error.message}');
     }
+    trackManagedChildProcess(process.pid);
 
     if (_disposed) {
       process.stdin.done.ignore();
@@ -2053,14 +2054,14 @@ class _LivePluginProcess {
   Future<void> stop({required Duration grace}) => _stopping ??= () async {
     if (_exited.isCompleted) return;
     _stdinClosed = true;
-    unawaited(process.stdin.close().catchError((Object _) {}));
-    killProcessTree(process.pid, ProcessSignal.sigterm);
-    try {
-      await _exited.future.timeout(grace);
-    } on TimeoutException {
-      killProcessTree(process.pid, ProcessSignal.sigkill);
-      await _exited.future.timeout(grace, onTimeout: () {});
-    }
+    await stopProcessTree(
+      process.pid,
+      exited: _exited.future,
+      timeout: grace,
+      useIsolate: false,
+      onSignaled: () =>
+          unawaited(process.stdin.close().catchError((Object _) {})),
+    );
     if (!controller.isClosed) {
       await controller.close().catchError((Object _) {});
     }

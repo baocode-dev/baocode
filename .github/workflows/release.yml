@@ -215,11 +215,13 @@ jobs:
           echo "BAOCODE_NOTARY_KEY=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
       - name: Install create-dmg
         run: brew install create-dmg
-      # bao_iroh's Rust (the phones' link), built by its build hook where
-      # main's build of it is not in the cache (Rust set up for it then).
+      # Native Rust crates (bao_iroh, bao_asr), built by their build hooks
+      # where main's prebuilt cache misses (Rust set up for them then).
       - id: iroh
         uses: ./.github/actions/bao-iroh-prebuilt
-      - if: steps.iroh.outputs.hit != 'true'
+      - id: asr
+        uses: ./.github/actions/bao-asr-prebuilt
+      - if: steps.iroh.outputs.hit != 'true' || steps.asr.outputs.hit != 'true'
         uses: ./.github/actions/setup-rust
       - name: Build
         env:
@@ -328,11 +330,13 @@ jobs:
           if ((Get-FileHash $is -Algorithm SHA256).Hash -ne '9C73C3BAE7ED48D44112A0F48E66742C00090BDB5BEF71D9D3C056C66E97B732') { throw 'innosetup-6.7.3.exe: wrong SHA-256' }
           $setup = Start-Process $is -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/ALLUSERS' -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw "Inno Setup's installer exited with $($setup.ExitCode)" }
-      # bao_iroh's Rust (the phones' link), built by its build hook where
-      # main's build of it is not in the cache (Rust set up for it then).
+      # Native Rust crates (bao_iroh, bao_asr), built by their build hooks
+      # where main's prebuilt cache misses (Rust set up for them then).
       - id: iroh
         uses: ./.github/actions/bao-iroh-prebuilt
-      - if: steps.iroh.outputs.hit != 'true'
+      - id: asr
+        uses: ./.github/actions/bao-asr-prebuilt
+      - if: steps.iroh.outputs.hit != 'true' || steps.asr.outputs.hit != 'true'
         uses: ./.github/actions/setup-rust
       - name: Build
         env:
@@ -434,11 +438,13 @@ jobs:
             https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
           echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/flutter/bin/flutter" --version
-      # bao_iroh's Rust (the phones' link), built by its build hook where
-      # main's build of it is not in the cache (Rust set up for it then).
+      # Native Rust crates (bao_iroh, bao_asr), built by their build hooks
+      # where main's prebuilt cache misses (Rust set up for them then).
       - id: iroh
         uses: ./.github/actions/bao-iroh-prebuilt
-      - if: steps.iroh.outputs.hit != 'true'
+      - id: asr
+        uses: ./.github/actions/bao-asr-prebuilt
+      - if: steps.iroh.outputs.hit != 'true' || steps.asr.outputs.hit != 'true'
         uses: ./.github/actions/setup-rust
       # The Dart code's symbols are saved beside it, for a jank sample's
       # libapp.so+0x… frames (tool/symbolize_jank_sample.dart). Only saved:
@@ -459,8 +465,9 @@ jobs:
         run: |
           sh tool/package_linux_deb.sh ${{ matrix.edition == 'channel' && '--channel' || '' }}
           dpkg-deb --info build/installers/BaoCode-*.deb
-          # The phones' link (bao_iroh's Rust) is in it.
+          # The native Rust libraries (bao_iroh, bao_asr) are in it.
           dpkg-deb --contents build/installers/BaoCode-*.deb | grep -q 'lib/libbao_iroh.so$'
+          dpkg-deb --contents build/installers/BaoCode-*.deb | grep -q 'lib/libbao_asr.so$'
           # Nothing in it needs a newer glibc than the image's (#851), as a
           # library built elsewhere (a cache's) would.
           need=$(dpkg-deb --field build/installers/BaoCode-*.deb Depends \
@@ -623,9 +630,13 @@ jobs:
         with:
           channel: stable
           flutter-version: ${{ env.FLUTTER_VERSION }}
-      # For `dart run tool/release_manifest.dart`: bao_iroh's build hook
-      # runs for it too.
-      - uses: ./.github/actions/bao-iroh-prebuilt
+      # For `dart run tool/release_manifest.dart`: native build hooks run too.
+      - id: iroh
+        uses: ./.github/actions/bao-iroh-prebuilt
+      - id: asr
+        uses: ./.github/actions/bao-asr-prebuilt
+      - if: steps.iroh.outputs.hit != 'true' || steps.asr.outputs.hit != 'true'
+        uses: ./.github/actions/setup-rust
       - uses: actions/download-artifact@v7
         with:
           path: dist

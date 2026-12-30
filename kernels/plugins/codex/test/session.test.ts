@@ -3920,4 +3920,332 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
     const rpcReply = f.frames().find((m) => m.id === "idle-elic-reset");
     expect(rpcReply?.result).toEqual({ action: "cancel", content: null, _meta: null });
   });
+
+  test("injects per-session BAOCODE_SESSION_ID into CodexClient env and redacts BAOCODE_SCHEDULE_TOKEN", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "codex-sched-env-"));
+    const envLog = join(dir, "codex-session-env.log");
+    const schedToken = "sched_codex_secret_1234567890";
+    cleanup.push(async () => rmSync(dir, { recursive: true, force: true }));
+
+    const exe = writeFakeExecutable(
+      dir,
+      "codex-env",
+      `
+import { appendFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+appendFileSync(${JSON.stringify(envLog)}, (process.env.BAOCODE_SESSION_ID || "") + "\\n");
+for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  if (!line.trim()) continue;
+  const { method, id } = JSON.parse(line);
+  if (id == null) continue;
+  if (method === "initialize") process.stdout.write(JSON.stringify({ id, result: {} }) + "\\n");
+  else if (method === "model/list") process.stdout.write(JSON.stringify({ id, result: { data: [] } }) + "\\n");
+  else if (method === "thread/start") process.stdout.write(JSON.stringify({ id, result: { thread: { id: "t-1" } } }) + "\\n");
+  else if (method === "turn/start") {
+    process.stdout.write(JSON.stringify({ id, result: { turn: { id: "turn-1" } } }) + "\\n");
+    process.stdout.write(JSON.stringify({ method: "turn/completed", params: { threadId: "t-1", turn: { id: "turn-1", status: "completed" } } }) + "\\n");
+  } else process.stdout.write(JSON.stringify({ id, result: {} }) + "\\n");
+}
+`,
+    );
+
+    const host: KernelHostContext = {
+      protocolVersion: 2,
+      appVersion: "2.0.19",
+      platform: process.platform,
+      arch: process.arch,
+      dataDir: dir,
+      pluginDataDir: join(dir, "plugin-data"),
+      locale: "en",
+      config: { binaryPath: exe },
+      secrets: {},
+      proxyEnv: {},
+      env: { ...process.env, BAOCODE_SCHEDULE_TOKEN: schedToken },
+      log: () => {},
+      openUrl: async () => true,
+      beforeEdit: async () => {},
+      afterEdit: async () => {},
+    };
+    const emit = createSessionEmitter(() => {}, () => {});
+
+    const session = await plugin.createSession({
+      instanceId: "codex-i1",
+      cwd: dir,
+      sessionId: "codex-sess-77",
+      settings: {},
+      host,
+      emit,
+      beforeEdit: async () => {},
+      afterEdit: async () => {},
+    });
+    cleanup.push(async () => {
+      await session.dispose?.();
+    });
+
+    await session.send({ id: "t1", text: "ping" }, emit);
+    await session.dispose?.();
+
+    const lines = readFileSync(envLog, "utf8").trim().split("\n");
+    expect(lines).toEqual(["codex-sess-77"]);
+
+    const scrubbed = redactDiagnostics(
+      `BAOCODE_SCHEDULE_TOKEN=${schedToken} raw=${schedToken}`,
+      [schedToken],
+    );
+    expect(scrubbed).not.toContain(schedToken);
+  });
+
+  test("Plan -> Agent resists out-of-order permission/mode selects and late thread/settings/updated(plan) and sends collaborationMode: default + dangerFullAccess", async () => {
+    const f = await createCustomFixture(
+      `
+      if (method === "thread/settings/update") {
+        if (!params.collaborationMode) {
+          // Simulate real Codex app-server broadcasting full snapshot with stale Plan mode
+          // when permission/effort updates arrive without collaborationMode.
+          await new Promise((r) => setTimeout(r, 40));
+          event("thread/settings/updated", {
+            threadId: tid,
+            threadSettings: {
+              collaborationMode: {
+                mode: "plan",
+                settings: { model: "gpt-5.5", reasoning_effort: "medium", developer_instructions: null },
+              },
+            },
+          });
+          ok({});
+          continue;
+        }
+        event("thread/settings/updated", {
+          threadId: tid,
+          threadSettings: { collaborationMode: params.collaborationMode },
+        });
+        ok({});
+        continue;
+      }
+      if (method === "turn/start") {
+        const turnId = "srv-" + (++turnSeq);
+        ok({ turn: { id: turnId } });
+        event("turn/started", { turn: { id: turnId } });
+        event("turn/completed", { turn: { id: turnId, status: "completed" } });
+        continue;
+      }
+      `,
+      { sessionOpts: { settings: { mode: "plan", permission: "default" } } },
+    );
+
+    // Turn 1 in Plan mode.
+    await f.session.send({ id: "t-plan-1", text: "plan it" }, f.emit);
+    expect(f.frames("turn/start")[0]?.params).toMatchObject({
+      collaborationMode: { mode: "plan" },
+      sandboxPolicy: { type: "readOnly" },
+    });
+
+    // Fire permission=bypassPermissions FIRST and mode=agent concurrently (out-of-order).
+    const stateStart = f.states.length;
+    await Promise.all([
+      f.session.select!("permission", "bypassPermissions"),
+      f.session.select!("mode", "agent"),
+    ]);
+
+    // Late thread/settings/updated(plan) must NEVER roll selectedMode back to "plan".
+    const postStates = f.states.slice(stateStart);
+    expect(postStates.some((s) => s.mode?.selected === "agent")).toBe(true);
+    expect(postStates.some((s) => s.mode?.selected === "plan")).toBe(false);
+
+    // Next turn MUST explicitly send collaborationMode.mode === "default" + dangerFullAccess.
+    await f.session.send({ id: "t-agent-2", text: "implement it" }, f.emit);
+    const turn2 = f.frames("turn/start")[1]?.params;
+    expect(turn2).toMatchObject({
+      collaborationMode: { mode: "default" },
+      sandboxPolicy: { type: "dangerFullAccess" },
+    });
+  });
+
+  test("constructor prioritizes explicit ctx.settings.mode='agent' over stale ctx.permissionMode='plan'", async () => {
+    const f = await createCustomFixture(
+      `
+      if (method === "turn/start") {
+        const turnId = "srv-" + (++turnSeq);
+        ok({ turn: { id: turnId } });
+        event("turn/started", { turn: { id: turnId } });
+        event("turn/completed", { turn: { id: turnId, status: "completed" } });
+        continue;
+      }
+      `,
+      {
+        sessionOpts: {
+          settings: { mode: "agent", permission: "default" },
+          permissionMode: "plan",
+        },
+      },
+    );
+
+    expect(f.states[0]?.mode?.selected).toBe("agent");
+    await f.session.send({ id: "t-prio-1", text: "edit code" }, f.emit);
+    const turn1 = f.frames("turn/start")[0]?.params;
+    expect(turn1?.sandboxPolicy).toMatchObject({ type: "workspaceWrite" });
+    expect(turn1?.collaborationMode).toBeUndefined();
+  });
+
+  test("thread/settings/update falls back on granular/approvalsReviewer rejection and failed mode sync still exits Plan on next turn/start", async () => {
+    const f = await createCustomFixture(
+      `
+      if (method === "thread/settings/update") {
+        if (typeof params.approvalPolicy === "object" && params.approvalPolicy?.granular) {
+          fail(-32602, "invalid approvalPolicy: unknown variant granular");
+          continue;
+        }
+        if (params.approvalsReviewer !== undefined) {
+          fail(-32602, "unknown field approvalsReviewer");
+          continue;
+        }
+        if (params.collaborationMode?.mode === "default") {
+          // Simulate transient failure (NOT -32601) when exiting Plan.
+          fail(-32000, "temporary busy");
+          continue;
+        }
+        ok({});
+        continue;
+      }
+      if (method === "turn/start") {
+        const turnId = "srv-" + (++turnSeq);
+        ok({ turn: { id: turnId } });
+        event("turn/started", { turn: { id: turnId } });
+        event("turn/completed", { turn: { id: turnId, status: "completed" } });
+        continue;
+      }
+      `,
+      {
+        sessionOpts: {
+          settings: { mode: "plan", permission: "bypassPermissions" },
+        },
+      },
+    );
+
+    await f.session.send({ id: "t-fb-1", text: "plan" }, f.emit);
+    await f.session.select!("mode", "agent");
+
+    // Verify granular approvalPolicy fell back to "never" on retry (NOT permanently disabled).
+    const updateCalls = f.frames("thread/settings/update");
+    expect(updateCalls.length).toBeGreaterThanOrEqual(2);
+    expect(updateCalls.some((u) => u.params?.approvalPolicy === "never")).toBe(true);
+
+    // Even though thread/settings/update returned -32000 on default sync, next turn/start
+    // MUST explicitly send collaborationMode: default + dangerFullAccess.
+    await f.session.send({ id: "t-fb-2", text: "build" }, f.emit);
+    expect(f.frames("turn/start")[1]?.params).toMatchObject({
+      collaborationMode: { mode: "default" },
+      sandboxPolicy: { type: "dangerFullAccess" },
+      approvalPolicy: "never",
+    });
+
+    // And thread/settings/update must NOT have been permanently disabled by -32602 / -32000.
+    const updatesBefore = f.frames("thread/settings/update").length;
+    await f.session.select!("effort", "high");
+    expect(f.frames("thread/settings/update").length).toBeGreaterThan(updatesBefore);
+  });
+
+  test("sendQueuedNow does not turn/steer into an in-flight Plan turn after switching to Agent", async () => {
+    const f = await createCustomFixture(
+      `
+      if (method === "turn/interrupt") {
+        ok({});
+        event("turn/completed", { turn: { id: params.turnId, status: "interrupted" } });
+        continue;
+      }
+      if (method === "turn/steer") {
+        ok({ turnId: params.expectedTurnId });
+        continue;
+      }
+      if (method === "turn/start") {
+        const turnId = "srv-" + (++turnSeq);
+        ok({ turn: { id: turnId } });
+        event("turn/started", { turn: { id: turnId } });
+        if (turnSeq === 1) {
+          // Hold turn 1 open until interrupted.
+          continue;
+        }
+        event("turn/completed", { turn: { id: turnId, status: "completed" } });
+        continue;
+      }
+      `,
+      { sessionOpts: { settings: { mode: "plan", permission: "bypassPermissions" } } },
+    );
+
+    const first = f.session.send({ id: "t-steer-1", text: "hold in plan" }, f.emit);
+    await until(() => f.frames("turn/start").length === 1);
+    await Bun.sleep(20);
+
+    // Switch from Plan to Agent while Plan turn is still running, then send a "now" message.
+    await f.session.select!("mode", "agent");
+    const second = f.session.send({ id: "t-steer-2", text: "run in agent", now: true }, f.emit);
+    await Promise.all([first, second]);
+
+    expect(f.frames("turn/steer")).toHaveLength(0);
+    expect(f.frames("turn/interrupt").length).toBeGreaterThanOrEqual(1);
+    const turnStarts = f.frames("turn/start");
+    expect(turnStarts).toHaveLength(2);
+    expect(turnStarts[0]?.params).toMatchObject({
+      collaborationMode: { mode: "plan" },
+      sandboxPolicy: { type: "readOnly" },
+    });
+    expect(turnStarts[1]?.params).toMatchObject({
+      collaborationMode: { mode: "default" },
+      sandboxPolicy: { type: "dangerFullAccess" },
+    });
+  });
+
+  test("readOnlyTurn recalculates per sub-turn instead of latching read-only across async-question continuation", async () => {
+    const f = await createCustomFixture(
+      `
+      if (method === "turn/start") {
+        const turnId = "srv-" + (++turnSeq);
+        ok({ turn: { id: turnId } });
+        event("turn/started", { turn: { id: turnId } });
+        if (turnSeq === 1) {
+          event("item/completed", {
+            turnId,
+            item: {
+              id: "aq-mode-1",
+              type: "agentMessage",
+              text: "Switch to agent?",
+              delivery: "async",
+              questions: [{ title: "Proceed?", options: ["Yes"] }],
+            },
+          });
+        } else {
+          event("item/completed", { turnId, item: { id: "m-2", type: "agentMessage", text: "Done" } });
+        }
+        event("turn/completed", { turn: { id: turnId, status: "completed" } });
+        continue;
+      }
+      `,
+      { sessionOpts: { settings: { mode: "plan", permission: "bypassPermissions" } } },
+    );
+
+    const turnPromise = f.session.send({ id: "t-sub-ro", text: "start in plan" }, f.emit);
+    await until(() =>
+      f.events.some((e) => e.type === "interactionRequested" && e.request.type === "question"),
+    );
+    const req = f.events.find(
+      (e): e is Extract<KernelEvent, { type: "interactionRequested" }> =>
+        e.type === "interactionRequested",
+    )!;
+
+    // Switch to Agent before answering the async question (same outer turn, next sub-turn).
+    await f.session.select!("mode", "agent");
+    await f.session.answer!(req.request.id, { type: "question", picks: [["Yes"]] });
+    await turnPromise;
+
+    const turnStarts = f.frames("turn/start");
+    expect(turnStarts).toHaveLength(2);
+    expect(turnStarts[0]?.params).toMatchObject({
+      collaborationMode: { mode: "plan" },
+      sandboxPolicy: { type: "readOnly" },
+    });
+    expect(turnStarts[1]?.params).toMatchObject({
+      collaborationMode: { mode: "default" },
+      sandboxPolicy: { type: "dangerFullAccess" },
+    });
+  });
 });

@@ -2,7 +2,13 @@ import type { ReadableStreamDefaultReader } from "node:stream/web";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { resolveSpawnCommand, type RpcId } from "@baocode/kernel-sdk";
+import {
+  killWindowsProcessTree as sdkKillWindowsProcessTree,
+  resolveSpawnCommand,
+  spawnProcessTree,
+  terminateProcessTree,
+  type RpcId,
+} from "@baocode/kernel-sdk";
 import { codexClientRegistry, type RegisteredCodexClient } from "./shared_contracts.ts";
 
 const CODEX_WINDOWS_PLATFORMS: Record<string, { triple: string; pkg: string }> = {
@@ -196,29 +202,7 @@ function cleanEnv(
 
 /** Terminates a Windows process tree via `taskkill /pid <pid> /T /F` without flashing a console. */
 export async function killWindowsProcessTree(pid: number): Promise<boolean> {
-  if (process.platform !== "win32" || !Number.isInteger(pid) || pid <= 0) {
-    return false;
-  }
-  try {
-    const killer = Bun.spawn(["taskkill", "/pid", String(pid), "/T", "/F"], {
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "ignore",
-      windowsHide: true,
-    });
-    const settled = await settledWithin(killer.exited, WIN32_TASKKILL_TIMEOUT_MS);
-    if (!settled) {
-      try {
-        killer.kill();
-      } catch {
-        // Ignore already-exited killer.
-      }
-      return false;
-    }
-    return (await killer.exited.catch(() => -1)) === 0;
-  } catch {
-    return false;
-  }
+  return sdkKillWindowsProcessTree(pid, WIN32_TASKKILL_TIMEOUT_MS);
 }
 
 /**
@@ -448,14 +432,14 @@ export class CodexClient {
 
       let proc: Bun.Subprocess<"pipe", "pipe", "pipe">;
       try {
-        proc = Bun.spawn([spawnSpec.command, ...spawnSpec.args], {
+        proc = spawnProcessTree([spawnSpec.command, ...spawnSpec.args], {
           ...(this.opts.cwd && existsSync(this.opts.cwd) ? { cwd: this.opts.cwd } : {}),
           env: cleanEnv(mergedEnv),
           stdin: "pipe",
           stdout: "pipe",
           stderr: "pipe",
           windowsHide: true,
-        });
+        }) as Bun.Subprocess<"pipe", "pipe", "pipe">;
       } catch (err) {
         const error = err instanceof Error ? err : new Error(String(err));
         this.spawnError = error;
@@ -573,49 +557,10 @@ export class CodexClient {
     proc: Bun.Subprocess<"pipe", "pipe", "pipe">,
     strict = false,
   ): Promise<boolean> {
-    if (process.platform === "win32") {
-      // Kill the full process tree while the parent PID is still alive so grandchildren are reaped.
-      const killed = await killWindowsProcessTree(proc.pid);
-      try {
-        void Promise.resolve(proc.stdin.end()).catch(() => {});
-      } catch {
-        // Already closed.
-      }
-      let dead = killed && (await settledWithin(proc.exited, EXIT_GRACE_MS));
-      if (!dead) {
-        try {
-          proc.kill();
-        } catch {
-          // Process already exited.
-        }
-        dead = await settledWithin(proc.exited, EXIT_GRACE_MS);
-      }
-      if (!dead && strict) {
-        throw new Error(`Codex app-server (pid ${proc.pid}) failed to terminate`);
-      }
-      return dead;
-    }
-
-    // A stuck child may never drain stdin, so never await end() before killing.
-    try {
-      void Promise.resolve(proc.stdin.end()).catch(() => {});
-    } catch {
-      // Already closed.
-    }
-    try {
-      proc.kill("SIGTERM");
-    } catch {
-      // Already exited.
-    }
-    let dead = await settledWithin(proc.exited, EXIT_GRACE_MS);
-    if (!dead) {
-      try {
-        proc.kill("SIGKILL");
-      } catch {
-        // The process exited during the grace period.
-      }
-      dead = await settledWithin(proc.exited, EXIT_GRACE_MS);
-    }
+    const dead = await terminateProcessTree(proc, {
+      graceMs: EXIT_GRACE_MS,
+      closeStdin: () => proc.stdin.end(),
+    });
     if (!dead && strict) {
       throw new Error(`Codex app-server (pid ${proc.pid}) failed to terminate`);
     }

@@ -67,6 +67,7 @@ abstract final class Worktrees {
       environment: {...environment, 'GIT_OPTIONAL_LOCKS': '0'},
       includeParentEnvironment: false,
     );
+    trackManagedChildProcess(process.pid);
     unawaited(process.stdin.close().catchError((_) {}));
     final stdoutFuture = process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
@@ -78,7 +79,7 @@ abstract final class Worktrees {
     try {
       exitCode = await process.exitCode.timeout(_gitTimeout);
     } on TimeoutException {
-      await killTree(process.pid);
+      await killTree(process.pid, exited: process.exitCode.then<void>((_) {}));
       unawaited(stdoutFuture.catchError((_) => ''));
       unawaited(stderrFuture.catchError((_) => ''));
       throw ProcessException(

@@ -62,6 +62,7 @@ import 'services/references.dart';
 import 'services/scm_service.dart';
 import 'services/search_view.dart';
 import 'services/terminal_view.dart';
+import 'services/todo_tree.dart';
 import 'terminal/terminal_hosts.dart';
 import 'terminal/terminal_instance.dart';
 import 'terminal/terminal_service.dart';
@@ -426,6 +427,17 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
       ),
     );
     _storage.register(_searchView);
+    final todoTree = _services.add(
+      TodoTreeService(
+        host: _host,
+        layout: _layoutService,
+        config: _config,
+        workspace: () => widget.workspace,
+        textSearch: () => widget.textSearch,
+        storage: _storage,
+      ),
+    );
+    _storage.register(todoTree);
     _markdown = _services.add(
       MarkdownPreviewService(
         host: _host,

@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/local.dart'
-    show ClaudeEnvironment, runCommandOnProcessIsolate;
+    show ClaudeEnvironment, stopProcessTree, trackManagedChildProcess;
 import 'package:path/path.dart' as p;
 
 import '../ide/file_service_io.dart';
@@ -273,6 +273,7 @@ abstract final class LocalTools {
         environment: environment,
       );
     }
+    trackManagedChildProcess(process.pid);
     unawaited(process.stdin.close().catchError((Object _) {}));
     final stdout = process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
@@ -309,17 +310,13 @@ abstract final class LocalTools {
   }
 
   static void _killTree(Process process) {
-    if (Platform.isWindows) {
-      unawaited(
-        runCommandOnProcessIsolate(
-          'taskkill',
-          ['/pid', '${process.pid}', '/T', '/F'],
-          timeout: const Duration(seconds: 5),
-        ).then((_) {}, onError: (Object _) {}),
-      );
-    } else {
-      process.kill(ProcessSignal.sigkill);
-    }
+    unawaited(
+      stopProcessTree(
+        process.pid,
+        exited: process.exitCode.then<void>((_) {}),
+        force: true,
+      ),
+    );
   }
 
   // --- local_push, local_pull -----------------------------------------------

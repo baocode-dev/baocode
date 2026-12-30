@@ -12,11 +12,48 @@ class UsageTraceMessage {
     Map<String, String>? headers,
     this.at,
     String body = '',
+    bool truncated = false,
+    int? length,
+    int maxBody = UsageTraceMessage.maxBody,
+  }) : headers = headers ?? {},
+       _maxBody = max(0, maxBody),
+       _body = StringBuffer(),
+       _length = 0,
+       _keptChars = 0,
+       truncated = false {
+    if (body.isNotEmpty) {
+      write(body);
+    }
+    if (truncated && !this.truncated) {
+      _body.write(truncationMarker);
+      this.truncated = true;
+    }
+    if (length != null && length > _length) {
+      _length = length;
+      if (!this.truncated) {
+        _body.write(truncationMarker);
+        this.truncated = true;
+      }
+    }
+  }
+
+  /// Restores an already-persisted or already-truncated message without
+  /// re-truncating or appending a duplicate [truncationMarker].
+  UsageTraceMessage.restored({
+    this.method,
+    this.url,
+    this.status,
+    Map<String, String>? headers,
+    this.at,
+    String body = '',
     this.truncated = false,
     int? length,
+    int maxBody = UsageTraceMessage.maxBody,
   }) : headers = headers ?? {},
+       _maxBody = max(0, maxBody),
        _body = StringBuffer(body),
-       _length = length ?? body.length;
+       _length = length ?? body.length,
+       _keptChars = body.length;
 
   final String? method;
   final String? url;
@@ -25,30 +62,51 @@ class UsageTraceMessage {
 
   /// From the request's start.
   Duration? at;
+  final int _maxBody;
   final StringBuffer _body;
   int _length;
+  int _keptChars;
 
-  /// Cut at [maxBody]: the rest was not kept.
+  /// Cut at [maxBody] (or the trace's total body budget): the rest was not kept.
   bool truncated;
 
-  /// How much of a body is kept, in characters.
-  static const maxBody = 24 * 1024 * 1024;
+  /// How much of a single message body is kept, in characters (2M chars).
+  static const maxBody = 2 * 1024 * 1024;
+
+  /// Marker appended once when a message body is truncated.
+  static const truncationMarker = '\n...[truncated]';
 
   String get body => _body.toString();
 
   /// The body's length as it went, kept or not.
   int get length => _length;
 
-  void write(String text) {
+  /// Payload characters kept from the original body (excluding [truncationMarker]).
+  int get keptChars => _keptChars;
+
+  /// Appends [text] up to [_maxBody] (and optional [maxRemaining] budget),
+  /// returning how many payload characters were kept.
+  int write(String text, {int? maxRemaining}) {
+    if (text.isEmpty) return 0;
     _length += text.length;
-    if (truncated) return;
-    final room = maxBody - _body.length;
+    if (truncated) return 0;
+    var room = _maxBody - _keptChars;
+    if (maxRemaining != null && maxRemaining < room) {
+      room = maxRemaining;
+    }
+    if (room < 0) room = 0;
     if (text.length <= room) {
       _body.write(text);
-    } else {
-      _body.write(text.substring(0, max(0, room)));
-      truncated = true;
+      _keptChars += text.length;
+      return text.length;
     }
+    if (room > 0) {
+      _body.write(text.substring(0, room));
+      _keptChars += room;
+    }
+    _body.write(truncationMarker);
+    truncated = true;
+    return room;
   }
 
   Map<String, Object?> toJson() => {
@@ -64,7 +122,7 @@ class UsageTraceMessage {
 
   static UsageTraceMessage? fromJson(Object? json) {
     if (json is! Map) return null;
-    return UsageTraceMessage(
+    return UsageTraceMessage.restored(
       method: json['method'] as String?,
       url: json['url'] as String?,
       status: (json['status'] as num?)?.toInt(),
@@ -118,7 +176,16 @@ class UsageTraceMessage {
 /// and as it was answered back. Large; kept apart from the calls, a file
 /// each (UsageLedger), and only while [UsageLedger.trace] is on.
 class UsageTrace {
-  UsageTrace(this.id, {DateTime? at}) : at = at ?? DateTime.now() {
+  UsageTrace(
+    this.id, {
+    DateTime? at,
+    int maxMessageBody = UsageTraceMessage.maxBody,
+    int maxTotalBody = UsageTrace.maxTotalBody,
+    int responseReserve = _defaultResponseReserve,
+  }) : at = at ?? DateTime.now(),
+       _maxMessageBody = max(0, maxMessageBody),
+       _maxTotalBody = max(0, maxTotalBody),
+       _responseReserve = min(max(0, responseReserve), max(0, maxTotalBody)) {
     _watch.start();
   }
 
@@ -130,14 +197,47 @@ class UsageTrace {
     required this.at,
     required Duration duration,
     required String body,
-  }) {
+    bool truncated = false,
+    int? length,
+  }) : _maxMessageBody = UsageTraceMessage.maxBody,
+       _maxTotalBody = UsageTrace.maxTotalBody,
+       _responseReserve = _defaultResponseReserve {
     _duration = duration;
-    received.add(UsageTraceMessage(at: Duration.zero)..write(body));
+    if (truncated) {
+      final message = UsageTraceMessage.restored(
+        at: Duration.zero,
+        body: body,
+        truncated: true,
+        length: length,
+        maxBody: _maxMessageBody,
+      );
+      _keptResponseChars += message.keptChars;
+      received.add(message);
+    } else {
+      final message = UsageTraceMessage(
+        at: Duration.zero,
+        maxBody: _maxMessageBody,
+      );
+      received.add(message);
+      _writeResponse(message, body);
+    }
   }
+
+  /// Total kept body characters across all legs of a single trace (4M chars).
+  static const maxTotalBody = 4 * 1024 * 1024;
+
+  /// Characters reserved for response legs (`received` + `answer`) so large
+  /// request/sent bodies never starve debugging of the upstream reply.
+  static const _defaultResponseReserve = 1 * 1024 * 1024;
 
   final String id;
   final DateTime at;
+  final int _maxMessageBody;
+  final int _maxTotalBody;
+  final int _responseReserve;
   final Stopwatch _watch = Stopwatch();
+  int _keptRequestChars = 0;
+  int _keptResponseChars = 0;
 
   /// From Claude Code.
   UsageTraceMessage? request;
@@ -161,18 +261,38 @@ class UsageTrace {
 
   Duration get _now => _watch.elapsed;
 
+  int get _requestRemaining =>
+      max(0, (_maxTotalBody - _responseReserve) - _keptRequestChars);
+
+  int get _totalRemaining =>
+      max(0, _maxTotalBody - _keptRequestChars - _keptResponseChars);
+
+  void _writeResponse(UsageTraceMessage target, String text) {
+    if (text.isEmpty) return;
+    final added = target.write(text, maxRemaining: _totalRemaining);
+    _keptResponseChars += added;
+  }
+
   void asked({
     required String method,
     required String url,
     required Map<String, String> headers,
     required String body,
-  }) => request = UsageTraceMessage(
-    method: method,
-    url: url,
-    headers: headers,
-    body: body,
-    at: Duration.zero,
-  );
+    int? fullLength,
+  }) {
+    final budget = min(_maxMessageBody, _requestRemaining);
+    final message = UsageTraceMessage(
+      method: method,
+      url: url,
+      headers: headers,
+      body: body,
+      length: fullLength,
+      at: Duration.zero,
+      maxBody: budget,
+    );
+    _keptRequestChars += message.keptChars;
+    request = message;
+  }
 
   /// A try to the upstream, as it goes.
   void sending({
@@ -180,43 +300,60 @@ class UsageTrace {
     required Uri url,
     required Map<String, String> headers,
     required String body,
+    int? fullLength,
   }) {
     _bytes?.close();
     _bytes = null;
-    sent.add(
-      UsageTraceMessage(
-        method: method,
-        url: url.toString(),
-        headers: headers,
-        body: body,
-        at: _now,
-      ),
+    final budget = min(_maxMessageBody, _requestRemaining);
+    final message = UsageTraceMessage(
+      method: method,
+      url: url.toString(),
+      headers: headers,
+      body: body,
+      length: fullLength,
+      at: _now,
+      maxBody: budget,
     );
+    _keptRequestChars += message.keptChars;
+    sent.add(message);
   }
 
   /// Its answer's status and headers.
   void answered(int status, Map<String, String> headers) => received.add(
-    UsageTraceMessage(status: status, headers: headers, at: _now),
+    UsageTraceMessage(
+      status: status,
+      headers: headers,
+      at: _now,
+      maxBody: _maxMessageBody,
+    ),
   );
 
   UsageTraceMessage get _received => received.isEmpty
-      ? (received..add(UsageTraceMessage(at: _now))).last
+      ? (received..add(UsageTraceMessage(at: _now, maxBody: _maxMessageBody)))
+            .last
       : received.last;
 
   /// Its answer's body, text as it comes.
-  void upstreamText(String text) => _received.write(text);
+  void upstreamText(String text) => _writeResponse(_received, text);
 
   /// Its answer's body, bytes as they come (an upstream of Anthropic's API,
   /// passed on as they are).
   void upstreamBytes(List<int> chunk) {
     final target = _received;
-    _bytes ??= _utf8.startChunkedConversion(_Sink(target.write));
+    _bytes ??= _utf8.startChunkedConversion(
+      _Sink((text) => _writeResponse(target, text)),
+    );
     _bytes!.add(chunk);
   }
 
   /// What went back to Claude Code: text as it went.
-  void answerText(String text) =>
-      (answer ??= UsageTraceMessage(at: _now)).write(text);
+  void answerText(String text) {
+    final target = answer ??= UsageTraceMessage(
+      at: _now,
+      maxBody: _maxMessageBody,
+    );
+    _writeResponse(target, text);
+  }
 
   /// Done: what Claude Code was answered with.
   void finish(int status, Map<String, String> headers) {
@@ -224,14 +361,19 @@ class UsageTrace {
     _bytes = null;
     _watch.stop();
     final kept = answer;
-    answer = UsageTraceMessage(
-      status: status,
-      headers: headers,
-      at: kept?.at ?? _now,
-      body: kept?.body ?? '',
-      truncated: kept?.truncated ?? false,
-      length: kept?.length,
-    );
+    if (kept == null) {
+      answer = UsageTraceMessage(
+        status: status,
+        headers: headers,
+        at: _now,
+        maxBody: _maxMessageBody,
+      );
+    } else {
+      kept.status = status;
+      kept.headers
+        ..clear()
+        ..addAll(headers);
+    }
   }
 
   /// How long it took, all of it.

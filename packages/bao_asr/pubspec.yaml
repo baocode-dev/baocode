@@ -1,0 +1,22 @@
+name: bao_asr
+description: >-
+  BaoCode's on-device speech recognition engine: dkaraush/tinyasr (streaming
+  Zipformer2/Zapformer ASR, Silero VAD, tinylid language ID, and tinypar
+  paragraph formatting) built from pure Rust with zero external crate
+  dependencies by a native assets hook, behind a small C interface.
+version: 0.1.0
+publish_to: none
+resolution: workspace
+
+environment:
+  sdk: ^3.13.4
+
+dependencies:
+  code_assets: ^1.2.1
+  ffi: ^2.1.0
+  hooks: ^2.0.2
+  native_toolchain_rust: ^1.0.6
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter

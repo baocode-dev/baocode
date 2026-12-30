@@ -36,6 +36,8 @@ import 'ide_workspace.dart' show IdeFormatOutcome, IdeWorkspace;
 import 'lsp/lsp_protocol.dart';
 import 'lsp_ui/lsp_convert.dart';
 import 'lsp_ui/minimal_edits.dart';
+import 'todo_tree/todo_editor_highlights.dart';
+import 'todo_tree/todo_tag.dart';
 
 /// The highlighting of the texts [IdeCodeEditor]s show one after another
 /// (the side panel's tabs): one TextMate worker for them all, and each
@@ -127,6 +129,7 @@ class IdeCodeEditor extends StatefulWidget {
     this.onViewChanged,
     this.readOnlyHint,
     this.extraMenuActions = const [],
+    this.todoTags = defaultTodoTags,
   });
 
   final EditorSurfaceController controller;
@@ -192,6 +195,9 @@ class IdeCodeEditor extends StatefulWidget {
   /// Extra actions appended to the view options group in the context menu.
   final List<IdeMenuAction> extraMenuActions;
 
+  /// Comment tags highlighted inline when [bare] is false.
+  final List<String> todoTags;
+
   @override
   State<IdeCodeEditor> createState() => IdeCodeEditorState();
 }
@@ -221,6 +227,7 @@ class IdeCodeEditorState extends State<IdeCodeEditor> {
 
   /// Bumped as the text scrolls: what is placed by its lines follows.
   final ValueNotifier<int> _viewTick = ValueNotifier(0);
+  final TodoEditorHighlightCache _todoHighlights = TodoEditorHighlightCache();
 
   int? _readOnlyHintOffset;
   Timer? _readOnlyHintTimer;
@@ -789,6 +796,12 @@ class IdeCodeEditorState extends State<IdeCodeEditor> {
           decorations: [
             ...widget.decorations,
             ...?parts?.decorations,
+            if (!widget.bare)
+              ..._todoHighlights.decorationsFor(
+                widget.controller.document.snapshot,
+                tags: widget.todoTags,
+                isDark: colors.dark,
+              ),
             ..._find.decorations,
           ],
           viewZones: parts?.zones ?? const [],

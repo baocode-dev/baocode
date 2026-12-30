@@ -80,7 +80,7 @@ import {
   targetOf,
   verifySha512,
 } from "../src/release.ts";
-import { AgyRuntimeManager } from "../src/runtime.ts";
+import { AgyRuntimeManager, redactAgyDiagnostics } from "../src/runtime.ts";
 import {
   buildAgyQuotaSnapshot,
   buildAgyStatusPanel,
@@ -262,7 +262,7 @@ describe("package.json manifest", () => {
       readFileSync(path.join(PLUGIN_DIR, "package.json"), "utf8"),
     ) as Record<string, unknown>;
     expect(pkg.name).toBe("@baocode/kernel-antigravity");
-    expect(pkg.version).toBe("0.1.7");
+    expect(pkg.version).toBe("0.1.8");
     expect(pkg.type).toBe("module");
     expect(pkg.license).toBe("GPL-3.0-only");
     expect(pkg.main).toBe("./src/index.ts");
@@ -3180,5 +3180,81 @@ console.log("antigravity 1.0.0");
       undefined,
       "http://127.0.0.1:7890",
     ]);
+  });
+
+  test("injects per-session BAOCODE_SESSION_ID on runtime.start and redacts BAOCODE_SCHEDULE_TOKEN from diagnostics", async () => {
+    const dir = makeTempDir();
+    const dataDir = path.join(dir, "data");
+    const homeDir = path.join(dir, "home");
+    const workDir = path.join(dir, "work");
+    const envLog = path.join(dir, "agy-session-env.log");
+    mkdirSync(dataDir);
+    mkdirSync(homeDir);
+    mkdirSync(workDir);
+
+    const secretToken = "sched_secret_9876543210abcdef";
+    const fakeAgy = path.join(dir, "fake-agy-sched");
+    writeExecutable(
+      fakeAgy,
+      `#!${process.execPath}
+const fs = require("node:fs");
+if (process.argv.includes("--version")) {
+  console.log("antigravity 1.2.3");
+  process.exit(0);
+}
+fs.appendFileSync(${JSON.stringify(envLog)}, (process.env.BAOCODE_SESSION_ID || "NONE") + "\\n");
+process.stderr.write("debug BAOCODE_SCHEDULE_TOKEN=" + (process.env.BAOCODE_SCHEDULE_TOKEN || "") + " raw=" + ${JSON.stringify(secretToken)} + "\\n");
+const rl = require("node:readline").createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.id != null) {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+  }
+});
+`,
+    );
+
+    const host = createMockHost({
+      dataDir,
+      homeDir,
+      config: { authMode: "apiKey" },
+    });
+    host.ctx.secrets = { apiKey: "test-gemini-key" };
+    host.ctx.env = {
+      ...host.ctx.env,
+      BAOCODE_SCHEDULE_TOKEN: secretToken,
+    };
+
+    const runtime = new AgyRuntimeManager(host.ctx, {
+      binaryPath: fakeAgy,
+      autoWarm: false,
+      adoptLegacy: false,
+      probeCredential: async () => null,
+    });
+
+    // Warm a session-less spare first; per-session start must NOT reuse it
+    // without BAOCODE_SESSION_ID.
+    await runtime.warmAndWait();
+    const t1 = await runtime.start(workDir, { sessionId: "agy-sess-1" });
+    const t2 = await runtime.start(workDir, { sessionId: "agy-sess-2" });
+    await Bun.sleep(100);
+
+    const stderr1 = t1.getStderr();
+    expect(stderr1).not.toContain(secretToken);
+    expect(stderr1).toContain("[REDACTED]");
+
+    const scrubbed = redactAgyDiagnostics(
+      `Authorization: Bearer ${secretToken} BAOCODE_SCHEDULE_TOKEN=${secretToken} raw=${secretToken}`,
+      [secretToken],
+    );
+    expect(scrubbed).not.toContain(secretToken);
+
+    await t1.close();
+    await t2.close();
+    await runtime.stopAll();
+
+    const lines = readFileSync(envLog, "utf8").trim().split("\n");
+    expect(lines).toEqual(["NONE", "agy-sess-1", "agy-sess-2"]);
   });
 });
