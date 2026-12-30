@@ -358,7 +358,14 @@ class CodexSession implements KernelSession {
   private selectedPermission: string;
   private contextUsed = 0;
   private pendingPlan?: { id: string; text: string };
-  private needsDefaultModeSync = false;
+  private serverCollabMode: "plan" | "default" | "unknown" = "unknown";
+  private lastTurnCollabMode: "plan" | "default" | "unknown" = "unknown";
+  private modeSelectionEpoch = 0;
+  private modeSyncedToServerEpoch = 0;
+  private inFlightModeTarget: "plan" | "default" | null = null;
+  private liveSettingsChain: Promise<void> = Promise.resolve();
+  private activeTurnMode: "agent" | "ask" | "plan" | null = null;
+  private activeTurnSandbox: SandboxMode | null = null;
   private resumedCollaborationModel?: string;
   private manualCompact = false;
   private interruptPendingCompact = false;
@@ -525,13 +532,14 @@ class CodexSession implements KernelSession {
     const model = ctx.settings.model || ctx.model;
     this.explicitModel = !!model;
     this.selectedModel = model || cachedCatalog?.defaultModel || this.models[0]!.id;
+    const explicitMode = nonEmptyCodexString(ctx.settings.mode);
     this.selectedMode =
-      ctx.settings.mode === "ask"
-        ? "ask"
-        : ctx.settings.mode === "plan" || ctx.permissionMode === "plan"
+      explicitMode === "ask" || explicitMode === "plan" || explicitMode === "agent"
+        ? explicitMode
+        : ctx.permissionMode === "plan"
           ? "plan"
           : "agent";
-    const permission = ctx.settings.permission || ctx.permissionMode;
+    const permission = nonEmptyCodexString(ctx.settings.permission) ?? ctx.permissionMode;
     this.selectedPermission = PERMISSIONS.find((opt) => opt.id === permission)?.id ?? "default";
     const rawEffort = ctx.settings.effort || ctx.effort;
     this.selectedEffort = rawEffort || "medium";
@@ -1166,6 +1174,18 @@ class CodexSession implements KernelSession {
       }
       return;
     }
+    const nextPolicy = this.policy(trimmed === "/diff");
+    const modeOrSandboxChanged =
+      (this.activeTurnMode !== null && this.activeTurnMode !== this.selectedMode) ||
+      (this.activeTurnSandbox !== null && this.activeTurnSandbox !== nextPolicy.sandbox);
+    if (modeOrSandboxChanged) {
+      // Never steer onto an in-flight turn whose collaboration mode or sandbox no longer
+      // matches (e.g. user switched from Plan to Agent or changed permission/sandbox).
+      this.moveQueued(turnId, 0);
+      await this.cancel();
+      void this.drainQueue();
+      return;
+    }
     this.queue.splice(index, 1);
     const generation = this.generation;
     try {
@@ -1618,7 +1638,11 @@ class CodexSession implements KernelSession {
       this.threadPromise = null;
       this.lastTotalUsage = null;
       this.contextUsed = 0;
-      this.needsDefaultModeSync = false;
+      this.serverCollabMode = "unknown";
+      this.lastTurnCollabMode = "unknown";
+      this.inFlightModeTarget = null;
+      this.activeTurnMode = null;
+      this.activeTurnSandbox = null;
       this.resumedCollaborationModel = undefined;
       this.pendingPlan = undefined;
       this.turnIds.clear();
@@ -1940,6 +1964,8 @@ class CodexSession implements KernelSession {
     this.manualCompact = false;
     this.diffTurn = turn.text.trim() === "/diff";
     this.readOnlyTurn = this.diffTurn || this.policy(this.diffTurn).sandbox === "read-only";
+    this.activeTurnMode = null;
+    this.activeTurnSandbox = null;
     this.compactReported = false;
     this.turnHadText = false;
     this.turnHadToolExecution = false;
@@ -2332,7 +2358,7 @@ class CodexSession implements KernelSession {
           this.effortOptionsByModel[this.selectedModel]?.length === 0
             ? undefined
             : (this.effortByModel[this.selectedModel] ?? this.selectedEffort);
-        this.readOnlyTurn ||= sandbox === "read-only";
+        this.readOnlyTurn = sandbox === "read-only";
         const requestedModel = this.requestModel();
         const writableRoots = this.resolveValidatedWorkspaceRoots();
         const clientUserMessageId = isAsyncContinuation
@@ -2365,11 +2391,18 @@ class CodexSession implements KernelSession {
         if (desiredServiceTier !== undefined) {
           params.serviceTier = desiredServiceTier;
         }
-        const plan = this.selectedMode === "plan";
+        const desiredCollab = this.desiredCollabMode();
+        const turnModeEpoch = this.modeSelectionEpoch;
+        const turnSelectedMode = this.selectedMode;
         const collabModel = requestedModel ?? this.resumedCollaborationModel ?? this.selectedModel;
-        if ((plan || this.needsDefaultModeSync) && collabModel) {
+        if (
+          (desiredCollab === "plan" ||
+            desiredCollab !== this.serverCollabMode ||
+            desiredCollab !== this.lastTurnCollabMode) &&
+          collabModel
+        ) {
           params.collaborationMode = {
-            mode: plan ? "plan" : "default",
+            mode: desiredCollab,
             settings: {
               model: collabModel,
               reasoning_effort: effort ?? null,
@@ -2379,6 +2412,8 @@ class CodexSession implements KernelSession {
         }
 
         this.activeTurnFailure = null;
+        this.activeTurnMode = turnSelectedMode;
+        this.activeTurnSandbox = sandbox;
         const requestConnGen = this.connectionGeneration;
         const requestConnAuthFingerprint =
           this.clientAuthFingerprint ?? this.sessionAuthFingerprint;
@@ -2460,7 +2495,16 @@ class CodexSession implements KernelSession {
                 : null,
         };
         this.threadHasRollout = true;
-        if (params.collaborationMode) this.needsDefaultModeSync = plan;
+        if (params.collaborationMode) {
+          this.serverCollabMode = desiredCollab;
+          this.lastTurnCollabMode = desiredCollab;
+        }
+        if (
+          desiredCollab === this.serverCollabMode &&
+          turnModeEpoch > this.modeSyncedToServerEpoch
+        ) {
+          this.modeSyncedToServerEpoch = turnModeEpoch;
+        }
         if (started.turn?.id) {
           this.acceptTurnId(turn.id, started.turn.id);
         } else if (this.activeTurnId === turn.id && !this.serverTurnId) {
@@ -3128,14 +3172,34 @@ class CodexSession implements KernelSession {
     await this.send({ id: crypto.randomUUID(), text: promptText }, this.currentEmit);
   }
 
-  private async syncLiveSettings(
+  private desiredCollabMode(): "plan" | "default" {
+    return this.selectedMode === "plan" ? "plan" : "default";
+  }
+
+  private syncLiveSettings(
     kind: string,
     targetModel?: string,
+    modeEpoch?: number,
+  ): Promise<void> {
+    const next = this.liveSettingsChain.then(() =>
+      this.syncLiveSettingsNow(kind, targetModel, modeEpoch),
+    );
+    this.liveSettingsChain = next.catch(() => {});
+    return next;
+  }
+
+  private async syncLiveSettingsNow(
+    kind: string,
+    targetModel?: string,
+    modeEpoch?: number,
   ): Promise<void> {
     const client = this.client;
     const threadId = this.threadId;
     if (!client || client.isClosed || !threadId) return;
     if (targetModel && targetModel !== this.selectedModel) return;
+    if (kind === "mode" && modeEpoch !== undefined && modeEpoch !== this.modeSelectionEpoch) {
+      return;
+    }
 
     // In-flight turn: only model, effort, and serviceTier can be updated via turn/settings/update.
     if (this.serverTurnId) {
@@ -3183,6 +3247,8 @@ class CodexSession implements KernelSession {
     // Idle thread: push settings changes via thread/settings/update.
     if (this.activeTurnId || this.serverRejectsThreadSettingsUpdate) return;
     const patch: Record<string, unknown> = { threadId };
+    let sentCollabMode: "plan" | "default" | null = null;
+    let sentModeEpoch: number | null = null;
     if (kind === "model") {
       patch.model = this.requestModel() ?? this.selectedModel;
       const effort = this.effortByModel[this.selectedModel];
@@ -3198,12 +3264,18 @@ class CodexSession implements KernelSession {
       patch.sandboxPolicy = toSandboxPolicy(sandbox, this.resolveValidatedWorkspaceRoots());
       const reviewer = this.resolveApprovalsReviewer();
       if (reviewer) patch.approvalsReviewer = reviewer;
-      if (kind === "mode") {
+      const shouldSyncCollab =
+        kind === "mode" ||
+        this.modeSelectionEpoch > this.modeSyncedToServerEpoch ||
+        this.desiredCollabMode() !== this.serverCollabMode;
+      if (shouldSyncCollab) {
         const collabModel =
           this.requestModel() ?? this.resumedCollaborationModel ?? this.selectedModel;
         if (collabModel) {
+          sentCollabMode = this.desiredCollabMode();
+          sentModeEpoch = this.modeSelectionEpoch;
           patch.collaborationMode = {
-            mode: this.selectedMode === "plan" ? "plan" : "default",
+            mode: sentCollabMode,
             settings: {
               model: collabModel,
               reasoning_effort: this.effortByModel[this.selectedModel] ?? this.selectedEffort ?? null,
@@ -3216,14 +3288,71 @@ class CodexSession implements KernelSession {
       return;
     }
 
+    if (sentCollabMode !== null) {
+      this.inFlightModeTarget = sentCollabMode;
+    }
+    let updated = false;
     try {
-      await client.request("thread/settings/update", patch, 1_000);
-      if (kind === "fast") {
-        this.appliedServiceTier = (patch.serviceTier as string | null) ?? null;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          await client.request("thread/settings/update", patch, 5_000);
+          updated = true;
+          break;
+        } catch (err) {
+          if (this.disposed || client.isClosed || this.client !== client) break;
+          const message = err instanceof Error ? err.message : String(err);
+          const hasGranularApproval = isGranularApprovalPolicy(patch.approvalPolicy);
+          if (err instanceof CodexRpcError && err.code === -32601) {
+            this.serverRejectsThreadSettingsUpdate = true;
+            break;
+          }
+          if (
+            patch.approvalsReviewer !== undefined &&
+            APPROVALS_REVIEWER_FIELD_PATTERN.test(message)
+          ) {
+            this.serverRejectsApprovalsReviewer = true;
+            delete patch.approvalsReviewer;
+            continue;
+          }
+          if (
+            patch.serviceTier !== undefined &&
+            this.isUnsupportedServiceTierError(err, hasGranularApproval)
+          ) {
+            this.serverRejectsServiceTier = true;
+            delete patch.serviceTier;
+            continue;
+          }
+          if (hasGranularApproval && this.isUnsupportedGranularApprovalError(err)) {
+            this.serverRejectsGranularApproval = true;
+            patch.approvalPolicy = "never";
+            continue;
+          }
+          if (
+            patch.approvalsReviewer !== undefined &&
+            err instanceof CodexRpcError &&
+            err.code === -32602
+          ) {
+            this.serverRejectsApprovalsReviewer = true;
+            delete patch.approvalsReviewer;
+            continue;
+          }
+          break;
+        }
       }
-    } catch (err) {
-      if (isUnsupportedRpcMethodError(err) || (err instanceof CodexRpcError && err.code === -32602)) {
-        this.serverRejectsThreadSettingsUpdate = true;
+      if (updated && !this.disposed && this.client === client && this.threadId === threadId) {
+        if (kind === "fast" && "serviceTier" in patch) {
+          this.appliedServiceTier = (patch.serviceTier as string | null) ?? null;
+        }
+        if (sentCollabMode !== null) {
+          this.serverCollabMode = sentCollabMode;
+          if (sentModeEpoch !== null && sentModeEpoch > this.modeSyncedToServerEpoch) {
+            this.modeSyncedToServerEpoch = sentModeEpoch;
+          }
+        }
+      }
+    } finally {
+      if (sentCollabMode !== null && this.inFlightModeTarget === sentCollabMode) {
+        this.inFlightModeTarget = null;
       }
     }
   }
@@ -3262,8 +3391,9 @@ class CodexSession implements KernelSession {
     if (kind === "mode") {
       if (id !== "agent" && id !== "ask" && id !== "plan") return;
       this.selectedMode = id;
+      const epoch = ++this.modeSelectionEpoch;
       this.currentEmit.state({ mode: { selected: this.selectedMode } });
-      await this.syncLiveSettings("mode");
+      await this.syncLiveSettings("mode", undefined, epoch);
       return;
     }
     if (kind === "permission" && PERMISSIONS.some((p) => p.id === id)) {
@@ -3450,7 +3580,11 @@ class CodexSession implements KernelSession {
     this.threadPromise = null;
     this.lastTotalUsage = null;
     this.contextUsed = 0;
-    this.needsDefaultModeSync = false;
+    this.serverCollabMode = "unknown";
+    this.lastTurnCollabMode = "unknown";
+    this.inFlightModeTarget = null;
+    this.activeTurnMode = null;
+    this.activeTurnSandbox = null;
     this.resumedCollaborationModel = undefined;
     this.pendingPlan = undefined;
     this.interruptPendingCompact = false;
@@ -3489,6 +3623,11 @@ class CodexSession implements KernelSession {
     }
     await this.stopClient();
     this.threadId = null;
+    this.serverCollabMode = "unknown";
+    this.lastTurnCollabMode = "unknown";
+    this.inFlightModeTarget = null;
+    this.activeTurnMode = null;
+    this.activeTurnSandbox = null;
     this.appliedContextWindow = null;
     this.threadHasRollout = this.resumeId !== undefined;
     this.lastTotalUsage = null;
@@ -4980,8 +5119,16 @@ class CodexSession implements KernelSession {
         this.resumedCollaborationModel = nonEmptyCodexString(res.collaborationMode?.settings?.model);
         this.threadId = res.thread?.id ?? resumeId;
         // Codex can retain Plan across processes. Older servers may omit the
-        // mode on resume, so explicitly sync it on the next turn either way.
-        this.needsDefaultModeSync = true;
+        // mode on resume, so track explicit server state (falling back to "unknown").
+        const resumedCollabMode = nonEmptyCodexString(res.collaborationMode?.mode);
+        this.serverCollabMode =
+          resumedCollabMode === "plan" || resumedCollabMode === "default"
+            ? resumedCollabMode
+            : "unknown";
+        this.lastTurnCollabMode = this.serverCollabMode;
+        if (this.serverCollabMode === this.desiredCollabMode()) {
+          this.modeSyncedToServerEpoch = this.modeSelectionEpoch;
+        }
         this.historyMode = res.thread?.historyMode;
         // The shared chat replays BaoCode's SessionStore itself. Direct
         // catalog sessions need the persisted Codex history, exactly once.
@@ -5202,7 +5349,15 @@ class CodexSession implements KernelSession {
       emit,
     );
     this.threadId = id;
-    this.needsDefaultModeSync = false;
+    const startedCollabMode = nonEmptyCodexString(started.collaborationMode?.mode);
+    this.serverCollabMode =
+      startedCollabMode === "plan" || startedCollabMode === "default"
+        ? startedCollabMode
+        : "default";
+    this.lastTurnCollabMode = this.serverCollabMode;
+    if (this.serverCollabMode === this.desiredCollabMode()) {
+      this.modeSyncedToServerEpoch = this.modeSelectionEpoch;
+    }
     this.resumedCollaborationModel = undefined;
     this.historyMode = started.thread?.historyMode;
     this.loadedHistory = true;
@@ -5280,6 +5435,11 @@ class CodexSession implements KernelSession {
     this.serverRejectsTurnSettingsUpdate = false;
     this.serverRejectsLegacyRollback = false;
     this.serverRejectsInjectItems = false;
+    this.serverCollabMode = "unknown";
+    this.lastTurnCollabMode = "unknown";
+    this.inFlightModeTarget = null;
+    this.activeTurnMode = null;
+    this.activeTurnSandbox = null;
     this.appliedContextWindow = null;
     this.appliedServiceTier = undefined;
     this.lastTotalUsage = null;
@@ -5373,6 +5533,11 @@ class CodexSession implements KernelSession {
       this.asyncQuestionAbort?.abort(new DOMException(exitMessage, "AbortError"));
       this.threadId = null;
       this.threadPromise = null;
+      this.serverCollabMode = "unknown";
+      this.lastTurnCollabMode = "unknown";
+      this.inFlightModeTarget = null;
+      this.activeTurnMode = null;
+      this.activeTurnSandbox = null;
       this.appliedContextWindow = null;
       this.appliedServiceTier = undefined;
       this.serverRejectsServiceTier = false;
@@ -5635,12 +5800,24 @@ class CodexSession implements KernelSession {
         }
         const collab = asCodexRecord(settings.collaborationMode);
         const collabMode = nonEmptyCodexString(collab?.mode);
-        if (collabMode === "plan" && this.selectedMode !== "plan") {
-          this.selectedMode = "plan";
-          statePatch.mode = { selected: "plan" };
-        } else if (collabMode === "default" && this.selectedMode === "plan") {
-          this.selectedMode = "agent";
-          statePatch.mode = { selected: "agent" };
+        if (collabMode === "plan" || collabMode === "default") {
+          const prevServerCollab = this.serverCollabMode;
+          this.serverCollabMode = collabMode;
+          const hasPendingLocalMode =
+            this.modeSelectionEpoch > this.modeSyncedToServerEpoch ||
+            this.inFlightModeTarget !== null;
+          const serverWasAligned =
+            prevServerCollab === this.desiredCollabMode() ||
+            (prevServerCollab !== "unknown" && prevServerCollab !== collabMode);
+          if (!hasPendingLocalMode && serverWasAligned) {
+            if (collabMode === "plan" && this.selectedMode !== "plan") {
+              this.selectedMode = "plan";
+              statePatch.mode = { selected: "plan" };
+            } else if (collabMode === "default" && this.selectedMode === "plan") {
+              this.selectedMode = "agent";
+              statePatch.mode = { selected: "agent" };
+            }
+          }
         }
         if (Object.keys(statePatch).length > 0) {
           this.currentEmit.state(statePatch);
@@ -6447,6 +6624,8 @@ class CodexSession implements KernelSession {
     this.awaitingServerTurnIdFor = null;
     this.diffTurn = false;
     this.readOnlyTurn = false;
+    this.activeTurnMode = null;
+    this.activeTurnSandbox = null;
     this.activeTurnAppliedSettings = undefined;
     this.asyncQuestionQueue = [];
     this.flushSubTurnItems(interrupted, true);

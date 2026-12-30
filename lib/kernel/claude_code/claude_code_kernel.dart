@@ -1246,9 +1246,29 @@ class ClaudeCodeKernel
             'hooks': _editHooks,
         }),
       );
-      if (_mode != _cliMode) {
-        _cliMode = _mode;
-        await control.request('set_permission_mode', {'mode': _mode});
+      String? lastInitMode;
+      while (_mode != _cliMode && _mode != lastInitMode) {
+        final targetMode = _mode;
+        final epoch = _modeEpoch;
+        lastInitMode = targetMode;
+        final previous = _cliMode;
+        _cliMode = targetMode;
+        try {
+          final response = await control.request('set_permission_mode', {
+            'mode': targetMode,
+          });
+          if (!identical(_control, control) || _disposed) return;
+          if (epoch == _modeEpoch) {
+            if (response['mode'] case final String reported) {
+              _reported(reported);
+            }
+          }
+        } on Object {
+          if (identical(_control, control) && _cliMode == targetMode) {
+            _cliMode = previous;
+          }
+          rethrow;
+        }
       }
       // Another model picked or SDK MCP tools changed as it started (back in
       // view, or entering Orchestrator mode during prepare): nothing was said
@@ -1268,6 +1288,11 @@ class ClaudeCodeKernel
         );
       }
       _setHealth(KernelHealth.ready);
+      // Re-sync any mode switch that happened while startup completed.
+      if (_mode != _cliMode) {
+        await _enqueueModeSync();
+        if (!identical(_control, control) || _disposed) return;
+      }
       // Switched since it was started.
       _applySwitches();
       _syncGoal();
@@ -1370,6 +1395,7 @@ class ClaudeCodeKernel
       transport.close();
     }
     _transport = null;
+    _modeSync = null;
     _launchedSdkTools = null;
     _sendsNow = false;
     _interruptSparesBackground = false;
@@ -1390,6 +1416,7 @@ class ClaudeCodeKernel
     _writes = _writes
         .then((_) async {
           if (current()) await _ensureStarted();
+          if (current() && _running) await _enqueueModeSync();
         })
         .then((_) {
           if (!current()) return;
@@ -6077,22 +6104,62 @@ class ClaudeCodeKernel
   bool get _classifies =>
       !_onPlugin && _custom == null && (_currentModel?.supportsAuto ?? true);
 
+  Future<void>? _modeSync;
+  int _modeEpoch = 0;
+
+  /// Sends `set_permission_mode` serially while [_mode] differs from [_cliMode].
+  /// On error, rolls back [_cliMode] so the next write retries before sending.
+  Future<void> _syncModeNow() async {
+    String? lastAttempted;
+    while (!_disposed && _running) {
+      final control = _control;
+      if (control == null) return;
+      final mode = _mode;
+      if (mode == _cliMode || mode == lastAttempted) return;
+      final previous = _cliMode;
+      final epoch = _modeEpoch;
+      lastAttempted = mode;
+      _cliMode = mode;
+      try {
+        final response = await control.request('set_permission_mode', {
+          'mode': mode,
+        });
+        if (_disposed || !identical(control, _control)) return;
+        if (epoch == _modeEpoch) {
+          if (response['mode'] case final String reported) {
+            _reported(reported);
+          }
+        }
+      } on Object {
+        if (!_disposed && identical(control, _control) && _cliMode == mode) {
+          _cliMode = previous;
+        }
+        return;
+      }
+    }
+  }
+
+  Future<void> _enqueueModeSync() {
+    final previous = _modeSync;
+    final next = previous == null
+        ? _syncModeNow()
+        : previous.then((_) => _syncModeNow());
+    late final Future<void> tracked;
+    tracked = next.catchError((Object _) {}).whenComplete(() {
+      if (identical(_modeSync, tracked)) _modeSync = null;
+    });
+    _modeSync = tracked;
+    return tracked;
+  }
+
   /// Tells a running CLI what is picked now.
   void _applyMode() {
+    _modeEpoch++;
     _applyPlanReview();
     _approveWaiting();
     emitInfoChanged();
-    final mode = _mode;
-    if (!_running || mode == _cliMode) return;
-    _cliMode = mode;
-    unawaited(
-      _control!
-          .request('set_permission_mode', {'mode': mode})
-          .then((response) {
-            if (response['mode'] case final String mode) _reported(mode);
-          })
-          .catchError((_) {}),
-    );
+    if (!_running || _mode == _cliMode) return;
+    unawaited(_enqueueModeSync());
   }
 
   /// The CLI's mode as it reports it. A change it made itself (the model
