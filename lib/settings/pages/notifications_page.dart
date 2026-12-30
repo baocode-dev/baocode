@@ -16,6 +16,7 @@ import '../../notifications/webhook_security.dart';
 import '../../notifications/webhook_settings.dart';
 import '../../notifications/webhook_transport.dart';
 import '../../platform/app_platform.dart';
+import '../../platform/event_log.dart';
 import '../../theme/codicons.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../user_settings.dart';
@@ -231,9 +232,9 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
     try {
       final trimmed = raw.trim();
       if (trimmed.isEmpty) {
-        if ((savedUrl ?? '').isNotEmpty) {
-          await secrets.delete(WebhookSettings.urlSecretKey);
-        }
+        // Unconditionally delete when the user explicitly cleared the field,
+        // even if the initial SecretStore read had not completed before close.
+        await secrets.delete(WebhookSettings.urlSecretKey);
         return;
       }
       WebhookSecurity.validateWebhookUri(
@@ -243,8 +244,11 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
       if (trimmed != (savedUrl ?? '')) {
         await secrets.write(WebhookSettings.urlSecretKey, trimmed);
       }
-    } on Object {
-      // Best-effort flush during dispose; never surface unhandled async errors.
+    } on Object catch (error) {
+      appEvent(
+        'webhook',
+        'dispose persist url failed (${WebhookSecurity.safeErrorCategory(error)})',
+      );
     }
   }
 
@@ -256,16 +260,17 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
     try {
       final validated = WebhookSecurity.validateToken(raw);
       if (validated == null) {
-        if ((savedToken ?? '').isNotEmpty) {
-          await secrets.delete(WebhookSettings.tokenSecretKey);
-        }
+        await secrets.delete(WebhookSettings.tokenSecretKey);
         return;
       }
       if (validated != (savedToken ?? '')) {
         await secrets.write(WebhookSettings.tokenSecretKey, validated);
       }
-    } on Object {
-      // Best-effort flush during dispose; never surface unhandled async errors.
+    } on Object catch (error) {
+      appEvent(
+        'webhook',
+        'dispose persist token failed (${WebhookSecurity.safeErrorCategory(error)})',
+      );
     }
   }
 

@@ -650,6 +650,45 @@ void main() {
       expect(destroyed, isTrue);
     });
 
+    test('awaitSocketWithTimeout fails immediately on pending cancellation and '
+        'swallows cleanup callback errors', () async {
+      var cancelFlag = false;
+      var destroyed = false;
+      final socketCompleter = Completer<Socket>();
+      final future = awaitSocketWithTimeout<Socket>(
+        socketCompleter.future,
+        timeout: const Duration(seconds: 5),
+        isCancelled: () => cancelFlag,
+        onCancel: () => throw StateError('cancel error'),
+        onLateSocket: (_) {
+          destroyed = true;
+          throw StateError('destroy error');
+        },
+      );
+      cancelFlag = true;
+      socketCompleter.complete(_DummySocket());
+      // Must fail immediately (well before 5s timer) without unhandled errors.
+      await expectLater(future, throwsA(isA<SocketException>()));
+      expect(destroyed, isTrue);
+
+      // Already-cancelled entry completes immediately and cleans up late socket.
+      var alreadyDestroyed = false;
+      final alreadyLate = Completer<Socket>();
+      await expectLater(
+        awaitSocketWithTimeout<Socket>(
+          alreadyLate.future,
+          timeout: const Duration(seconds: 5),
+          isCancelled: () => true,
+          onCancel: () => throw StateError('cancel error'),
+          onLateSocket: (_) => alreadyDestroyed = true,
+        ),
+        throwsA(isA<SocketException>()),
+      );
+      alreadyLate.complete(_DummySocket());
+      await Future<void>.delayed(Duration.zero);
+      expect(alreadyDestroyed, isTrue);
+    });
+
     test('classifyTransportError uses real SDK types without leaking URLs', () {
       expect(
         classifyTransportError(

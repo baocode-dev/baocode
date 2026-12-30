@@ -454,6 +454,12 @@ class IoWebhookTransport implements WebhookTransport {
             onRawSocket(null);
             throw const SocketException('Webhook connection cancelled.');
           }
+          // Note: dart:io's SecureSocket.secure detaches Socket._raw and
+          // HttpClient.connectionFactory requires a Socket (SecureSocket._ is
+          // private), so an in-progress stalled handshake cannot be aborted
+          // mid-flight at the Dart API layer; awaitSocketWithTimeout enforces
+          // the hard deadline and destroys any late-arriving SecureSocket,
+          // while WebhookDispatcher bounds maxConcurrency to 2.
           final secureFuture = SecureSocket.secure(
             connected,
             host: expectedHost,
@@ -525,21 +531,55 @@ Future<T> awaitSocketWithTimeout<T extends Socket>(
   void Function()? onCancel,
   required void Function(T socket) onLateSocket,
 }) {
+  void safeCancel() {
+    try {
+      onCancel?.call();
+    } on Object {
+      // Best-effort cancellation must never produce an unhandled async error.
+    }
+  }
+
+  void safeDestroy(T socket) {
+    try {
+      onLateSocket(socket);
+    } on Object {
+      // Best-effort cleanup must never produce an unhandled async error.
+    }
+  }
+
   final completer = Completer<T>();
   var abandoned = false;
+
+  if (isCancelled()) {
+    abandoned = true;
+    safeCancel();
+    future.then(safeDestroy, onError: (Object _, StackTrace _) {});
+    completer.completeError(
+      const SocketException('Webhook connection cancelled.'),
+    );
+    return completer.future;
+  }
 
   final timer = Timer(timeout, () {
     if (completer.isCompleted) return;
     abandoned = true;
-    onCancel?.call();
+    safeCancel();
     completer.completeError(TimeoutException('Webhook connection timed out.'));
   });
 
   future.then(
     (socket) {
       timer.cancel();
-      if (abandoned || isCancelled() || completer.isCompleted) {
-        onLateSocket(socket);
+      if (abandoned || completer.isCompleted) {
+        safeDestroy(socket);
+        return;
+      }
+      if (isCancelled()) {
+        abandoned = true;
+        safeDestroy(socket);
+        completer.completeError(
+          const SocketException('Webhook connection cancelled.'),
+        );
         return;
       }
       completer.complete(socket);

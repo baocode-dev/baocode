@@ -597,6 +597,49 @@ void main() {
       await slowWriteStore.read(WebhookSettings.urlSecretKey),
       'https://latest.example.com/hook',
     );
+
+    // 4. Clearing URL/token before initial async load finishes and immediately
+    // closing the page (dispose without blur/submit) must still delete both.
+    final disposeGate = Completer<void>();
+    final disposeStore = _TrackingSecretStore(disposeGate.future, {
+      WebhookSettings.urlSecretKey: 'https://stale.example.com/hook',
+      WebhookSettings.tokenSecretKey: 'stale-token',
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: NotificationsSettingsPage(
+            key: const ValueKey('dispose-clear'),
+            settings: settings,
+            host: host,
+            secrets: disposeStore,
+            webhookTransport: transport,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final urlField4 = find.descendant(
+      of: find.byType(IdeInputBox).first,
+      matching: find.byType(TextField),
+    );
+    final tokenField4 = find.descendant(
+      of: find.byType(IdeInputBox).at(1),
+      matching: find.byType(TextField),
+    );
+    // Explicitly edit then clear both fields before load completes.
+    await tester.enterText(urlField4, 'x');
+    await tester.enterText(urlField4, '');
+    await tester.enterText(tokenField4, 'y');
+    await tester.enterText(tokenField4, '');
+    await tester.pump();
+    // Dispose without blur or submit.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    disposeGate.complete();
+    await tester.pumpAndSettle();
+    expect(disposeStore.deletedKeys, contains(WebhookSettings.urlSecretKey));
+    expect(disposeStore.deletedKeys, contains(WebhookSettings.tokenSecretKey));
   });
 }
 
