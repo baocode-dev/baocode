@@ -4,7 +4,9 @@ import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/session_links.dart';
 import 'package:baocode/chat/widgets/agent_message_block.dart'
     show ChatKernelAvatar;
+import 'package:baocode/chat/widgets/edge_fade_mask.dart';
 import 'package:baocode/chat/widgets/pixel_loader.dart';
+import 'package:baocode/chat/widgets/scroll_edge_fade.dart';
 import 'package:baocode/icons/brand_logos.dart' show BrandLogo, ClaudeColorLogo;
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
@@ -1428,9 +1430,9 @@ void main() {
     );
   });
 
-  group('OrchestratorSidePanel Graph tab & header mask shadow', () {
+  group('OrchestratorSidePanel Graph tab & EdgeFadeMask', () {
     testWidgets(
-      'renders header mask shadow without divider, graph nodes/edges, opens member on tap, and omits replay scrubber chrome',
+      'uses EdgeFadeMask without header divider or painted shadow, renders graph nodes/edges, opens member on tap, and omits replay scrubber chrome',
       (tester) async {
         final host = _TestHostDelegate(
           coordinatorDefaultsValue: (
@@ -1587,12 +1589,27 @@ void main() {
         // Coordinator sent 1 @all broadcast.
         expect(find.text('@all 1'), findsOneWidget);
 
-        // Header uses soft mask shadow instead of a hard Divider border.
+        // Header uses pure alpha EdgeFadeMask without a hard Divider or painted shadow bar.
+        expect(find.byType(Divider), findsNothing);
+        expect(find.byType(EdgeFadeMask), findsOneWidget);
         expect(
           find.byKey(const ValueKey('orchestrator-header-mask-shadow')),
-          findsOneWidget,
+          findsNothing,
         );
-        expect(find.byType(Divider), findsNothing);
+
+        // Overview and Board tabs wrap scroll views in ScrollEdgeFade.
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-tab-overview')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(ScrollEdgeFade), findsOneWidget);
+
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-board')));
+        await tester.pumpAndSettle();
+        expect(find.byType(ScrollEdgeFade), findsAtLeastNWidgets(1));
+
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
+        await tester.pumpAndSettle();
 
         // Tapping a worker node opens its conversation.
         await tester.tap(dockNode);

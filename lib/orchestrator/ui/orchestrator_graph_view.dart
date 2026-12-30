@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 
 import '../../chat/widgets/agent_message_block.dart'
     show ChatKernelAvatar, ChatKernelScope;
+import '../../chat/widgets/edge_fade_mask.dart';
 import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/pixel_loader.dart';
 import '../../kernel/plugins/plugin_model_ref.dart' show parsePluginModelRef;
@@ -1353,9 +1354,17 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                 },
               );
 
+        final maskedCanvas = EdgeFadeMask(
+          top: true,
+          bottom: false,
+          fadeLength: 24,
+          fadeOffset: 0,
+          child: canvasChild,
+        );
+
         return expandCanvas
-            ? SizedBox.expand(child: canvasChild)
-            : SizedBox(height: boundedCanvasHeight, child: canvasChild);
+            ? SizedBox.expand(child: maskedCanvas)
+            : SizedBox(height: boundedCanvasHeight, child: maskedCanvas);
       },
     );
   }

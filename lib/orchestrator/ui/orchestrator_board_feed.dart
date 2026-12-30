@@ -660,7 +660,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
         final listStack = Stack(
           children: [
             ScrollEdgeFade(
-              fadeLength: 20,
+              fadeLength: 28,
               child: SuperListView.builder(
                 key: const ValueKey('orchestrator-board-scroll'),
                 controller: _scrollController,
@@ -726,44 +726,48 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     final stripHeight = math.max(28.0, textScaler.scale(11.0) * 1.45 + 12.0);
     return SizedBox(
       height: stripHeight,
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        scrollCacheExtent: const ScrollCacheExtent.pixels(160.0),
-        addAutomaticKeepAlives: false,
-        addRepaintBoundaries: true,
-        padding: const EdgeInsets.fromLTRB(10, 5, 10, 2),
-        itemCount: posters.length + 1,
-        separatorBuilder: (_, _) => const SizedBox(width: 5),
-        itemBuilder: (context, index) {
-          if (index == 0) {
+      child: ScrollEdgeFade(
+        axis: Axis.horizontal,
+        fadeLength: 20,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          scrollCacheExtent: const ScrollCacheExtent.pixels(160.0),
+          addAutomaticKeepAlives: false,
+          addRepaintBoundaries: true,
+          padding: const EdgeInsets.fromLTRB(10, 5, 10, 2),
+          itemCount: posters.length + 1,
+          separatorBuilder: (_, _) => const SizedBox(width: 5),
+          itemBuilder: (context, index) {
+            if (index == 0) {
+              return Align(
+                alignment: Alignment.centerLeft,
+                child: _FilterChip(
+                  key: const ValueKey('board-filter-all'),
+                  label: '全部',
+                  count: total,
+                  selected: _selectedPoster == null,
+                  onTap: () => _selectPoster(null),
+                ),
+              );
+            }
+            final poster = posters[index - 1];
+            final info = _senderInfo(poster);
             return Align(
               alignment: Alignment.centerLeft,
               child: _FilterChip(
-                key: const ValueKey('board-filter-all'),
-                label: '全部',
-                count: total,
-                selected: _selectedPoster == null,
-                onTap: () => _selectPoster(null),
+                key: ValueKey('board-filter-$poster'),
+                label: _displaySender(poster),
+                count: counts[poster] ?? 0,
+                showKernelIcon: true,
+                kernelId: info.kernelId,
+                outbound: isOrchestratorCoordinatorName(poster),
+                selected: _selectedPoster == poster,
+                onTap: () =>
+                    _selectPoster(_selectedPoster == poster ? null : poster),
               ),
             );
-          }
-          final poster = posters[index - 1];
-          final info = _senderInfo(poster);
-          return Align(
-            alignment: Alignment.centerLeft,
-            child: _FilterChip(
-              key: ValueKey('board-filter-$poster'),
-              label: _displaySender(poster),
-              count: counts[poster] ?? 0,
-              showKernelIcon: true,
-              kernelId: info.kernelId,
-              outbound: isOrchestratorCoordinatorName(poster),
-              selected: _selectedPoster == poster,
-              onTap: () =>
-                  _selectPoster(_selectedPoster == poster ? null : poster),
-            ),
-          );
-        },
+          },
+        ),
       ),
     );
   }
