@@ -11,7 +11,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart'
-    show HostMcpSessionLease, McpBridge, mcpNormalize, newUuid;
+    show HostMcpSessionLease, McpBridge, McpManager, McpServer, newUuid;
 import 'package:bao_remote/claude.dart';
 import 'package:bao_remote/client.dart';
 import 'package:bao_remote/files.dart' show IdeFileNotFoundException;
@@ -21,6 +21,7 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
+import '../bash_exe/bao_bash.dart';
 import '../kernel/agent_kernel.dart';
 import '../kernel/claude_code/claude_code_transport.dart';
 import '../kernel/claude_code/claude_core_setting.dart';
@@ -31,11 +32,14 @@ import '../kernel/claude_code/process_transport.dart';
 import '../kernel/plugins/kernel_plugin_manager.dart' show KernelPluginManager;
 import '../kernel/plugins/kernel_plugin_manager_io.dart'
     show IoKernelPluginManager;
+import '../kernel/plugins/plugin_mcp_config.dart' show enabledPluginMcpServers;
 import '../kernel/plugins/plugin_transport_factory_io.dart'
     show RemoteWorkspaceConfig, startPlugin, startPluginTransport;
 import '../mcp/host_mcp_hub_io.dart';
 import '../models/launch_environment.dart';
 import '../models/model_providers.dart';
+import '../network/network_proxy_io.dart';
+import '../network/tls.dart' show nodeCertificatesEnvironment;
 import '../platform/data_dir.dart' show DataDirectory;
 import 'local_tools.dart';
 import 'remote_claude_install.dart';
@@ -84,17 +88,93 @@ Future<ClaudeCodeTransport> startClaude(ClaudeLaunch launch) async {
   return RemoteClaudeTransport.start(SshHosts.instance[host], launch);
 }
 
+/// Builds the child environment for external Claude Code CLI MCP servers
+/// hosted via [DesktopMcpHub], matching the proxy, system TLS root CA, bash,
+/// entrypoint, and state-directory overrides applied by `ProcessTransport`.
+@visibleForTesting
+Future<Map<String, String>> buildCliMcpHubEnvironment(
+  ClaudeLaunch launch, {
+  Map<String, String>? baseEnvironment,
+  Map<String, String>? proxyEnvironment,
+  Map<String, String>? certificatesEnvironment,
+  Map<String, String>? bashEnvironment,
+}) async {
+  final base = baseEnvironment ?? await ClaudeEnvironment.of();
+  final proxy = proxyEnvironment ?? await NetworkProxy.instance.environment();
+  final certificates =
+      certificatesEnvironment ?? await nodeCertificatesEnvironment(base);
+  final bash =
+      bashEnvironment ??
+      BaoBash.cliEnvironment({...Platform.environment, ...base});
+  return {
+    if ((base['API_TIMEOUT_MS'] ?? '').isEmpty) 'API_TIMEOUT_MS': '360000',
+    ...base,
+    ...proxy,
+    ...certificates,
+    ...bash,
+    if (launch.env != null)
+      for (final name in ClaudeModelVariables.inherited) name: '',
+    ...ClaudeLaunch.environmentFor(base),
+    ...ClaudeEntrypoint.of(launch.env, base),
+    ...ClaudeEnvironment.stateDirectory(base),
+  };
+}
+
+/// Builds the `--mcp-config` `mcpServers` map for an external Claude CLI
+/// session backed by [DesktopMcpHub].
+///
+/// Initially-disabled servers are deliberately kept in `--mcp-config` so the
+/// user can re-enable them mid-session via `apply_flag_settings` without
+/// restarting the CLI; runtime disable state is enforced by [lease] and
+/// `launch.settings`.
+@visibleForTesting
+Map<String, Object?> buildCliMcpConfigServers({
+  required Map<String, McpServer> remoteServers,
+  required Map<String, Map<String, Object?>> hubServerConfigs,
+  required List<String> sdkServers,
+}) {
+  final servers = <String, Object?>{};
+  for (final MapEntry(:key, :value) in remoteServers.entries) {
+    servers[key] = value.config;
+  }
+  for (final MapEntry(:key, :value) in hubServerConfigs.entries) {
+    servers[key] = {
+      'type': 'http',
+      'url': value['url'],
+      'headers': value['headers'],
+    };
+  }
+  for (final name in sdkServers) {
+    servers[name] = {'type': 'sdk', 'name': name};
+  }
+  return servers;
+}
+
+/// Wraps [inner] with Hub lease lifecycle, `apply_flag_settings` /
+/// `mcp_reconnect` forwarding, and `mcp_status` token redaction.
+@visibleForTesting
+ClaudeCodeTransport wrapHubLeasedClaudeTransport(
+  ClaudeCodeTransport inner,
+  HostMcpSessionLease lease, [
+  String? configPath,
+]) => _HubLeasedClaudeTransport(inner, lease, configPath);
+
 Future<ClaudeCodeTransport> _startCliWithMcpHub(ClaudeLaunch launch) async {
+  // Never use `--strict-mcp-config` to override an enterprise `managed-mcp.json`
+  // whose policy schema cannot be cleanly enumerated.
+  if (McpManager.hasUnsupportedManagedMcp()) {
+    return startClaudeProcess(launch);
+  }
   LocalMcpSessionRegistration? reg;
   try {
-    final base = await ClaudeEnvironment.of();
-    final merged = {...base, ...ClaudeEnvironment.stateDirectory(base)};
+    final merged = await buildCliMcpHubEnvironment(launch);
     final strict = launch.tools != null && !launch.userServers;
     reg = await DesktopMcpHub.registerLocalSession(
       environment: merged,
       cwd: launch.cwd,
       flagSettings: launch.settings,
       strictMcpConfig: strict,
+      extraServers: strict ? const {} : enabledPluginMcpServers(),
       additionalRoots: launch.directories,
       excludeServers: launch.sdkServers.toSet(),
       disabledServers: launch.switches.disabledServers,
@@ -111,38 +191,11 @@ Future<ClaudeCodeTransport> _startCliWithMcpHub(ClaudeLaunch launch) async {
   if (lease == null || lease.hubServerConfigs.isEmpty) {
     return startClaudeProcess(launch);
   }
-  final disabled = {
-    ...reg!.projectDisabledServers,
-    ...McpBridge.disabledServersFromSettings(launch.settings),
-    ...launch.switches.disabledServers,
-  };
-  final deniedRules = {
-    ...McpBridge.deniedRulesFromSettings(launch.settings),
-    ...launch.switches.denyRules,
-  };
-  bool isDisabled(String name) {
-    final norm = mcpNormalize(name);
-    return disabled.contains(name) ||
-        disabled.contains(norm) ||
-        deniedRules.contains('mcp__$norm');
-  }
-
-  final servers = <String, Object?>{};
-  for (final MapEntry(:key, :value) in reg.remoteServers.entries) {
-    if (isDisabled(key)) continue;
-    servers[key] = value.config;
-  }
-  for (final MapEntry(:key, :value) in lease.hubServerConfigs.entries) {
-    if (isDisabled(key)) continue;
-    servers[key] = {
-      'type': 'http',
-      'url': value['url'],
-      'headers': value['headers'],
-    };
-  }
-  for (final name in launch.sdkServers) {
-    servers[name] = {'type': 'sdk', 'name': name};
-  }
+  final servers = buildCliMcpConfigServers(
+    remoteServers: reg!.remoteServers,
+    hubServerConfigs: lease.hubServerConfigs,
+    sdkServers: launch.sdkServers,
+  );
   String? configPath;
   try {
     configPath = await ClaudeSettingsFile.write({'mcpServers': servers});
@@ -162,15 +215,29 @@ Future<ClaudeCodeTransport> _startCliWithMcpHub(ClaudeLaunch launch) async {
 }
 
 class _HubLeasedClaudeTransport implements ClaudeCodeTransport {
-  _HubLeasedClaudeTransport(this._inner, this._lease, this._configPath) {
+  _HubLeasedClaudeTransport(
+    this._inner,
+    HostMcpSessionLease lease,
+    this._configPath,
+  ) : _lease = lease,
+      _hubServerUrls = {
+        for (final MapEntry(:key, :value) in lease.hubServerConfigs.entries)
+          key: value['url'] is String ? value['url']! as String : '',
+      } {
+    _messages = _inner.messages.map(_sanitizeMessage);
     unawaited(_inner.exited.whenComplete(_cleanup));
   }
 
   final ClaudeCodeTransport _inner;
+  final Map<String, String> _hubServerUrls;
+  late final Stream<Map<String, Object?>> _messages;
   HostMcpSessionLease? _lease;
   String? _configPath;
+  Future<void>? _pendingHubOp;
+  bool _closed = false;
 
   void _cleanup() {
+    _closed = true;
     final lease = _lease;
     _lease = null;
     if (lease != null) {
@@ -183,11 +250,91 @@ class _HubLeasedClaudeTransport implements ClaudeCodeTransport {
     }
   }
 
+  String _redactHub(String text, {String? serverName}) {
+    var out = McpManager.redactHubText(
+      text,
+      hubUrl: serverName == null ? null : _hubServerUrls[serverName],
+    );
+    for (final url in _hubServerUrls.values) {
+      if (url.isNotEmpty) {
+        out = McpManager.redactHubText(out, hubUrl: url);
+      }
+    }
+    return out;
+  }
+
+  Map<String, Object?> _sanitizeMessage(Map<String, Object?> message) {
+    if (message['type'] != 'control_response') return message;
+    final response = message['response'];
+    if (response is! Map) return message;
+    var responseChanged = false;
+    final nextResponse = Map<Object?, Object?>.of(response);
+    if (response['error'] case final String err) {
+      final safe = _redactHub(err);
+      if (safe != err) {
+        nextResponse['error'] = safe;
+        responseChanged = true;
+      }
+    }
+    final payload = response['response'];
+    if (payload is Map && payload['mcpServers'] is List) {
+      final rawServers = payload['mcpServers']! as List;
+      final sanitizedServers = <Object?>[];
+      var serversChanged = false;
+      for (final item in rawServers) {
+        if (item is! Map) {
+          sanitizedServers.add(item);
+          continue;
+        }
+        final entry = Map<Object?, Object?>.of(item);
+        final name = entry['name'] is String ? entry['name']! as String : null;
+        final isHub = name != null && _hubServerUrls.containsKey(name);
+        if (isHub) {
+          entry['config'] = const <String, Object?>{'type': 'stdio'};
+          serversChanged = true;
+        }
+        if (entry['error'] case final String err) {
+          final safe = _redactHub(err, serverName: isHub ? name : null);
+          if (safe != err) {
+            entry['error'] = safe;
+            serversChanged = true;
+          }
+        }
+        sanitizedServers.add(
+          serversChanged
+              ? {
+                  for (final MapEntry(:key, :value) in entry.entries)
+                    if (key is String) key: value,
+                }
+              : item,
+        );
+      }
+      if (serversChanged) {
+        nextResponse['response'] = {
+          for (final MapEntry(:key, :value) in payload.entries)
+            if (key is String) key: value,
+          'mcpServers': sanitizedServers,
+        };
+        responseChanged = true;
+      }
+    }
+    if (!responseChanged) return message;
+    return {
+      ...message,
+      'response': {
+        for (final MapEntry(:key, :value) in nextResponse.entries)
+          if (key is String) key: value,
+      },
+    };
+  }
+
   @override
-  Stream<Map<String, Object?>> get messages => _inner.messages;
+  Stream<Map<String, Object?>> get messages => _messages;
 
   @override
   void write(Map<String, Object?> message) {
+    if (_closed) return;
+    Future<void> Function()? preOp;
     if (_lease case final lease?) {
       if (message case {
         'type': 'control_request',
@@ -204,25 +351,55 @@ class _HubLeasedClaudeTransport implements ClaudeCodeTransport {
         final hasServers = settings.containsKey(McpBridge.disabledServersKey);
         final hasTools = settings.containsKey(McpBridge.disabledToolsKey);
         if (hasPerms || hasServers || hasTools) {
-          unawaited(
-            lease
-                .updateFilters(
-                  deniedRules: hasPerms
-                      ? McpBridge.deniedRulesFromSettings(settings)
-                      : null,
-                  disabledServers: hasServers
-                      ? McpBridge.disabledServersFromSettings(settings)
-                      : (hasPerms ? const {} : null),
-                  disabledTools: hasTools
-                      ? McpBridge.disabledToolsFromSettings(settings)
-                      : (hasPerms ? const {} : null),
-                )
-                .catchError((Object _) {}),
-          );
+          preOp = () => lease
+              .updateFilters(
+                deniedRules: hasPerms
+                    ? McpBridge.deniedRulesFromSettings(settings)
+                    : null,
+                disabledServers: hasServers
+                    ? McpBridge.disabledServersFromSettings(settings)
+                    : (hasPerms ? const {} : null),
+                disabledTools: hasTools
+                    ? McpBridge.disabledToolsFromSettings(settings)
+                    : (hasPerms ? const {} : null),
+              )
+              .catchError((Object _) {});
         }
+      } else if (message
+          case {
+            'type': 'control_request',
+            'request': {
+              'subtype': 'mcp_reconnect',
+              'serverName': final String serverName,
+            },
+          }
+          when _hubServerUrls.containsKey(serverName)) {
+        preOp = () => lease.reconnect(serverName).catchError((Object _) {});
       }
     }
-    _inner.write(message);
+    if (preOp == null && _pendingHubOp == null) {
+      _inner.write(message);
+      return;
+    }
+    final previous = _pendingHubOp;
+    late final Future<void> run;
+    run =
+        () async {
+          if (previous != null) {
+            await previous.catchError((Object _) {});
+          }
+          if (preOp != null && !_closed) {
+            await preOp();
+          }
+          if (!_closed) {
+            _inner.write(message);
+          }
+        }().whenComplete(() {
+          if (identical(_pendingHubOp, run)) {
+            _pendingHubOp = null;
+          }
+        });
+    _pendingHubOp = run;
   }
 
   @override

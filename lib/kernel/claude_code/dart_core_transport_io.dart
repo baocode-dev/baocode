@@ -35,10 +35,13 @@ class DartCoreTransport implements ClaudeCodeTransport {
 
   final AgentIsolate _agent;
   HostMcpSessionLease? _mcpLease;
+  Future<void>? _pendingHubOp;
+  bool _closed = false;
   final StreamController<Map<String, Object?>> _messages =
       StreamController.broadcast();
 
   void _releaseMcpLease() {
+    _closed = true;
     final lease = _mcpLease;
     _mcpLease = null;
     if (lease != null) {
@@ -186,6 +189,8 @@ class DartCoreTransport implements ClaudeCodeTransport {
 
   @override
   void write(Map<String, Object?> message) {
+    if (_closed) return;
+    Future<void> Function()? preOp;
     if (_mcpLease case final lease?) {
       if (message case {
         'type': 'control_request',
@@ -202,25 +207,45 @@ class DartCoreTransport implements ClaudeCodeTransport {
         final hasServers = settings.containsKey(McpBridge.disabledServersKey);
         final hasTools = settings.containsKey(McpBridge.disabledToolsKey);
         if (hasPerms || hasServers || hasTools) {
-          unawaited(
-            lease
-                .updateFilters(
-                  deniedRules: hasPerms
-                      ? McpBridge.deniedRulesFromSettings(settings)
-                      : null,
-                  disabledServers: hasServers
-                      ? McpBridge.disabledServersFromSettings(settings)
-                      : (hasPerms ? const {} : null),
-                  disabledTools: hasTools
-                      ? McpBridge.disabledToolsFromSettings(settings)
-                      : (hasPerms ? const {} : null),
-                )
-                .catchError((Object _) {}),
-          );
+          preOp = () => lease
+              .updateFilters(
+                deniedRules: hasPerms
+                    ? McpBridge.deniedRulesFromSettings(settings)
+                    : null,
+                disabledServers: hasServers
+                    ? McpBridge.disabledServersFromSettings(settings)
+                    : (hasPerms ? const {} : null),
+                disabledTools: hasTools
+                    ? McpBridge.disabledToolsFromSettings(settings)
+                    : (hasPerms ? const {} : null),
+              )
+              .catchError((Object _) {});
         }
       }
     }
-    _agent.write(message);
+    if (preOp == null && _pendingHubOp == null) {
+      _agent.write(message);
+      return;
+    }
+    final previous = _pendingHubOp;
+    late final Future<void> run;
+    run =
+        () async {
+          if (previous != null) {
+            await previous.catchError((Object _) {});
+          }
+          if (preOp != null && !_closed) {
+            await preOp();
+          }
+          if (!_closed) {
+            _agent.write(message);
+          }
+        }().whenComplete(() {
+          if (identical(_pendingHubOp, run)) {
+            _pendingHubOp = null;
+          }
+        });
+    _pendingHubOp = run;
   }
 
   @override

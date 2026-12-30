@@ -69,6 +69,12 @@ class McpServer {
     final reportedType = isHub
         ? (asString(config['originalType']) ?? 'stdio')
         : type;
+    final safeError = error == null
+        ? null
+        : McpManager.redactHubText(
+            error!,
+            hubUrl: isHub ? asString(config['url']) : null,
+          );
     return {
       'name': name,
       'status': status,
@@ -85,7 +91,7 @@ class McpServer {
             if (tool['annotations'] != null) 'annotations': tool['annotations'],
           },
       ],
-      'error': ?error,
+      'error': ?safeError,
       // As configured: never expose loopback hub token URL or variable values.
       'config': {
         'type': reportedType,
@@ -124,13 +130,56 @@ class McpManager {
     int fallbackMs,
   ) => Duration(milliseconds: asInt(env[name]) ?? fallbackMs);
 
+  static final RegExp _hubUrlPattern = RegExp(
+    r'''https?://(?:127\.0\.0\.1|localhost|\[::1\]):\d+/mcp/[^\s'"`,;)\]}>]+''',
+    caseSensitive: false,
+  );
+
+  /// Redacts any local `HostMcpHub` loopback URL or embedded bearer token from
+  /// [text] before exposing errors in `mcp_status` or UI surfaces.
+  static String redactHubText(String text, {String? hubUrl}) {
+    var out = text.replaceAll(_hubUrlPattern, '[hub-mcp]');
+    if (hubUrl != null && hubUrl.isNotEmpty) {
+      out = out.replaceAll(hubUrl, '[hub-mcp]');
+      final uri = Uri.tryParse(hubUrl);
+      if (uri != null &&
+          uri.pathSegments.length >= 2 &&
+          uri.pathSegments.first == 'mcp') {
+        final token = uri.pathSegments[1];
+        if (token.length >= 8) {
+          out = out.replaceAll(token, '[REDACTED]');
+        }
+      }
+    }
+    return out;
+  }
+
+  /// Whether an enterprise `managed-mcp.json` file exists in [managedDir] with
+  /// content that cannot be cleanly enumerated into `--mcp-config` (for
+  /// example malformed JSON or policy-only fields without `mcpServers`).
+  static bool hasUnsupportedManagedMcp([String? managedDir]) {
+    final file = File(
+      p.join(managedDir ?? AgentPaths.managedDir, 'managed-mcp.json'),
+    );
+    if (!file.existsSync()) return false;
+    try {
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is! Map) return true;
+      final hasServers = decoded['mcpServers'] is Map;
+      final hasExtraPolicyKeys = decoded.keys.any((k) => k != 'mcpServers');
+      return !hasServers || hasExtraPolicyKeys;
+    } on Object {
+      return true;
+    }
+  }
+
   /// Discovers the MCP servers configured for [cwd]: user (`~/.claude.json`),
   /// project (`.mcp.json`, excluding `disabledMcpjsonServers`), local
   /// (`~/.claude.json` `projects[cwd]`), flag (`flagSettings['mcpServers']`),
   /// installed Claude [plugins] (`plugin:<name>:<key>`), [extraServers] (such
-  /// as enabled BaoCode plugins' validated `manifest.mcpServers`), and
-  /// [sdkServers]. When [strictMcpConfig] is true, only flag and [sdkServers]
-  /// are included.
+  /// as enabled BaoCode plugins' validated `manifest.mcpServers`), enterprise
+  /// `managed-mcp.json`, and [sdkServers]. When [strictMcpConfig] is true,
+  /// only flag and [sdkServers] are included.
   static Map<String, McpServer> discoverConfigured({
     required AgentPaths paths,
     required String cwd,
@@ -140,6 +189,7 @@ class McpManager {
     bool strictMcpConfig = false,
     Map<String, Map<String, Object?>> extraServers = const {},
     String extraScope = 'plugin',
+    String? managedDir,
   }) {
     final found = <String, McpServer>{};
     void add(String scope, Map<String, Object?> servers) {
@@ -185,6 +235,10 @@ class McpManager {
       });
     }
     add(extraScope, extraServers);
+    final managedJson = AgentSettings.readJson(
+      p.join(managedDir ?? AgentPaths.managedDir, 'managed-mcp.json'),
+    );
+    add('managed', asMap(managedJson['mcpServers']));
     for (final name in sdkServers) {
       found[name] = McpServer(
         name: name,
@@ -244,6 +298,7 @@ class McpManager {
     Map<String, Map<String, Object?>> extraServers = const {},
     String extraScope = 'plugin',
     bool stdioOnly = false,
+    String? managedDir,
   }) {
     final paths = AgentPaths.from(environment, configDir: configDir);
     final settings = AgentSettings(paths: paths, cwd: cwd, flag: flagSettings);
@@ -258,6 +313,7 @@ class McpManager {
       strictMcpConfig: strictMcpConfig,
       extraServers: extraServers,
       extraScope: extraScope,
+      managedDir: managedDir,
     )..removeWhere((_, server) => server.type == 'sdk');
     final projectDisabled = disabledServerNames(paths, cwd);
     final commandEnv = commandEnvironmentFor(environment, settings);
@@ -498,7 +554,12 @@ class McpManager {
               server.status == 'connected') {
             server
               ..status = 'failed'
-              ..error = activeTransport.detail ?? 'The connection closed';
+              ..error = redactHubText(
+                activeTransport.detail ?? 'The connection closed',
+                hubUrl: server.config['baocodeHub'] == true
+                    ? asString(server.config['url'])
+                    : null,
+              );
             onToolsChanged?.call();
           }
         },
@@ -573,7 +634,12 @@ class McpManager {
       }
       server
         ..status = 'failed'
-        ..error = ['$error', ?server.transport?.detail].join('\n');
+        ..error = redactHubText(
+          ['$error', ?server.transport?.detail].join('\n'),
+          hubUrl: server.config['baocodeHub'] == true
+              ? asString(server.config['url'])
+              : null,
+        );
       await _disconnect(server, keepStatus: true);
     }
     if (!_closed) onToolsChanged?.call();

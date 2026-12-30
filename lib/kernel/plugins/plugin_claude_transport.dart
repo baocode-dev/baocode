@@ -11,6 +11,7 @@ import 'package:bao_agent/bao_agent.dart'
         HostMcpSessionLease,
         Hunk,
         McpBridge,
+        McpManager,
         SessionStore,
         newUuid,
         patchJson;
@@ -28,6 +29,8 @@ import 'package:path/path.dart' as p;
 
 import '../../chat/chat_models.dart';
 import '../../mcp/host_mcp_hub_io.dart';
+import '../../network/network_proxy_io.dart';
+import '../../network/tls.dart' show nodeCertificatesEnvironment;
 import '../../platform/data_dir.dart';
 import '../agent_kernel.dart';
 import '../claude_code/claude_code_translator.dart' show ClaudeTranslator;
@@ -1074,13 +1077,34 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     Object? name, {
     required bool authenticate,
   }) async {
+    if (name is! String || name.trim().isEmpty || name == _remoteServerName) {
+      _refuse(id, 'MCP server unavailable');
+      return;
+    }
+    var hubReconnected = false;
+    if (!authenticate) {
+      await _ensureLocalMcp();
+      if (_closed) return;
+      final lease = _mcpHubLease;
+      if (lease != null && lease.hubServerConfigs.containsKey(name)) {
+        try {
+          await lease.reconnect(name);
+          hubReconnected = true;
+        } on Object {
+          if (!_closed) _refuse(id, 'MCP operation failed');
+          return;
+        }
+        if (_closed) return;
+      }
+    }
     final plugin = _plugin;
     if (plugin is! ManagesMcpServers ||
-        !_hasCapability(plugin, KernelCapability.mcp) ||
-        name is! String ||
-        name.trim().isEmpty ||
-        name == _remoteServerName) {
-      _refuse(id, 'MCP server unavailable');
+        !_hasCapability(plugin, KernelCapability.mcp)) {
+      if (hubReconnected) {
+        _respond(id);
+      } else {
+        _refuse(id, 'MCP server unavailable');
+      }
       return;
     }
     final source = plugin as ManagesMcpServers;
@@ -1121,6 +1145,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       }
       _respond(id);
     } on Object {
+      if (hubReconnected && !_closed) {
+        _respond(id);
+        return;
+      }
       // OAuth and transport errors may contain sensitive URLs.
       if (!_closed) _refuse(id, 'MCP operation failed');
     }
@@ -3520,7 +3548,20 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         () async {
           final base = _environment ?? await ClaudeEnvironment.of();
           if (_closed) return;
-          final merged = {...base, ...ClaudeEnvironment.stateDirectory(base)};
+          final Map<String, String> merged;
+          if (_environment != null) {
+            merged = {...base, ...ClaudeEnvironment.stateDirectory(base)};
+          } else {
+            final proxy = await NetworkProxy.instance.environment();
+            final certificates = await nodeCertificatesEnvironment(base);
+            if (_closed) return;
+            merged = {
+              ...base,
+              ...proxy,
+              ...certificates,
+              ...ClaudeEnvironment.stateDirectory(base),
+            };
+          }
           final strict = launch.tools != null && !launch.userServers;
           final extraServers = strict
               ? const <String, Map<String, Object?>>{}
@@ -3688,8 +3729,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           hostTools.isNotEmpty) {
         merged['tools'] = hostTools;
       }
-      if (merged['config'] == null && entry['config'] != null) {
+      if (entry['config'] != null) {
         merged['config'] = entry['config'];
+      }
+      if (merged['error'] case final String err) {
+        merged['error'] = McpManager.redactHubText(err);
       }
       out[existingIndex] = merged;
     }
@@ -4263,12 +4307,41 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       }
     }
     try {
+      var hubReconnected = false;
+      if (subtype == 'mcp_reconnect') {
+        final serverName = request['serverName'];
+        if (serverName is String &&
+            serverName.trim().isNotEmpty &&
+            serverName != _remoteServerName) {
+          await _ensureLocalMcp();
+          if (_closed) return;
+          final lease = _mcpHubLease;
+          if (lease != null && lease.hubServerConfigs.containsKey(serverName)) {
+            await lease.reconnect(serverName);
+            hubReconnected = true;
+            if (_closed) return;
+          }
+        }
+      }
       final plugin = _ensurePlugin();
       if (plugin is! PluginKernel) {
-        _refuse(id, 'Not supported by $label');
+        if (hubReconnected) {
+          _respond(id);
+        } else {
+          _refuse(id, 'Not supported by $label');
+        }
         return;
       }
-      final response = await plugin.rawControl(subtype, request, requestId: id);
+      Map<String, Object?>? response;
+      try {
+        response = await plugin.rawControl(subtype, request, requestId: id);
+      } on Object {
+        if (hubReconnected && !_closed) {
+          _respond(id);
+          return;
+        }
+        rethrow;
+      }
       if (_closed) return;
       if (subtype == 'mcp_status') {
         final bridged = await _bridgedMcpStatuses();

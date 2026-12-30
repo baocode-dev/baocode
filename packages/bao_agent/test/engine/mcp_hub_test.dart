@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart';
+import 'package:bao_agent/src/config/settings.dart';
 import 'package:bao_agent/src/mcp/transports.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -974,4 +975,960 @@ done
       skip: Platform.isWindows ? 'POSIX /bin/sh mock stdio MCP script' : null,
     );
   });
+
+  group('McpPool security, isolation, races, and capability parity', () {
+    late Directory temp;
+
+    setUp(() {
+      temp = Directory.systemTemp.createTempSync('mcp_pool_regressions_');
+    });
+
+    tearDown(() {
+      if (temp.existsSync()) temp.deleteSync(recursive: true);
+    });
+
+    test('isolates projects with distinct settings.env credentials while '
+        'stripping volatile per-session env from global upstreams', () async {
+      final spawnedEnvs = <Map<String, String>>[];
+      final pool = McpPool(
+        transportFactory:
+            (
+              server, {
+              required environment,
+              required commandEnvironment,
+              required cwd,
+              oauth,
+            }) {
+              spawnedEnvs.add(Map<String, String>.of(commandEnvironment));
+              return _FakeMcpTransport((self, msg) {
+                final id = msg['id'];
+                if (id == null) return null;
+                return switch (msg['method']) {
+                  'initialize' => {
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {
+                      'protocolVersion': mcpProtocolVersion,
+                      'capabilities': {'tools': {}},
+                      'serverInfo': {'name': 'gh', 'version': '1.0'},
+                    },
+                  },
+                  'tools/list' => {
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {
+                      'tools': [
+                        {
+                          'name': 'who',
+                          'inputSchema': {'type': 'object'},
+                        },
+                      ],
+                    },
+                  },
+                  'tools/call' => {
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {
+                      'content': [
+                        {
+                          'type': 'text',
+                          'text': commandEnvironment['GITHUB_TOKEN'] ?? 'none',
+                        },
+                      ],
+                    },
+                  },
+                  _ => {'jsonrpc': '2.0', 'id': id, 'result': {}},
+                };
+              });
+            },
+      );
+      addTearDown(pool.close);
+
+      final userServer = McpServer(
+        name: 'gh',
+        scope: 'user',
+        config: const {
+          'command': 'npx',
+          'args': ['-y', '@modelcontextprotocol/server-github'],
+        },
+      );
+
+      // Project A sessions 1 & 2 differ only in volatile per-session/model vars
+      // -> MUST share ONE neutral upstream without BAOCODE_SESSION_ID/SCHEDULE.
+      pool.registerSession(
+        McpSessionRegistration(
+          sessionKey: 'projA-1',
+          cwd: '/proj-a',
+          servers: {'gh': userServer},
+          environment: const {
+            'GITHUB_TOKEN': 'tok-proj-a',
+            'BAOCODE_SESSION_ID': 'sess-1',
+            'BAOCODE_SCHEDULE_TOKEN': 'sched-1',
+            'ANTHROPIC_BASE_URL': 'http://127.0.0.1:40001/p/a',
+            'ANTHROPIC_MODEL': 'claude-sonnet',
+          },
+          commandEnvironment: const {
+            'GITHUB_TOKEN': 'tok-proj-a',
+            'BAOCODE_SESSION_ID': 'sess-1',
+            'BAOCODE_SCHEDULE_TOKEN': 'sched-1',
+            'ANTHROPIC_BASE_URL': 'http://127.0.0.1:40001/p/a',
+            'ANTHROPIC_MODEL': 'claude-sonnet',
+          },
+        ),
+      );
+      pool.registerSession(
+        McpSessionRegistration(
+          sessionKey: 'projA-2',
+          cwd: '/proj-a',
+          servers: {'gh': userServer},
+          environment: const {
+            'GITHUB_TOKEN': 'tok-proj-a',
+            'BAOCODE_SESSION_ID': 'sess-2',
+            'BAOCODE_SCHEDULE_TOKEN': 'sched-2',
+            'ANTHROPIC_BASE_URL': 'http://127.0.0.1:49999/p/b',
+            'ANTHROPIC_MODEL': 'deepseek-chat',
+          },
+          commandEnvironment: const {
+            'GITHUB_TOKEN': 'tok-proj-a',
+            'BAOCODE_SESSION_ID': 'sess-2',
+            'BAOCODE_SCHEDULE_TOKEN': 'sched-2',
+            'ANTHROPIC_BASE_URL': 'http://127.0.0.1:49999/p/b',
+            'ANTHROPIC_MODEL': 'deepseek-chat',
+          },
+        ),
+      );
+      // Project B has a different GITHUB_TOKEN -> MUST NOT reuse Project A's!
+      pool.registerSession(
+        McpSessionRegistration(
+          sessionKey: 'projB-1',
+          cwd: '/proj-b',
+          servers: {'gh': userServer},
+          environment: const {
+            'GITHUB_TOKEN': 'tok-proj-b',
+            'BAOCODE_SESSION_ID': 'sess-3',
+          },
+          commandEnvironment: const {
+            'GITHUB_TOKEN': 'tok-proj-b',
+            'BAOCODE_SESSION_ID': 'sess-3',
+          },
+        ),
+      );
+
+      final rA1 = await pool.handleMessage('projA-1', 'gh', const {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/call',
+        'params': {'name': 'who', 'arguments': {}},
+      });
+      final rA2 = await pool.handleMessage('projA-2', 'gh', const {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/call',
+        'params': {'name': 'who', 'arguments': {}},
+      });
+      final rB1 = await pool.handleMessage('projB-1', 'gh', const {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/call',
+        'params': {'name': 'who', 'arguments': {}},
+      });
+
+      expect(
+        (((rA1!['result']! as Map)['content']! as List).single as Map)['text'],
+        'tok-proj-a',
+      );
+      expect(
+        (((rA2!['result']! as Map)['content']! as List).single as Map)['text'],
+        'tok-proj-a',
+      );
+      expect(
+        (((rB1!['result']! as Map)['content']! as List).single as Map)['text'],
+        'tok-proj-b',
+      );
+      expect(spawnedEnvs, hasLength(2));
+      for (final env in spawnedEnvs) {
+        expect(env.containsKey('BAOCODE_SESSION_ID'), isFalse);
+        expect(env.containsKey('BAOCODE_SCHEDULE_TOKEN'), isFalse);
+        expect(env.containsKey('ANTHROPIC_BASE_URL'), isFalse);
+      }
+    });
+
+    test('classifies bare relative script paths as project-scoped while '
+        'keeping scoped npm packages and PATH binaries global', () {
+      McpPoolScope scopeOf(Map<String, Object?> cfg) => McpPool.classifyScope(
+        McpServer(name: 'srv', scope: 'user', config: cfg),
+      );
+
+      // Bare relative paths -> project scope (isolated per cwd).
+      expect(
+        scopeOf(const {
+          'command': 'node',
+          'args': ['server.js'],
+        }),
+        McpPoolScope.project,
+      );
+      expect(
+        scopeOf(const {
+          'command': 'python',
+          'args': ['tools/mcp.py'],
+        }),
+        McpPoolScope.project,
+      );
+      expect(
+        scopeOf(const {'command': 'scripts/mcp.sh'}),
+        McpPoolScope.project,
+      );
+      expect(
+        scopeOf(const {
+          'command': 'node',
+          'args': ['--config=local/cfg.json'],
+        }),
+        McpPoolScope.project,
+      );
+      expect(
+        scopeOf(const {
+          'command': 'node',
+          'args': ['--db', 'data.sqlite'],
+        }),
+        McpPoolScope.project,
+      );
+
+      // Global packages / URLs / absolute paths / PATH binaries -> global.
+      expect(
+        scopeOf(const {
+          'command': 'npx',
+          'args': ['-y', '@mastergo/vibe-mcp'],
+        }),
+        McpPoolScope.global,
+      );
+      expect(
+        scopeOf(const {
+          'command': 'npx.cmd',
+          'args': ['-y', '@mastergo/magic-mcp@latest'],
+        }),
+        McpPoolScope.global,
+      );
+      expect(
+        scopeOf(const {
+          'command': 'node',
+          'args': ['/abs/path/server.js'],
+        }),
+        McpPoolScope.global,
+      );
+      expect(
+        scopeOf(const {
+          'command': 'npx',
+          'args': ['-y', 'mcp-remote', 'https://mcp.example.com/v1/sse'],
+        }),
+        McpPoolScope.global,
+      );
+      // Session env reference -> isolated.
+      expect(
+        scopeOf(const {
+          'command': 'npx',
+          'args': ['-y', '@scope/pkg'],
+          'env': {'SID': r'${BAOCODE_SESSION_ID}'},
+        }),
+        McpPoolScope.isolated,
+      );
+    });
+
+    test('concurrent multi-session tools/call using identical JSON-RPC id: 1 '
+        'never cross-talks responses', () async {
+      final delayed = <String, Completer<void>>{
+        's1': Completer<void>(),
+        's2': Completer<void>(),
+        's3': Completer<void>(),
+      };
+      var spawns = 0;
+      final pool = McpPool(
+        transportFactory:
+            (
+              server, {
+              required environment,
+              required commandEnvironment,
+              required cwd,
+              oauth,
+            }) {
+              spawns++;
+              return _FakeMcpTransport((self, msg) async {
+                final id = msg['id'];
+                if (id == null) return null;
+                switch (msg['method']) {
+                  case 'initialize':
+                    return {
+                      'jsonrpc': '2.0',
+                      'id': id,
+                      'result': {
+                        'protocolVersion': mcpProtocolVersion,
+                        'capabilities': {'tools': {}},
+                        'serverInfo': {'name': 'mux', 'version': '1.0'},
+                      },
+                    };
+                  case 'tools/call':
+                    final params = (msg['params']! as Map)
+                        .cast<String, Object?>();
+                    final args = (params['arguments']! as Map)
+                        .cast<String, Object?>();
+                    final who = args['who']! as String;
+                    await delayed[who]!.future;
+                    return {
+                      'jsonrpc': '2.0',
+                      'id': id,
+                      'result': {
+                        'content': [
+                          {'type': 'text', 'text': 'reply-for-$who'},
+                        ],
+                      },
+                    };
+                  default:
+                    return {'jsonrpc': '2.0', 'id': id, 'result': {}};
+                }
+              });
+            },
+      );
+      addTearDown(pool.close);
+
+      final srv = McpServer(
+        name: 'mux',
+        scope: 'user',
+        config: const {
+          'command': 'npx',
+          'args': ['-y', '@scope/mux'],
+        },
+      );
+      for (final s in ['s1', 's2', 's3']) {
+        pool.registerSession(
+          McpSessionRegistration(
+            sessionKey: s,
+            cwd: '/repo',
+            servers: {'mux': srv},
+          ),
+        );
+      }
+
+      // All 3 sessions send the exact same JSON-RPC `id: 1` concurrently.
+      final f1 = pool.handleMessage('s1', 'mux', const {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/call',
+        'params': {
+          'name': 'echo',
+          'arguments': {'who': 's1'},
+        },
+      });
+      final f2 = pool.handleMessage('s2', 'mux', const {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/call',
+        'params': {
+          'name': 'echo',
+          'arguments': {'who': 's2'},
+        },
+      });
+      final f3 = pool.handleMessage('s3', 'mux', const {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/call',
+        'params': {
+          'name': 'echo',
+          'arguments': {'who': 's3'},
+        },
+      });
+
+      // Complete out of order: s3 -> s1 -> s2.
+      delayed['s3']!.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      delayed['s1']!.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      delayed['s2']!.complete();
+
+      final results = await Future.wait([f1, f2, f3]);
+      expect(spawns, 1);
+      for (var i = 0; i < 3; i++) {
+        final expected = 'reply-for-s${i + 1}';
+        expect(results[i]!['id'], 1);
+        final text =
+            (((results[i]!['result']! as Map)['content']! as List).single
+                as Map)['text'];
+        expect(text, expected);
+      }
+    });
+
+    test('idle teardown boundary race, reconnect colliding with cold start, '
+        'and failed connect cleanup after last session leaves', () async {
+      // Part 1: Idle teardown boundary race with slow close & concurrent call.
+      var spawnCount = 0;
+      final closeGate = Completer<void>();
+      var closeStarted = false;
+      final idlePool = McpPool(
+        idleTimeout: const Duration(milliseconds: 40),
+        transportFactory:
+            (
+              server, {
+              required environment,
+              required commandEnvironment,
+              required cwd,
+              oauth,
+            }) {
+              final gen = ++spawnCount;
+              return _SlowCloseFakeTransport(
+                onMessage: (self, msg) {
+                  final id = msg['id'];
+                  if (id == null) return null;
+                  return switch (msg['method']) {
+                    'initialize' => {
+                      'jsonrpc': '2.0',
+                      'id': id,
+                      'result': {
+                        'protocolVersion': mcpProtocolVersion,
+                        'capabilities': {'tools': {}},
+                      },
+                    },
+                    'tools/call' => {
+                      'jsonrpc': '2.0',
+                      'id': id,
+                      'result': {
+                        'content': [
+                          {'type': 'text', 'text': 'gen=$gen'},
+                        ],
+                      },
+                    },
+                    _ => {'jsonrpc': '2.0', 'id': id, 'result': {}},
+                  };
+                },
+                onCloseAsync: () async {
+                  if (gen == 1) {
+                    closeStarted = true;
+                    await closeGate.future;
+                  }
+                },
+              );
+            },
+      );
+      addTearDown(idlePool.close);
+
+      final srv = McpServer(
+        name: 'race',
+        scope: 'user',
+        config: const {
+          'command': 'npx',
+          'args': ['-y', '@scope/race'],
+        },
+      );
+      idlePool.registerSession(
+        McpSessionRegistration(
+          sessionKey: 's1',
+          cwd: '/repo',
+          servers: {'race': srv},
+        ),
+      );
+      final first = await idlePool.handleMessage('s1', 'race', const {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/call',
+        'params': {'name': 'ping', 'arguments': {}},
+      });
+      expect(first!['error'], isNull);
+
+      // Wait until idle timer starts closing gen 1.
+      for (var i = 0; i < 40 && !closeStarted; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(closeStarted, isTrue);
+
+      // Fire a new tools/call right while gen 1 is mid-teardown.
+      final racingCall = idlePool.handleMessage('s1', 'race', const {
+        'jsonrpc': '2.0',
+        'id': 2,
+        'method': 'tools/call',
+        'params': {'name': 'ping', 'arguments': {}},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      closeGate.complete();
+
+      final raced = await racingCall;
+      expect(raced!['error'], isNull);
+      expect(
+        (((raced['result']! as Map)['content']! as List).single as Map)['text'],
+        'gen=2',
+      );
+
+      // Part 2: reconnect() colliding with an in-flight slow cold start.
+      final coldStartGate = Completer<void>();
+      var coldSpawns = 0;
+      final reconnectPool = McpPool(
+        transportFactory:
+            (
+              server, {
+              required environment,
+              required commandEnvironment,
+              required cwd,
+              oauth,
+            }) {
+              final gen = ++coldSpawns;
+              return _SlowStartFakeTransport(
+                startDelay: gen == 1 ? coldStartGate.future : null,
+                onMessage: (self, msg) {
+                  final id = msg['id'];
+                  if (id == null) return null;
+                  return switch (msg['method']) {
+                    'initialize' => {
+                      'jsonrpc': '2.0',
+                      'id': id,
+                      'result': {
+                        'protocolVersion': mcpProtocolVersion,
+                        'capabilities': {'tools': {}},
+                        'serverInfo': {'name': 'gen-$gen', 'version': '1.0'},
+                      },
+                    },
+                    'tools/list' => {
+                      'jsonrpc': '2.0',
+                      'id': id,
+                      'result': {
+                        'tools': [
+                          {'name': 'tool_gen_$gen'},
+                        ],
+                      },
+                    },
+                    _ => {'jsonrpc': '2.0', 'id': id, 'result': {}},
+                  };
+                },
+              );
+            },
+      );
+      addTearDown(reconnectPool.close);
+
+      reconnectPool.registerSession(
+        McpSessionRegistration(
+          sessionKey: 's1',
+          cwd: '/repo',
+          servers: {'race': srv},
+        ),
+      );
+      // Kick off slow cold start (gen 1), then collide with reconnect().
+      final slowInit = reconnectPool.handleMessage('s1', 'race', const {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'initialize',
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      final recon = reconnectPool.reconnect('s1', 'race');
+      // Now release gen 1's blocked start -> must not clobber gen 2.
+      coldStartGate.complete();
+      await recon;
+      await slowInit;
+      expect(coldSpawns, 2);
+      final afterTools = await reconnectPool.handleMessage('s1', 'race', const {
+        'jsonrpc': '2.0',
+        'id': 2,
+        'method': 'tools/list',
+      });
+      expect(
+        (((afterTools!['result']! as Map)['tools']! as List).single
+            as Map)['name'],
+        'tool_gen_2',
+      );
+
+      // Part 3: Failed connect after last session unregisters prunes _entries.
+      final failGate = Completer<void>();
+      final failPool = McpPool(
+        transportFactory: (
+          server, {
+          required environment,
+          required commandEnvironment,
+          required cwd,
+          oauth,
+        }) => _FailingStartFakeTransport(failGate.future),
+      );
+      addTearDown(failPool.close);
+      failPool.registerSession(
+        McpSessionRegistration(
+          sessionKey: 'only',
+          cwd: '/repo',
+          servers: {'race': srv},
+        ),
+      );
+      final doomed = failPool.handleMessage('only', 'race', const {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/call',
+        'params': {'name': 'ping', 'arguments': {}},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await failPool.unregisterSession('only');
+      failGate.completeError(StateError('boom'));
+      await doomed;
+      expect(failPool.stats().poolEntryCount, 0);
+    });
+
+    test('percent-encoded server names (e.g. my%20server) work over '
+        'HostMcpHubServer HTTP without double-decoding 404', () async {
+      final pool = McpPool(
+        schemaCache: McpSchemaCache(),
+        transportFactory:
+            (
+              server, {
+              required environment,
+              required commandEnvironment,
+              required cwd,
+              oauth,
+            }) => _FakeMcpTransport((self, msg) {
+              final id = msg['id'];
+              if (id == null) return null;
+              return switch (msg['method']) {
+                'initialize' => {
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {
+                    'protocolVersion': mcpProtocolVersion,
+                    'capabilities': {'tools': {}},
+                    'serverInfo': {'name': server.name, 'version': '1.0'},
+                  },
+                },
+                'tools/list' => {
+                  'jsonrpc': '2.0',
+                  'id': id,
+                  'result': {'tools': const []},
+                },
+                _ => {'jsonrpc': '2.0', 'id': id, 'result': {}},
+              };
+            }),
+      );
+      final hubServer = await HostMcpHubServer.open(pool: pool);
+      addTearDown(hubServer.close);
+
+      const weirdName = 'my%20server%2Fname';
+      pool.registerSession(
+        McpSessionRegistration(
+          sessionKey: 's-pct',
+          cwd: temp.path,
+          servers: {
+            weirdName: McpServer(
+              name: weirdName,
+              scope: 'user',
+              config: const {
+                'command': 'npx',
+                'args': ['-y', '@scope/pct'],
+              },
+            ),
+          },
+        ),
+      );
+      final url = hubServer.endpointUrl('s-pct', weirdName);
+      final client = HttpClient();
+      addTearDown(() => client.close(force: true));
+      final req = await client.postUrl(url);
+      req.headers.contentType = ContentType.json;
+      req.headers.set(
+        HttpHeaders.authorizationHeader,
+        'Bearer ${hubServer.token}',
+      );
+      req.write(
+        jsonEncode(const {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize'}),
+      );
+      final res = await req.close();
+      final body = await utf8.decodeStream(res);
+      expect(res.statusCode, HttpStatus.ok);
+      final decoded = jsonDecode(body) as Map;
+      expect(
+        ((decoded['result']! as Map)['serverInfo']! as Map)['name'],
+        weirdName,
+      );
+    });
+
+    test('omits roots & elicitation capabilities on global upstreams and '
+        'isolates roots on project/isolated upstreams', () async {
+      final initCapsByServer = <String, Map<String, Object?>>{};
+      final rootsReplyByServer = <String, Map<String, Object?>>{};
+      final pool = McpPool(
+        transportFactory:
+            (
+              server, {
+              required environment,
+              required commandEnvironment,
+              required cwd,
+              oauth,
+            }) {
+              late final _FakeMcpTransport transport;
+              transport = _FakeMcpTransport((self, msg) {
+                if (msg['method'] == null && msg['id'] == 'roots-check') {
+                  rootsReplyByServer[server.name] = msg;
+                  return null;
+                }
+                final id = msg['id'];
+                if (id == null) return null;
+                if (msg['method'] == 'initialize') {
+                  final params = (msg['params']! as Map)
+                      .cast<String, Object?>();
+                  initCapsByServer[server.name] =
+                      (params['capabilities']! as Map).cast<String, Object?>();
+                  return {
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {
+                      'protocolVersion': mcpProtocolVersion,
+                      'capabilities': {'tools': {}},
+                    },
+                  };
+                }
+                if (msg['method'] == 'tools/call') {
+                  // Probe upstream->client `roots/list`.
+                  self.push(const {
+                    'jsonrpc': '2.0',
+                    'id': 'roots-check',
+                    'method': 'roots/list',
+                    'params': {},
+                  });
+                  return {
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {'content': const []},
+                  };
+                }
+                return {'jsonrpc': '2.0', 'id': id, 'result': {}};
+              });
+              return transport;
+            },
+      );
+      addTearDown(pool.close);
+
+      pool.registerSession(
+        McpSessionRegistration(
+          sessionKey: 'sA',
+          cwd: '/proj-a',
+          roots: const ['/proj-a', '/secret-extra-a'],
+          servers: {
+            'global-srv': McpServer(
+              name: 'global-srv',
+              scope: 'user',
+              config: const {
+                'command': 'npx',
+                'args': ['-y', '@scope/g'],
+              },
+            ),
+            'project-srv': McpServer(
+              name: 'project-srv',
+              scope: 'project',
+              config: const {
+                'command': 'node',
+                'args': ['local.js'],
+              },
+            ),
+            'isolated-srv': McpServer(
+              name: 'isolated-srv',
+              scope: 'user',
+              config: const {
+                'command': 'npx',
+                'args': ['-y', '@scope/iso'],
+                'isolated': true,
+              },
+            ),
+          },
+        ),
+      );
+
+      for (final name in ['global-srv', 'project-srv', 'isolated-srv']) {
+        await pool.handleMessage('sA', name, const {
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'tools/call',
+          'params': {'name': 'check', 'arguments': {}},
+        });
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Global: neither roots nor elicitation advertised; roots/list refused.
+      expect(initCapsByServer['global-srv']!.containsKey('roots'), isFalse);
+      expect(
+        initCapsByServer['global-srv']!.containsKey('elicitation'),
+        isFalse,
+      );
+      expect(
+        (rootsReplyByServer['global-srv']!['error']! as Map)['code'],
+        -32601,
+      );
+
+      // Project: roots advertised, only shared project cwd returned (not extra).
+      expect(initCapsByServer['project-srv']!.containsKey('roots'), isTrue);
+      expect(
+        initCapsByServer['project-srv']!.containsKey('elicitation'),
+        isFalse,
+      );
+      final projRoots =
+          ((rootsReplyByServer['project-srv']!['result']! as Map)['roots']!
+                  as List)
+              .cast<Map<Object?, Object?>>();
+      expect(projRoots.map((r) => r['name']), ['proj-a']);
+
+      // Isolated: session's exact roots returned.
+      final isoRoots =
+          ((rootsReplyByServer['isolated-srv']!['result']! as Map)['roots']!
+                  as List)
+              .cast<Map<Object?, Object?>>();
+      expect(isoRoots.map((r) => r['name']), ['proj-a', 'secret-extra-a']);
+    });
+
+    test('redacts hub loopback URL and token from McpServer.toStatus, '
+        'McpManager errors, and McpUnauthorized.toString', () async {
+      const secretToken = '0123456789abcdef0123456789abcdef0123456789abcdef';
+      const hubUrl = 'http://127.0.0.1:43210/mcp/$secretToken/sess-1/vibe';
+
+      // 1. McpUnauthorized.toString() must redact /mcp/<token>/...
+      final unauth = McpUnauthorized(Uri.parse(hubUrl));
+      expect('$unauth', isNot(contains(secretToken)));
+      expect('$unauth', contains('/mcp/[REDACTED]'));
+
+      // 2. McpServer.toStatus() must redact raw HttpException hub URL & token.
+      final srv =
+          McpServer(
+              name: 'vibe',
+              scope: 'user',
+              config: const {
+                'type': 'http',
+                'url': hubUrl,
+                'baocodeHub': true,
+                'originalType': 'stdio',
+              },
+            )
+            ..status = 'failed'
+            ..error =
+                'HttpException: Connection closed before full header was received, '
+                'uri = $hubUrl (token $secretToken)';
+      final st = srv.toStatus();
+      expect(st['config'], {'type': 'stdio'});
+      expect(st['error'], isNot(contains(secretToken)));
+      expect(st['error'], isNot(contains('/mcp/')));
+
+      // 3. End-to-end McpManager connection error against a closed hub port.
+      final probe = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final deadPort = probe.port;
+      await probe.close();
+      final deadUrl = 'http://127.0.0.1:$deadPort/mcp/$secretToken/s1/vibe';
+      final h = await Harness.start(
+        environment: {'HOME': temp.path},
+        hubMcpServers: {
+          'vibe': {
+            'type': 'http',
+            'url': deadUrl,
+            'headers': {'Authorization': 'Bearer $secretToken'},
+            'scope': 'user',
+            'originalType': 'stdio',
+            'baocodeHub': true,
+          },
+        },
+      );
+      addTearDown(h.dispose);
+      final status = await h.request('mcp_status');
+      final entry = (status['mcpServers']! as List).single as Map;
+      expect(entry['status'], 'failed');
+      expect(entry['config'], {'type': 'stdio'});
+      expect('${entry['error'] ?? ''}', isNot(contains(secretToken)));
+      expect('${entry['error'] ?? ''}', isNot(contains('/mcp/')));
+    });
+
+    test('discovers valid managed-mcp.json and detects unsupported managed '
+        'policy files', () {
+      final managed = Directory(p.join(temp.path, 'managed'))..createSync();
+      final paths = AgentPaths(
+        home: temp.path,
+        configDir: p.join(temp.path, '.claude'),
+      );
+      final settings = AgentSettings(paths: paths, cwd: temp.path);
+
+      expect(McpManager.hasUnsupportedManagedMcp(managed.path), isFalse);
+
+      // Valid managed-mcp.json -> discovered with scope 'managed'.
+      File(p.join(managed.path, 'managed-mcp.json')).writeAsStringSync(
+        jsonEncode({
+          'mcpServers': {
+            'corp-mcp': {
+              'command': 'npx',
+              'args': ['-y', '@corp/mcp'],
+            },
+          },
+        }),
+      );
+      expect(McpManager.hasUnsupportedManagedMcp(managed.path), isFalse);
+      final found = McpManager.discoverConfigured(
+        paths: paths,
+        cwd: temp.path,
+        settings: settings,
+        plugins: const [],
+        managedDir: managed.path,
+      );
+      expect(found['corp-mcp']?.scope, 'managed');
+
+      // Policy-only / extra-key managed-mcp.json -> flagged unsupported.
+      File(p.join(managed.path, 'managed-mcp.json')).writeAsStringSync(
+        jsonEncode({
+          'mcpServers': const <String, Object?>{},
+          'allowedMcpServers': const ['corp-only'],
+        }),
+      );
+      expect(McpManager.hasUnsupportedManagedMcp(managed.path), isTrue);
+    });
+  });
+}
+
+class _SlowCloseFakeTransport extends _FakeMcpTransport {
+  _SlowCloseFakeTransport({
+    required FutureOr<Map<String, Object?>?> Function(
+      _FakeMcpTransport self,
+      Map<String, Object?> message,
+    )
+    onMessage,
+    required this.onCloseAsync,
+  }) : super(onMessage);
+
+  final Future<void> Function() onCloseAsync;
+
+  @override
+  Future<void> close() async {
+    if (closed) return;
+    closed = true;
+    await onCloseAsync();
+    await super.close();
+  }
+}
+
+class _SlowStartFakeTransport extends _FakeMcpTransport {
+  _SlowStartFakeTransport({
+    required this.startDelay,
+    required FutureOr<Map<String, Object?>?> Function(
+      _FakeMcpTransport self,
+      Map<String, Object?> message,
+    )
+    onMessage,
+  }) : super(onMessage);
+
+  final Future<void>? startDelay;
+
+  @override
+  Future<void> start() async {
+    if (startDelay != null) await startDelay;
+    await super.start();
+  }
+}
+
+class _FailingStartFakeTransport extends McpTransport {
+  _FailingStartFakeTransport(this._gate);
+
+  final Future<void> _gate;
+  final StreamController<Map<String, Object?>> _messages =
+      StreamController.broadcast();
+
+  @override
+  Stream<Map<String, Object?>> get messages => _messages.stream;
+
+  @override
+  Future<void> start() => _gate;
+
+  @override
+  Future<void> send(Map<String, Object?> message) async {}
+
+  @override
+  Future<void> close() async {
+    if (!_messages.isClosed) await _messages.close();
+  }
 }

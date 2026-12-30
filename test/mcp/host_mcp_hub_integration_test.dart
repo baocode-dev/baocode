@@ -1,13 +1,91 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart';
+import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
+import 'package:baocode/kernel/extension_switches.dart';
+import 'package:baocode/kernel/plugins/plugin_channel.dart';
+import 'package:baocode/kernel/plugins/plugin_claude_transport.dart';
+import 'package:baocode/kernel/plugins/plugin_kernel.dart';
+import 'package:baocode/kernel/plugins/plugin_process.dart';
 import 'package:baocode/mcp/host_mcp_hub_io.dart';
+import 'package:baocode/models/launch_environment.dart';
+import 'package:baocode/remote/remote_claude.dart';
+import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 class _RealHttpOverrides extends HttpOverrides {}
+
+class _FakeClaudeTransport implements ClaudeCodeTransport {
+  final StreamController<Map<String, Object?>> _messages =
+      StreamController.broadcast();
+  final Completer<void> _exited = Completer<void>();
+  final List<Map<String, Object?>> written = [];
+  bool closed = false;
+
+  void emit(Map<String, Object?> msg) {
+    if (!_messages.isClosed) _messages.add(msg);
+  }
+
+  @override
+  Stream<Map<String, Object?>> get messages => _messages.stream;
+
+  @override
+  void write(Map<String, Object?> message) {
+    written.add(message);
+  }
+
+  @override
+  void close() {
+    closed = true;
+    if (!_exited.isCompleted) _exited.complete();
+    if (!_messages.isClosed) unawaited(_messages.close());
+  }
+
+  @override
+  Future<void> get exited => _exited.future;
+}
+
+class _MockPluginChannel implements PluginTransportChannel {
+  _MockPluginChannel(this._onFrame);
+
+  final FutureOr<void> Function(_MockPluginChannel ch, Map<String, Object?> msg)
+  _onFrame;
+  final StreamController<String> _stdout = StreamController<String>();
+  final StreamController<String> _stderr = StreamController<String>();
+  final Completer<int> _exit = Completer<int>();
+
+  void sendResult(Object id, Object? result) {
+    if (!_stdout.isClosed) {
+      _stdout.add(jsonEncode({'jsonrpc': '2.0', 'id': id, 'result': result}));
+    }
+  }
+
+  @override
+  Stream<String> get stdoutLines => _stdout.stream;
+
+  @override
+  Stream<String> get stderrLines => _stderr.stream;
+
+  @override
+  Future<int> get exitCode => _exit.future;
+
+  @override
+  void writeLine(String line) {
+    final decoded = jsonDecode(line) as Map<String, Object?>;
+    _onFrame(this, decoded);
+  }
+
+  @override
+  Future<void> close() async {
+    if (!_stdout.isClosed) await _stdout.close();
+    if (!_stderr.isClosed) await _stderr.close();
+    if (!_exit.isCompleted) _exit.complete(0);
+  }
+}
 
 void main() {
   group('DesktopMcpHub & ClaudeLaunch integration', () {
@@ -126,5 +204,480 @@ void main() {
       expect(args[idx + 1], '/tmp/mcp-hub.json');
       expect(args, containsAllInOrder(['--allowedTools', 'mcp__baocode']));
     });
+
+    test('buildCliMcpHubEnvironment merges proxy, TLS CA, bash, entrypoint, '
+        'and clears inherited model vars when launch.env is set', () async {
+      final launch = ClaudeLaunch(
+        cwd: cwd,
+        env: const {'ANTHROPIC_BASE_URL': 'http://127.0.0.1:9999'},
+      );
+      final env = await buildCliMcpHubEnvironment(
+        launch,
+        baseEnvironment: const {
+          'PATH': '/usr/bin',
+          'ANTHROPIC_API_KEY': 'stale-user-key',
+          'CUSTOM_VAR': 'keep-me',
+        },
+        proxyEnvironment: const {
+          'HTTP_PROXY': 'http://127.0.0.1:7890',
+          'HTTPS_PROXY': 'http://127.0.0.1:7890',
+        },
+        certificatesEnvironment: const {
+          'NODE_EXTRA_CA_CERTS': '/etc/ssl/corp-ca.pem',
+        },
+        bashEnvironment: const {
+          'CLAUDE_CODE_GIT_BASH_PATH': r'C:\BaoBash\bash.exe',
+        },
+      );
+      expect(env['HTTP_PROXY'], 'http://127.0.0.1:7890');
+      expect(env['HTTPS_PROXY'], 'http://127.0.0.1:7890');
+      expect(env['NODE_EXTRA_CA_CERTS'], '/etc/ssl/corp-ca.pem');
+      expect(env['CLAUDE_CODE_GIT_BASH_PATH'], r'C:\BaoBash\bash.exe');
+      expect(env['CUSTOM_VAR'], 'keep-me');
+      expect(env[ClaudeModelVariables.apiKey], '');
+      expect(env['API_TIMEOUT_MS'], '360000');
+    });
+
+    test(
+      'CLI hub wrapper keeps initially-disabled servers for mid-session '
+      're-enable, intercepts mcp_reconnect, and redacts mcp_status',
+      () async {
+        await HttpOverrides.runWithHttpOverrides(() async {
+          final spawnLog = File(p.join(temp.path, 'cli_spawns.log'))
+            ..writeAsStringSync('');
+          final script = File(p.join(temp.path, 'cli_mock_mcp.sh'))
+            ..writeAsStringSync('''
+#!/bin/sh
+echo "spawn:\$\$" >> "${spawnLog.path}"
+while IFS= read -r line; do
+  case "\$line" in
+    *'"method":"initialize"'*)
+      id=\$(echo "\$line" | sed -n 's/.*"id":\\([0-9]*\\).*/\\1/p')
+      echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":\$id,\\"result\\":{\\"protocolVersion\\":\\"2025-06-18\\",\\"capabilities\\":{\\"tools\\":{}},\\"serverInfo\\":{\\"name\\":\\"cli-mock\\",\\"version\\":\\"1.0\\"}}}"
+      ;;
+    *'"method":"tools/list"'*)
+      id=\$(echo "\$line" | sed -n 's/.*"id":\\([0-9]*\\).*/\\1/p')
+      echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":\$id,\\"result\\":{\\"tools\\":[{\\"name\\":\\"ping\\",\\"inputSchema\\":{\\"type\\":\\"object\\"}}]}}"
+      ;;
+  esac
+done
+''');
+          await Process.run('chmod', ['+x', script.path]);
+
+          final env = {
+            'HOME': home,
+            'CLAUDE_CONFIG_DIR': p.join(home, '.claude'),
+            'PATH': Platform.environment['PATH'] ?? '/usr/bin:/bin',
+          };
+          File(p.join(home, '.claude.json')).writeAsStringSync(
+            jsonEncode({
+              'mcpServers': {
+                'toggle-srv': {
+                  'command': '/bin/sh',
+                  'args': [script.path],
+                },
+              },
+            }),
+          );
+
+          // Register with toggle-srv initially disabled.
+          final reg = await DesktopMcpHub.registerLocalSession(
+            environment: env,
+            cwd: cwd,
+            disabledServers: const {'toggle-srv'},
+          );
+          final lease = reg.lease!;
+          addTearDown(lease.dispose);
+
+          // 1. Both lease.endpoints and buildCliMcpConfigServers MUST retain
+          //    initially-disabled servers so mid-session re-enable works.
+          expect(lease.endpoints.map((e) => e['name']), contains('toggle-srv'));
+          final cliServers = buildCliMcpConfigServers(
+            remoteServers: reg.remoteServers,
+            hubServerConfigs: lease.hubServerConfigs,
+            sdkServers: const ['baocode'],
+          );
+          expect(cliServers.keys, containsAll(['toggle-srv', 'baocode']));
+
+          final hubUrl =
+              lease.hubServerConfigs['toggle-srv']!['url']! as String;
+          final hubHeaders =
+              (lease.hubServerConfigs['toggle-srv']!['headers']! as Map)
+                  .cast<String, String>();
+          final hubToken = Uri.parse(hubUrl).pathSegments[1];
+
+          Future<Map<String, Object?>> postHub(
+            Map<String, Object?> payload,
+          ) async {
+            final client = HttpClient();
+            try {
+              final req = await client.postUrl(Uri.parse(hubUrl));
+              req.headers.contentType = ContentType.json;
+              hubHeaders.forEach(req.headers.set);
+              req.write(jsonEncode(payload));
+              final res = await req.close();
+              final raw = await utf8.decodeStream(res);
+              return (jsonDecode(raw) as Map).cast<String, Object?>();
+            } finally {
+              client.close(force: true);
+            }
+          }
+
+          // Disabled at startup -> rejected with 0 spawns.
+          final denied = await postHub(const {
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'initialize',
+          });
+          expect((denied['error']! as Map)['code'], -32000);
+          expect(spawnLog.readAsStringSync().trim(), isEmpty);
+
+          // Wrap a fake CLI transport with _HubLeasedClaudeTransport.
+          final fakeInner = _FakeClaudeTransport();
+          final wrapped = wrapHubLeasedClaudeTransport(fakeInner, lease);
+          addTearDown(wrapped.close);
+
+          // 2. Re-enable mid-session via apply_flag_settings -> lease updates
+          //    BEFORE inner.write receives apply_flag_settings!
+          wrapped.write({
+            'type': 'control_request',
+            'request_id': 'req-enable',
+            'request': {
+              'subtype': 'apply_flag_settings',
+              'settings': const {McpBridge.disabledServersKey: <String>[]},
+            },
+          });
+          for (var i = 0; i < 50 && fakeInner.written.isEmpty; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          }
+          expect(fakeInner.written, hasLength(1));
+
+          // Now initialize succeeds and spawns upstream #1.
+          final allowed = await postHub(const {
+            'jsonrpc': '2.0',
+            'id': 2,
+            'method': 'initialize',
+          });
+          expect(allowed['error'], isNull);
+          expect(
+            spawnLog.readAsLinesSync().where((l) => l.trim().isNotEmpty),
+            hasLength(1),
+          );
+
+          // 3. mcp_reconnect intercepts and triggers Hub reconnect BEFORE
+          //    forwarding to inner CLI!
+          wrapped.write(const {
+            'type': 'control_request',
+            'request_id': 'req-recon',
+            'request': {'subtype': 'mcp_reconnect', 'serverName': 'toggle-srv'},
+          });
+          for (var i = 0; i < 100 && fakeInner.written.length < 2; i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+          expect(fakeInner.written, hasLength(2));
+          expect(
+            spawnLog.readAsLinesSync().where((l) => l.trim().isNotEmpty),
+            hasLength(2),
+            reason:
+                'mcp_reconnect must tear down & re-probe Hub upstream first',
+          );
+
+          // 4. mcp_status from inner CLI is sanitized: config.type == 'stdio',
+          //    and hub URL/token are redacted from error.
+          final sanitized = wrapped.messages.first;
+          fakeInner.emit({
+            'type': 'control_response',
+            'response': {
+              'subtype': 'success',
+              'request_id': 'req-status',
+              'response': {
+                'mcpServers': [
+                  {
+                    'name': 'toggle-srv',
+                    'status': 'failed',
+                    'error': 'POST $hubUrl failed (Bearer $hubToken)',
+                    'config': {'type': 'http', 'url': hubUrl},
+                  },
+                ],
+              },
+            },
+          });
+          final msg = await sanitized;
+          final srvOut =
+              ((((msg['response']! as Map)['response']! as Map)['mcpServers']!
+                          as List)
+                      .single
+                  as Map);
+          expect(srvOut['config'], {'type': 'stdio'});
+          expect('${srvOut['error']}', isNot(contains(hubToken)));
+          expect('${srvOut['error']}', isNot(contains('/mcp/')));
+        }, _RealHttpOverrides());
+      },
+      skip: Platform.isWindows ? 'POSIX /bin/sh mock stdio MCP script' : null,
+    );
+
+    test('PluginClaudeTransport intercepts mcp_reconnect for Hub-managed '
+        'stdio servers in claude-stream mode', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final spawnLog = File(p.join(temp.path, 'plugin_spawns.log'))
+          ..writeAsStringSync('');
+        final script = File(p.join(temp.path, 'plugin_mock_mcp.sh'))
+          ..writeAsStringSync('''
+#!/bin/sh
+echo "spawn:\$\$" >> "${spawnLog.path}"
+while IFS= read -r line; do
+  case "\$line" in
+    *'"method":"initialize"'*)
+      id=\$(echo "\$line" | sed -n 's/.*"id":\\([0-9]*\\).*/\\1/p')
+      echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":\$id,\\"result\\":{\\"protocolVersion\\":\\"2025-06-18\\",\\"capabilities\\":{\\"tools\\":{}},\\"serverInfo\\":{\\"name\\":\\"plg-mock\\",\\"version\\":\\"1.0\\"}}}"
+      ;;
+    *'"method":"tools/list"'*)
+      id=\$(echo "\$line" | sed -n 's/.*"id":\\([0-9]*\\).*/\\1/p')
+      echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":\$id,\\"result\\":{\\"tools\\":[{\\"name\\":\\"hello\\",\\"inputSchema\\":{\\"type\\":\\"object\\"}}]}}"
+      ;;
+  esac
+done
+''');
+        await Process.run('chmod', ['+x', script.path]);
+
+        final env = {
+          'HOME': home,
+          'CLAUDE_CONFIG_DIR': p.join(home, '.claude'),
+          'PATH': Platform.environment['PATH'] ?? '/usr/bin:/bin',
+        };
+        File(p.join(home, '.claude.json')).writeAsStringSync(
+          jsonEncode({
+            'mcpServers': {
+              'plg-stdio': {
+                'command': '/bin/sh',
+                'args': [script.path],
+              },
+            },
+          }),
+        );
+
+        final process = PluginProcess(
+          pluginId: 'test-plg',
+          pluginDir: temp.path,
+          entryPath: 'src/index.ts',
+          pluginDataDir: p.join(temp.path, 'data'),
+          logsDir: p.join(temp.path, 'logs'),
+          channelFactory: (_) async => _MockPluginChannel((ch, msg) {
+            final id = msg['id'];
+            if (id == null) return;
+            switch (msg['method']) {
+              case 'initialize':
+                ch.sendResult(id, {'protocolVersion': 2});
+              case 'session/create':
+              case 'session/dispose':
+              case 'shutdown':
+                ch.sendResult(id, {'ok': true});
+              case 'session/rawControl':
+                ch.sendResult(id, const <String, Object?>{});
+            }
+          }),
+        );
+        addTearDown(process.stop);
+
+        final transport = await PluginClaudeTransport.start(
+          ClaudeLaunch(
+            cwd: cwd,
+            switches: const ExtensionSwitches(disabledServers: {}),
+          ),
+          pluginId: 'test-plg',
+          label: 'TestPlg',
+          protocolMode: 'claude-stream',
+          store: SessionStore(sessionId: 'plg-s1', cwd: cwd),
+          environment: env,
+          brief: const ForeignBrief(),
+          createKernel: (ctx) => PluginKernel(
+            descriptor: KernelDescriptor(
+              id: 'test-plg',
+              label: 'TestPlg',
+              icon: Icons.hub_outlined,
+              description: 'Test',
+              create: (_) => throw UnimplementedError(),
+            ),
+            context: ctx,
+            process: process,
+            instanceId: 'inst-plg-1',
+            initialCapabilities: const {KernelCapability.mcp},
+          ),
+        );
+        addTearDown(transport.close);
+
+        final responses = <String, Map<String, Object?>>{};
+        final sub = transport.messages.listen((msg) {
+          if (msg['type'] == 'control_response') {
+            final r = (msg['response']! as Map).cast<String, Object?>();
+            responses[r['request_id']! as String] = r;
+          }
+        });
+        addTearDown(sub.cancel);
+
+        Future<Map<String, Object?>> control(
+          String id,
+          String subtype, [
+          Map<String, Object?> extra = const {},
+        ]) async {
+          transport.write({
+            'type': 'control_request',
+            'request_id': id,
+            'request': {'subtype': subtype, ...extra},
+          });
+          for (var i = 0; i < 150 && !responses.containsKey(id); i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+          return responses.remove(id)!;
+        }
+
+        await control('c1', 'initialize', const {'sdkMcpServers': <String>[]});
+        expect(spawnLog.readAsStringSync().trim(), isEmpty);
+
+        // Sending mcp_reconnect for a Hub-managed stdio server MUST trigger
+        // Hub reconnect (cold-probing upstream #1) and return success.
+        final r1 = await control('c2', 'mcp_reconnect', const {
+          'serverName': 'plg-stdio',
+        });
+        expect(r1['subtype'], 'success');
+        expect(
+          spawnLog.readAsLinesSync().where((l) => l.trim().isNotEmpty),
+          hasLength(1),
+        );
+
+        // Second mcp_reconnect invalidates cache and respawns upstream #2.
+        final r2 = await control('c3', 'mcp_reconnect', const {
+          'serverName': 'plg-stdio',
+        });
+        expect(r2['subtype'], 'success');
+        expect(
+          spawnLog.readAsLinesSync().where((l) => l.trim().isNotEmpty),
+          hasLength(2),
+        );
+      }, _RealHttpOverrides());
+    }, skip: Platform.isWindows ? 'POSIX /bin/sh mock stdio MCP script' : null);
+
+    test('PluginClaudeTransport intercepts mcp_reconnect for Hub-managed '
+        'stdio servers in non-stream (ACP) mode', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final spawnLog = File(p.join(temp.path, 'acp_spawns.log'))
+          ..writeAsStringSync('');
+        final script = File(p.join(temp.path, 'acp_mock_mcp.sh'))
+          ..writeAsStringSync('''
+#!/bin/sh
+echo "spawn:\$\$" >> "${spawnLog.path}"
+while IFS= read -r line; do
+  case "\$line" in
+    *'"method":"initialize"'*)
+      id=\$(echo "\$line" | sed -n 's/.*"id":\\([0-9]*\\).*/\\1/p')
+      echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":\$id,\\"result\\":{\\"protocolVersion\\":\\"2025-06-18\\",\\"capabilities\\":{\\"tools\\":{}},\\"serverInfo\\":{\\"name\\":\\"acp-mock\\",\\"version\\":\\"1.0\\"}}}"
+      ;;
+    *'"method":"tools/list"'*)
+      id=\$(echo "\$line" | sed -n 's/.*"id":\\([0-9]*\\).*/\\1/p')
+      echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":\$id,\\"result\\":{\\"tools\\":[{\\"name\\":\\"hello\\",\\"inputSchema\\":{\\"type\\":\\"object\\"}}]}}"
+      ;;
+  esac
+done
+''');
+        await Process.run('chmod', ['+x', script.path]);
+
+        final env = {
+          'HOME': home,
+          'CLAUDE_CONFIG_DIR': p.join(home, '.claude'),
+          'PATH': Platform.environment['PATH'] ?? '/usr/bin:/bin',
+        };
+        File(p.join(home, '.claude.json')).writeAsStringSync(
+          jsonEncode({
+            'mcpServers': {
+              'acp-stdio': {
+                'command': '/bin/sh',
+                'args': [script.path],
+              },
+            },
+          }),
+        );
+
+        final process = PluginProcess(
+          pluginId: 'test-acp',
+          pluginDir: temp.path,
+          entryPath: 'src/index.ts',
+          pluginDataDir: p.join(temp.path, 'data'),
+          logsDir: p.join(temp.path, 'logs'),
+          channelFactory: (_) async => _MockPluginChannel((ch, msg) {
+            final id = msg['id'];
+            if (id == null) return;
+            switch (msg['method']) {
+              case 'initialize':
+                ch.sendResult(id, {'protocolVersion': 2});
+              case 'session/create':
+              case 'session/dispose':
+              case 'shutdown':
+                ch.sendResult(id, {'ok': true});
+              case 'session/mcp':
+                ch.sendResult(id, {'ok': true});
+            }
+          }),
+        );
+        addTearDown(process.stop);
+
+        final transport = await PluginClaudeTransport.start(
+          ClaudeLaunch(cwd: cwd),
+          pluginId: 'test-acp',
+          label: 'TestAcp',
+          store: SessionStore(sessionId: 'acp-s1', cwd: cwd),
+          environment: env,
+          brief: const ForeignBrief(),
+          createKernel: (ctx) => PluginKernel(
+            descriptor: KernelDescriptor(
+              id: 'test-acp',
+              label: 'TestAcp',
+              icon: Icons.hub_outlined,
+              description: 'Test',
+              create: (_) => throw UnimplementedError(),
+            ),
+            context: ctx,
+            process: process,
+            instanceId: 'inst-acp-1',
+            initialCapabilities: const {KernelCapability.mcp},
+          ),
+        );
+        addTearDown(transport.close);
+
+        final responses = <String, Map<String, Object?>>{};
+        final sub = transport.messages.listen((msg) {
+          if (msg['type'] == 'control_response') {
+            final r = (msg['response']! as Map).cast<String, Object?>();
+            responses[r['request_id']! as String] = r;
+          }
+        });
+        addTearDown(sub.cancel);
+
+        Future<Map<String, Object?>> control(
+          String id,
+          String subtype, [
+          Map<String, Object?> extra = const {},
+        ]) async {
+          transport.write({
+            'type': 'control_request',
+            'request_id': id,
+            'request': {'subtype': subtype, ...extra},
+          });
+          for (var i = 0; i < 150 && !responses.containsKey(id); i++) {
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          }
+          return responses.remove(id)!;
+        }
+
+        await control('a1', 'initialize', const {'sdkMcpServers': <String>[]});
+        final r1 = await control('a2', 'mcp_reconnect', const {
+          'serverName': 'acp-stdio',
+        });
+        expect(r1['subtype'], 'success');
+        expect(
+          spawnLog.readAsLinesSync().where((l) => l.trim().isNotEmpty),
+          hasLength(1),
+        );
+      }, _RealHttpOverrides());
+    }, skip: Platform.isWindows ? 'POSIX /bin/sh mock stdio MCP script' : null);
   });
 }

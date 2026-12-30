@@ -219,7 +219,20 @@ class McpUnauthorized implements Exception {
   final Uri? resourceMetadata;
 
   @override
-  String toString() => 'Authentication required for $url';
+  String toString() {
+    final safe = url.pathSegments.length >= 2 && url.pathSegments.first == 'mcp'
+        ? '${url.scheme}://${url.host}${url.hasPort ? ':${url.port}' : ''}'
+              '/mcp/[REDACTED]'
+        : url
+              .replace(
+                userInfo: '',
+                query: url.hasQuery ? '' : null,
+                fragment: null,
+              )
+              .toString()
+              .replaceFirst(RegExp(r'\?$'), '');
+    return 'Authentication required for $safe';
+  }
 }
 
 HttpClient _httpClient(

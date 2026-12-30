@@ -129,7 +129,9 @@ class HostMcpHubServer {
         return;
       }
       final sessionKey = segments[2];
-      final serverName = Uri.decodeComponent(segments[3]);
+      // `Uri.pathSegments` is already percent-decoded once; avoid a second
+      // `Uri.decodeComponent` that would corrupt server names containing `%XX`.
+      final serverName = segments[3];
       if (sessionKey.isEmpty ||
           serverName.isEmpty ||
           !pool.hasSessionServer(sessionKey, serverName)) {
@@ -418,7 +420,7 @@ class HostMcpHub {
     final starting = _starting;
     if (starting != null) {
       try {
-        await starting.timeout(const Duration(seconds: 3));
+        await starting.timeout(const Duration(seconds: 5));
       } on Object {
         // Proceeding to kill/cleanup.
       }
@@ -432,7 +434,7 @@ class HostMcpHub {
           port,
           'close',
           const {},
-        ).timeout(const Duration(seconds: 6));
+        ).timeout(const Duration(seconds: 12));
       } on Object {
         // Isolate may already have exited or timed out.
       }
@@ -577,12 +579,21 @@ class HostMcpHub {
     _exited = exited;
     final port = await ready.future;
     if (_closed) {
-      port.send({
-        'id': 0,
-        'method': 'close',
-        'params': const <String, Object?>{},
-      });
-      isolate.kill(priority: Isolate.immediate);
+      try {
+        await _sendRaw(
+          port,
+          'close',
+          const {},
+        ).timeout(const Duration(seconds: 5));
+      } on Object {
+        // Best-effort graceful close before isolate termination.
+      }
+      await exited.future.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {
+          isolate.kill(priority: Isolate.immediate);
+        },
+      );
       _cleanupPorts('HostMcpHub closed during startup');
       throw StateError('HostMcpHub is closed');
     }
@@ -714,7 +725,6 @@ class HostMcpHub {
             deniedRules: {...asList(params['deniedRules']).whereType<String>()},
           ),
         );
-        final enabled = server.pool.enabledServerNames(sessionKey).toSet();
         final hubServerConfigs = <String, Map<String, Object?>>{};
         final endpoints = <Map<String, Object?>>[];
         for (final name in names) {
@@ -726,13 +736,16 @@ class HostMcpHub {
             originalType: srv.type,
           );
           hubServerConfigs[name] = cfg;
-          if (enabled.contains(name)) {
-            endpoints.add({
-              'name': name,
-              'url': cfg['url'],
-              'headers': cfg['headers'],
-            });
-          }
+          // Emit endpoints for every registered server (including those
+          // disabled at startup): `McpPool` enforces disabled state dynamically
+          // without spawning any process, and mid-session re-enabling works
+          // without restarting the host/CLI session.
+          endpoints.add({
+            'name': name,
+            'type': 'http',
+            'url': cfg['url'],
+            'headers': cfg['headers'],
+          });
         }
         return {'hubServerConfigs': hubServerConfigs, 'endpoints': endpoints};
       case 'unregisterSession':

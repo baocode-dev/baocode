@@ -144,19 +144,57 @@ class McpPool {
   static const Duration defaultConnectTimeout = Duration(seconds: 30);
   static const Duration defaultToolTimeout = Duration(seconds: 600);
 
-  /// Runtime env vars that affect child process resolution or network routing
-  /// and therefore participate in the canonical config fingerprint. Volatile
-  /// per-session variables (e.g. `BAOCODE_SESSION_ID`) are deliberately
-  /// excluded so concurrent sessions share pooled upstreams.
-  static const _fingerprintEnvKeys = [
-    'PATH',
-    'HTTP_PROXY',
-    'HTTPS_PROXY',
-    'NO_PROXY',
-    'ALL_PROXY',
-    'NODE_OPTIONS',
-    'NPM_CONFIG_REGISTRY',
-  ];
+  /// Per-session, shell-instance, and LLM-model-routing environment variables
+  /// excluded from the canonical config fingerprint (and stripped from global
+  /// shared upstreams) so sessions using different models or across app
+  /// restarts share pooled upstreams and hit the persistent schema cache,
+  /// while every other variable in `commandEnvironment` (including project
+  /// `settings.env` credentials, proxy, and TLS roots) participates in the
+  /// fingerprint.
+  static const _volatileEnvKeys = {
+    'baocode_session_id',
+    'baocode_schedule_url',
+    'baocode_schedule_token',
+    'shlvl',
+    'pwd',
+    'oldpwd',
+    '_',
+    'claudecode',
+    'claude_code_entrypoint',
+    'claude_code_gateway_hint_headers',
+    'claude_code_subagent_model',
+    'claude_code_subagent_model_force',
+    'claude_code_always_enable_effort',
+    'claude_code_disable_nonessential_traffic',
+    'claude_code_max_context_tokens',
+    'claude_code_max_output_tokens',
+    'claude_code_use_bedrock',
+    'claude_code_use_vertex',
+    'claude_code_use_foundry',
+    'anthropic_base_url',
+    'anthropic_api_key',
+    'anthropic_auth_token',
+    'anthropic_model',
+    'anthropic_default_opus_model',
+    'anthropic_default_fable_model',
+    'anthropic_default_sonnet_model',
+    'anthropic_default_haiku_model',
+    'anthropic_small_fast_model',
+    'anthropic_custom_headers',
+  };
+
+  static bool _isVolatileEnvKey(String key) {
+    final lower = key.toLowerCase();
+    return _volatileEnvKeys.contains(lower) ||
+        lower.startsWith('baocode_schedule_') ||
+        lower.startsWith('baocode_scheduler_');
+  }
+
+  static Map<String, String> _stripVolatileEnv(Map<String, String> env) =>
+      Map<String, String>.unmodifiable({
+        for (final MapEntry(:key, :value) in env.entries)
+          if (!_isVolatileEnvKey(key)) key: value,
+      });
 
   final McpSchemaCache schemaCache;
   final Duration idleTimeout;
@@ -208,7 +246,8 @@ class McpPool {
     final config = server.config;
     if (config['isolated'] == true ||
         config['shared'] == false ||
-        config['pool'] == false) {
+        config['pool'] == false ||
+        _referencesSessionEnv(config)) {
       return McpPoolScope.isolated;
     }
     if (server.scope == 'project' || server.scope == 'local') {
@@ -243,11 +282,12 @@ class McpPool {
     }
 
     final runtimeEnv = <String, String>{};
-    for (final key in _fingerprintEnvKeys) {
-      final value = _lookupCaseInsensitive(commandEnvironment, key);
-      if (value != null && value.isNotEmpty) {
-        runtimeEnv[key] = value;
-      }
+    final runtimeKeys = [
+      for (final key in commandEnvironment.keys)
+        if (!_isVolatileEnvKey(key)) key,
+    ]..sort();
+    for (final key in runtimeKeys) {
+      runtimeEnv[key] = commandEnvironment[key]!;
     }
 
     final Map<String, Object?> canonical;
@@ -262,7 +302,7 @@ class McpPool {
             key: _expandWithWorkspace('${rawHeaders[key]}', environment, cwd),
       };
       canonical = {
-        'v': 1,
+        'v': 2,
         'type': server.type,
         'url': _expandWithWorkspace(
           asString(config['url']) ?? '',
@@ -291,7 +331,7 @@ class McpPool {
         );
       }
       canonical = {
-        'v': 1,
+        'v': 2,
         'type': 'stdio',
         'command': command,
         'args': args,
@@ -329,6 +369,13 @@ class McpPool {
         cwd: normalizedCwd,
         sessionKey: registration.sessionKey,
       );
+      final isGlobal = poolKey.scope == McpPoolScope.global;
+      final entryEnv = isGlobal
+          ? _stripVolatileEnv(registration.environment)
+          : Map<String, String>.unmodifiable(registration.environment);
+      final entryCmdEnv = isGlobal
+          ? _stripVolatileEnv(registration.commandEnvironment)
+          : Map<String, String>.unmodifiable(registration.commandEnvironment);
       final entry = _entries.putIfAbsent(
         poolKey.id,
         () => _PoolEntry(
@@ -339,12 +386,8 @@ class McpPool {
             config: Map<String, Object?>.of(value.config),
           ),
           cwd: normalizedCwd,
-          environment: Map<String, String>.unmodifiable(
-            registration.environment,
-          ),
-          commandEnvironment: Map<String, String>.unmodifiable(
-            registration.commandEnvironment,
-          ),
+          environment: entryEnv,
+          commandEnvironment: entryCmdEnv,
           oauth: _oauthFor(
             registration.oauthStoreFile,
             registration.environment,
@@ -440,8 +483,8 @@ class McpPool {
       } else if (entry.sessions.isEmpty) {
         if (entry.isLive && entry.inFlightCalls == 0) {
           _armIdleTimer(entry);
-        } else if (!entry.isLive && entry.connecting == null) {
-          _entries.remove(entry.key.id);
+        } else {
+          _pruneEntryIfUnused(entry);
         }
       }
     }
@@ -639,126 +682,132 @@ class McpPool {
 
     // Real execution (`tools/call`, `resources/read`, `prompts/get`, live
     // paginated list, or other RPC): lazily start or reuse pooled upstream.
-    final JsonRpcPeer peer;
+    // Hold `inFlightCalls` BEFORE awaiting `_ensureConnected` so the idle
+    // teardown timer cannot race and disconnect the upstream in the await gap.
+    entry.inFlightCalls++;
+    entry.cancelIdleTimer();
     try {
-      peer = await _ensureConnected(entry, sessionKey: sessionKey);
-    } on McpUnauthorized {
-      return hasId
-          ? _errorResponse(
-              id,
-              401,
-              'Authentication required for MCP server "$serverName"',
-            )
-          : null;
-    } on JsonRpcError catch (error) {
-      return hasId
-          ? _errorResponse(
-              id,
-              error.code ?? -32603,
-              _sanitizeText(entry, error.message),
-            )
-          : null;
-    } on Object catch (error) {
-      return hasId
-          ? _errorResponse(id, -32603, _sanitizeText(entry, '$error'))
-          : null;
-    }
-
-    if (_closed || !_sessions.containsKey(sessionKey)) {
-      return hasId ? _errorResponse(id, -32000, 'MCP session closed') : null;
-    }
-    if (session.isServerDisabled(serverName)) {
-      return hasId
-          ? _errorResponse(id, -32000, 'MCP server "$serverName" is disabled')
-          : null;
-    }
-    if (method == 'tools/call') {
-      final toolName = asString(params['name']);
-      if (toolName != null && session.isToolDisabled(serverName, toolName)) {
+      final JsonRpcPeer peer;
+      try {
+        peer = await _ensureConnected(entry, sessionKey: sessionKey);
+      } on McpUnauthorized {
         return hasId
             ? _errorResponse(
                 id,
-                -32000,
-                'MCP tool "$toolName" on server "$serverName" is disabled',
+                401,
+                'Authentication required for MCP server "$serverName"',
               )
             : null;
+      } on JsonRpcError catch (error) {
+        return hasId
+            ? _errorResponse(
+                id,
+                error.code ?? -32603,
+                _sanitizeText(entry, error.message),
+              )
+            : null;
+      } on Object catch (error) {
+        return hasId
+            ? _errorResponse(id, -32603, _sanitizeText(entry, '$error'))
+            : null;
       }
-    }
 
-    if (!hasId) {
-      await peer.notify(method, hasParams ? params : null).catchError((_) {});
-      return null;
-    }
-
-    entry.inFlightCalls++;
-    entry.cancelIdleTimer();
-    entry.activeRoots = session.roots;
-    final timeout = method == 'tools/call' ? toolTimeout : connectTimeout;
-    try {
-      final result = await peer.request(
-        method,
-        hasParams ? params : null,
-        timeout,
-      );
-      if (method == 'tools/list') {
-        final rawTools = result['tools'];
-        if (rawTools is List && !hasCursor) {
-          final parsed = [for (final item in rawTools) asMap(item)];
-          _updateCachedList(entry, tools: parsed);
-          return {
-            'jsonrpc': '2.0',
-            'id': id,
-            'result': {
-              ...result,
-              'tools': _filterTools(session, serverName, parsed),
-            },
-          };
-        }
-        if (rawTools is List) {
-          final parsed = [for (final item in rawTools) asMap(item)];
-          return {
-            'jsonrpc': '2.0',
-            'id': id,
-            'result': {
-              ...result,
-              'tools': _filterTools(session, serverName, parsed),
-            },
-          };
-        }
-      } else if (method == 'resources/list' && !hasCursor) {
-        final raw = result['resources'];
-        if (raw is List) {
-          _updateCachedList(
-            entry,
-            resources: [for (final item in raw) asMap(item)],
-          );
-        }
-      } else if (method == 'prompts/list' && !hasCursor) {
-        final raw = result['prompts'];
-        if (raw is List) {
-          _updateCachedList(
-            entry,
-            prompts: [for (final item in raw) asMap(item)],
-          );
+      if (_closed || !_sessions.containsKey(sessionKey)) {
+        return hasId ? _errorResponse(id, -32000, 'MCP session closed') : null;
+      }
+      if (session.isServerDisabled(serverName)) {
+        return hasId
+            ? _errorResponse(id, -32000, 'MCP server "$serverName" is disabled')
+            : null;
+      }
+      if (method == 'tools/call') {
+        final toolName = asString(params['name']);
+        if (toolName != null && session.isToolDisabled(serverName, toolName)) {
+          return hasId
+              ? _errorResponse(
+                  id,
+                  -32000,
+                  'MCP tool "$toolName" on server "$serverName" is disabled',
+                )
+              : null;
         }
       }
-      return {'jsonrpc': '2.0', 'id': id, 'result': result};
-    } on McpUnauthorized {
-      entry.lastStatus = 'needs-auth';
-      entry.lastError = null;
-      return _errorResponse(
-        id,
-        401,
-        'Authentication required for MCP server "$serverName"',
-      );
-    } on JsonRpcError catch (error) {
-      return _errorResponse(
-        id,
-        error.code ?? -32603,
-        _sanitizeText(entry, error.message),
-      );
-    } on Object catch (error) {
-      return _errorResponse(id, -32603, _sanitizeText(entry, '$error'));
+
+      if (!hasId) {
+        await peer.notify(method, hasParams ? params : null).catchError((_) {});
+        return null;
+      }
+
+      if (entry.key.scope == McpPoolScope.isolated) {
+        entry.activeRoots = session.roots;
+      }
+      final timeout = method == 'tools/call' ? toolTimeout : connectTimeout;
+      try {
+        final result = await peer.request(
+          method,
+          hasParams ? params : null,
+          timeout,
+        );
+        if (method == 'tools/list') {
+          final rawTools = result['tools'];
+          if (rawTools is List && !hasCursor) {
+            final parsed = [for (final item in rawTools) asMap(item)];
+            _updateCachedList(entry, tools: parsed);
+            return {
+              'jsonrpc': '2.0',
+              'id': id,
+              'result': {
+                ...result,
+                'tools': _filterTools(session, serverName, parsed),
+              },
+            };
+          }
+          if (rawTools is List) {
+            final parsed = [for (final item in rawTools) asMap(item)];
+            return {
+              'jsonrpc': '2.0',
+              'id': id,
+              'result': {
+                ...result,
+                'tools': _filterTools(session, serverName, parsed),
+              },
+            };
+          }
+        } else if (method == 'resources/list' && !hasCursor) {
+          final raw = result['resources'];
+          if (raw is List) {
+            _updateCachedList(
+              entry,
+              resources: [for (final item in raw) asMap(item)],
+            );
+          }
+        } else if (method == 'prompts/list' && !hasCursor) {
+          final raw = result['prompts'];
+          if (raw is List) {
+            _updateCachedList(
+              entry,
+              prompts: [for (final item in raw) asMap(item)],
+            );
+          }
+        }
+        return {'jsonrpc': '2.0', 'id': id, 'result': result};
+      } on McpUnauthorized {
+        entry.lastStatus = 'needs-auth';
+        entry.lastError = null;
+        return _errorResponse(
+          id,
+          401,
+          'Authentication required for MCP server "$serverName"',
+        );
+      } on JsonRpcError catch (error) {
+        return _errorResponse(
+          id,
+          error.code ?? -32603,
+          _sanitizeText(entry, error.message),
+        );
+      } on Object catch (error) {
+        return _errorResponse(id, -32603, _sanitizeText(entry, '$error'));
+      }
     } finally {
       entry.inFlightCalls--;
       entry.lastActivity = _now().toUtc();
@@ -769,6 +818,8 @@ class McpPool {
           unawaited(_disconnectUpstream(entry));
         } else if (entry.isLive && !_closed) {
           _armIdleTimer(entry);
+        } else {
+          _pruneEntryIfUnused(entry);
         }
       }
     }
@@ -923,14 +974,14 @@ class McpPool {
     required String sessionKey,
     Map<String, Object?>? clientInitParams,
   }) async {
-    final peer = await _ensureConnected(
-      entry,
-      sessionKey: sessionKey,
-      clientInitParams: clientInitParams,
-    );
     entry.inFlightCalls++;
     entry.cancelIdleTimer();
     try {
+      final peer = await _ensureConnected(
+        entry,
+        sessionKey: sessionKey,
+        clientInitParams: clientInitParams,
+      );
       final initResult = entry.initResult ?? const <String, Object?>{};
       final caps = asMap(initResult['capabilities']);
       Future<List<Map<String, Object?>>> listAll(
@@ -993,6 +1044,8 @@ class McpPool {
         entry.inFlightCalls = 0;
         if (entry.isLive && !_closed) {
           _armIdleTimer(entry);
+        } else {
+          _pruneEntryIfUnused(entry);
         }
       }
     }
@@ -1013,16 +1066,19 @@ class McpPool {
         when !peer.closed && entry.initResult != null) {
       return Future.value(peer);
     }
+    final expectedGeneration = entry.connectGeneration;
     Future<JsonRpcPeer>? created;
     final run =
         _connectUpstream(
           entry,
+          expectedGeneration: expectedGeneration,
           sessionKey: sessionKey,
           clientInitParams: clientInitParams,
         ).whenComplete(() {
           if (identical(entry.connecting, created)) {
             entry.connecting = null;
           }
+          _pruneEntryIfUnused(entry);
         });
     created = run;
     return entry.connecting = run;
@@ -1030,18 +1086,26 @@ class McpPool {
 
   Future<JsonRpcPeer> _connectUpstream(
     _PoolEntry entry, {
+    required int expectedGeneration,
     required String sessionKey,
     Map<String, Object?>? clientInitParams,
   }) async {
-    await _disconnectUpstream(entry);
-    if (_closed) {
-      throw const JsonRpcError('MCP hub is closed', code: -32000);
+    if (entry.transport != null || entry.peer != null) {
+      await _disconnectUpstream(entry, invalidateConnecting: false);
+    }
+    if (entry.disconnecting case final pendingDisconnect?) {
+      await pendingDisconnect.catchError((Object _) {});
+    }
+    if (_closed || entry.connectGeneration != expectedGeneration) {
+      throw const JsonRpcError('MCP connection superseded', code: -32000);
     }
     entry.lastStatus = 'pending';
     entry.lastError = null;
-    entry.activeRoots =
-        _sessions[sessionKey]?.roots ??
-        entry.sessionRoots.values.expand((r) => r).toSet().toList();
+    if (entry.key.scope == McpPoolScope.isolated) {
+      entry.activeRoots = _sessions[sessionKey]?.roots ?? [entry.cwd];
+    } else {
+      entry.activeRoots = const [];
+    }
     McpTransport? transport;
     JsonRpcPeer? peer;
     try {
@@ -1088,6 +1152,7 @@ class McpPool {
               activeTransport.detail ?? 'The connection closed',
             );
           }
+          _pruneEntryIfUnused(entry);
         },
       );
 
@@ -1095,38 +1160,43 @@ class McpPool {
         connectTimeout,
         onTimeout: () => throw JsonRpcTimeout('start', connectTimeout),
       );
-      if (_closed || !identical(entry.peer, activePeer)) {
+      if (_closed ||
+          entry.connectGeneration != expectedGeneration ||
+          !identical(entry.peer, activePeer)) {
         activePeer.close('closed');
         if (identical(entry.peer, activePeer) ||
             identical(entry.transport, activeTransport)) {
-          await _disconnectUpstream(entry);
+          await _disconnectUpstream(entry, invalidateConnecting: false);
         } else {
           await activeTransport.close().catchError((Object _) {});
         }
-        throw const JsonRpcError('MCP hub is closed', code: -32000);
+        throw const JsonRpcError('MCP connection superseded', code: -32000);
       }
 
       final protocolVersion =
           asString(clientInitParams?['protocolVersion']) ?? mcpProtocolVersion;
       final clientInfo = asMap(clientInitParams?['clientInfo']);
+      final supportsRoots = entry.key.scope != McpPoolScope.global;
       final init = await activePeer.request('initialize', {
         'protocolVersion': protocolVersion,
         'capabilities': {
-          'roots': {'listChanged': false},
+          if (supportsRoots) 'roots': {'listChanged': false},
         },
         'clientInfo': clientInfo.isNotEmpty
             ? clientInfo
             : const {'name': 'baocode-mcp-hub', 'version': '1.0.0'},
       }, connectTimeout);
-      if (_closed || !identical(entry.peer, activePeer)) {
+      if (_closed ||
+          entry.connectGeneration != expectedGeneration ||
+          !identical(entry.peer, activePeer)) {
         activePeer.close('closed');
         if (identical(entry.peer, activePeer) ||
             identical(entry.transport, activeTransport)) {
-          await _disconnectUpstream(entry);
+          await _disconnectUpstream(entry, invalidateConnecting: false);
         } else {
           await activeTransport.close().catchError((Object _) {});
         }
-        throw const JsonRpcError('MCP hub is closed', code: -32000);
+        throw const JsonRpcError('MCP connection superseded', code: -32000);
       }
       if (activeTransport case final StreamableHttpTransport http) {
         http.protocolVersion =
@@ -1142,18 +1212,34 @@ class McpPool {
       }
       return activePeer;
     } on McpUnauthorized {
-      entry.lastStatus = 'needs-auth';
-      entry.lastError = null;
-      await _disconnectUpstream(entry);
+      final current =
+          entry.connectGeneration == expectedGeneration &&
+          identical(entry.peer, peer);
+      if (current) {
+        entry.lastStatus = 'needs-auth';
+        entry.lastError = null;
+        await _disconnectUpstream(entry, invalidateConnecting: false);
+      } else {
+        peer?.close('superseded');
+        await transport?.close().catchError((Object _) {});
+      }
       rethrow;
     } on Object catch (error) {
-      final detail = transport?.detail;
-      final raw = detail == null || detail.isEmpty
-          ? '$error'
-          : '$error\n$detail';
-      entry.lastStatus = 'failed';
-      entry.lastError = _sanitizeText(entry, raw);
-      await _disconnectUpstream(entry);
+      final current =
+          entry.connectGeneration == expectedGeneration &&
+          identical(entry.peer, peer);
+      if (current) {
+        final detail = transport?.detail;
+        final raw = detail == null || detail.isEmpty
+            ? '$error'
+            : '$error\n$detail';
+        entry.lastStatus = 'failed';
+        entry.lastError = _sanitizeText(entry, raw);
+        await _disconnectUpstream(entry, invalidateConnecting: false);
+      } else {
+        peer?.close('superseded');
+        await transport?.close().catchError((Object _) {});
+      }
       rethrow;
     }
   }
@@ -1167,12 +1253,15 @@ class McpPool {
       case 'ping':
         return const <String, Object?>{};
       case 'roots/list':
-        final roots = entry.activeRoots.isNotEmpty
-            ? entry.activeRoots
-            : entry.sessionRoots.values.expand((r) => r).toSet().toList();
+        if (entry.key.scope == McpPoolScope.global) {
+          throw JsonRpcError('Method not found: $method', code: -32601);
+        }
+        final roots = entry.key.scope == McpPoolScope.isolated
+            ? (entry.activeRoots.isNotEmpty ? entry.activeRoots : [entry.cwd])
+            : [entry.cwd];
         return {
           'roots': [
-            for (final dir in roots.isEmpty ? [entry.cwd] : roots)
+            for (final dir in roots)
               {'uri': Uri.directory(dir).toString(), 'name': p.basename(dir)},
           ],
         };
@@ -1186,6 +1275,7 @@ class McpPool {
     if (method == 'notifications/tools/list_changed' ||
         method == 'notifications/resources/list_changed' ||
         method == 'notifications/prompts/list_changed') {
+      schemaCache.invalidate(entry.key.fingerprint);
       final sessionKey = entry.sessions.firstOrNull ?? '';
       unawaited(
         _ensureProbed(
@@ -1225,6 +1315,17 @@ class McpPool {
     );
   }
 
+  void _pruneEntryIfUnused(_PoolEntry entry) {
+    if (!_closed &&
+        entry.sessions.isEmpty &&
+        !entry.isLive &&
+        entry.connecting == null &&
+        entry.inFlightCalls == 0 &&
+        identical(_entries[entry.key.id], entry)) {
+      _entries.remove(entry.key.id);
+    }
+  }
+
   void _armIdleTimer(_PoolEntry entry) {
     entry.cancelIdleTimer();
     if (_closed || !entry.isLive || entry.inFlightCalls > 0) return;
@@ -1238,15 +1339,21 @@ class McpPool {
       }
       unawaited(
         _disconnectUpstream(entry).whenComplete(() {
-          if (entry.sessions.isEmpty && !entry.isLive) {
-            _entries.remove(entry.key.id);
-          }
+          _pruneEntryIfUnused(entry);
         }),
       );
     });
   }
 
-  Future<void> _disconnectUpstream(_PoolEntry entry) async {
+  Future<void> _disconnectUpstream(
+    _PoolEntry entry, {
+    bool invalidateConnecting = true,
+  }) {
+    if (invalidateConnecting) {
+      entry.connectGeneration++;
+      entry.connecting = null;
+      entry.probing = null;
+    }
     entry.cancelIdleTimer();
     final sub = entry.subscription;
     final transport = entry.transport;
@@ -1260,13 +1367,32 @@ class McpPool {
     if (sub != null) {
       unawaited(sub.cancel().catchError((Object _) {}));
     }
-    if (transport != null) {
-      try {
-        await transport.close();
-      } on Object {
-        // Already exited.
-      }
+    final previous = entry.disconnecting;
+    if (transport == null && previous == null) {
+      return Future.value();
     }
+    late final Future<void> run;
+    run =
+        () async {
+          if (previous != null) {
+            await previous.catchError((Object _) {});
+          }
+          if (transport != null) {
+            try {
+              await transport.close().timeout(
+                const Duration(seconds: 8),
+                onTimeout: () {},
+              );
+            } on Object {
+              // Already exited.
+            }
+          }
+        }().whenComplete(() {
+          if (identical(entry.disconnecting, run)) {
+            entry.disconnecting = null;
+          }
+        });
+    return entry.disconnecting = run;
   }
 
   McpOAuth? _oauthFor(String? storeFile, Map<String, String> environment) {
@@ -1354,6 +1480,19 @@ class McpPool {
         .replaceFirst(RegExp(r'\?$'), '');
   }
 
+  static bool _referencesSessionEnv(Map<String, Object?> config) {
+    bool matches(Object? value) {
+      if (value is String) {
+        return value.contains(r'${BAOCODE_SESSION_ID}');
+      }
+      if (value is List) return value.any(matches);
+      if (value is Map) return value.values.any(matches);
+      return false;
+    }
+
+    return matches(config);
+  }
+
   static bool _referencesWorkspaceOrRelativePath(
     Map<String, Object?> config,
     Map<String, String> environment,
@@ -1367,7 +1506,7 @@ class McpPool {
     final rawCmd = asString(config['command']);
     if (rawCmd != null) {
       final expanded = McpManager.expandEnv(rawCmd, environment).trim();
-      if (_isRelativePathToken(expanded)) return true;
+      if (_isRelativePathToken(expanded, isCommand: true)) return true;
     }
     for (final item in asList(config['args'])) {
       final expanded = McpManager.expandEnv('$item', environment).trim();
@@ -1413,7 +1552,55 @@ class McpPool {
     return (walk(config)! as Map).cast<String, Object?>();
   }
 
-  static bool _isRelativePathToken(String token) {
+  static final RegExp _urlSchemePattern = RegExp(
+    r'^[a-zA-Z][a-zA-Z0-9+.-]*://',
+  );
+  static final RegExp _windowsDriveAbsolute = RegExp(r'^[a-zA-Z]:[\\/]');
+  static final RegExp _scopedNpmPackage = RegExp(
+    r'^@[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+(?:@[^\s/\\]+)?$',
+  );
+  static const _relativeFileExtensions = {
+    '.js',
+    '.mjs',
+    '.cjs',
+    '.ts',
+    '.mts',
+    '.cts',
+    '.py',
+    '.pyw',
+    '.sh',
+    '.bash',
+    '.zsh',
+    '.bat',
+    '.cmd',
+    '.ps1',
+    '.rb',
+    '.pl',
+    '.php',
+    '.lua',
+    '.jar',
+    '.json',
+    '.jsonc',
+    '.yaml',
+    '.yml',
+    '.toml',
+    '.ini',
+    '.cfg',
+    '.conf',
+    '.env',
+    '.db',
+    '.sqlite',
+    '.sqlite3',
+    '.sock',
+  };
+
+  static bool _isAbsoluteAnyPlatform(String token) =>
+      token.startsWith('/') ||
+      token.startsWith(r'\\') ||
+      _windowsDriveAbsolute.hasMatch(token) ||
+      p.isAbsolute(token);
+
+  static bool _isRelativePathToken(String token, {bool isCommand = false}) {
     if (token.isEmpty) return false;
     if (token == '.' || token == '..') return true;
     if (token.startsWith('./') ||
@@ -1422,15 +1609,31 @@ class McpPool {
         token.startsWith(r'..\')) {
       return true;
     }
-    final eq = token.indexOf('=');
-    if (eq > 0) {
-      final rhs = token.substring(eq + 1);
-      if (rhs == '.' ||
-          rhs == '..' ||
-          rhs.startsWith('./') ||
-          rhs.startsWith('../') ||
-          rhs.startsWith(r'.\') ||
-          rhs.startsWith(r'..\')) {
+    if (!isCommand) {
+      final eq = token.indexOf('=');
+      if (eq > 0 && token.startsWith('-')) {
+        return _isRelativePathToken(token.substring(eq + 1));
+      }
+      if (token.startsWith('-')) return false;
+    }
+    if (_urlSchemePattern.hasMatch(token)) return false;
+    if (_isAbsoluteAnyPlatform(token)) return false;
+    if (token.startsWith('~/') || token.startsWith(r'~\')) return false;
+    if (_scopedNpmPackage.hasMatch(token)) return false;
+
+    // Any remaining token with a path separator (`scripts/mcp.sh`,
+    // `tools/mcp.py`, `dist\index.js`) resolves relative to `cwd`.
+    if (token.contains('/') || token.contains(r'\')) {
+      return true;
+    }
+    // For bare command names (e.g. `node`, `npx`, `npx.cmd`, `python.exe`),
+    // PATH resolution applies rather than `cwd`. For bare arguments (e.g.
+    // `server.js`, `mcp.py`, `config.json`), treat local script/config files
+    // as workspace-relative.
+    if (isCommand) return false;
+    final lower = token.toLowerCase();
+    for (final ext in _relativeFileExtensions) {
+      if (lower.endsWith(ext) && lower.length > ext.length) {
         return true;
       }
     }
@@ -1449,15 +1652,6 @@ class McpPool {
   static String _normalizeCwd(String cwd) {
     final normalized = p.normalize(cwd);
     return normalized;
-  }
-
-  static String? _lookupCaseInsensitive(Map<String, String> map, String key) {
-    if (map.containsKey(key)) return map[key];
-    final lower = key.toLowerCase();
-    for (final MapEntry(key: k, :value) in map.entries) {
-      if (k.toLowerCase() == lower) return value;
-    }
-    return null;
   }
 
   static Map<String, Object?> _errorResponse(
@@ -1572,7 +1766,9 @@ class _PoolEntry {
   McpTransport? transport;
   JsonRpcPeer? peer;
   StreamSubscription<Map<String, Object?>>? subscription;
+  int connectGeneration = 0;
   Future<JsonRpcPeer>? connecting;
+  Future<void>? disconnecting;
   Future<McpCachedSchema>? probing;
   Map<String, Object?>? initResult;
   List<Map<String, Object?>> lastTools = const [];
