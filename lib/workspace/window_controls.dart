@@ -14,6 +14,7 @@ import '../chat/composer/file_drop.dart';
 import '../platform/app_platform.dart';
 import '../platform/event_log.dart';
 import '../platform/native_path.dart';
+import '../platform/uuremote_paste.dart';
 import '../theme/app_theme.dart' show AppMetrics;
 
 /// One of the window's own buttons, over a header the app draws itself: the
@@ -595,9 +596,34 @@ abstract final class WindowControls {
     if (AppPlatform.isLinux) return true;
     if (!hasNativeMenus) return false;
     try {
-      return await _channel.invokeMethod<bool>('canPaste') ?? false;
+      if (await _channel.invokeMethod<bool>('canPaste') ?? false) return true;
     } on MissingPluginException {
       return false;
+    }
+    if (!AppPlatform.isMacOS) return false;
+    final fallback = await uuRemoteClearedPasteFallback(
+      readPasteboardState: pasteboardState,
+    );
+    return fallback.isNotEmpty;
+  }
+
+  /// Snapshot of the macOS general pasteboard (`changeCount` and whether it
+  /// currently holds no types), without reading any pasteboard data.
+  static Future<PasteboardState?> pasteboardState() async {
+    if (!AppPlatform.isMacOS) return null;
+    try {
+      final state = await _main.invokeMapMethod<Object?, Object?>(
+        'pasteboardState',
+      );
+      if (state case {
+        'changeCount': final int changeCount,
+        'isEmpty': final bool isEmpty,
+      }) {
+        return (changeCount: changeCount, isEmpty: isEmpty);
+      }
+      return null;
+    } on MissingPluginException {
+      return null;
     }
   }
 
@@ -653,9 +679,28 @@ abstract final class WindowControls {
       _images('readPasteboardImages');
 
   /// Files and folders copied to the clipboard (in Finder, Explorer, the
-  /// IDE's explorer…).
-  static Future<List<ComposerFile>> readPasteboardFiles() =>
-      _files('readPasteboardFiles');
+  /// IDE's explorer…). When [materialize] is true (the default, for an actual
+  /// paste), macOS UU Remote 0-byte lazy-transfer sentinels are materialized
+  /// into their real files; pass `materialize: false` for non-paste probes
+  /// (such as context menu enablement). Pass `useClearedFallback: false` when
+  /// taking a raw snapshot of what is currently on the pasteboard (such as
+  /// right after copying/cutting inside the explorer).
+  static Future<List<ComposerFile>> readPasteboardFiles({
+    bool materialize = true,
+    bool useClearedFallback = true,
+  }) async {
+    final files = await _files('readPasteboardFiles');
+    if (!AppPlatform.isMacOS) return files;
+    if (files.isEmpty) {
+      if (!useClearedFallback) return files;
+      return uuRemoteClearedPasteFallback(readPasteboardState: pasteboardState);
+    }
+    if (!materialize) return files;
+    return resolveUuRemotePasteFiles(
+      files,
+      readPasteboardState: pasteboardState,
+    );
+  }
 
   /// Puts [paths] on the clipboard as files, as Finder and Explorer copy
   /// them: pasted there, they are copied; pasted in the composer, they are

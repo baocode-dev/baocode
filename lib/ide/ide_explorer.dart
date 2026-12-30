@@ -794,9 +794,15 @@ class IdeExplorerClipboard {
 
 /// The files and folders on the system's clipboard; none when it cannot be
 /// read.
-Future<List<ComposerFile>> _systemClipboardFiles() async {
+Future<List<ComposerFile>> _systemClipboardFiles({
+  bool materialize = true,
+  bool useClearedFallback = true,
+}) async {
   try {
-    return await WindowControls.readPasteboardFiles();
+    return await WindowControls.readPasteboardFiles(
+      materialize: materialize,
+      useClearedFallback: useClearedFallback,
+    );
   } on PlatformException {
     return const [];
   }
@@ -1791,7 +1797,12 @@ class IdeExplorerState extends State<IdeExplorer>
       ],
       cut: cut,
       system: written.then(
-        (_) async => _pathsOf(await _systemClipboardFiles()),
+        (_) async => _pathsOf(
+          await _systemClipboardFiles(
+            materialize: false,
+            useClearedFallback: false,
+          ),
+        ),
       ),
     );
   }
@@ -1820,10 +1831,11 @@ class IdeExplorerState extends State<IdeExplorer>
   /// What a paste puts in: what was cut or copied here, unless other files
   /// were copied to the system's clipboard since, which are copied in
   /// ([external]: this machine's); null for nothing.
-  Future<({List<ComposerFile> files, bool cut, bool external})?>
-  _toPaste() async {
+  Future<({List<ComposerFile> files, bool cut, bool external})?> _toPaste({
+    bool materialize = true,
+  }) async {
     final clipboard = _controller.clipboard;
-    final system = await _systemClipboardFiles();
+    final system = await _systemClipboardFiles(materialize: materialize);
     if (clipboard != null &&
         (system.isEmpty ||
             setEquals(_pathsOf(system), await clipboard.system))) {
@@ -2197,7 +2209,7 @@ class IdeExplorerState extends State<IdeExplorer>
     final targets = target == null
         ? const <IdeExplorerRow>[]
         : _targets(target);
-    final canPaste = isFolder && await _toPaste() != null;
+    final canPaste = isFolder && await _toPaste(materialize: false) != null;
     if (!mounted) return;
     final multiple = targets.length > 1;
     final mac = ideUsesMacKeys;
