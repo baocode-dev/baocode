@@ -1529,5 +1529,388 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'P1-1 regression: removing a dragged node mid-drag or flipping activeOnly clears active drag state, prevents stale offsets on respawn, and preserves 304-node Overview LOD',
+      (tester) async {
+        final boardKey = Object();
+        final baseTs = DateTime.utc(2026, 12, 30, 15, 0);
+
+        OrchestratorSnapshot buildSnap({
+          required bool includeVictim,
+          bool victimWorking = true,
+          bool keepSecondActive = true,
+        }) {
+          final members = <OrchestratorMemberView>[
+            for (var i = 1; i <= 301; i++)
+              OrchestratorMemberView(
+                name: 'h-${i.toString().padLeft(3, '0')}',
+                sessionId: 'sid-h-$i',
+                agent: 'codex',
+                agentLabel: 'Codex',
+                model: 'gpt-5.4-codex',
+                status: OrchestratorLiveStatus.stopped,
+                taskDone: true,
+                lastPostSeq: i,
+              ),
+            if (keepSecondActive)
+              OrchestratorMemberView(
+                name: 'active-anchor',
+                sessionId: 'sid-anchor',
+                agent: 'antigravity',
+                agentLabel: 'Antigravity',
+                model: 'gemini-4-neon',
+                status: OrchestratorLiveStatus.working,
+                lastPostSeq: 400,
+              ),
+            if (includeVictim)
+              OrchestratorMemberView(
+                name: 'drag-victim',
+                sessionId: 'sid-victim',
+                agent: 'antigravity',
+                agentLabel: 'Antigravity',
+                model: 'gemini-4-neon',
+                status: victimWorking
+                    ? OrchestratorLiveStatus.working
+                    : OrchestratorLiveStatus.stopped,
+                taskDone: !victimWorking,
+                lastPostSeq: 401,
+              ),
+          ];
+          final edges = <OrchestratorEdge>[
+            for (var i = 1; i <= 301; i++)
+              OrchestratorEdge(
+                from: orchestratorCoordinatorName,
+                to: 'h-${i.toString().padLeft(3, '0')}',
+                directCount: 1,
+              ),
+            if (keepSecondActive)
+              const OrchestratorEdge(
+                from: orchestratorCoordinatorName,
+                to: 'active-anchor',
+                directCount: 2,
+              ),
+            if (includeVictim)
+              const OrchestratorEdge(
+                from: orchestratorCoordinatorName,
+                to: 'drag-victim',
+                directCount: 2,
+              ),
+            if (includeVictim && keepSecondActive)
+              const OrchestratorEdge(
+                from: 'drag-victim',
+                to: 'active-anchor',
+                directCount: 1,
+              ),
+          ];
+          return OrchestratorSnapshot(
+            title: 'Drag eviction guard',
+            head: 402,
+            members: members,
+            messages: [
+              OrchestratorBoardMessage(
+                seq: 400,
+                ts: baseTs,
+                from: orchestratorCoordinatorName,
+                text: '@active-anchor start',
+                mentions: const ['active-anchor'],
+              ),
+            ],
+            edges: edges,
+          );
+        }
+
+        int countMountedCards() => find
+            .byWidgetPredicate(
+              (w) =>
+                  w.key is ValueKey<String> &&
+                  (w.key! as ValueKey<String>).value.startsWith('graph-node-'),
+            )
+            .evaluate()
+            .length;
+
+        // 1. Mount in Active-only focus (coordinator + active-anchor + drag-victim).
+        await tester.pumpWidget(
+          _wrapGraph(buildSnap(includeVictim: true), boardKey: boardKey),
+        );
+        await _pumpFrames(tester);
+        final state = tester.state(find.byType(OrchestratorGraphView));
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isTrue);
+
+        final victimFinder = find.byKey(
+          const ValueKey('graph-node-drag-victim'),
+        );
+        expect(victimFinder, findsOneWidget);
+        final victimBaseRect = OrchestratorGraphView.debugNodeRectsFor(
+          state,
+        )['drag-victim']!;
+
+        // 2. Press & drag `drag-victim` and KEEP pointer held down (no `up()`).
+        final drag = await tester.startGesture(
+          tester.getCenter(victimFinder),
+          kind: PointerDeviceKind.mouse,
+        );
+        await drag.moveBy(const Offset(12, 0));
+        await tester.pump();
+        final staticPainterBefore = tester
+            .widget<CustomPaint>(
+              find.byKey(const ValueKey('orchestrator-graph-painter')),
+            )
+            .painter!;
+        await drag.moveBy(const Offset(40, 28));
+        await tester.pump();
+        final staticPainterDuring = tester
+            .widget<CustomPaint>(
+              find.byKey(const ValueKey('orchestrator-graph-painter')),
+            )
+            .painter!;
+        expect(
+          OrchestratorGraphView.debugDraggingNodeFor(state),
+          'drag-victim',
+        );
+        // P2 guard: `_StaticGraphEdgesPainter` must NOT repaint per drag pixel!
+        expect(staticPainterDuring.shouldRepaint(staticPainterBefore), isFalse);
+
+        // 3. While still holding the drag gesture, remove `drag-victim` from
+        //    the snapshot -> Flutter unmounts its GestureDetector without
+        //    firing `onPanEnd`; drag state MUST clear immediately!
+        await tester.pumpWidget(
+          _wrapGraph(buildSnap(includeVictim: false), boardKey: boardKey),
+        );
+        await _pumpFrames(tester);
+        expect(tester.takeException(), isNull);
+        expect(OrchestratorGraphView.debugDraggingNodeFor(state), isNull);
+        await drag.up();
+        await drag.removePointer();
+        await _pumpFrames(tester);
+
+        // 4. Respawn `drag-victim` -> MUST NOT inherit stale drag offset!
+        await tester.pumpWidget(
+          _wrapGraph(buildSnap(includeVictim: true), boardKey: boardKey),
+        );
+        await _pumpFrames(tester);
+        final respawnedRect = OrchestratorGraphView.debugNodeRectsFor(
+          state,
+        )['drag-victim']!;
+        expect(respawnedRect, equals(victimBaseRect));
+
+        // 5. Demote `drag-victim` out of activeOnly scope mid-drag -> drag
+        //    state also clears cleanly even though node remains in historical!
+        final drag2 = await tester.startGesture(
+          tester.getCenter(victimFinder),
+          kind: PointerDeviceKind.mouse,
+        );
+        await drag2.moveBy(const Offset(18, 12));
+        await tester.pump();
+        expect(
+          OrchestratorGraphView.debugDraggingNodeFor(state),
+          'drag-victim',
+        );
+        await tester.pumpWidget(
+          _wrapGraph(
+            buildSnap(includeVictim: true, victimWorking: false),
+            boardKey: boardKey,
+          ),
+        );
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugDraggingNodeFor(state), isNull);
+        await drag2.up();
+        await drag2.removePointer();
+        await _pumpFrames(tester);
+
+        // 6. Switch to All (304 nodes) and tap Overview -> MUST enter Canvas
+        //    LOD with 0 mounted cards (never stuck with LOD disabled!).
+        await tester.tap(find.byKey(const ValueKey('graph-scope-all')));
+        await _pumpFrames(tester);
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugNodeRectsFor(state).length, 304);
+        expect(OrchestratorGraphView.debugIsLodModeFor(state), isTrue);
+        expect(countMountedCards(), 0);
+        expect(OrchestratorGraphView.debugMountedNodeCardCountFor(state), 0);
+
+        // 7. Reset back to near-view and verify another node (`active-anchor`)
+        //    still drags smoothly.
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugIsLodModeFor(state), isFalse);
+        final anchorFinder = find.byKey(
+          const ValueKey('graph-node-active-anchor'),
+        );
+        expect(anchorFinder, findsOneWidget);
+        final anchorBefore = tester.getCenter(anchorFinder);
+        final drag3 = await tester.startGesture(
+          anchorBefore,
+          kind: PointerDeviceKind.mouse,
+        );
+        await drag3.moveBy(const Offset(10, 0));
+        await tester.pump();
+        await drag3.moveBy(const Offset(24, 14));
+        await tester.pump();
+        await drag3.up();
+        await drag3.removePointer();
+        await _pumpFrames(tester);
+        expect(
+          tester.getCenter(anchorFinder).dx,
+          greaterThan(anchorBefore.dx + 12),
+        );
+        expect(OrchestratorGraphView.debugDraggingNodeFor(state), isNull);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'P1-2 regression: hover overlay and LOD hover card painters invalidate cleanly when geometry or hovered node status changes while pointer stays stationary',
+      (tester) async {
+        final boardKey = Object();
+
+        OrchestratorSnapshot makeSnap({
+          required bool workerWorking,
+          bool includeExtraNode = false,
+        }) => OrchestratorSnapshot(
+          title: 'Hover invalidation guard',
+          head: 350,
+          members: [
+            for (var i = 1; i <= 300; i++)
+              OrchestratorMemberView(
+                name: 'hist-${i.toString().padLeft(3, '0')}',
+                agent: 'codex',
+                agentLabel: 'Codex',
+                status: OrchestratorLiveStatus.stopped,
+                taskDone: true,
+                lastPostSeq: i,
+              ),
+            OrchestratorMemberView(
+              name: 'watched-worker',
+              agent: 'antigravity',
+              agentLabel: 'Antigravity',
+              status: workerWorking
+                  ? OrchestratorLiveStatus.working
+                  : OrchestratorLiveStatus.stopped,
+              taskDone: !workerWorking,
+              lastPostSeq: 310,
+            ),
+            if (includeExtraNode)
+              OrchestratorMemberView(
+                name: 'late-arrival',
+                agent: 'codex',
+                agentLabel: 'Codex',
+                status: OrchestratorLiveStatus.working,
+                lastPostSeq: 320,
+              ),
+          ],
+          edges: [
+            for (var i = 1; i <= 300; i++)
+              OrchestratorEdge(
+                from: orchestratorCoordinatorName,
+                to: 'hist-${i.toString().padLeft(3, '0')}',
+                directCount: 1,
+              ),
+            const OrchestratorEdge(
+              from: orchestratorCoordinatorName,
+              to: 'watched-worker',
+              directCount: 2,
+            ),
+            if (includeExtraNode)
+              const OrchestratorEdge(
+                from: orchestratorCoordinatorName,
+                to: 'late-arrival',
+                directCount: 1,
+              ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          _wrapGraph(makeSnap(workerWorking: true), boardKey: boardKey),
+        );
+        await _pumpFrames(tester);
+        final state = tester.state(find.byType(OrchestratorGraphView));
+
+        // Switch to All -> Overview LOD so both hover overlay and LOD hover
+        // card painters are active when hovering `watched-worker`.
+        await tester.tap(find.byKey(const ValueKey('graph-scope-all')));
+        await _pumpFrames(tester);
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugIsLodModeFor(state), isTrue);
+
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(mouse.removePointer);
+        await mouse.addPointer(location: Offset.zero);
+        await mouse.moveTo(
+          OrchestratorGraphView.debugNodeGlobalCenterFor(
+            state,
+            'watched-worker',
+          )!,
+        );
+        await tester.pump();
+        expect(
+          OrchestratorGraphView.debugHoveredNodeFor(state),
+          'watched-worker',
+        );
+
+        final hoverPainter1 = tester
+            .widget<CustomPaint>(
+              find.byKey(const ValueKey('orchestrator-graph-hover-painter')),
+            )
+            .painter!;
+        final lodCardPainter1 = tester
+            .widget<CustomPaint>(
+              find.byKey(
+                const ValueKey('orchestrator-graph-lod-hover-card-painter'),
+              ),
+            )
+            .painter!;
+
+        // 1. Add a new member while pointer stays stationary -> layout geometry
+        //    changes -> hover overlay painter MUST report shouldRepaint == true!
+        await tester.pumpWidget(
+          _wrapGraph(
+            makeSnap(workerWorking: true, includeExtraNode: true),
+            boardKey: boardKey,
+          ),
+        );
+        await _pumpFrames(tester);
+        final hoverPainter2 = tester
+            .widget<CustomPaint>(
+              find.byKey(const ValueKey('orchestrator-graph-hover-painter')),
+            )
+            .painter!;
+        expect(hoverPainter2.shouldRepaint(hoverPainter1), isTrue);
+
+        // 2. Transition `watched-worker` working -> done (stopped + taskDone)
+        //    while hovering -> LOD hover card painter MUST report shouldRepaint!
+        final lodCardPainterBeforeStatus = tester
+            .widget<CustomPaint>(
+              find.byKey(
+                const ValueKey('orchestrator-graph-lod-hover-card-painter'),
+              ),
+            )
+            .painter!;
+        await tester.pumpWidget(
+          _wrapGraph(
+            makeSnap(workerWorking: false, includeExtraNode: true),
+            boardKey: boardKey,
+          ),
+        );
+        await _pumpFrames(tester);
+        final lodCardPainterAfterStatus = tester
+            .widget<CustomPaint>(
+              find.byKey(
+                const ValueKey('orchestrator-graph-lod-hover-card-painter'),
+              ),
+            )
+            .painter!;
+        expect(
+          lodCardPainterAfterStatus.shouldRepaint(lodCardPainterBeforeStatus),
+          isTrue,
+        );
+        expect(
+          lodCardPainterAfterStatus.shouldRepaint(lodCardPainter1),
+          isTrue,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

@@ -3,7 +3,7 @@ import 'dart:typed_data' show Float32List;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart'
-    show ValueListenable, listEquals, mapEquals, setEquals, visibleForTesting;
+    show ValueListenable, listEquals, setEquals, visibleForTesting;
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, PointerHoverEvent, PointerScrollEvent;
 import 'package:flutter/material.dart';
@@ -148,6 +148,11 @@ class OrchestratorGraphView extends StatefulWidget {
   @visibleForTesting
   static String? debugHoveredNodeFor(State state) =>
       (state as _OrchestratorGraphViewState)._hoveredNodeNotifier.value;
+
+  /// Canonical id of the node currently being dragged, or `null` when idle.
+  @visibleForTesting
+  static String? debugDraggingNodeFor(State state) =>
+      (state as _OrchestratorGraphViewState)._draggingNodeCanonical;
 
   /// Number of mounted interactive `_GraphNodeCard` widgets (0 in Canvas LOD).
   @visibleForTesting
@@ -457,6 +462,13 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     _rebuildDerivedListenables();
   }
 
+  void _clearActiveDragState() {
+    _draggingNodeCanonical = null;
+    _dragMovedDuringActivePan = false;
+    _dragStartScenePos = null;
+    _dragInitialOffset = Offset.zero;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -470,10 +482,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       _userActiveOnlyOverride = null;
       _hasResolvedInitialScope = false;
       _dragOffsets.clear();
-      _draggingNodeCanonical = null;
-      _dragMovedDuringActivePan = false;
-      _dragStartScenePos = null;
-      _dragInitialOffset = Offset.zero;
+      _clearActiveDragState();
       _dragRevision += 1;
       _replaceCameraController(clearHover: true);
     }
@@ -512,6 +521,11 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       return;
     }
     setState(() {
+      final hadActiveDragMove = _dragMovedDuringActivePan;
+      _clearActiveDragState();
+      if (hadActiveDragMove) {
+        _dragRevision += 1;
+      }
       _userActiveOnlyOverride = activeOnly;
       _lastEffectiveActiveOnly = activeOnly;
       _hasResolvedInitialScope = true;
@@ -797,9 +811,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     if (_dragOffsets.isNotEmpty || _draggingNodeCanonical != null) {
       setState(() {
         _dragOffsets.clear();
-        _draggingNodeCanonical = null;
-        _dragStartScenePos = null;
-        _dragInitialOffset = Offset.zero;
+        _clearActiveDragState();
         _dragRevision += 1;
       });
     }
@@ -882,10 +894,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     if (_draggingNodeCanonical != canonicalId) return;
     final moved = _dragMovedDuringActivePan;
     setState(() {
-      _draggingNodeCanonical = null;
-      _dragMovedDuringActivePan = false;
-      _dragStartScenePos = null;
-      _dragInitialOffset = Offset.zero;
+      _clearActiveDragState();
       if (moved) {
         // Finalize optimal 4-pass port routing once on drop and bake all edges
         // cleanly back into the static Picture.
@@ -2261,8 +2270,9 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
             isLeftToRight: base.isLeftToRight,
           );
 
-    // Replace only the incident edges in edgesByNode[draggedId] (and update
-    // preparedEdges when small-degree so geometry probes stay exact mid-drag).
+    // Replace incident edges in edgesByNode[draggedId], refresh direct
+    // neighbors for small-degree workers so hovering a neighbor during drag
+    // paints live coordinates, and update preparedEdges for geometry probes.
     final updatedEdgesByNode = Map<String, List<_PreparedEdge>>.of(
       prev.edgesByNode,
     )..[draggedId] = reroutedIncident;
@@ -2271,8 +2281,27 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         reroutedIncident.length == incidentIndices.length &&
         prev.preparedEdges.length == prev.visibleEdges.length) {
       updatedPreparedEdges = List<_PreparedEdge>.of(prev.preparedEdges);
+      final reroutedByNeighbor = <String, List<_PreparedEdge>>{};
       for (var k = 0; k < incidentIndices.length; k++) {
-        updatedPreparedEdges[incidentIndices[k]] = reroutedIncident[k];
+        final pe = reroutedIncident[k];
+        updatedPreparedEdges[incidentIndices[k]] = pe;
+        final other = pe.edge.fromCanonical == draggedId
+            ? pe.edge.toCanonical
+            : pe.edge.fromCanonical;
+        if (other != draggedId) {
+          (reroutedByNeighbor[other] ??= <_PreparedEdge>[]).add(pe);
+        }
+      }
+      for (final entry in reroutedByNeighbor.entries) {
+        final prevOther = prev.edgesByNode[entry.key];
+        if (prevOther == null) continue;
+        updatedEdgesByNode[entry.key] = [
+          for (final existing in prevOther)
+            if (existing.edge.fromCanonical != draggedId &&
+                existing.edge.toCanonical != draggedId)
+              existing,
+          ...entry.value,
+        ];
       }
     }
 
@@ -2685,11 +2714,27 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   @override
   Widget build(BuildContext context) {
     final model = _getModel();
+    if (_dragOffsets.isNotEmpty) {
+      _dragOffsets.removeWhere((k, _) => !model.nodeByCanonical.containsKey(k));
+    }
+    if (_draggingNodeCanonical != null &&
+        !model.nodeByCanonical.containsKey(_draggingNodeCanonical)) {
+      final hadMoved = _dragMovedDuringActivePan;
+      _clearActiveDragState();
+      if (hadMoved) {
+        _dragRevision += 1;
+      }
+    }
     final activeOnly = _resolveActiveOnly(model);
     if (_hasResolvedInitialScope && activeOnly != _lastEffectiveActiveOnly) {
       // Auto-flip between Active-only and All (e.g. crossing the historical
-      // threshold or last active worker stopping): safely reset camera to
-      // identity without notifying mounted listeners during build.
+      // threshold or last active worker stopping): clear any active drag and
+      // safely reset camera to identity without notifying listeners mid-build.
+      final hadMoved = _dragMovedDuringActivePan;
+      _clearActiveDragState();
+      if (hadMoved) {
+        _dragRevision += 1;
+      }
       _replaceCameraController(clearHover: true);
     }
     _hasResolvedInitialScope = true;
@@ -2702,6 +2747,8 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     final l10n = context.l10n;
     if (model.nodes.isEmpty) {
       _lastArchiveDividerLabel = null;
+      _dragOffsets.clear();
+      _clearActiveDragState();
       if (_staticEdgesPicture != null) {
         _retirePicture(_staticEdgesPicture);
         _staticEdgesPicture = null;
@@ -2797,6 +2844,13 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                     viewport,
                     activeOnly: activeOnly,
                   );
+                  if (_draggingNodeCanonical != null &&
+                      !layout.rects.containsKey(_draggingNodeCanonical)) {
+                    // Dragged card was hidden (e.g. demoted out of activeOnly
+                    // scope) without Flutter firing onPanEnd: clear drag state
+                    // before LOD resolution and static edges Picture lookup.
+                    _clearActiveDragState();
+                  }
                   _lastViewportSize = viewport;
                   _lastFitMatrix = layout.fitMatrix;
 
@@ -2830,20 +2884,25 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                     countFontSize: countFontSize,
                   );
 
-                  final lodSpecVersion = _lodNodesCache.updateSpec(
-                    geometryToken: _layoutGeometryToken,
-                    layout: layout,
-                    model: model,
-                    coordinatorStreaming: widget.coordinatorStreaming,
-                    isDark: isDark,
-                    fillColor: nodeFillColor,
-                    textColor: nodeTextColor,
-                    mutedColor: nodeMutedColor,
-                    accentColor: accent,
-                    passColor: passColor,
-                    warnColor: warnColor,
-                    rejectColor: rejectColor,
-                  );
+                  // Defer LOD visual spec refresh while actively dragging a
+                  // card in Widget mode so drag frames stay O(deg(v)) with
+                  // zero per-pixel O(N) LOD entry rebuilds.
+                  final lodSpecVersion = _draggingNodeCanonical != null
+                      ? _lodNodesCache.specVersion
+                      : _lodNodesCache.updateSpec(
+                          geometryToken: _layoutGeometryToken,
+                          layout: layout,
+                          model: model,
+                          coordinatorStreaming: widget.coordinatorStreaming,
+                          isDark: isDark,
+                          fillColor: nodeFillColor,
+                          textColor: nodeTextColor,
+                          mutedColor: nodeMutedColor,
+                          accentColor: accent,
+                          passColor: passColor,
+                          warnColor: warnColor,
+                          rejectColor: rejectColor,
+                        );
 
                   if (hovered != null && !layout.rects.containsKey(hovered)) {
                     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2895,20 +2954,6 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                       picture: staticEdgesPicture,
                                       pictureVersion:
                                           _staticEdgesPictureVersion,
-                                      edges: layout.visibleEdges,
-                                      rects: layout.rects,
-                                      sectionDivider: layout.sectionDivider,
-                                      sectionDividerLabel: archiveDividerLabel,
-                                      isDark: isDark,
-                                      accentColor: accent,
-                                      edgeColor: edgeBase,
-                                      portFillColor: portFillColor,
-                                      dividerColor: dividerColor,
-                                      dividerTextColor: dividerTextColor,
-                                      labelBgColor: labelBgColor,
-                                      labelBorderColor: labelBorderColor,
-                                      labelTextColor: labelTextColor,
-                                      countFontSize: countFontSize,
                                     ),
                                   ),
                                 ),
@@ -2929,6 +2974,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                       repaint: _hoverOverlayRepaint,
                                       hoveredNode: _hoveredNodeNotifier,
                                       draggingNode: _draggingNodeCanonical,
+                                      geometryToken: _layoutGeometryToken,
                                       layoutProvider: () => _cachedLayout,
                                       isDark: isDark,
                                       accentColor: accent,
@@ -2981,6 +3027,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                       hoveredNode: _hoveredNodeNotifier,
                                       lodTier: _lodTierNotifier,
                                       cache: _lodNodesCache,
+                                      specVersion: lodSpecVersion,
                                       isDark: isDark,
                                       hoveredFillColor: nodeHoveredFillColor,
                                       accentColor: accent,
@@ -4519,38 +4566,10 @@ class _StaticGraphEdgesPainter extends CustomPainter {
   const _StaticGraphEdgesPainter({
     required this.picture,
     required this.pictureVersion,
-    required this.edges,
-    required this.rects,
-    required this.sectionDivider,
-    required this.sectionDividerLabel,
-    required this.isDark,
-    required this.accentColor,
-    required this.edgeColor,
-    required this.portFillColor,
-    required this.dividerColor,
-    required this.dividerTextColor,
-    required this.labelBgColor,
-    required this.labelBorderColor,
-    required this.labelTextColor,
-    required this.countFontSize,
   });
 
   final ui.Picture picture;
   final int pictureVersion;
-  final List<_GraphEdgeData> edges;
-  final Map<String, Rect> rects;
-  final _SectionDivider? sectionDivider;
-  final String? sectionDividerLabel;
-  final bool isDark;
-  final Color accentColor;
-  final Color edgeColor;
-  final Color portFillColor;
-  final Color dividerColor;
-  final Color dividerTextColor;
-  final Color labelBgColor;
-  final Color labelBorderColor;
-  final Color labelTextColor;
-  final double countFontSize;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -4562,23 +4581,7 @@ class _StaticGraphEdgesPainter extends CustomPainter {
   bool shouldRepaint(covariant _StaticGraphEdgesPainter oldDelegate) {
     if (identical(oldDelegate, this)) return false;
     return !identical(oldDelegate.picture, picture) ||
-        oldDelegate.pictureVersion != pictureVersion ||
-        oldDelegate.isDark != isDark ||
-        oldDelegate.accentColor != accentColor ||
-        oldDelegate.edgeColor != edgeColor ||
-        oldDelegate.portFillColor != portFillColor ||
-        oldDelegate.dividerColor != dividerColor ||
-        oldDelegate.dividerTextColor != dividerTextColor ||
-        oldDelegate.labelBgColor != labelBgColor ||
-        oldDelegate.labelBorderColor != labelBorderColor ||
-        oldDelegate.labelTextColor != labelTextColor ||
-        oldDelegate.countFontSize != countFontSize ||
-        oldDelegate.sectionDivider != sectionDivider ||
-        oldDelegate.sectionDividerLabel != sectionDividerLabel ||
-        (!identical(oldDelegate.edges, edges) &&
-            !listEquals(oldDelegate.edges, edges)) ||
-        (!identical(oldDelegate.rects, rects) &&
-            !mapEquals(oldDelegate.rects, rects));
+        oldDelegate.pictureVersion != pictureVersion;
   }
 }
 
@@ -4590,6 +4593,7 @@ class _GraphHoverOverlayPainter extends CustomPainter {
     required Listenable repaint,
     required this.hoveredNode,
     required this.draggingNode,
+    required this.geometryToken,
     required this.layoutProvider,
     required this.isDark,
     required this.accentColor,
@@ -4604,6 +4608,7 @@ class _GraphHoverOverlayPainter extends CustomPainter {
 
   final ValueListenable<String?> hoveredNode;
   final String? draggingNode;
+  final int geometryToken;
   final _GraphLayout? Function() layoutProvider;
   final bool isDark;
   final Color accentColor;
@@ -4650,16 +4655,61 @@ class _GraphHoverOverlayPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = 0.85;
 
-    if (dragging != null && dragging != hovered) {
-      final dragEdges = layout.edgesByNode[dragging];
-      if (dragEdges != null) {
-        for (final pe in dragEdges) {
-          if (denseGraph && pe.dashedOnly && !pe.touchesActive) continue;
+    final dragEdges = dragging != null ? layout.edgesByNode[dragging] : null;
+    if (dragEdges != null && dragging != hovered) {
+      for (final pe in dragEdges) {
+        if (hovered != null &&
+            (pe.edge.fromCanonical == hovered ||
+                pe.edge.toCanonical == hovered)) {
+          // Drawn highlighted below so shared edges never double-paint.
+          continue;
+        }
+        if (denseGraph && pe.dashedOnly && !pe.touchesActive) continue;
+        _paintSinglePreparedEdge(
+          canvas: canvas,
+          pe: pe,
+          highlighted: false,
+          activeBoost: pe.touchesActive,
+          denseGraph: denseGraph,
+          veryDenseGraph: veryDenseGraph,
+          bgAlpha: bgAlpha,
+          bgStrokeScale: bgStrokeScale,
+          isDark: isDark,
+          accentColor: accentColor,
+          edgeColor: edgeColor,
+          labelBgColor: labelBgColor,
+          labelBorderColor: labelBorderColor,
+          labelTextColor: labelTextColor,
+          countFontSize: countFontSize,
+          textCache: textCache,
+          edgePaint: edgePaint,
+          glowPaint: glowPaint,
+          portFillPaint: portFillPaint,
+          portStrokePaint: portStrokePaint,
+          pillFillPaint: pillFillPaint,
+          pillBorderPaint: pillBorderPaint,
+        );
+      }
+    }
+
+    if (hovered != null) {
+      final hoveredEdges = layout.edgesByNode[hovered];
+      if (hoveredEdges != null) {
+        for (final pe in hoveredEdges) {
+          // When hovering a neighbor of a high-degree dragged hub, defer edges
+          // touching `dragging` to the live `dragEdges` pass below so we never
+          // draw stale pre-drag coordinates.
+          if (dragging != null &&
+              dragging != hovered &&
+              (pe.edge.fromCanonical == dragging ||
+                  pe.edge.toCanonical == dragging)) {
+            continue;
+          }
           _paintSinglePreparedEdge(
             canvas: canvas,
             pe: pe,
-            highlighted: false,
-            activeBoost: pe.touchesActive,
+            highlighted: true,
+            activeBoost: false,
             denseGraph: denseGraph,
             veryDenseGraph: veryDenseGraph,
             bgAlpha: bgAlpha,
@@ -4681,12 +4731,12 @@ class _GraphHoverOverlayPainter extends CustomPainter {
           );
         }
       }
-    }
-
-    if (hovered != null) {
-      final hoveredEdges = layout.edgesByNode[hovered];
-      if (hoveredEdges != null) {
-        for (final pe in hoveredEdges) {
+      if (dragEdges != null && dragging != hovered) {
+        for (final pe in dragEdges) {
+          if (pe.edge.fromCanonical != hovered &&
+              pe.edge.toCanonical != hovered) {
+            continue;
+          }
           _paintSinglePreparedEdge(
             canvas: canvas,
             pe: pe,
@@ -4728,6 +4778,7 @@ class _GraphHoverOverlayPainter extends CustomPainter {
     }
     return !identical(oldDelegate.hoveredNode, hoveredNode) ||
         oldDelegate.draggingNode != draggingNode ||
+        oldDelegate.geometryToken != geometryToken ||
         oldDelegate.isDark != isDark ||
         oldDelegate.accentColor != accentColor ||
         oldDelegate.edgeColor != edgeColor ||
@@ -4917,6 +4968,7 @@ final class _LodNodesPictureCache {
   int _specVersion = 0;
 
   _LodNodesVisualSpec? get spec => _spec;
+  int get specVersion => _specVersion;
   ui.Picture? get microPicture => _microPicture;
   ui.Picture? get detailPicture => _detailPicture;
 
@@ -5295,6 +5347,7 @@ class _GraphLodHoverCardPainter extends CustomPainter {
     required this.hoveredNode,
     required this.lodTier,
     required this.cache,
+    required this.specVersion,
     required this.isDark,
     required this.hoveredFillColor,
     required this.accentColor,
@@ -5308,6 +5361,7 @@ class _GraphLodHoverCardPainter extends CustomPainter {
   final ValueListenable<String?> hoveredNode;
   final ValueListenable<_GraphLodTier> lodTier;
   final _LodNodesPictureCache cache;
+  final int specVersion;
   final bool isDark;
   final Color hoveredFillColor;
   final Color accentColor;
@@ -5459,6 +5513,7 @@ class _GraphLodHoverCardPainter extends CustomPainter {
     }
     return !identical(oldDelegate.hoveredNode, hoveredNode) ||
         !identical(oldDelegate.lodTier, lodTier) ||
+        oldDelegate.specVersion != specVersion ||
         oldDelegate.isDark != isDark ||
         oldDelegate.hoveredFillColor != hoveredFillColor ||
         oldDelegate.accentColor != accentColor ||
