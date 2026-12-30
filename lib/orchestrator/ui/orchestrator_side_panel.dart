@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -80,28 +79,16 @@ _PanelHeaderSummary _computePanelHeaderSummary(OrchestratorSnapshot? snapshot) {
 
   final working = snapshot.runningCount;
   final waiting = snapshot.waitingCount;
-  final paused = snapshot.pausedCount;
-  final coordPaused = snapshot.coordinatorPaused;
   final activeMembers = snapshot.activeMemberCount;
   final msgCount = snapshot.messages.length;
 
   final String counts;
   if (working > 0) {
-    if (paused > 0) {
-      counts = '$working 工作中 · $paused 已暂停';
-    } else if (waiting > 0) {
+    if (waiting > 0) {
       counts = '$working 工作中 · $waiting 等待';
     } else {
       counts = '$working 工作中';
     }
-  } else if (paused > 0) {
-    counts = activeMembers > 0
-        ? '$paused 已暂停 · $activeMembers 成员'
-        : '$paused 已暂停';
-  } else if (coordPaused) {
-    counts = activeMembers > 0
-        ? '主控已暂停 · $activeMembers 成员'
-        : '主控已暂停 · $msgCount 条消息';
   } else if (activeMembers > 0 && msgCount > 0) {
     counts = '$activeMembers 成员 · $msgCount 条消息';
   } else if (activeMembers > 0) {
@@ -139,22 +126,19 @@ String? _warningFor(OrchestratorSnapshot? snapshot) {
 /// (`SidePanelSection.orchestrator`).
 ///
 /// Renders the compact header bar (title, `总览` / `消息板` / `关系图` tabs,
-/// pause/resume controls, alerts, counts) followed by an expanded body that
-/// takes the full vertical height of the side panel without clamping to a fixed
-/// dock maxHeight.
+/// alerts, counts) followed by an expanded body that takes the full vertical
+/// height of the side panel without clamping to a fixed dock maxHeight.
 class OrchestratorSidePanel extends StatefulWidget {
   const OrchestratorSidePanel({
     super.key,
     required this.runtime,
     this.stateKey,
     this.onOpenMember,
-    this.onStopAll,
   });
 
   final OrchestratorRuntime? runtime;
   final Object? stateKey;
   final ValueChanged<OrchestratorMemberView>? onOpenMember;
-  final VoidCallback? onStopAll;
 
   @visibleForTesting
   static Widget debugBuildNameActivityRow({
@@ -185,8 +169,6 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     caseSensitive: false,
   );
   static final RegExp _whitespacePattern = RegExp(r'\s+');
-  static const String _workersControlKey = '__workers__';
-  static const String _coordinatorControlKey = '__coordinator__';
 
   late _OrchestratorPanelTab _activeTab;
   OrchestratorSnapshot _snapshot = OrchestratorSnapshot.empty;
@@ -195,9 +177,6 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
   bool _lastCoordinatorStreaming = false;
 
   bool _showKilled = false;
-  final Set<String> _pendingControls = <String>{};
-  String? _controlError;
-  Timer? _controlErrorTimer;
 
   // Incremental cache of latest cleaned board-post preview per member.
   List<OrchestratorBoardMessage>? _latestPostMessagesRef;
@@ -290,28 +269,6 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     });
   }
 
-  void _refreshSnapshot() {
-    if (!mounted) return;
-    final runtime = widget.runtime;
-    if (runtime == null) return;
-    final nextSnapshot = runtime.snapshot;
-    final nextSummary = _computePanelHeaderSummary(nextSnapshot);
-    final nextStructureRev = runtime.structureRevision;
-    final nextCoordStreaming = runtime.host.isCoordinatorWorking();
-    if ((identical(nextSnapshot, _snapshot) || nextSnapshot == _snapshot) &&
-        nextSummary == _headerSummary &&
-        nextStructureRev == _lastStructureRevision &&
-        nextCoordStreaming == _lastCoordinatorStreaming) {
-      return;
-    }
-    setState(() {
-      _snapshot = nextSnapshot;
-      _headerSummary = nextSummary;
-      _lastStructureRevision = nextStructureRev;
-      _lastCoordinatorStreaming = nextCoordStreaming;
-    });
-  }
-
   @override
   void didUpdateWidget(covariant OrchestratorSidePanel oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -325,14 +282,12 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     if (!identical(oldKey, newKey)) {
       _activeTab = _savedTabFor(newKey);
       _showKilled = false;
-      _clearControlError();
     }
   }
 
   @override
   void dispose() {
     widget.runtime?.removeListener(_onRuntimeChanged);
-    _controlErrorTimer?.cancel();
     super.dispose();
   }
 
@@ -377,58 +332,6 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     return members;
   }
 
-  String _memberControlKey(String name) => name.trim().toLowerCase();
-
-  void _showControlError(String message) {
-    final cleaned = message.replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (cleaned.isEmpty || !mounted) return;
-    _controlErrorTimer?.cancel();
-    setState(() => _controlError = cleaned);
-    _controlErrorTimer = Timer(const Duration(seconds: 6), () {
-      if (!mounted) return;
-      setState(() => _controlError = null);
-    });
-  }
-
-  void _clearControlError() {
-    _controlErrorTimer?.cancel();
-    _controlErrorTimer = null;
-    if (_controlError != null && mounted) {
-      setState(() => _controlError = null);
-    }
-  }
-
-  Future<void> _runControl(
-    String controlKey,
-    Future<Object?> Function() action,
-  ) async {
-    if (_pendingControls.contains(controlKey)) return;
-    _controlErrorTimer?.cancel();
-    _controlErrorTimer = null;
-    setState(() {
-      _pendingControls.add(controlKey);
-      _controlError = null;
-    });
-    try {
-      await action();
-    } on OrchestratorGateException catch (e) {
-      if (!mounted) return;
-      _showControlError(e.message);
-    } on Object catch (e) {
-      if (!mounted) return;
-      _showControlError(e.toString());
-    } finally {
-      if (mounted) {
-        setState(() {
-          _pendingControls.remove(controlKey);
-        });
-        _refreshSnapshot();
-      } else {
-        _pendingControls.remove(controlKey);
-      }
-    }
-  }
-
   void _openMember(BuildContext context, OrchestratorMemberView member) {
     if (widget.onOpenMember case final cb?) {
       cb(member);
@@ -450,55 +353,6 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
         !isOrchestratorSystemName(name)) {
       SessionLinks.of(context)?.open(name);
     }
-  }
-
-  Future<void> _handlePauseWorkers() async {
-    if (widget.onStopAll case final cb?) {
-      cb();
-      return;
-    }
-    final runtime = widget.runtime;
-    if (runtime == null) return;
-    await _runControl(_workersControlKey, () => runtime.pauseWorkers());
-  }
-
-  Future<void> _handleResumeWorkers() async {
-    final runtime = widget.runtime;
-    if (runtime == null) return;
-    await _runControl(_workersControlKey, () => runtime.resumeWorkers());
-  }
-
-  Future<void> _handlePauseCoordinator() async {
-    final runtime = widget.runtime;
-    if (runtime == null) return;
-    await _runControl(
-      _coordinatorControlKey,
-      () => runtime.pauseMember(orchestratorCoordinatorName),
-    );
-  }
-
-  Future<void> _handleResumeCoordinator() async {
-    final runtime = widget.runtime;
-    if (runtime == null) return;
-    await _runControl(
-      _coordinatorControlKey,
-      () => runtime.resumeMember(orchestratorCoordinatorName),
-    );
-  }
-
-  Future<void> _handlePauseMember(String name) async {
-    final runtime = widget.runtime;
-    if (runtime == null) return;
-    await _runControl(_memberControlKey(name), () => runtime.pauseMember(name));
-  }
-
-  Future<void> _handleResumeMember(String name) async {
-    final runtime = widget.runtime;
-    if (runtime == null) return;
-    await _runControl(
-      _memberControlKey(name),
-      () => runtime.resumeMember(name),
-    );
   }
 
   ({String? kernelId, String label}) _memberDisplayMeta(
@@ -628,7 +482,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
             ),
           );
         }
-        if (m.status == OrchestratorLiveStatus.working && !m.paused) {
+        if (m.status == OrchestratorLiveStatus.working) {
           working.add(m);
         } else {
           waitingOrStopped.add(m);
@@ -666,13 +520,6 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     OrchestratorMemberView m,
     Map<String, String> latestPostByMember,
   ) {
-    if (m.paused && m.status != OrchestratorLiveStatus.killed) {
-      final failure = m.failure == null ? '' : _collapseWhitespace(m.failure!);
-      if (failure.isNotEmpty) {
-        return '已暂停 · $failure';
-      }
-      return '已暂停';
-    }
     if (m.failure case final rawFailure? when rawFailure.trim().isNotEmpty) {
       return _collapseWhitespace(rawFailure);
     }
@@ -718,58 +565,8 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildHeader(context, snapshot: _snapshot, summary: _headerSummary),
-        if (_controlError != null) _buildControlErrorStrip(),
         Expanded(child: _buildActiveTabBody(context, _snapshot)),
       ],
-    );
-  }
-
-  Widget _buildControlErrorStrip() {
-    final error = _controlError;
-    if (error == null || error.isEmpty) return const SizedBox.shrink();
-    return Container(
-      key: const ValueKey('orchestrator-control-error'),
-      margin: const EdgeInsets.fromLTRB(10, 6, 10, 2),
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4.5),
-      decoration: BoxDecoration(
-        color: AppColors.removed.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(
-          color: AppColors.removed.withValues(alpha: 0.35),
-          width: 0.75,
-        ),
-      ),
-      child: Row(
-        children: [
-          Icon(Codicons.error, size: 12, color: AppColors.removed),
-          const SizedBox(width: 5),
-          Expanded(
-            child: Text(
-              error,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(color: AppColors.textPrimary, fontSize: 11),
-            ),
-          ),
-          const SizedBox(width: 4),
-          HoverBuilder(
-            cursor: SystemMouseCursors.click,
-            builder: (context, hovered) => GestureDetector(
-              key: const ValueKey('orchestrator-control-error-dismiss'),
-              behavior: HitTestBehavior.opaque,
-              onTap: _clearControlError,
-              child: Padding(
-                padding: const EdgeInsets.all(2),
-                child: Icon(
-                  Codicons.close,
-                  size: 11,
-                  color: hovered ? AppColors.textPrimary : AppColors.textMuted,
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 
@@ -781,14 +578,6 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     final activeCount = snapshot.activeMemberCount;
     final msgCount = snapshot.messages.length;
     final edgeCount = snapshot.edges.length;
-    final hasRunningWorkers = snapshot.hasRunningUnpausedWorkers;
-    final hasPausedWorkers = snapshot.pausedCount > 0;
-    final showCoordControl =
-        widget.runtime != null &&
-        (snapshot.coordinatorPaused ||
-            (!snapshot.closed && (hasRunningWorkers || activeCount > 0)));
-    final coordPending = _pendingControls.contains(_coordinatorControlKey);
-    final workersPending = _pendingControls.contains(_workersControlKey);
 
     Widget buildTitleChip(double maxWidth) => Padding(
       padding: const EdgeInsets.only(right: 8),
@@ -816,52 +605,6 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
           ),
         ],
       ),
-    );
-
-    Widget buildCoordButton({required bool compact}) => Padding(
-      padding: const EdgeInsets.only(left: 4),
-      child: _CompactActionButton(
-        key: ValueKey(
-          snapshot.coordinatorPaused
-              ? 'orchestrator-coordinator-resume'
-              : 'orchestrator-coordinator-pause',
-        ),
-        icon: snapshot.coordinatorPaused
-            ? Codicons.debugStart
-            : Codicons.debugPause,
-        label: compact ? null : (snapshot.coordinatorPaused ? '恢复主控' : '暂停主控'),
-        tooltip: snapshot.coordinatorPaused ? '恢复主控对话' : '暂停主控对话',
-        accentColor: snapshot.coordinatorPaused
-            ? AppColors.added
-            : AppColors.caution,
-        pending: coordPending,
-        onTap: snapshot.coordinatorPaused
-            ? _handleResumeCoordinator
-            : _handlePauseCoordinator,
-      ),
-    );
-
-    Widget buildWorkersButton({required bool compact}) => Padding(
-      padding: const EdgeInsets.only(left: 4),
-      child: hasRunningWorkers
-          ? _CompactActionButton(
-              key: const ValueKey('orchestrator-dock-pause-all'),
-              icon: Codicons.debugPause,
-              label: compact ? null : '暂停全部',
-              tooltip: '暂停全部工作节点',
-              accentColor: AppColors.caution,
-              pending: workersPending,
-              onTap: _handlePauseWorkers,
-            )
-          : _CompactActionButton(
-              key: const ValueKey('orchestrator-dock-resume-all'),
-              icon: Codicons.debugStart,
-              label: compact ? null : '恢复全部',
-              tooltip: '恢复已暂停工作节点',
-              accentColor: AppColors.added,
-              pending: workersPending,
-              onTap: _handleResumeWorkers,
-            ),
     );
 
     return SizedBox(
@@ -946,19 +689,6 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
                     ),
                   ),
                 ),
-              ),
-            if (showCoordControl)
-              GiveWay(
-                buildCoordButton(compact: false),
-                priority: 0,
-                compact: buildCoordButton(compact: true),
-              ),
-            if (widget.runtime != null &&
-                (hasRunningWorkers || hasPausedWorkers))
-              GiveWay(
-                buildWorkersButton(compact: false),
-                priority: 1,
-                compact: buildWorkersButton(compact: true),
               ),
             if (summary.counts.isNotEmpty)
               GiveWay(
@@ -1045,11 +775,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
             const SliverToBoxAdapter(child: SizedBox(height: 4)),
             if (alerts.isNotEmpty)
               SliverToBoxAdapter(child: _buildAlertStrip(alerts)),
-            if (snapshot.coordinatorPaused)
-              SliverToBoxAdapter(child: _buildCoordinatorPausedStrip()),
-            if (liveOrdered.isEmpty &&
-                killed.isEmpty &&
-                !snapshot.coordinatorPaused)
+            if (liveOrdered.isEmpty && killed.isEmpty)
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
@@ -1107,110 +833,6 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     );
   }
 
-  Widget _buildCoordinatorPausedStrip() {
-    final coordDefaults = widget.runtime?.host.coordinatorDefaults();
-    final coordKernelId = resolveOrchestratorKernelId(
-      agent: coordDefaults?.agentId,
-      model: coordDefaults?.modelId,
-    );
-    final coordModel = formatOrchestratorModelAndEffort(
-      coordDefaults?.modelId ?? '',
-      coordDefaults?.effort ?? '',
-    );
-    return Container(
-      key: const ValueKey('orchestrator-coordinator-paused-row'),
-      margin: const EdgeInsets.fromLTRB(10, 3, 10, 4),
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
-      decoration: BoxDecoration(
-        color: AppColors.caution.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(7),
-        border: Border.all(
-          color: AppColors.caution.withValues(alpha: 0.30),
-          width: 0.75,
-        ),
-      ),
-      child: Row(
-        children: [
-          SizedBox.square(
-            dimension: 14,
-            child: Center(
-              child: Icon(
-                Codicons.debugPause,
-                size: 13,
-                color: AppColors.caution,
-              ),
-            ),
-          ),
-          const SizedBox(width: 6),
-          ChatKernelAvatar(
-            kernelId: coordKernelId,
-            outbound: true,
-            size: 13,
-            tooltip: coordModel.isNotEmpty
-                ? coordModel
-                : orchestratorCoordinatorName,
-          ),
-          const SizedBox(width: 7),
-          Text(
-            orchestratorCoordinatorName,
-            style: TextStyle(
-              color: AppColors.textPrimary,
-              fontSize: DockBar.fontSize,
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(left: 5, right: 4),
-            child: Text(
-              '·',
-              style: TextStyle(
-                color: AppColors.textFaint,
-                fontSize: DockBar.fontSize,
-              ),
-            ),
-          ),
-          Expanded(
-            child: Text(
-              '已暂停',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: AppColors.caution,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ),
-          if (coordModel.isNotEmpty) ...[
-            const SizedBox(width: 6),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 136),
-              child: Text(
-                coordModel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppFonts.uiCodeStyle(10.5).copyWith(
-                  color: AppColors.textFaint,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ),
-          ],
-          const SizedBox(width: 8),
-          _CompactActionButton(
-            key: const ValueKey('orchestrator-coordinator-resume-inline'),
-            icon: Codicons.debugStart,
-            label: '恢复',
-            tooltip: '恢复主控对话',
-            accentColor: AppColors.added,
-            pending: _pendingControls.contains(_coordinatorControlKey),
-            onTap: _handleResumeCoordinator,
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildAlertStrip(List<_AlertEntry> alerts) {
     final severe = alerts.any((a) => a.isSevere);
     final accent = severe ? AppColors.removed : AppColors.caution;
@@ -1264,14 +886,6 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     required bool hasFailure,
   }) {
     if (killed) return null;
-    if (member.paused) {
-      return SizedBox.square(
-        dimension: 14,
-        child: Center(
-          child: Icon(Codicons.debugPause, size: 13, color: AppColors.caution),
-        ),
-      );
-    }
     if (member.status == OrchestratorLiveStatus.working) {
       return const SizedBox.square(
         dimension: 14,
@@ -1311,22 +925,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     final killed = member.status == OrchestratorLiveStatus.killed;
     final hasFailure =
         member.failure != null && member.failure!.trim().isNotEmpty;
-    final canPause =
-        !killed &&
-        member.status == OrchestratorLiveStatus.working &&
-        !member.paused;
-    final canResume =
-        !killed &&
-        !canPause &&
-        (member.paused ||
-            (!member.taskDone &&
-                member.status == OrchestratorLiveStatus.stopped));
-    final memberPending =
-        _pendingControls.contains(_memberControlKey(member.name)) ||
-        _pendingControls.contains(_workersControlKey);
-    final activityColor = member.paused && !killed
-        ? AppColors.caution
-        : hasFailure
+    final activityColor = hasFailure
         ? (member.failureIsQuota ? AppColors.caution : AppColors.removed)
         : member.status == OrchestratorLiveStatus.working
         ? AppColors.textMuted
@@ -1415,9 +1014,6 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
                             style: TextStyle(
                               color: activityColor,
                               fontSize: DockBar.fontSize,
-                              fontWeight: member.paused && !killed
-                                  ? FontWeight.w500
-                                  : FontWeight.normal,
                             ),
                           ),
                         ],
@@ -1454,27 +1050,6 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
                     fontSize: 10.5,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
-                ),
-              ],
-              if (canPause) ...[
-                const SizedBox(width: 6),
-                _InlineMemberActionIcon(
-                  key: ValueKey('orchestrator-member-pause-${member.name}'),
-                  icon: Codicons.debugPause,
-                  tooltip: '暂停 ${member.name}',
-                  accentColor: AppColors.caution,
-                  pending: memberPending,
-                  onTap: () => _handlePauseMember(member.name),
-                ),
-              ] else if (canResume) ...[
-                const SizedBox(width: 6),
-                _InlineMemberActionIcon(
-                  key: ValueKey('orchestrator-member-resume-${member.name}'),
-                  icon: Codicons.debugStart,
-                  tooltip: '恢复 ${member.name}',
-                  accentColor: AppColors.added,
-                  pending: memberPending,
-                  onTap: () => _handleResumeMember(member.name),
                 ),
               ],
               const SizedBox(width: 4),
@@ -1850,162 +1425,6 @@ class _TabPill extends StatelessWidget {
             child: pill,
           );
         },
-      ),
-    );
-  }
-}
-
-class _CompactActionButton extends StatelessWidget {
-  const _CompactActionButton({
-    super.key,
-    required this.icon,
-    required this.tooltip,
-    required this.accentColor,
-    required this.onTap,
-    this.label,
-    this.pending = false,
-  });
-
-  final IconData icon;
-  final String? label;
-  final String tooltip;
-  final Color accentColor;
-  final VoidCallback onTap;
-  final bool pending;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: HoverBuilder(
-        cursor: pending ? SystemMouseCursors.basic : SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: pending ? () {} : onTap,
-          child: Opacity(
-            opacity: pending ? 0.65 : 1.0,
-            child: Container(
-              padding: EdgeInsets.symmetric(
-                horizontal: label == null ? 5 : 7,
-                vertical: 2.5,
-              ),
-              decoration: BoxDecoration(
-                color: !pending && hovered
-                    ? accentColor.withValues(alpha: 0.14)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(6),
-                border: Border.all(
-                  color: !pending && hovered
-                      ? accentColor.withValues(alpha: 0.45)
-                      : AppColors.partBorder,
-                  width: 0.75,
-                ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (pending)
-                    SizedBox(
-                      width: 10,
-                      height: 10,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 1.4,
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                          accentColor.withValues(alpha: 0.8),
-                        ),
-                      ),
-                    )
-                  else
-                    Icon(
-                      icon,
-                      size: 11.5,
-                      color: hovered ? accentColor : AppColors.textMuted,
-                    ),
-                  if (label != null) ...[
-                    const SizedBox(width: 3),
-                    Text(
-                      label!,
-                      style: TextStyle(
-                        color: !pending && hovered
-                            ? accentColor
-                            : AppColors.textMuted,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _InlineMemberActionIcon extends StatelessWidget {
-  const _InlineMemberActionIcon({
-    super.key,
-    required this.icon,
-    required this.tooltip,
-    required this.accentColor,
-    required this.onTap,
-    this.pending = false,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final Color accentColor;
-  final VoidCallback onTap;
-  final bool pending;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: HoverBuilder(
-        cursor: pending ? SystemMouseCursors.basic : SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: pending ? () {} : onTap,
-          child: Opacity(
-            opacity: pending ? 0.65 : 1.0,
-            child: Container(
-              width: 20,
-              height: 20,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: !pending && hovered
-                    ? accentColor.withValues(alpha: 0.16)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(5),
-                border: Border.all(
-                  color: !pending && hovered
-                      ? accentColor.withValues(alpha: 0.45)
-                      : Colors.transparent,
-                  width: 0.75,
-                ),
-              ),
-              child: pending
-                  ? SizedBox(
-                      width: 10,
-                      height: 10,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 1.4,
-                        valueColor: AlwaysStoppedAnimation<Color>(
-                          accentColor.withValues(alpha: 0.8),
-                        ),
-                      ),
-                    )
-                  : Icon(
-                      icon,
-                      size: 11.5,
-                      color: hovered ? accentColor : AppColors.textMuted,
-                    ),
-            ),
-          ),
-        ),
       ),
     );
   }
