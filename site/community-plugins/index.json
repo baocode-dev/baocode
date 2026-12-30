@@ -13,7 +13,8 @@
       "author": "yangshuai-lxx",
       "authorUrl": "https://github.com/yangshuai-lxx",
       "repository": "https://github.com/yangshuai-lxx/baocode-plugin-workbuddy",
-      "source": "github:yangshuai-lxx/baocode-plugin-workbuddy",
+      "commit": "b95d32f3165f129ed9e99f203ce9e87b446f6ffc",
+      "source": "github:yangshuai-lxx/baocode-plugin-workbuddy#b95d32f3165f129ed9e99f203ce9e87b446f6ffc",
       "version": "0.1.0",
       "platforms": [
         "macos",

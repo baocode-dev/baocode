@@ -1,0 +1,94 @@
+# Community Plugins Registry Validation & AI Security Review CI
+#
+# Security model:
+#   - ALWAYS checks out trusted `main` branch — NEVER untrusted PR code.
+#   - Fetches PR files under `site/community-plugins/**` via GitHub API and
+#     pinned 40-char commit tarballs via codeload.github.com without executing
+#     any untrusted code or `npm install`.
+#   - Auto-merges (squash, pinned to `head.sha`) ONLY when all 6 strict gates
+#     pass (existing plugin author updating only their own entry/assets +
+#     all static/remote checks + AI security review approve with no P0/P1).
+#
+# Optional repository secrets:
+#   COMMUNITY_PLUGIN_REVIEW_API_KEY   (falls back to CONTRIBUTOR_SCORER_API_KEY)
+#   COMMUNITY_PLUGIN_REVIEW_BASE_URL  (falls back to CONTRIBUTOR_SCORER_BASE_URL)
+#   COMMUNITY_PLUGIN_REVIEW_MODEL     (falls back to CONTRIBUTOR_SCORER_MODEL)
+name: Community Plugins CI
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'site/community-plugins/**'
+  push:
+    branches:
+      - main
+    paths:
+      - 'site/community-plugins/**'
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'PR number to review (optional)'
+        required: false
+        type: string
+
+concurrency:
+  group: community-plugins-ci-${{ github.event.pull_request.number || inputs.pr_number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate-main:
+    name: Validate registry on main
+    if: github.event_name == 'push'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate community plugins registry
+        run: node tool/review_community_plugin.mjs validate
+
+  review-pr:
+    name: Validate & AI review plugin PR
+    if: github.event_name == 'pull_request_target' || (github.event_name == 'workflow_dispatch' && inputs.pr_number != '')
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    steps:
+      # Security: always check out trusted main branch, NEVER untrusted PR head.
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 1
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run static validation, tarball audit, and AI security review
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMUNITY_PLUGIN_REVIEW_API_KEY: ${{ secrets.COMMUNITY_PLUGIN_REVIEW_API_KEY }}
+          COMMUNITY_PLUGIN_REVIEW_BASE_URL: ${{ secrets.COMMUNITY_PLUGIN_REVIEW_BASE_URL }}
+          COMMUNITY_PLUGIN_REVIEW_MODEL: ${{ secrets.COMMUNITY_PLUGIN_REVIEW_MODEL }}
+          CONTRIBUTOR_SCORER_API_KEY: ${{ secrets.CONTRIBUTOR_SCORER_API_KEY }}
+          CONTRIBUTOR_SCORER_BASE_URL: ${{ secrets.CONTRIBUTOR_SCORER_BASE_URL }}
+          CONTRIBUTOR_SCORER_MODEL: ${{ secrets.CONTRIBUTOR_SCORER_MODEL }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::Invalid PR number: ${PR_NUMBER}"; exit 1; }
+          node tool/review_community_plugin.mjs review-pr --pr "$PR_NUMBER" --post-comment --auto-merge
