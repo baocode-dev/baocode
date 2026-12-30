@@ -682,13 +682,17 @@ abstract final class WindowControls {
   /// IDE's explorer…). When [materialize] is true (the default, for an actual
   /// paste), macOS UU Remote 0-byte lazy-transfer sentinels are materialized
   /// into their real files; pass `materialize: false` for non-paste probes
-  /// (such as context menu enablement).
+  /// (such as context menu enablement). Pass `useClearedFallback: false` when
+  /// taking a raw snapshot of what is currently on the pasteboard (such as
+  /// right after copying/cutting inside the explorer).
   static Future<List<ComposerFile>> readPasteboardFiles({
     bool materialize = true,
+    bool useClearedFallback = true,
   }) async {
     final files = await _files('readPasteboardFiles');
     if (!AppPlatform.isMacOS) return files;
     if (files.isEmpty) {
+      if (!useClearedFallback) return files;
       return uuRemoteClearedPasteFallback(readPasteboardState: pasteboardState);
     }
     if (!materialize) return files;

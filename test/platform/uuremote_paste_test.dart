@@ -87,8 +87,12 @@ void main() {
     UuRemotePasteResolver makeResolver({
       Duration initialTimeout = const Duration(seconds: 2),
       Duration transferTimeout = const Duration(seconds: 5),
+      Duration settleDuration = const Duration(milliseconds: 50),
+      Duration zeroByteSettleDuration = const Duration(milliseconds: 100),
       Future<PasteboardState?> Function()? readPasteboardState,
       Duration pendingClearWindow = const Duration(seconds: 5),
+      Duration cacheTtl = const Duration(days: 7),
+      Duration orphanStagingAge = const Duration(minutes: 10),
       DateTime Function()? now,
     }) => UuRemotePasteResolver(
       stagingParent: () => stagingParent.path,
@@ -97,9 +101,11 @@ void main() {
       pollInterval: const Duration(milliseconds: 15),
       initialTimeout: initialTimeout,
       transferTimeout: transferTimeout,
-      settleDuration: const Duration(milliseconds: 50),
-      zeroByteSettleDuration: const Duration(milliseconds: 100),
+      settleDuration: settleDuration,
+      zeroByteSettleDuration: zeroByteSettleDuration,
       pendingClearWindow: pendingClearWindow,
+      cacheTtl: cacheTtl,
+      orphanStagingAge: orphanStagingAge,
       now: now,
     );
 
@@ -111,16 +117,23 @@ void main() {
       void Function()? onTriggeredCount,
     }) {
       final handled = <String>{};
+      var polling = false;
       return Timer.periodic(const Duration(milliseconds: 10), (timer) async {
-        if (!await stagingParent.exists()) return;
-        await for (final entity in stagingParent.list(followLinks: false)) {
-          if (entity is! Directory || handled.contains(entity.path)) continue;
-          final sentinel = File(p.join(entity.path, sentinelName));
-          if (!await sentinel.exists()) continue;
-          handled.add(entity.path);
-          onTriggeredCount?.call();
-          await sentinel.delete();
-          await onTrigger(entity);
+        if (polling) return;
+        polling = true;
+        try {
+          if (!await stagingParent.exists()) return;
+          await for (final entity in stagingParent.list(followLinks: false)) {
+            if (entity is! Directory || handled.contains(entity.path)) continue;
+            final sentinel = File(p.join(entity.path, sentinelName));
+            if (!await sentinel.exists()) continue;
+            handled.add(entity.path);
+            onTriggeredCount?.call();
+            await sentinel.delete();
+            await onTrigger(entity);
+          }
+        } finally {
+          polling = false;
         }
       });
     }
@@ -370,5 +383,148 @@ void main() {
       pb = (changeCount: 302, isEmpty: true);
       expect(await resolver.fallbackIfCleared(), isEmpty);
     });
+
+    test('waits for zeroByteSettleDuration when an empty directory appears before its first file', () async {
+      final sentinel = createSentinel('.uuremote_delayed_dir');
+      final timer = startFakeUuRemote(
+        sentinelName: '.uuremote_delayed_dir',
+        onTrigger: (dir) async {
+          final sub = Directory(p.join(dir.path, 'bundle'));
+          await sub.create();
+          // Longer than settleDuration (50ms), shorter than zeroByteSettleDuration (300ms).
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+          await File(p.join(sub.path, 'inside.png')).writeAsBytes([11, 22, 33]);
+        },
+      );
+      addTearDown(timer.cancel);
+
+      final resolver = makeResolver(
+        settleDuration: const Duration(milliseconds: 50),
+        zeroByteSettleDuration: const Duration(milliseconds: 300),
+      );
+      final resolved = await resolver.resolve([ComposerFile(sentinel.path)]);
+
+      expect(resolved, hasLength(1));
+      expect(resolved.single.directory, isTrue);
+      expect(resolved.single.name, 'bundle');
+      expect(
+        await File(p.join(resolved.single.path, 'inside.png')).readAsBytes(),
+        [11, 22, 33],
+      );
+    });
+
+    test(
+      'does not arm cleared fallback when all sentinels fail in a mixed list',
+      () async {
+        final ordinary = File(p.join(root.path, 'keep.txt'))
+          ..writeAsStringSync('ordinary');
+        final missingPath = p.join(clipboardDir.path, '.uuremote_gone');
+        PasteboardState pb = (changeCount: 400, isEmpty: false);
+
+        final resolver = makeResolver(readPasteboardState: () async => pb);
+        final resolved = await resolver.resolve([
+          ComposerFile(ordinary.path),
+          ComposerFile(missingPath),
+        ]);
+
+        expect(resolved, [ComposerFile(ordinary.path)]);
+
+        // Pasteboard clearing afterward must NOT replay ordinary.path as fallback.
+        pb = (changeCount: 401, isEmpty: true);
+        expect(await resolver.fallbackIfCleared(), isEmpty);
+      },
+    );
+
+    test('prunes orphan staging directories without following symlinks and prunes expired cache', () async {
+      final baseNow = DateTime.now();
+      final sw = Stopwatch()..start();
+      var clockOffset = Duration.zero;
+
+      final orphan = Directory(
+        p.join(stagingParent.path, 'baocode-uuremote-orphan'),
+      );
+      await orphan.create();
+      final unrelated = Directory(p.join(stagingParent.path, 'keep-me'));
+      await unrelated.create();
+      final externalTarget = Directory(p.join(root.path, 'external'));
+      await externalTarget.create();
+      final secret = File(p.join(externalTarget.path, 'secret.txt'))
+        ..writeAsStringSync('do-not-delete');
+      final stagingLink = Link(
+        p.join(stagingParent.path, 'baocode-uuremote-link'),
+      );
+      await stagingLink.create(externalTarget.path);
+
+      final oldCache = Directory(p.join(cacheRoot.path, 'old-entry'));
+      await oldCache.create();
+      final cacheLink = Link(p.join(cacheRoot.path, 'link-entry'));
+      await cacheLink.create(externalTarget.path);
+
+      final sentinel = createSentinel('.uuremote_cleanup');
+      final timer = startFakeUuRemote(
+        sentinelName: '.uuremote_cleanup',
+        onTrigger: (dir) async {
+          await File(p.join(dir.path, 'fresh.png')).writeAsBytes([1, 2]);
+        },
+      );
+      addTearDown(timer.cancel);
+
+      // Advance clock past orphanStagingAge (10m) and cacheTtl (7d).
+      clockOffset = const Duration(days: 8);
+
+      final resolver = makeResolver(
+        now: () => baseNow.add(clockOffset).add(sw.elapsed),
+        orphanStagingAge: const Duration(minutes: 10),
+        cacheTtl: const Duration(days: 7),
+      );
+      final resolved = await resolver.resolve([ComposerFile(sentinel.path)]);
+
+      expect(resolved, hasLength(1));
+      expect(await File(resolved.single.path).readAsBytes(), [1, 2]);
+      expect(await orphan.exists(), isFalse);
+      expect(await unrelated.exists(), isTrue);
+      expect(
+        await FileSystemEntity.type(stagingLink.path, followLinks: false),
+        FileSystemEntityType.link,
+      );
+      expect(await oldCache.exists(), isFalse);
+      expect(
+        await FileSystemEntity.type(cacheLink.path, followLinks: false),
+        FileSystemEntityType.link,
+      );
+      expect(await secret.exists(), isTrue);
+    });
+
+    test(
+      'expires pending cleared fallback after pendingClearWindow elapses',
+      () async {
+        final baseNow = DateTime(2026, 1, 1, 12, 0, 0);
+        final sw = Stopwatch()..start();
+        var clockOffset = Duration.zero;
+        PasteboardState pb = (changeCount: 500, isEmpty: false);
+
+        final sentinel = createSentinel('.uuremote_pending_expire');
+        final timer = startFakeUuRemote(
+          sentinelName: '.uuremote_pending_expire',
+          onTrigger: (dir) async {
+            await File(p.join(dir.path, 'expire.png')).writeAsBytes([3, 2, 1]);
+          },
+        );
+        addTearDown(timer.cancel);
+
+        final resolver = makeResolver(
+          readPasteboardState: () async => pb,
+          pendingClearWindow: const Duration(seconds: 5),
+          now: () => baseNow.add(clockOffset).add(sw.elapsed),
+        );
+        final first = await resolver.resolve([ComposerFile(sentinel.path)]);
+        expect(first, hasLength(1));
+
+        // Advance past pendingClearWindow before pasteboard clears.
+        clockOffset = const Duration(seconds: 6);
+        pb = (changeCount: 501, isEmpty: true);
+        expect(await resolver.fallbackIfCleared(), isEmpty);
+      },
+    );
   });
 }

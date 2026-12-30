@@ -47,7 +47,8 @@ class UuRemotePasteResolver {
     this.settleDuration = const Duration(milliseconds: 180),
     this.zeroByteSettleDuration = const Duration(milliseconds: 600),
     this.pendingClearWindow = const Duration(seconds: 5),
-    this.cacheTtl = const Duration(hours: 24),
+    this.cacheTtl = const Duration(days: 7),
+    this.orphanStagingAge = const Duration(minutes: 10),
     DateTime Function()? now,
   }) : _stagingParent = stagingParent ?? _defaultStagingParent,
        _cacheRoot = cacheRoot ?? _defaultCacheRoot,
@@ -70,10 +71,12 @@ class UuRemotePasteResolver {
   final Duration zeroByteSettleDuration;
   final Duration pendingClearWindow;
   final Duration cacheTtl;
+  final Duration orphanStagingAge;
   final DateTime Function() _now;
 
   final Map<String, _CacheEntry> _cache = {};
   final Map<String, Future<List<ComposerFile>>> _inFlight = {};
+  final Set<String> _activeStagingDirs = {};
   _ClearedFallback? _clearedFallback;
   var _nextNonce = 0;
 
@@ -113,20 +116,24 @@ class UuRemotePasteResolver {
     final preState = stateReader != null ? await stateReader() : null;
 
     final resolved = <ComposerFile>[];
+    var materializedAny = false;
     for (final file in files) {
       if (file.directory || !isSentinelPath(file.path)) {
         resolved.add(file);
         continue;
       }
-      final materialized = await _resolveOne(file);
-      if (materialized != null) {
-        resolved.addAll(materialized);
+      final outcome = await _resolveOne(file);
+      if (outcome.files.isNotEmpty) {
+        resolved.addAll(outcome.files);
+        if (outcome.materialized) materializedAny = true;
       }
     }
 
-    if (resolved.isNotEmpty && stateReader != null) {
+    if (materializedAny && stateReader != null) {
       final postState = await stateReader();
       _recordClearedFallback(preState, postState, resolved);
+    } else if (!materializedAny) {
+      _clearedFallback = null;
     }
     return resolved;
   }
@@ -152,7 +159,7 @@ class UuRemotePasteResolver {
       return const [];
     }
 
-    if (!_allExist(fallback.files)) {
+    if (!await _allExist(fallback.files)) {
       _clearedFallback = null;
       return const [];
     }
@@ -205,31 +212,37 @@ class UuRemotePasteResolver {
     _clearedFallback = null;
   }
 
-  Future<List<ComposerFile>?> _resolveOne(ComposerFile file) async {
+  Future<({List<ComposerFile> files, bool materialized})> _resolveOne(
+    ComposerFile file,
+  ) async {
     final stat = await FileStat.stat(file.path);
     if (stat.type == FileSystemEntityType.notFound) {
       // Dead sentinel: drop instead of inserting a broken path.
-      return const [];
+      return (files: const <ComposerFile>[], materialized: false);
     }
     if (stat.type != FileSystemEntityType.file || stat.size > 0) {
       // Not a 0-byte placeholder; keep untouched.
-      return [file];
+      return (files: [file], materialized: false);
     }
 
     final cached = _cache[file.path];
     if (cached != null &&
         cached.sentinelModified == stat.modified &&
-        _allExist(cached.files)) {
-      return cached.files;
+        await _allExist(cached.files)) {
+      return (files: cached.files, materialized: true);
     }
 
     final existing = _inFlight[file.path];
-    if (existing != null) return existing;
+    if (existing != null) {
+      final files = await existing;
+      return (files: files, materialized: files.isNotEmpty);
+    }
 
     final future = _materialize(file.path, stat.modified);
     _inFlight[file.path] = future;
     try {
-      return await future;
+      final files = await future;
+      return (files: files, materialized: files.isNotEmpty);
     } finally {
       if (identical(_inFlight[file.path], future)) {
         _inFlight.remove(file.path);
@@ -243,22 +256,29 @@ class UuRemotePasteResolver {
   ) async {
     final stagingBase = _stagingParent();
     if (stagingBase == null || stagingBase.isEmpty) return const [];
+    final stagingParentDir = Directory(stagingBase);
+    if (!await stagingParentDir.exists()) return const [];
     final cacheBase =
         _cacheRoot() ??
         p.join(Directory.systemTemp.path, 'baocode-uuremote-paste');
 
     final nonce = '${_now().microsecondsSinceEpoch}-${_nextNonce++}';
-    final stagingDir = Directory(p.join(stagingBase, '$_stagingPrefix$nonce'));
     final sentinelName = p.basename(sentinelPath);
+    Directory? stagingDir;
+    Directory? destDir;
+    Future<void>? orphanCleanup;
+    var movedAll = false;
 
     try {
-      await stagingDir.create(recursive: true);
+      stagingDir = await stagingParentDir.createTemp(_stagingPrefix);
+      _activeStagingDirs.add(stagingDir.path);
+      orphanCleanup = _pruneOrphanStaging(stagingParentDir);
       await File(sentinelPath).copy(p.join(stagingDir.path, sentinelName));
 
       final ready = await _waitForMaterializedEntries(stagingDir, sentinelName);
       if (ready.isEmpty) return const [];
 
-      final destDir = Directory(p.join(cacheBase, nonce));
+      destDir = Directory(p.join(cacheBase, nonce));
       await destDir.create(recursive: true);
 
       final result = <ComposerFile>[];
@@ -268,21 +288,42 @@ class UuRemotePasteResolver {
         final isDir = await _moveEntity(entry, target);
         result.add(ComposerFile(target, directory: isDir));
       }
+      movedAll = true;
 
       if (result.isNotEmpty) {
         _remember(sentinelPath, sentinelModified, result);
-        unawaited(_pruneOldCache(cacheBase));
+        await _pruneOldCache(cacheBase);
       }
       return result;
     } on Object {
+      if (!movedAll && destDir != null) {
+        try {
+          if (await FileSystemEntity.type(destDir.path, followLinks: false) ==
+              FileSystemEntityType.directory) {
+            await destDir.delete(recursive: true);
+          }
+        } on Object {
+          // Best-effort cleanup.
+        }
+      }
       return const [];
     } finally {
-      try {
-        if (await stagingDir.exists()) {
-          await stagingDir.delete(recursive: true);
+      if (orphanCleanup != null) {
+        await orphanCleanup;
+      }
+      if (stagingDir != null) {
+        _activeStagingDirs.remove(stagingDir.path);
+        try {
+          if (await FileSystemEntity.type(
+                stagingDir.path,
+                followLinks: false,
+              ) ==
+              FileSystemEntityType.directory) {
+            await stagingDir.delete(recursive: true);
+          }
+        } on Object {
+          // Best-effort cleanup.
         }
-      } on Object {
-        // Best-effort cleanup.
       }
     }
   }
@@ -366,9 +407,9 @@ class UuRemotePasteResolver {
       if (count >= _maxSnapshotEntries) return;
       count++;
       final stat = await FileStat.stat(entity.path);
-      if (stat.type == FileSystemEntityType.directory) {
+      if (stat.type == FileSystemEntityType.file && stat.size > 0) {
         hasContent = true;
-      } else if (stat.size > 0) {
+      } else if (stat.type == FileSystemEntityType.link) {
         hasContent = true;
       }
       buffer
@@ -447,14 +488,35 @@ class UuRemotePasteResolver {
     }
   }
 
-  bool _allExist(List<ComposerFile> files) {
+  Future<bool> _allExist(List<ComposerFile> files) async {
     for (final file in files) {
-      if (FileSystemEntity.typeSync(file.path) ==
+      if (await FileSystemEntity.type(file.path, followLinks: false) ==
           FileSystemEntityType.notFound) {
         return false;
       }
     }
     return true;
+  }
+
+  Future<void> _pruneOrphanStaging(Directory stagingParentDir) async {
+    final cutoff = _now().subtract(orphanStagingAge);
+    try {
+      await for (final entity in stagingParentDir.list(followLinks: false)) {
+        if (entity is! Directory) continue;
+        if (!p.basename(entity.path).startsWith(_stagingPrefix)) continue;
+        if (_activeStagingDirs.contains(entity.path)) continue;
+        if (await FileSystemEntity.type(entity.path, followLinks: false) !=
+            FileSystemEntityType.directory) {
+          continue;
+        }
+        final stat = await entity.stat();
+        if (stat.modified.isBefore(cutoff)) {
+          await entity.delete(recursive: true);
+        }
+      }
+    } on Object {
+      // Best-effort cleanup.
+    }
   }
 
   Future<void> _pruneOldCache(String cacheBase) async {
@@ -470,6 +532,10 @@ class UuRemotePasteResolver {
       if (!await root.exists()) return;
       await for (final child in root.list(followLinks: false)) {
         if (protectedDirs.contains(child.path)) continue;
+        if (await FileSystemEntity.type(child.path, followLinks: false) !=
+            FileSystemEntityType.directory) {
+          continue;
+        }
         final stat = await child.stat();
         if (stat.modified.isBefore(cutoff)) {
           await child.delete(recursive: true);

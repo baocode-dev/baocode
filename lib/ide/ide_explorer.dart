@@ -796,9 +796,13 @@ class IdeExplorerClipboard {
 /// read.
 Future<List<ComposerFile>> _systemClipboardFiles({
   bool materialize = true,
+  bool useClearedFallback = true,
 }) async {
   try {
-    return await WindowControls.readPasteboardFiles(materialize: materialize);
+    return await WindowControls.readPasteboardFiles(
+      materialize: materialize,
+      useClearedFallback: useClearedFallback,
+    );
   } on PlatformException {
     return const [];
   }
@@ -1793,7 +1797,12 @@ class IdeExplorerState extends State<IdeExplorer>
       ],
       cut: cut,
       system: written.then(
-        (_) async => _pathsOf(await _systemClipboardFiles(materialize: false)),
+        (_) async => _pathsOf(
+          await _systemClipboardFiles(
+            materialize: false,
+            useClearedFallback: false,
+          ),
+        ),
       ),
     );
   }
