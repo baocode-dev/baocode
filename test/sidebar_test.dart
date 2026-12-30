@@ -499,9 +499,17 @@ void main() {
     expect(label('one'), findsOneWidget);
     expect(label(Project.at(r'C:\work\alpha\two').name), findsOneWidget);
     expect(label('beta'), findsOneWidget);
+    double left(String name) => tester.getTopLeft(label(name)).dx;
+    expect(left('alpha'), left('beta'));
+    expect(left('one'), greaterThan(left('alpha')));
+    expect(
+      tester.widget<Text>(label('alpha')).style,
+      tester.widget<Text>(label('beta')).style,
+    );
 
     await tester.tap(label('alpha'));
     await tester.pump();
+    expect(left('alpha'), left('beta'));
     expect(label('one'), findsNothing);
     expect(label(Project.at(r'C:\work\alpha\two').name), findsNothing);
     expect(label('beta'), findsOneWidget);
