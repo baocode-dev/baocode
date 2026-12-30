@@ -369,11 +369,11 @@ class McpPool {
         cwd: normalizedCwd,
         sessionKey: registration.sessionKey,
       );
-      final isGlobal = poolKey.scope == McpPoolScope.global;
-      final entryEnv = isGlobal
+      final isShared = poolKey.scope != McpPoolScope.isolated;
+      final entryEnv = isShared
           ? _stripVolatileEnv(registration.environment)
           : Map<String, String>.unmodifiable(registration.environment);
-      final entryCmdEnv = isGlobal
+      final entryCmdEnv = isShared
           ? _stripVolatileEnv(registration.commandEnvironment)
           : Map<String, String>.unmodifiable(registration.commandEnvironment);
       final entry = _entries.putIfAbsent(
@@ -411,7 +411,7 @@ class McpPool {
       cwd: normalizedCwd,
       roots: roots,
       bindings: bindings,
-      projectDisabledServers: Set<String>.unmodifiable(
+      projectDisabledServers: Set<String>.of(
         registration.projectDisabledServers,
       ),
       disabledServers: Set<String>.of(registration.disabledServers),
@@ -443,12 +443,16 @@ class McpPool {
   /// Updates dynamic server/tool disable filters for [sessionKey].
   void updateSessionFilters(
     String sessionKey, {
+    Set<String>? projectDisabledServers,
     Set<String>? disabledServers,
     Map<String, Set<String>>? disabledTools,
     Set<String>? deniedRules,
   }) {
     final session = _sessions[sessionKey];
     if (session == null) return;
+    if (projectDisabledServers != null) {
+      session.projectDisabledServers = Set<String>.of(projectDisabledServers);
+    }
     if (disabledServers != null) {
       session.disabledServers = Set<String>.of(disabledServers);
     }
@@ -461,6 +465,27 @@ class McpPool {
     for (final binding in session.bindings.values) {
       if (binding.entry.key.scope == McpPoolScope.isolated &&
           session.isServerDisabled(binding.name)) {
+        unawaited(_disconnectUpstream(binding.entry));
+      }
+    }
+  }
+
+  /// Toggles whether [serverName] is disabled in this session's project
+  /// (`~/.claude.json` `projects[cwd].disabledMcpServers`) without altering
+  /// Customize/policy `disabledServers` or `deniedRules`.
+  void setProjectServerEnabled(
+    String sessionKey,
+    String serverName,
+    bool enabled,
+  ) {
+    final session = _sessions[sessionKey];
+    if (session == null) return;
+    if (enabled) {
+      session.projectDisabledServers.remove(serverName);
+    } else {
+      session.projectDisabledServers.add(serverName);
+      final binding = session.bindings[serverName];
+      if (binding != null && binding.entry.key.scope == McpPoolScope.isolated) {
         unawaited(_disconnectUpstream(binding.entry));
       }
     }
@@ -1483,7 +1508,9 @@ class McpPool {
   static bool _referencesSessionEnv(Map<String, Object?> config) {
     bool matches(Object? value) {
       if (value is String) {
-        return value.contains(r'${BAOCODE_SESSION_ID}');
+        return value.contains(r'${BAOCODE_SESSION_ID') ||
+            value.contains(r'${BAOCODE_SCHEDULE_') ||
+            value.contains(r'${BAOCODE_SCHEDULER_');
       }
       if (value is List) return value.any(matches);
       if (value is Map) return value.values.any(matches);
@@ -1698,7 +1725,7 @@ class _PoolSession {
   final String cwd;
   final List<String> roots;
   final Map<String, _SessionServerBinding> bindings;
-  final Set<String> projectDisabledServers;
+  Set<String> projectDisabledServers;
   Set<String> disabledServers;
   Map<String, Set<String>> disabledTools;
   Set<String> deniedRules;

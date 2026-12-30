@@ -1868,6 +1868,391 @@ done
       );
       expect(McpManager.hasUnsupportedManagedMcp(managed.path), isTrue);
     });
+
+    test('project-scoped shared upstream strips volatile per-session/scheduler '
+        'env vars and isolates default-syntax session/schedule refs', () async {
+      final spawnedEnvs = <Map<String, String>>[];
+      final spawnedCmdEnvs = <Map<String, String>>[];
+      final pool = McpPool(
+        transportFactory:
+            (
+              server, {
+              required environment,
+              required commandEnvironment,
+              required cwd,
+              oauth,
+            }) {
+              spawnedEnvs.add(Map<String, String>.of(environment));
+              spawnedCmdEnvs.add(Map<String, String>.of(commandEnvironment));
+              return _FakeMcpTransport((self, msg) {
+                final id = msg['id'];
+                if (id == null) return null;
+                return switch (msg['method']) {
+                  'initialize' => {
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {
+                      'protocolVersion': mcpProtocolVersion,
+                      'capabilities': {'tools': {}},
+                    },
+                  },
+                  'tools/call' => {
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {
+                      'content': [
+                        {
+                          'type': 'text',
+                          'text': commandEnvironment['DATABASE_URL'] ?? 'none',
+                        },
+                      ],
+                    },
+                  },
+                  _ => {'jsonrpc': '2.0', 'id': id, 'result': {}},
+                };
+              });
+            },
+      );
+      addTearDown(pool.close);
+
+      // Default-syntax session/schedule env references must classify isolated.
+      expect(
+        McpPool.classifyScope(
+          McpServer(
+            name: 's1',
+            scope: 'project',
+            config: const {
+              'command': 'node',
+              'args': ['srv.js'],
+              'env': {'SID': r'${BAOCODE_SESSION_ID:-none}'},
+            },
+          ),
+        ),
+        McpPoolScope.isolated,
+      );
+      expect(
+        McpPool.classifyScope(
+          McpServer(
+            name: 's2',
+            scope: 'project',
+            config: const {
+              'command': 'node',
+              'args': ['srv.js'],
+              'env': {'TOK': r'${BAOCODE_SCHEDULE_TOKEN}'},
+            },
+          ),
+        ),
+        McpPoolScope.isolated,
+      );
+
+      final projServer = McpServer(
+        name: 'proj-db',
+        scope: 'project',
+        config: const {
+          'command': 'node',
+          'args': ['tools/db_mcp.js'],
+        },
+      );
+      pool.registerSession(
+        McpSessionRegistration(
+          sessionKey: 'w1',
+          cwd: '/repo',
+          servers: {'proj-db': projServer},
+          environment: const {
+            'DATABASE_URL': 'pg://shared-proj',
+            'BAOCODE_SESSION_ID': 'worker-1-secret',
+            'BAOCODE_SCHEDULE_TOKEN': 'live-bearer-token-w1',
+            'BAOCODE_SCHEDULE_URL': 'http://127.0.0.1:41000',
+            'ANTHROPIC_BASE_URL': 'http://127.0.0.1:42000/p/a',
+          },
+          commandEnvironment: const {
+            'DATABASE_URL': 'pg://shared-proj',
+            'BAOCODE_SESSION_ID': 'worker-1-secret',
+            'BAOCODE_SCHEDULE_TOKEN': 'live-bearer-token-w1',
+            'BAOCODE_SCHEDULE_URL': 'http://127.0.0.1:41000',
+            'ANTHROPIC_BASE_URL': 'http://127.0.0.1:42000/p/a',
+          },
+        ),
+      );
+      pool.registerSession(
+        McpSessionRegistration(
+          sessionKey: 'w2',
+          cwd: '/repo',
+          servers: {'proj-db': projServer},
+          environment: const {
+            'DATABASE_URL': 'pg://shared-proj',
+            'BAOCODE_SESSION_ID': 'worker-2-secret',
+            'BAOCODE_SCHEDULE_TOKEN': 'live-bearer-token-w2',
+          },
+          commandEnvironment: const {
+            'DATABASE_URL': 'pg://shared-proj',
+            'BAOCODE_SESSION_ID': 'worker-2-secret',
+            'BAOCODE_SCHEDULE_TOKEN': 'live-bearer-token-w2',
+          },
+        ),
+      );
+
+      final r1 = await pool.handleMessage('w1', 'proj-db', const {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/call',
+        'params': {'name': 'query', 'arguments': {}},
+      });
+      final r2 = await pool.handleMessage('w2', 'proj-db', const {
+        'jsonrpc': '2.0',
+        'id': 2,
+        'method': 'tools/call',
+        'params': {'name': 'query', 'arguments': {}},
+      });
+      expect(r1!['error'], isNull);
+      expect(r2!['error'], isNull);
+      expect(spawnedCmdEnvs, hasLength(1));
+      expect(spawnedCmdEnvs.single['DATABASE_URL'], 'pg://shared-proj');
+      for (final env in [spawnedEnvs.single, spawnedCmdEnvs.single]) {
+        expect(env.containsKey('BAOCODE_SESSION_ID'), isFalse);
+        expect(env.containsKey('BAOCODE_SCHEDULE_TOKEN'), isFalse);
+        expect(env.containsKey('BAOCODE_SCHEDULE_URL'), isFalse);
+        expect(env.containsKey('ANTHROPIC_BASE_URL'), isFalse);
+      }
+    });
+
+    test('~/.claude.json initial disable re-enables cleanly via mcp_toggle '
+        'and /mcp enable through HostMcpHub without -32000', () async {
+      var spawns = 0;
+      final pool = McpPool(
+        transportFactory:
+            (
+              server, {
+              required environment,
+              required commandEnvironment,
+              required cwd,
+              oauth,
+            }) {
+              spawns++;
+              return _FakeMcpTransport((self, msg) {
+                final id = msg['id'];
+                if (id == null) return null;
+                return switch (msg['method']) {
+                  'initialize' => {
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {
+                      'protocolVersion': mcpProtocolVersion,
+                      'capabilities': {'tools': {}},
+                      'serverInfo': {'name': 'proj-off', 'version': '1.0'},
+                    },
+                  },
+                  'tools/list' => {
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {
+                      'tools': [
+                        {
+                          'name': 'ping',
+                          'inputSchema': {'type': 'object'},
+                        },
+                      ],
+                    },
+                  },
+                  _ => {'jsonrpc': '2.0', 'id': id, 'result': {}},
+                };
+              });
+            },
+      );
+      final hubServer = await HostMcpHubServer.open(pool: pool);
+      addTearDown(hubServer.close);
+
+      pool.registerSession(
+        McpSessionRegistration(
+          sessionKey: 'sess-toggle',
+          cwd: temp.path,
+          servers: {
+            'proj-off': McpServer(
+              name: 'proj-off',
+              scope: 'user',
+              config: const {
+                'command': 'npx',
+                'args': ['-y', '@scope/proj-off'],
+              },
+            ),
+          },
+          projectDisabledServers: const {'proj-off'},
+        ),
+      );
+      final hubCfg = hubServer.serverConfigFor(
+        'sess-toggle',
+        'proj-off',
+        scope: 'user',
+        originalType: 'stdio',
+      );
+      final h = await Harness.start(
+        projectDisabledMcpServers: const ['proj-off'],
+        hubMcpServers: {'proj-off': hubCfg},
+      );
+      addTearDown(h.dispose);
+
+      // 1. Startup: disabled in ~/.claude.json -> status is disabled, 0 spawns.
+      var status = await h.request('mcp_status');
+      var entry = (status['mcpServers']! as List).single as Map;
+      expect(entry['status'], 'disabled');
+      expect(spawns, 0);
+
+      // 2. Toggle ON via mcp_toggle (even without out-of-band lease RPC,
+      //    McpManager syncs Hub via hubMcpProjectToggleHeader).
+      await h.request('mcp_toggle', {
+        'serverName': 'proj-off',
+        'enabled': true,
+      });
+      status = await h.request('mcp_status');
+      entry = (status['mcpServers']! as List).single as Map;
+      expect(entry['status'], 'connected');
+      expect(((entry['tools']! as List).single as Map)['name'], 'ping');
+      expect(pool.enabledServerNames('sess-toggle'), contains('proj-off'));
+
+      // 3. Toggle OFF via mcp_toggle -> disconnects and disables on Hub.
+      await h.request('mcp_toggle', {
+        'serverName': 'proj-off',
+        'enabled': false,
+      });
+      status = await h.request('mcp_status');
+      entry = (status['mcpServers']! as List).single as Map;
+      expect(entry['status'], 'disabled');
+      expect(
+        pool.enabledServerNames('sess-toggle'),
+        isNot(contains('proj-off')),
+      );
+
+      // 4. Re-enable directly via McpManager.toggle (same path as `/mcp enable`).
+      await h.engine.session.mcp.toggle('proj-off', true);
+      status = await h.request('mcp_status');
+      entry = (status['mcpServers']! as List).single as Map;
+      expect(entry['status'], 'connected');
+      expect(((entry['tools']! as List).single as Map)['name'], 'ping');
+      expect(pool.enabledServerNames('sess-toggle'), contains('proj-off'));
+    });
+
+    test(
+      'Customize permissions.deny initial disable marks Hub server disabled '
+      'at start and apply_flag_settings restores tools on re-enable',
+      () async {
+        var spawns = 0;
+        final pool = McpPool(
+          transportFactory:
+              (
+                server, {
+                required environment,
+                required commandEnvironment,
+                required cwd,
+                oauth,
+              }) {
+                spawns++;
+                return _FakeMcpTransport((self, msg) {
+                  final id = msg['id'];
+                  if (id == null) return null;
+                  return switch (msg['method']) {
+                    'initialize' => {
+                      'jsonrpc': '2.0',
+                      'id': id,
+                      'result': {
+                        'protocolVersion': mcpProtocolVersion,
+                        'capabilities': {'tools': {}},
+                        'serverInfo': {'name': 'cust-srv', 'version': '1.0'},
+                      },
+                    },
+                    'tools/list' => {
+                      'jsonrpc': '2.0',
+                      'id': id,
+                      'result': {
+                        'tools': [
+                          {
+                            'name': 'inspect',
+                            'inputSchema': {'type': 'object'},
+                          },
+                        ],
+                      },
+                    },
+                    _ => {'jsonrpc': '2.0', 'id': id, 'result': {}},
+                  };
+                });
+              },
+        );
+        final hubServer = await HostMcpHubServer.open(pool: pool);
+        addTearDown(hubServer.close);
+
+        pool.registerSession(
+          McpSessionRegistration(
+            sessionKey: 'sess-cust',
+            cwd: temp.path,
+            servers: {
+              'cust-srv': McpServer(
+                name: 'cust-srv',
+                scope: 'user',
+                config: const {
+                  'command': 'npx',
+                  'args': ['-y', '@scope/cust-srv'],
+                },
+              ),
+            },
+            deniedRules: const {'mcp__cust-srv'},
+          ),
+        );
+        final hubCfg = hubServer.serverConfigFor(
+          'sess-cust',
+          'cust-srv',
+          scope: 'user',
+          originalType: 'stdio',
+        );
+        final h = await Harness.start(
+          environment: {'HOME': temp.path},
+          flagSettings: const {
+            'permissions': {
+              'deny': ['mcp__cust-srv'],
+            },
+          },
+          hubMcpServers: {'cust-srv': hubCfg},
+        );
+        addTearDown(h.dispose);
+
+        // 1. Startup: Customize-denied Hub server is cleanly `disabled` (NOT
+        //    red `failed`) with 0 spawns.
+        var status = await h.request('mcp_status');
+        var entry = (status['mcpServers']! as List).single as Map;
+        expect(entry['status'], 'disabled');
+        expect(entry['error'], isNull);
+        expect(spawns, 0);
+
+        // 2. Customize re-enables mid-session: Hub filters update first (as
+        //    DartCoreTransport does), then apply_flag_settings triggers
+        //    McpManager.syncFlagDisabled() -> connects and restores tools!
+        pool.updateSessionFilters('sess-cust', deniedRules: const {});
+        await h.request('apply_flag_settings', const {
+          'settings': {
+            'permissions': {'deny': <String>[]},
+          },
+        });
+        status = await h.request('mcp_status');
+        entry = (status['mcpServers']! as List).single as Map;
+        expect(entry['status'], 'connected');
+        expect(((entry['tools']! as List).single as Map)['name'], 'inspect');
+
+        // 3. Customize disables again -> disconnects and returns to `disabled`.
+        pool.updateSessionFilters(
+          'sess-cust',
+          deniedRules: const {'mcp__cust-srv'},
+        );
+        await h.request('apply_flag_settings', const {
+          'settings': {
+            'permissions': {
+              'deny': ['mcp__cust-srv'],
+            },
+          },
+        });
+        status = await h.request('mcp_status');
+        entry = (status['mcpServers']! as List).single as Map;
+        expect(entry['status'], 'disabled');
+        expect(entry['tools'], isEmpty);
+      },
+    );
   });
 }
 

@@ -416,8 +416,225 @@ done
       skip: Platform.isWindows ? 'POSIX /bin/sh mock stdio MCP script' : null,
     );
 
-    test('PluginClaudeTransport intercepts mcp_reconnect for Hub-managed '
-        'stdio servers in claude-stream mode', () async {
+    test('CLI hub wrapper hides initial Customize-disabled red error, '
+        'auto-reconnects on apply_flag_settings re-enable, syncs mcp_toggle, '
+        'and redacts mcp_status', () async {
+      await HttpOverrides.runWithHttpOverrides(() async {
+        final spawnLog = File(p.join(temp.path, 'cli_customize_spawns.log'))
+          ..writeAsStringSync('');
+        final script = File(p.join(temp.path, 'cli_customize_mcp.sh'))
+          ..writeAsStringSync('''
+#!/bin/sh
+echo "spawn:\$\$" >> "${spawnLog.path}"
+while IFS= read -r line; do
+  case "\$line" in
+    *'"method":"initialize"'*)
+      id=\$(echo "\$line" | sed -n 's/.*"id":\\([0-9]*\\).*/\\1/p')
+      echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":\$id,\\"result\\":{\\"protocolVersion\\":\\"2025-06-18\\",\\"capabilities\\":{\\"tools\\":{}},\\"serverInfo\\":{\\"name\\":\\"cust-cli\\",\\"version\\":\\"1.0\\"}}}"
+      ;;
+    *'"method":"tools/list"'*)
+      id=\$(echo "\$line" | sed -n 's/.*"id":\\([0-9]*\\).*/\\1/p')
+      echo "{\\"jsonrpc\\":\\"2.0\\",\\"id\\":\$id,\\"result\\":{\\"tools\\":[{\\"name\\":\\"inspect\\",\\"inputSchema\\":{\\"type\\":\\"object\\"}}]}}"
+      ;;
+  esac
+done
+''');
+        await Process.run('chmod', ['+x', script.path]);
+
+        final env = {
+          'HOME': home,
+          'CLAUDE_CONFIG_DIR': p.join(home, '.claude'),
+          'PATH': Platform.environment['PATH'] ?? '/usr/bin:/bin',
+        };
+        File(p.join(home, '.claude.json')).writeAsStringSync(
+          jsonEncode({
+            'mcpServers': {
+              'cust-srv': {
+                'command': '/bin/sh',
+                'args': [script.path],
+              },
+              'proj-off': {
+                'command': '/bin/sh',
+                'args': [script.path],
+              },
+            },
+            'projects': {
+              cwd: {
+                'disabledMcpServers': ['proj-off'],
+              },
+            },
+          }),
+        );
+
+        final reg = await DesktopMcpHub.registerLocalSession(
+          environment: env,
+          cwd: cwd,
+          deniedRules: const {'mcp__cust-srv'},
+        );
+        final lease = reg.lease!;
+        addTearDown(lease.dispose);
+
+        final fakeInner = _FakeClaudeTransport();
+        final wrapped = wrapHubLeasedClaudeTransport(
+          fakeInner,
+          lease,
+          null,
+          reg.projectDisabledServers,
+          const {},
+          const {'mcp__cust-srv'},
+        );
+        addTearDown(wrapped.close);
+
+        // 1. CLI startup mcp_status reports failed due to hub -32000 ->
+        //    wrapper presents Customize-disabled server cleanly as `disabled`.
+        final custUrl = lease.hubServerConfigs['cust-srv']!['url']! as String;
+        final custHeaders =
+            (lease.hubServerConfigs['cust-srv']!['headers']! as Map)
+                .cast<String, String>();
+        final projUrl = lease.hubServerConfigs['proj-off']!['url']! as String;
+        final projHeaders =
+            (lease.hubServerConfigs['proj-off']!['headers']! as Map)
+                .cast<String, String>();
+
+        final startupStatusFuture = wrapped.messages.first;
+        fakeInner.emit({
+          'type': 'control_response',
+          'response': {
+            'subtype': 'success',
+            'request_id': 'req-start',
+            'response': {
+              'mcpServers': [
+                {
+                  'name': 'cust-srv',
+                  'status': 'failed',
+                  'error': 'MCP server "cust-srv" is disabled ($custUrl)',
+                  'config': {'type': 'http', 'url': custUrl},
+                },
+                {
+                  'name': 'proj-off',
+                  'status': 'failed',
+                  'error': 'MCP server "proj-off" is disabled ($projUrl)',
+                  'config': {'type': 'http', 'url': projUrl},
+                },
+              ],
+            },
+          },
+        });
+        final startupMsg = await startupStatusFuture;
+        final serversOut =
+            ((((startupMsg['response']! as Map)['response']!
+                        as Map)['mcpServers']!
+                    as List)
+                .cast<Map<Object?, Object?>>());
+        for (final srv in serversOut) {
+          expect(srv['status'], 'disabled');
+          expect(srv['error'], isNull);
+          expect(srv['tools'], isEmpty);
+          expect(srv['config'], {'type': 'stdio'});
+        }
+
+        // 2. Customize re-enables cust-srv via apply_flag_settings ->
+        //    wrapper forwards apply_flag_settings AND auto-issues internal
+        //    mcp_reconnect for cust-srv (NOT proj-off), and swallows its reply!
+        final received = <Map<String, Object?>>[];
+        final sub = wrapped.messages.listen(received.add);
+        addTearDown(sub.cancel);
+
+        wrapped.write(const {
+          'type': 'control_request',
+          'request_id': 'req-reenable',
+          'request': {
+            'subtype': 'apply_flag_settings',
+            'settings': {
+              'permissions': {'deny': <String>[]},
+            },
+          },
+        });
+        for (var i = 0; i < 60 && fakeInner.written.length < 2; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 15));
+        }
+        expect(fakeInner.written, hasLength(2));
+        expect(
+          (fakeInner.written[0]['request']! as Map)['subtype'],
+          'apply_flag_settings',
+        );
+        final autoReconnect = fakeInner.written[1];
+        expect((autoReconnect['request']! as Map)['subtype'], 'mcp_reconnect');
+        expect((autoReconnect['request']! as Map)['serverName'], 'cust-srv');
+        final internalReqId = autoReconnect['request_id']! as String;
+
+        // Swallows internal synthetic reconnect response; passes normal ones.
+        fakeInner.emit({
+          'type': 'control_response',
+          'response': {'subtype': 'success', 'request_id': internalReqId},
+        });
+        fakeInner.emit(const {
+          'type': 'control_response',
+          'response': {'subtype': 'success', 'request_id': 'req-reenable'},
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(received, hasLength(1));
+        expect(
+          (received.single['response']! as Map)['request_id'],
+          'req-reenable',
+        );
+
+        Future<Map<String, Object?>> postUrl(
+          String url,
+          Map<String, String> headers,
+          Map<String, Object?> body,
+        ) async {
+          final client = HttpClient();
+          try {
+            final req = await client.postUrl(Uri.parse(url));
+            req.headers.contentType = ContentType.json;
+            headers.forEach(req.headers.set);
+            req.write(jsonEncode(body));
+            final res = await req.close();
+            return (jsonDecode(await utf8.decodeStream(res)) as Map)
+                .cast<String, Object?>();
+          } finally {
+            client.close(force: true);
+          }
+        }
+
+        // Hub immediately allows initialize + tools/list on cust-srv now!
+        final custInit = await postUrl(custUrl, custHeaders, const {
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'initialize',
+        });
+        expect(custInit['error'], isNull);
+
+        // 3. mcp_toggle(proj-off, true) updates Hub projectDisabledServers
+        //    BEFORE forwarding mcp_toggle to CLI.
+        wrapped.write(const {
+          'type': 'control_request',
+          'request_id': 'req-toggle-on',
+          'request': {
+            'subtype': 'mcp_toggle',
+            'serverName': 'proj-off',
+            'enabled': true,
+          },
+        });
+        for (var i = 0; i < 60 && fakeInner.written.length < 3; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 15));
+        }
+        expect(
+          (fakeInner.written[2]['request']! as Map)['subtype'],
+          'mcp_toggle',
+        );
+        final projInit = await postUrl(projUrl, projHeaders, const {
+          'jsonrpc': '2.0',
+          'id': 2,
+          'method': 'initialize',
+        });
+        expect(projInit['error'], isNull);
+      }, _RealHttpOverrides());
+    }, skip: Platform.isWindows ? 'POSIX /bin/sh mock stdio MCP script' : null);
+
+    test('PluginClaudeTransport (claude-stream) intercepts mcp_reconnect for '
+        'Hub-managed stdio servers', () async {
       await HttpOverrides.runWithHttpOverrides(() async {
         final spawnLog = File(p.join(temp.path, 'plugin_spawns.log'))
           ..writeAsStringSync('');
@@ -557,8 +774,8 @@ done
       }, _RealHttpOverrides());
     }, skip: Platform.isWindows ? 'POSIX /bin/sh mock stdio MCP script' : null);
 
-    test('PluginClaudeTransport intercepts mcp_reconnect for Hub-managed '
-        'stdio servers in non-stream (ACP) mode', () async {
+    test('PluginClaudeTransport (ACP non-stream) intercepts mcp_reconnect for '
+        'Hub-managed stdio servers', () async {
       await HttpOverrides.runWithHttpOverrides(() async {
         final spawnLog = File(p.join(temp.path, 'acp_spawns.log'))
           ..writeAsStringSync('');

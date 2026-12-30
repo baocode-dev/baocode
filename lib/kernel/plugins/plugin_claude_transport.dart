@@ -907,7 +907,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         if (_closed) return;
         _respond(id, {
           'mcpServers': _filterInternalMcpStatuses(
-            _mergeMcpStatuses(pluginServers, bridged),
+            _mergeMcpStatuses(
+              pluginServers,
+              bridged,
+              hubUrls: _activeHubUrls(),
+            ),
           ),
         });
       case 'mcp_toggle':
@@ -3508,15 +3512,14 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         deniedRules: _deniedRules,
       );
       if (_mcpHubLease case final lease?) {
-        unawaited(
-          lease
-              .updateFilters(
-                disabledServers: _disabledServers,
-                disabledTools: _disabledTools,
-                deniedRules: _deniedRules,
-              )
-              .catchError((Object _) {}),
-        );
+        await lease
+            .updateFilters(
+              disabledServers: _disabledServers,
+              disabledTools: _disabledTools,
+              deniedRules: _deniedRules,
+            )
+            .catchError((Object _) {});
+        if (_closed) return;
       }
     }
     final touchesBrief = settings.keys.any(
@@ -3671,10 +3674,27 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     return out;
   }
 
+  Iterable<String> _activeHubUrls() =>
+      _mcpHubLease?.hubServerConfigs.values
+          .map((cfg) => cfg['url'])
+          .whereType<String>() ??
+      const [];
+
+  static String _redactHubError(String text, Iterable<String> hubUrls) {
+    var out = McpManager.redactHubText(text);
+    for (final url in hubUrls) {
+      if (url.isNotEmpty) {
+        out = McpManager.redactHubText(out, hubUrl: url);
+      }
+    }
+    return out;
+  }
+
   static List<Map<String, Object?>> _mergeMcpStatuses(
     Object? pluginRaw,
-    List<Map<String, Object?>> bridged,
-  ) {
+    List<Map<String, Object?>> bridged, {
+    Iterable<String> hubUrls = const [],
+  }) {
     final out = <Map<String, Object?>>[];
     final indexByName = <String, int>{};
     if (pluginRaw is List) {
@@ -3684,6 +3704,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           for (final MapEntry(:key, :value) in item.entries)
             if (key is String) key: value,
         };
+        if (map['error'] case final String err) {
+          map['error'] = _redactHubError(err, hubUrls);
+        }
         final name = map['name'];
         if (name is String && name.isNotEmpty) {
           indexByName[name] = out.length;
@@ -3697,7 +3720,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       final existingIndex = indexByName[name];
       if (existingIndex == null) {
         indexByName[name] = out.length;
-        out.add(entry);
+        final copy = Map<String, Object?>.of(entry);
+        if (copy['error'] case final String err) {
+          copy['error'] = _redactHubError(err, hubUrls);
+        }
+        out.add(copy);
         continue;
       }
       final existing = out[existingIndex];
@@ -3733,7 +3760,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         merged['config'] = entry['config'];
       }
       if (merged['error'] case final String err) {
-        merged['error'] = McpManager.redactHubText(err);
+        merged['error'] = _redactHubError(err, hubUrls);
       }
       out[existingIndex] = merged;
     }
@@ -4360,7 +4387,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
                     )
                   : <String, Object?>{};
               payload['mcpServers'] = _filterInternalMcpStatuses(
-                _mergeMcpStatuses(payload['mcpServers'], bridged),
+                _mergeMcpStatuses(
+                  payload['mcpServers'],
+                  bridged,
+                  hubUrls: _activeHubUrls(),
+                ),
               );
               _emit({
                 ...response,
@@ -4371,7 +4402,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           } else {
             final payload = Map<String, Object?>.of(response);
             payload['mcpServers'] = _filterInternalMcpStatuses(
-              _mergeMcpStatuses(payload['mcpServers'], bridged),
+              _mergeMcpStatuses(
+                payload['mcpServers'],
+                bridged,
+                hubUrls: _activeHubUrls(),
+              ),
             );
             _respond(id, payload);
             return;

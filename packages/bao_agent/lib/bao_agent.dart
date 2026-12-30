@@ -19,6 +19,7 @@ export 'src/mcp/host_mcp_hub.dart'
         HostMcpHub,
         HostMcpHubServer,
         HostMcpSessionLease,
+        hubMcpProjectToggleHeader,
         hubMcpReconnectHeader;
 export 'src/mcp/mcp_bridge.dart' show McpBridge, McpTransportFactory;
 export 'src/mcp/mcp_manager.dart'

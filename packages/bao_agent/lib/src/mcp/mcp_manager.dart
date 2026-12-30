@@ -14,6 +14,7 @@ import '../util/json.dart';
 import '../util/processes.dart';
 import 'host_mcp_hub.dart';
 import 'jsonrpc.dart';
+import 'mcp_bridge.dart';
 import 'oauth.dart';
 import 'transports.dart';
 
@@ -361,6 +362,7 @@ class McpManager {
     required String cwd,
     McpOAuth? oauth,
     bool forceHubReconnect = false,
+    bool syncHubProjectEnabled = false,
     Future<Map<String, Object?>> Function(
       String subtype,
       Map<String, Object?> fields,
@@ -398,14 +400,17 @@ class McpManager {
             ? _timeout(environment, 'MCP_TOOL_TIMEOUT', 300000) +
                   const Duration(seconds: 30)
             : const Duration(seconds: 60);
+        final oneShotHeaders = <String, String>{
+          if (isHub && forceHubReconnect) hubMcpReconnectHeader: '1',
+          if (isHub && syncHubProjectEnabled)
+            hubMcpProjectToggleHeader: 'enable',
+        };
         return StreamableHttpTransport(
           url,
           headers: strings(config['headers']),
           environment: environment,
           requestTimeout: requestTimeout,
-          oneShotInitHeaders: isHub && forceHubReconnect
-              ? const {hubMcpReconnectHeader: '1'}
-              : const {},
+          oneShotInitHeaders: oneShotHeaders,
           auth: isHub || oauth == null
               ? null
               : () => oauth.headers(McpOAuth.keyOf(server.name, url)),
@@ -472,6 +477,19 @@ class McpManager {
 
   Set<String> get _disabled => disabledServerNames(session.paths, session.cwd);
 
+  bool _isDisabledByFlag(McpServer server) {
+    if (server.config['baocodeHub'] != true) return false;
+    final flag = session.settings.layer(SettingsSource.flag);
+    final norm = mcpNormalize(server.name);
+    final disabledServers = McpBridge.disabledServersFromSettings(flag);
+    if (disabledServers.contains(server.name) ||
+        disabledServers.contains(norm)) {
+      return true;
+    }
+    final denied = McpBridge.deniedRulesFromSettings(flag);
+    return denied.contains('mcp__$norm');
+  }
+
   /// Connects every server set up, at once; returns when each has
   /// connected or failed.
   Future<void> start() async {
@@ -480,7 +498,9 @@ class McpManager {
     for (final server in configured().values) {
       if (_closed) return;
       servers[server.name] = server;
-      if (disabled.contains(server.name)) server.status = 'disabled';
+      if (disabled.contains(server.name) || _isDisabledByFlag(server)) {
+        server.status = 'disabled';
+      }
     }
     await Future.wait([
       for (final server in servers.values)
@@ -500,7 +520,9 @@ class McpManager {
     for (final server in added) {
       if (_closed) return;
       servers[server.name] = server;
-      if (disabled.contains(server.name)) server.status = 'disabled';
+      if (disabled.contains(server.name) || _isDisabledByFlag(server)) {
+        server.status = 'disabled';
+      }
     }
     await Future.wait([
       for (final server in added)
@@ -508,13 +530,53 @@ class McpManager {
     ]);
   }
 
+  /// Synchronizes Hub-managed servers whose enabled/disabled state changed
+  /// after an `apply_flag_settings` update (`permissions.deny` or
+  /// `claudeCode.disabledMcpServers`).
+  Future<void> syncFlagDisabled() async {
+    if (_closed) return;
+    final projectDisabled = _disabled;
+    final toConnect = <McpServer>[];
+    final toDisconnect = <McpServer>[];
+    for (final server in servers.values) {
+      if (server.config['baocodeHub'] != true) continue;
+      final shouldDisable =
+          projectDisabled.contains(server.name) || _isDisabledByFlag(server);
+      if (shouldDisable && server.status != 'disabled') {
+        toDisconnect.add(server);
+      } else if (!shouldDisable && server.status == 'disabled') {
+        toConnect.add(server);
+      }
+    }
+    for (final server in toDisconnect) {
+      await _disconnect(server);
+      server
+        ..status = 'disabled'
+        ..error = null;
+    }
+    if (toConnect.isNotEmpty) {
+      await Future.wait([
+        for (final server in toConnect)
+          if (!_closed) connect(server),
+      ]);
+    }
+    if ((toDisconnect.isNotEmpty || toConnect.isNotEmpty) && !_closed) {
+      onToolsChanged?.call();
+    }
+  }
+
   /// Connects [server] (again).
-  Future<void> connect(McpServer server, {bool forceHubReconnect = false}) {
+  Future<void> connect(
+    McpServer server, {
+    bool forceHubReconnect = false,
+    bool syncHubProjectEnabled = false,
+  }) {
     if (_closed) return Future.value();
     late final Future<void> run;
     run = _connectImpl(
       server,
       forceHubReconnect: forceHubReconnect,
+      syncHubProjectEnabled: syncHubProjectEnabled,
     ).whenComplete(() => _inFlightConnects.remove(run));
     _inFlightConnects.add(run);
     return run;
@@ -523,6 +585,7 @@ class McpManager {
   Future<void> _connectImpl(
     McpServer server, {
     bool forceHubReconnect = false,
+    bool syncHubProjectEnabled = false,
   }) async {
     await _disconnect(server);
     if (_closed) return;
@@ -537,6 +600,7 @@ class McpManager {
       transport = server.transport = _transport(
         server,
         forceHubReconnect: forceHubReconnect,
+        syncHubProjectEnabled: syncHubProjectEnabled,
       );
       peer = server.peer = JsonRpcPeer(transport.send);
       final activeTransport = transport;
@@ -645,7 +709,11 @@ class McpManager {
     if (!_closed) onToolsChanged?.call();
   }
 
-  McpTransport _transport(McpServer server, {bool forceHubReconnect = false}) =>
+  McpTransport _transport(
+    McpServer server, {
+    bool forceHubReconnect = false,
+    bool syncHubProjectEnabled = false,
+  }) =>
       transportFactory?.call(server) ??
       createTransport(
         server,
@@ -654,6 +722,7 @@ class McpManager {
         cwd: session.cwd,
         oauth: oauth,
         forceHubReconnect: forceHubReconnect,
+        syncHubProjectEnabled: syncHubProjectEnabled,
         hostRequest: session.hostRequest,
       );
 
@@ -825,14 +894,66 @@ class McpManager {
       projects[session.cwd] = project;
       json['projects'] = projects;
     });
+    final isHub = server.config['baocodeHub'] == true;
     if (enabled) {
-      await connect(server);
+      if (_isDisabledByFlag(server)) {
+        if (isHub) await _notifyHubProjectToggle(server, enabled: true);
+        server
+          ..status = 'disabled'
+          ..error = null;
+        if (!_closed) onToolsChanged?.call();
+      } else {
+        await connect(server, syncHubProjectEnabled: isHub);
+      }
     } else {
       await _disconnect(server);
+      if (isHub) await _notifyHubProjectToggle(server, enabled: false);
       server
         ..status = 'disabled'
         ..error = null;
       if (!_closed) onToolsChanged?.call();
+    }
+  }
+
+  Future<void> _notifyHubProjectToggle(
+    McpServer server, {
+    required bool enabled,
+  }) async {
+    final url = server.urlIn(session.environment);
+    if (url == null ||
+        (url.scheme != 'http' && url.scheme != 'https') ||
+        url.host.isEmpty) {
+      return;
+    }
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 2)
+      ..findProxy = (_) => 'DIRECT';
+    try {
+      final request = await client
+          .deleteUrl(url)
+          .timeout(const Duration(seconds: 2));
+      for (final MapEntry(:key, :value) in asMap(
+        server.config['headers'],
+      ).entries) {
+        if (value != null) {
+          request.headers.set(key, expandEnv('$value', session.environment));
+        }
+      }
+      request.headers.set(
+        hubMcpProjectToggleHeader,
+        enabled ? 'enable' : 'disable',
+      );
+      final response = await request.close().timeout(
+        const Duration(seconds: 2),
+      );
+      await response.drain<void>().timeout(
+        const Duration(seconds: 2),
+        onTimeout: () {},
+      );
+    } on Object {
+      // Best-effort notification to the local hub; never fails local toggle.
+    } finally {
+      client.close(force: true);
     }
   }
 

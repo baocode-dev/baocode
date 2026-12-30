@@ -16,6 +16,11 @@ import 'mcp_schema_cache.dart';
 /// session's server.
 const hubMcpReconnectHeader = 'x-baocode-mcp-reconnect';
 
+/// Header sent by authenticated BaoCode clients (`McpManager.toggle`) to sync
+/// per-project `~/.claude.json` enable/disable state (`enable` or `disable`)
+/// without bypassing Customize/policy `disabledServers` or `deniedRules`.
+const hubMcpProjectToggleHeader = 'x-baocode-mcp-project-toggle';
+
 /// Loopback-only HTTP server serving a shared [McpPool] at authenticated
 /// per-session routes `/mcp/<token>/<sessionKey>/<encodedServerName>`.
 ///
@@ -137,6 +142,13 @@ class HostMcpHubServer {
           !pool.hasSessionServer(sessionKey, serverName)) {
         response.statusCode = HttpStatus.notFound;
         return;
+      }
+
+      final projectToggle = request.headers.value(hubMcpProjectToggleHeader);
+      if (projectToggle == 'enable') {
+        pool.setProjectServerEnabled(sessionKey, serverName, true);
+      } else if (projectToggle == 'disable') {
+        pool.setProjectServerEnabled(sessionKey, serverName, false);
       }
 
       switch (request.method) {
@@ -266,6 +278,7 @@ class HostMcpSessionLease {
 
   /// Updates dynamic server/tool disable filters for this session.
   Future<void> updateFilters({
+    Set<String>? projectDisabledServers,
     Set<String>? disabledServers,
     Map<String, Set<String>>? disabledTools,
     Set<String>? deniedRules,
@@ -273,10 +286,18 @@ class HostMcpSessionLease {
     if (_disposed) return Future.value();
     return _hub._updateSessionFilters(
       sessionKey,
+      projectDisabledServers: projectDisabledServers,
       disabledServers: disabledServers,
       disabledTools: disabledTools,
       deniedRules: deniedRules,
     );
+  }
+
+  /// Toggles whether [serverName] is enabled in this session's project
+  /// (`~/.claude.json` `projects[cwd].disabledMcpServers`).
+  Future<void> setProjectServerEnabled(String serverName, bool enabled) {
+    if (_disposed) return Future.value();
+    return _hub._setProjectServerEnabled(sessionKey, serverName, enabled);
   }
 
   /// Invalidates cached schema and forces a fresh upstream reconnect for
@@ -463,6 +484,7 @@ class HostMcpHub {
 
   Future<void> _updateSessionFilters(
     String sessionKey, {
+    Set<String>? projectDisabledServers,
     Set<String>? disabledServers,
     Map<String, Set<String>>? disabledTools,
     Set<String>? deniedRules,
@@ -471,6 +493,8 @@ class HostMcpHub {
     try {
       await _rpc('updateSessionFilters', {
         'sessionKey': sessionKey,
+        if (projectDisabledServers != null)
+          'projectDisabledServers': projectDisabledServers.toList(),
         if (disabledServers != null)
           'disabledServers': disabledServers.toList(),
         if (disabledTools != null)
@@ -479,6 +503,23 @@ class HostMcpHub {
               key: value.toList(),
           },
         if (deniedRules != null) 'deniedRules': deniedRules.toList(),
+      });
+    } on Object {
+      // Hub already closed.
+    }
+  }
+
+  Future<void> _setProjectServerEnabled(
+    String sessionKey,
+    String serverName,
+    bool enabled,
+  ) async {
+    if (_closed || _sendPort == null) return;
+    try {
+      await _rpc('setProjectServerEnabled', {
+        'sessionKey': sessionKey,
+        'serverName': serverName,
+        'enabled': enabled,
       });
     } on Object {
       // Hub already closed.
@@ -756,6 +797,12 @@ class HostMcpHub {
       case 'updateSessionFilters':
         server.pool.updateSessionFilters(
           asString(params['sessionKey']) ?? '',
+          projectDisabledServers: params.containsKey('projectDisabledServers')
+              ? {
+                  ...asList(params['projectDisabledServers'])
+                      .whereType<String>(),
+                }
+              : null,
           disabledServers: params.containsKey('disabledServers')
               ? {...asList(params['disabledServers']).whereType<String>()}
               : null,
@@ -770,6 +817,13 @@ class HostMcpHub {
           deniedRules: params.containsKey('deniedRules')
               ? {...asList(params['deniedRules']).whereType<String>()}
               : null,
+        );
+        return true;
+      case 'setProjectServerEnabled':
+        server.pool.setProjectServerEnabled(
+          asString(params['sessionKey']) ?? '',
+          asString(params['serverName']) ?? '',
+          params['enabled'] == true,
         );
         return true;
       case 'reconnect':

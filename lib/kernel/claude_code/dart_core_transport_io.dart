@@ -221,6 +221,19 @@ class DartCoreTransport implements ClaudeCodeTransport {
               )
               .catchError((Object _) {});
         }
+      } else if (message
+          case {
+            'type': 'control_request',
+            'request': {
+              'subtype': 'mcp_toggle',
+              'serverName': final String serverName,
+              'enabled': final bool enabled,
+            },
+          }
+          when lease.hubServerConfigs.containsKey(serverName)) {
+        preOp = () => lease
+            .setProjectServerEnabled(serverName, enabled)
+            .catchError((Object _) {});
       }
     }
     if (preOp == null && _pendingHubOp == null) {

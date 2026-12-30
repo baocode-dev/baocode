@@ -11,6 +11,7 @@ import '../config/memory.dart';
 import '../config/output_styles.dart';
 import '../config/settings.dart';
 import '../hooks/hooks.dart';
+import '../mcp/mcp_bridge.dart';
 import '../prompts/system_prompt.dart';
 import '../prompts/task_prompts.dart';
 import '../tools/file_state.dart';
@@ -476,13 +477,22 @@ class AgentEngine {
         return const {};
       case 'apply_flag_settings':
         final settings = asMap(request['settings']);
-        session.settings.applyFlag(settings);
+        final hasPerms = settings.containsKey('permissions');
+        final hasServers = settings.containsKey(McpBridge.disabledServersKey);
+        final applied = (hasPerms && !hasServers)
+            ? {...settings, McpBridge.disabledServersKey: const <String>[]}
+            : settings;
+        session.settings.applyFlag(applied);
         session.reloadSettings();
         if (settings.containsKey('effortLevel')) {
           session.effort = asText(settings['effortLevel']);
         }
         if (settings.containsKey('model')) {
           await _switchModel(asText(settings['model']) ?? session.model);
+        }
+        if (hasPerms || hasServers) {
+          await _mcpReady;
+          await session.mcp.syncFlagDisabled();
         }
         session.hooks.notify(HookEvent.configChange, {
           'source': SettingsSource.flag.wire,
