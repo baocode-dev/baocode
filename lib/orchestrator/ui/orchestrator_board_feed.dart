@@ -60,7 +60,7 @@ String? resolveOrchestratorKernelId({String? agent, String? model}) {
 }
 
 /// Compact chronological board message feed for the Orchestrator side panel's
-/// `消息板` tab.
+/// `工作过程` tab.
 ///
 /// Features real kernel icons with compact model annotations, highlighted
 /// `@mention` tags, clickable `#<seq>` citation pills that scroll to and
@@ -552,7 +552,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
         child: Center(
           child: Text(
-            '消息板暂无记录',
+            '暂无工作过程记录',
             style: TextStyle(color: AppColors.textFaint, fontSize: 12),
           ),
         ),

@@ -73,7 +73,7 @@ enum _PortSide {
 }
 
 /// Interactive live communication topology graph for the Orchestrator side
-/// panel's `关系图` tab.
+/// panel's `总览` tab.
 ///
 /// Restores BaoCode v2's refined canvas craft — dot-grid backdrop synced to the
 /// camera, optical glass node cards with [ThicknessBorderDecoration] &

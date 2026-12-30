@@ -257,7 +257,7 @@ void main() {
     });
 
     testWidgets(
-      'Overview tab virtually scrolls 250 members (active + killed) mounting only viewport rows',
+      'Agents tab virtually scrolls 250 members (active + killed) mounting only viewport rows',
       (tester) async {
         final fixture = await _buildLargeBoardFixture(
           sessionId: 'perf-overview-1',
@@ -266,6 +266,8 @@ void main() {
         addTearDown(runtime.dispose);
 
         await tester.pumpWidget(_wrapLargePanel(runtime));
+        await _pumpFrames(tester);
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));
         await _pumpFrames(tester);
         expect(tester.takeException(), isNull);
 
@@ -329,7 +331,7 @@ void main() {
     );
 
     testWidgets(
-      'Board tab virtually scrolls 3000 messages & 250 filter chips, auto-follows bottom, filters, and jumps to #seq citations',
+      'Activity tab virtually scrolls 3000 messages & 250 filter chips, auto-follows bottom, filters, and jumps to #seq citations',
       (tester) async {
         final fixture = await _buildLargeBoardFixture(
           sessionId: 'perf-board-1',
@@ -339,7 +341,9 @@ void main() {
 
         await tester.pumpWidget(_wrapLargePanel(runtime));
         await _pumpFrames(tester);
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-board')));
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-tab-activity')),
+        );
         await _pumpFrames(tester);
         expect(tester.takeException(), isNull);
 
@@ -440,7 +444,7 @@ void main() {
     );
 
     testWidgets(
-      'Graph tab viewport-culls 250 nodes and skips layout recomputation on live ticks, hover, and status changes',
+      'Overview (Graph) tab viewport-culls 250 nodes and skips layout recomputation on live ticks, hover, and status changes',
       (tester) async {
         final fixture = await _buildLargeBoardFixture(
           sessionId: 'perf-graph-1',
@@ -454,8 +458,10 @@ void main() {
 
         await tester.pumpWidget(_wrapLargePanel(runtime));
         await _pumpFrames(tester);
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
-        await _pumpFrames(tester);
+        expect(
+          find.byKey(const ValueKey('orchestrator-graph-tab-view')),
+          findsOneWidget,
+        );
         expect(tester.takeException(), isNull);
 
         // Viewport culling: mounts only a bounded subset of the 251 nodes.
@@ -557,7 +563,7 @@ void main() {
     );
 
     testWidgets(
-      'keeps RenderObject count bounded across Overview/Board/Graph in both Bao Light and Obsidian Indigo themes',
+      'keeps RenderObject count bounded across Overview/Agents/Activity in both Bao Light and Obsidian Indigo themes',
       (tester) async {
         final previous = WorkbenchThemeService.instance;
         final themes = WorkbenchThemeService();
@@ -613,17 +619,17 @@ void main() {
           );
           expect(_countRenderObjects(panelRoot), lessThan(1600));
 
-          // Switch to Board
+          // Switch to Agents
           await tester.tap(
-            find.byKey(const ValueKey('orchestrator-tab-board')),
+            find.byKey(const ValueKey('orchestrator-tab-agents')),
           );
           await _pumpFrames(tester);
           expect(tester.takeException(), isNull);
           expect(_countRenderObjects(panelRoot), lessThan(1600));
 
-          // Switch to Graph
+          // Switch to Activity
           await tester.tap(
-            find.byKey(const ValueKey('orchestrator-tab-graph')),
+            find.byKey(const ValueKey('orchestrator-tab-activity')),
           );
           await _pumpFrames(tester);
           expect(tester.takeException(), isNull);
@@ -1065,6 +1071,8 @@ void main() {
         );
 
         await tester.pumpWidget(wrapPanelWithKey(rtA));
+        await _pumpFrames(tester);
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));
         await _pumpFrames(tester);
         expect(find.text('Board A 旧预览内容'), findsOneWidget);
 
