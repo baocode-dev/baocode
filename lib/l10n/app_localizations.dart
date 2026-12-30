@@ -5758,6 +5758,30 @@ abstract class AppLocalizations {
   /// **'No checks: edits and commands run without asking'**
   String get composerApprovalFullAccessDetail;
 
+  /// No description provided for @composerModeAgentDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan, edit and run code'**
+  String get composerModeAgentDetail;
+
+  /// No description provided for @composerModeAskDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Talk it through, suggest changes'**
+  String get composerModeAskDetail;
+
+  /// No description provided for @composerModePlanDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Research and plan, then build'**
+  String get composerModePlanDetail;
+
+  /// No description provided for @composerModeSwarmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinate multiple agents in parallel'**
+  String get composerModeSwarmDetail;
+
   /// No description provided for @composerContextUsage.
   ///
   /// In en, this message translates to:

@@ -3312,6 +3312,19 @@ class AppLocalizationsEn extends AppLocalizations {
       'No checks: edits and commands run without asking';
 
   @override
+  String get composerModeAgentDetail => 'Plan, edit and run code';
+
+  @override
+  String get composerModeAskDetail => 'Talk it through, suggest changes';
+
+  @override
+  String get composerModePlanDetail => 'Research and plan, then build';
+
+  @override
+  String get composerModeSwarmDetail =>
+      'Coordinate multiple agents in parallel';
+
+  @override
   String get composerContextUsage => 'Context usage';
 
   @override

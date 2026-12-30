@@ -12,15 +12,19 @@ import 'package:baocode/ide/ide_commands.dart';
 import 'package:baocode/ide/ide_quick_open.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
+import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/keybindings/default_keybindings.dart';
 import 'package:bao_editor/monaco/flutter/keybinding_entry.dart';
 import 'package:baocode/keybindings/keybinding_service.dart';
 import 'package:baocode/keybindings/keybindings_editing.dart';
+import 'package:baocode/l10n/app_localizations_vi.dart';
 import 'package:baocode/l10n/app_localizations_zh.dart';
 import 'package:baocode/l10n/command_titles.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/main.dart';
+import 'package:baocode/orchestrator/orchestrator_board.dart'
+    show orchestratorModeId;
 import 'package:baocode/platform/data_dir.dart' show DataDirectoryProblem;
 import 'package:baocode/settings/app_locale.dart';
 import 'package:baocode/settings/data_dir_service.dart';
@@ -28,6 +32,7 @@ import 'package:baocode/settings/jsonc.dart';
 import 'package:baocode/settings/jsonc_file.dart';
 import 'package:baocode/settings/pages/keybindings_page.dart';
 import 'package:baocode/settings/pages/language_page.dart';
+import 'package:baocode/theme/svg_icons.dart';
 import 'package:baocode/workspace/workspace.dart';
 
 /// A [LocaleStorage] that records what it was asked to keep.
@@ -102,6 +107,7 @@ Set<String> _messages(Map<String, Object?> arb) => {
 };
 
 final AppLocalizations _zh = AppLocalizationsZh();
+final AppLocalizations _vi = AppLocalizationsVi();
 
 void main() {
   group('ARB files', () {
@@ -533,7 +539,7 @@ void main() {
     expect(ActivityRow.musingsFor(_zh), hasLength(ActivityRow.musings.length));
   });
 
-  test('Claude Code\'s approvals are localized, its modes are not', () {
+  test('Claude Code approvals and all kernels\' standard mode descriptions are localized across en/zh/vi', () {
     final kernel = ClaudeCodeKernel(
       MockKernels.claudeCode,
       const KernelContext(cwd: '/p'),
@@ -562,18 +568,6 @@ void main() {
         (option.id, option.icon, option.caution),
       );
     }
-    // The modes are named alike in every language.
-    for (final option in kernel.mode.options) {
-      expect(
-        localizedKernelOption(
-          _zh,
-          'claude-code',
-          KernelChoiceKind.mode,
-          option,
-        ),
-        same(option),
-      );
-    }
     final acceptEdits = kernel.permission.options[1];
     expect(
       localizedKernelOption(
@@ -584,10 +578,83 @@ void main() {
       ).label,
       '自动接受编辑',
     );
-    final other = kernel.mode.options.first;
+
+    // Standard modes keep their English names across en/zh/vi, while their
+    // descriptions localize for any kernel (Claude Code, Codex, Antigravity,
+    // plugins).
+    const swarm = KernelOption(
+      orchestratorModeId,
+      'Swarm',
+      SvgIcons.swarm,
+      'Coordinate multiple agents in parallel',
+    );
+    final standardModes = [...kernel.mode.options, swarm];
+    final expectedByLocale = [
+      (
+        englishLocalizations,
+        {
+          'agent': 'Plan, edit and run code',
+          'ask': 'Talk it through, suggest changes',
+          'plan': 'Research and plan, then build',
+          orchestratorModeId: 'Coordinate multiple agents in parallel',
+        },
+      ),
+      (
+        _zh,
+        {
+          'agent': '规划、编辑并运行代码',
+          'ask': '讨论思路并给出修改建议',
+          'plan': '先调研规划，再动手实现',
+          orchestratorModeId: '多智能体并行协作完成任务',
+        },
+      ),
+      (
+        _vi,
+        {
+          'agent': 'Lập kế hoạch, sửa và chạy mã',
+          'ask': 'Trao đổi và đề xuất thay đổi',
+          'plan': 'Nghiên cứu, lập kế hoạch rồi triển khai',
+          orchestratorModeId: 'Điều phối nhiều tác nhân làm việc song song',
+        },
+      ),
+    ];
+    for (final kernelId in [
+      'claude-code',
+      'codex',
+      'antigravity',
+      'custom-plugin',
+    ]) {
+      for (final (l10n, expected) in expectedByLocale) {
+        for (final option in standardModes) {
+          final localized = localizedKernelOption(
+            l10n,
+            kernelId,
+            KernelChoiceKind.mode,
+            option,
+          );
+          expect(localized.id, option.id);
+          expect(localized.label, option.label);
+          expect(localized.icon, option.icon);
+          expect(localized.description, expected[option.id]);
+        }
+      }
+    }
+
+    // Unknown custom modes stay untouched.
+    const customMode = KernelOption(
+      'custom-review',
+      'Review',
+      Icons.rate_review_outlined,
+      'Review only',
+    );
     expect(
-      localizedKernelOption(_zh, 'codex', KernelChoiceKind.mode, other),
-      same(other),
+      localizedKernelOption(
+        _zh,
+        'custom-plugin',
+        KernelChoiceKind.mode,
+        customMode,
+      ),
+      same(customMode),
     );
   });
 }

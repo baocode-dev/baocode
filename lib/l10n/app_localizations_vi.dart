@@ -3350,6 +3350,20 @@ class AppLocalizationsVi extends AppLocalizations {
       'Không kiểm tra: mọi chỉnh sửa và lệnh đều chạy mà không cần hỏi';
 
   @override
+  String get composerModeAgentDetail => 'Lập kế hoạch, sửa và chạy mã';
+
+  @override
+  String get composerModeAskDetail => 'Trao đổi và đề xuất thay đổi';
+
+  @override
+  String get composerModePlanDetail =>
+      'Nghiên cứu, lập kế hoạch rồi triển khai';
+
+  @override
+  String get composerModeSwarmDetail =>
+      'Điều phối nhiều tác nhân làm việc song song';
+
+  @override
   String get composerContextUsage => 'Mức sử dụng ngữ cảnh';
 
   @override

@@ -204,8 +204,8 @@ class WorkspaceBridge {
 
   static const LinkOption _orchestratorModeOption = LinkOption(
     id: orchestratorWireMode,
-    label: 'Orchestrator',
-    description: 'Multi-agent board orchestration',
+    label: 'Swarm',
+    description: 'Coordinate multiple agents in parallel',
   );
 
   /// Normalizes [session.activeModeId] onto the wire (mapping desktop's

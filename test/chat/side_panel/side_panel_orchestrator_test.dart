@@ -21,6 +21,7 @@ import 'package:baocode/orchestrator/ui/orchestrator_running_bar.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_side_panel.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/theme/svg_icons.dart';
 import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/usage/usage_record.dart';
 import 'package:baocode/window/app_windows.dart';
@@ -33,6 +34,7 @@ import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../ide/git/fake_git.dart';
@@ -317,7 +319,9 @@ void main() {
       final rail = find.byKey(const ValueKey('side-panel-rail'));
       final orchIcon = find.descendant(
         of: rail,
-        matching: find.byIcon(Codicons.typeHierarchySub),
+        matching: find.byWidgetPredicate(
+          (w) => w is AppIcon && w.icon == SvgIcons.swarm,
+        ),
       );
       final orchBadge = find.byKey(
         const ValueKey(('rail', SidePanelSection.orchestrator)),
@@ -331,6 +335,10 @@ void main() {
       session.enterOrchestratorMode();
       await tester.pump();
       expect(orchIcon, findsOneWidget);
+      expect(
+        find.descendant(of: orchIcon, matching: find.byType(SvgPicture)),
+        findsOneWidget,
+      );
       expect(orchBadge, findsNothing);
 
       // Spawn 2 running workers: compact badge shows '2'.
@@ -439,11 +447,32 @@ void main() {
       panel.showSection(orchSession, SidePanelSection.orchestrator);
       await tester.pumpWidget(buildView(orchSession));
       await tester.pump();
+      final orchTab = find.byKey(const ValueKey(SidePanelSection.orchestrator));
+      expect(orchTab, findsOneWidget);
+      expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+      expect(SidePanelSection.orchestrator.icon, SvgIcons.swarm);
+      final tabSwarmIcon = find.descendant(
+        of: orchTab,
+        matching: find.byWidgetPredicate(
+          (w) => w is AppIcon && w.icon == SvgIcons.swarm,
+        ),
+      );
+      expect(tabSwarmIcon, findsOneWidget);
       expect(
-        find.byKey(const ValueKey(SidePanelSection.orchestrator)),
+        find.descendant(of: tabSwarmIcon, matching: find.byType(SvgPicture)),
         findsOneWidget,
       );
-      expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+      final panelSwarmIcon = find.descendant(
+        of: find.byType(OrchestratorSidePanel),
+        matching: find.byWidgetPredicate(
+          (w) => w is AppIcon && w.icon == SvgIcons.swarm,
+        ),
+      );
+      expect(panelSwarmIcon, findsOneWidget);
+      expect(
+        find.descendant(of: panelSwarmIcon, matching: find.byType(SvgPicture)),
+        findsOneWidget,
+      );
 
       // Exiting orchestrator mode with zero board events -> automatically falls back to Changes.
       orchSession.exitOrchestratorMode();

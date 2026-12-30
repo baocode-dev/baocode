@@ -13,6 +13,7 @@ import '../../ide/ide_switch.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
+import '../../theme/svg_icons.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
@@ -1314,7 +1315,7 @@ class ComposerPickerState extends State<ComposerPicker> {
                 13,
                 color,
               ) ??
-              Icon(widget.selected.icon, size: 13, color: color),
+              AppIcon(widget.selected.icon, size: 13, color: color),
           const SizedBox(width: 4),
           // Cut short where the input is narrow, not over its edge.
           Flexible(
@@ -2408,7 +2409,7 @@ class _RailRow extends StatelessWidget {
           child: Row(
             children: [
               item.iconBuilder?.call(14, foreground) ??
-                  Icon(
+                  AppIcon(
                     item.icon ?? Icons.hub_outlined,
                     size: 14,
                     color: foreground,
@@ -2479,7 +2480,7 @@ class _FooterRow extends StatelessWidget {
         ),
         child: Row(
           children: [
-            Icon(
+            AppIcon(
               footer.icon,
               size: 15,
               color: ThemeSurfaceStyle.current != null && hovered
@@ -2548,7 +2549,7 @@ class _ActionFooterRow extends StatelessWidget {
             ),
             child: Row(
               children: [
-                Icon(footer.icon, size: 15, color: iconColor),
+                AppIcon(footer.icon, size: 15, color: iconColor),
                 const SizedBox(width: 10),
                 Expanded(
                   child: Text(
@@ -2688,7 +2689,7 @@ class _PickerRow extends StatelessWidget {
                       15,
                       caution ? AppColors.caution : AppColors.textMuted,
                     ) ??
-                    Icon(
+                    AppIcon(
                       option.icon,
                       size: 15,
                       color: caution ? AppColors.caution : AppColors.textMuted,
@@ -2930,7 +2931,11 @@ class _SettingRow extends StatelessWidget {
               children: [
                 if (full) ...[
                   option.iconBuilder?.call(15, AppColors.textMuted) ??
-                      Icon(option.icon, size: 15, color: AppColors.textMuted),
+                      AppIcon(
+                        option.icon,
+                        size: 15,
+                        color: AppColors.textMuted,
+                      ),
                   const SizedBox(width: 10),
                 ],
                 Expanded(

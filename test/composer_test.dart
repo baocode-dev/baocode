@@ -1361,14 +1361,8 @@ void main() {
     expect(menuRow, findsOneWidget);
     final focus = tester.widget<MarkdownEditor>(composerEditor()).focusNode!;
     expect(focus.hasFocus, isTrue);
-    await pressKey(
-      tester,
-      LogicalKeyboardKey.arrowDown,
-    ); // Plan -> Orchestrator
-    await pressKey(
-      tester,
-      LogicalKeyboardKey.arrowDown,
-    ); // Orchestrator -> Agent
+    await pressKey(tester, LogicalKeyboardKey.arrowDown); // Plan -> Swarm
+    await pressKey(tester, LogicalKeyboardKey.arrowDown); // Swarm -> Agent
     await pressKey(tester, LogicalKeyboardKey.enter);
     await settleAnimations(tester);
     expect(menuRow, findsNothing);
@@ -1413,7 +1407,7 @@ void main() {
 
     expect(
       [await next(), await next(), await next(), await next()],
-      ['Ask', 'Plan', 'Orchestrator', 'Agent'],
+      ['Ask', 'Plan', 'Swarm', 'Agent'],
     );
     // The input keeps its focus and its text.
     expect(focus.hasFocus, isTrue);

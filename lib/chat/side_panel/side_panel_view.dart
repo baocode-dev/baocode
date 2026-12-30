@@ -1532,7 +1532,7 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.changes => Codicons.sourceControl,
     SidePanelSection.terminal => Codicons.terminal,
     SidePanelSection.usage => SvgIcons.usage,
-    SidePanelSection.orchestrator => Codicons.typeHierarchySub,
+    SidePanelSection.orchestrator => SvgIcons.swarm,
     SidePanelSection.plan => Codicons.checklist,
     SidePanelSection.ports => Codicons.plug,
   };

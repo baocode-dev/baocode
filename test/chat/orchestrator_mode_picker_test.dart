@@ -15,6 +15,7 @@ import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_running_bar.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_side_panel.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/svg_icons.dart';
 import 'package:baocode/workbench.dart' show resolveOrchestratorParentThread;
 import 'package:baocode/workspace/orchestrator_session_bridge.dart';
 import 'package:baocode/workspace/preference_store.dart';
@@ -22,6 +23,7 @@ import 'package:baocode/workspace/session_tools.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _ModeChoiceSource implements KernelChoiceSource {
@@ -341,15 +343,40 @@ void main() {
       expect(find.text('Agent'), findsWidgets);
       expect(find.text('Ask'), findsOneWidget);
       expect(find.text('Plan'), findsOneWidget);
-      expect(find.text('Orchestrator'), findsOneWidget);
+      expect(find.text('Swarm'), findsOneWidget);
+      expect(
+        find.byWidgetPredicate((w) => w is AppIcon && w.icon == SvgIcons.swarm),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byWidgetPredicate(
+            (w) => w is AppIcon && w.icon == SvgIcons.swarm,
+          ),
+          matching: find.byType(SvgPicture),
+        ),
+        findsOneWidget,
+      );
 
-      // Select Orchestrator directly.
-      await tester.tap(find.text('Orchestrator'));
+      // Select Swarm directly.
+      await tester.tap(find.text('Swarm'));
       await tester.pumpAndSettle();
 
       expect(env.session.isOrchestratorMode, isTrue);
       expect(env.kernel.currentModeId, 'agent');
-      expect(find.text('Orchestrator'), findsOneWidget);
+      expect(find.text('Swarm'), findsOneWidget);
+      final modePill = find.byType(ComposerPicker).first;
+      final pillSwarmIcon = find.descendant(
+        of: modePill,
+        matching: find.byWidgetPredicate(
+          (w) => w is AppIcon && w.icon == SvgIcons.swarm,
+        ),
+      );
+      expect(pillSwarmIcon, findsOneWidget);
+      expect(
+        find.descendant(of: pillSwarmIcon, matching: find.byType(SvgPicture)),
+        findsOneWidget,
+      );
 
       // Switch back to Plan -> exits Orchestrator mode.
       await tester.tap(find.byType(ComposerPicker).first);
@@ -1727,6 +1754,70 @@ void main() {
       );
     });
   });
+  testWidgets(
+    'mode picker keeps Agent/Ask/Plan/Swarm names and localizes all four descriptions in en/zh/vi',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 820);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final cases = [
+        (
+          const Locale('en'),
+          [
+            'Plan, edit and run code',
+            'Talk it through, suggest changes',
+            'Research and plan, then build',
+            'Coordinate multiple agents in parallel',
+          ],
+        ),
+        (
+          const Locale('zh'),
+          ['规划、编辑并运行代码', '讨论思路并给出修改建议', '先调研规划，再动手实现', '多智能体并行协作完成任务'],
+        ),
+        (
+          const Locale('vi'),
+          [
+            'Lập kế hoạch, sửa và chạy mã',
+            'Trao đổi và đề xuất thay đổi',
+            'Nghiên cứu, lập kế hoạch rồi triển khai',
+            'Điều phối nhiều tác nhân làm việc song song',
+          ],
+        ),
+      ];
+
+      for (final (locale, descriptions) in cases) {
+        final env = _createEnv(sid: 'mode-l10n-${locale.languageCode}');
+        addTearDown(env.session.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            locale: locale,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: ChatScreen(
+              session: env.session,
+              title: 'Mode L10n',
+              island: const Color(0xFF1E2025),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byType(ComposerPicker).first);
+        await tester.pumpAndSettle();
+
+        expect(find.text('Agent'), findsWidgets);
+        expect(find.text('Ask'), findsOneWidget);
+        expect(find.text('Plan'), findsOneWidget);
+        expect(find.text('Swarm'), findsOneWidget);
+        for (final description in descriptions) {
+          expect(find.text(description), findsOneWidget);
+        }
+      }
+    },
+  );
 }
 
 class _FakeSessionCatalog implements SessionCatalog {

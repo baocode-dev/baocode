@@ -18,6 +18,7 @@ import '../../l10n/l10n.dart';
 import '../../orchestrator/orchestrator_board.dart' show orchestratorModeId;
 import '../../remote/remote_location.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/svg_icons.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
 import '../../theme/thickness_border.dart';
@@ -2940,30 +2941,35 @@ class ChatComposerState extends State<ChatComposer>
     );
   }
 
-  KernelOption _orchestratorModeOption(BuildContext context) {
-    final isZh = Localizations.maybeLocaleOf(context)?.languageCode == 'zh';
-    return KernelOption(
-      orchestratorModeId,
-      'Orchestrator',
-      Codicons.typeHierarchySub,
-      isZh
-          ? '多智能体协作编排，直接描述目标启动团队协作'
-          : 'Multi-agent board orchestration; describe your goal directly',
-    );
-  }
+  KernelOption _orchestratorModeOption(AppLocalizations l10n) => KernelOption(
+    orchestratorModeId,
+    'Swarm',
+    SvgIcons.swarm,
+    l10n.composerModeSwarmDetail,
+  );
 
   Widget _buildModePicker(
     ChatSession session,
     KernelChoice mode,
     AppLocalizations l10n,
   ) {
+    KernelOption localizeMode(KernelOption option) => localizedKernelOption(
+      l10n,
+      session.kernel.id,
+      KernelChoiceKind.mode,
+      option,
+    );
+    final modeOptions = [
+      for (final option in mode.options) localizeMode(option),
+    ];
+    final selectedMode = localizeMode(mode.selected);
     final dock = widget.onSubmit == null;
     if (!dock) {
       return ComposerPicker(
         key: _modePickerKey,
         resetScope: session,
-        options: mode.options,
-        selected: mode.selected,
+        options: modeOptions,
+        selected: selectedMode,
         emphasized: true,
         tooltip: _hovers.mode,
         tapRegionGroupId: widget.tapRegionGroupId,
@@ -2972,9 +2978,9 @@ class ChatComposerState extends State<ChatComposer>
       );
     }
     final inOrch = session.isOrchestratorMode;
-    final orchOption = _orchestratorModeOption(context);
-    final options = [...mode.options, orchOption];
-    final selectedOption = inOrch ? orchOption : mode.selected;
+    final orchOption = _orchestratorModeOption(l10n);
+    final options = [...modeOptions, orchOption];
+    final selectedOption = inOrch ? orchOption : selectedMode;
 
     return ComposerPicker(
       key: _modePickerKey,

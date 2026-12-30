@@ -455,6 +455,10 @@ void main() {
           modeChoice.options.map((o) => o.id),
           containsAll(['agent', 'ask', 'plan', 'orchestrator']),
         );
+        final swarmOption = modeChoice.options.firstWhere(
+          (o) => o.id == 'orchestrator',
+        );
+        expect(swarmOption.label, 'Swarm');
 
         // Enter orchestrator mode from mobile.
         await bridge.handle(LinkMethods.choose, {

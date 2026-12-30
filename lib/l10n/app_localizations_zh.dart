@@ -3217,6 +3217,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerApprovalFullAccessDetail => '不做任何检查，编辑和命令直接执行';
 
   @override
+  String get composerModeAgentDetail => '规划、编辑并运行代码';
+
+  @override
+  String get composerModeAskDetail => '讨论思路并给出修改建议';
+
+  @override
+  String get composerModePlanDetail => '先调研规划，再动手实现';
+
+  @override
+  String get composerModeSwarmDetail => '多智能体并行协作完成任务';
+
+  @override
   String get composerContextUsage => '上下文用量';
 
   @override
