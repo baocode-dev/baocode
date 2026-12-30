@@ -3,14 +3,18 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:baocode/models/antigravity/antigravity_accounts_io.dart';
 import 'package:baocode/models/codex/codex_accounts_io.dart';
 import 'package:baocode/models/codex/codex_api.dart';
 import 'package:baocode/models/codex/codex_balancer.dart';
 import 'package:baocode/models/codex/codex_oauth.dart';
 import 'package:baocode/models/codex/codex_service.dart';
 import 'package:baocode/models/codex/codex_usage.dart';
+import 'package:baocode/models/image_api.dart';
+import 'package:baocode/models/image_generation_io.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
+import 'package:baocode/models/model_runtime.dart' show UpstreamException;
 import 'package:baocode/models/proxy/model_proxy.dart';
 import 'package:baocode/models/proxy/prompt_cache_key.dart';
 import 'package:baocode/models/secret_store.dart';
@@ -771,6 +775,125 @@ void main() {
     tearDown(() async {
       accounts.close();
       await openai.close();
+    });
+
+    group('Codex images', () {
+      const edits = '/backend-api/codex/images/edits';
+      const generations = '/backend-api/codex/images/generations';
+      const responses = '/backend-api/codex/responses';
+      const success = (
+        200,
+        <String, String>{},
+        ['{"data":[{"b64_json":"AQID"}]}'],
+      );
+      final edit = ImageRequest(
+        prompt: 'combine',
+        quality: 'high',
+        size: '1536x896',
+        references: [
+          ImageInput(base64Decode('AQI='), mediaType: 'image/png'),
+          ImageInput(base64Decode('AwQ='), mediaType: 'image/jpeg'),
+        ],
+      );
+      late ImageGenerator generator;
+      setUp(() {
+        final ag = AntigravityAccounts(providers: () => providers);
+        addTearDown(ag.close);
+        generator = ImageGenerator(
+          codex: accounts,
+          antigravity: ag,
+          key: (_) async => null,
+        );
+        openai.reply = (path, _, _) => switch (path) {
+          '/oauth/token' => tokens('access'),
+          edits || generations => success,
+          responses => (
+            200,
+            const {},
+            const [
+              'data: {"type":"response.output_item.done","item":{"type":"image_generation_call","result":"AQID"}}',
+            ],
+          ),
+          _ => (404, const {}, const []),
+        };
+      });
+
+      Future<List<GeneratedImage>> generate(ImageRequest request) =>
+          generator.generate(
+            provider(),
+            const ProviderModel(id: codexImageModel),
+            request,
+          );
+
+      test(
+        'edits send ordered JSON references; generations omit them',
+        () async {
+          expect((await generate(edit)).single.bytes, [1, 2, 3]);
+          final sent = openai.to(edits).single;
+          expect(sent.headers['content-type'], startsWith('application/json'));
+          expect(jsonDecode(sent.body), {
+            'model': codexImageModel,
+            'prompt': 'combine',
+            'size': '1536x896',
+            'quality': 'high',
+            'images': [
+              {'image_url': 'data:image/png;base64,AQI='},
+              {'image_url': 'data:image/jpeg;base64,AwQ='},
+            ],
+          });
+          await generate(const ImageRequest(prompt: 'draw'));
+          expect(jsonDecode(openai.to(generations).single.body), {
+            'model': codexImageModel,
+            'prompt': 'draw',
+          });
+          expect(openai.to(responses), isEmpty);
+        },
+      );
+
+      for (final status in [400, 415, 404, 405]) {
+        test(
+          'unsupported edit ($status) keeps references on fallback',
+          () async {
+            final reply = openai.reply;
+            openai.reply = (path, headers, body) => path == edits
+                ? (
+                    status,
+                    const {},
+                    status == 400
+                        ? ['{"detail":"Unsupported content type"}']
+                        : const [],
+                  )
+                : reply(path, headers, body);
+            expect((await generate(edit)).single.bytes, [1, 2, 3]);
+            expect(openai.to(edits), hasLength(1));
+            final body = jsonDecode(openai.to(responses).single.body);
+            expect(body, responsesImageBody('gpt-5', edit));
+          },
+        );
+      }
+
+      test('invalid parameters and unrelated 400s are not retried', () async {
+        openai.reply = (path, _, _) => path == '/oauth/token'
+            ? tokens('access')
+            : (
+                400,
+                const {},
+                [
+                  path == edits
+                      ? '{"detail":"Invalid size"}'
+                      : '{"detail":"Unsupported content type"}',
+                ],
+              );
+        for (final request in [edit, const ImageRequest(prompt: 'draw')]) {
+          await expectLater(
+            generate(request),
+            throwsA(isA<UpstreamException>()),
+          );
+        }
+        expect(openai.to(edits), hasLength(1));
+        expect(openai.to(generations), hasLength(1));
+        expect(openai.to(responses), isEmpty);
+      });
     });
 
     test('imports with consent, deduplicates and delays refresh', () async {
