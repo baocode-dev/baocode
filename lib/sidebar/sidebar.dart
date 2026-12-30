@@ -3062,12 +3062,17 @@ class _SidebarState extends State<Sidebar>
               _groupContains(group, _current)),
       pinned: project != null && _workspace.isPinnedProject(project),
       icon: group.folder
-          ? Icon(
-              _collapsed(group)
-                  ? Icons.folder_outlined
-                  : Icons.folder_open_outlined,
-              size: 16,
-              color: AppColors.textMuted,
+          ? SizedBox.square(
+              dimension: _HeaderIcon.extent,
+              child: Center(
+                child: Icon(
+                  _collapsed(group)
+                      ? Icons.folder_outlined
+                      : Icons.folder_open_outlined,
+                  size: _HeaderIcon.iconSize * ProjectIconView.glyphScale,
+                  color: AppColors.textMuted,
+                ),
+              ),
             )
           : project == null
           ? null
@@ -4449,13 +4454,14 @@ class _GroupHeader extends StatelessWidget {
   }
 
   Widget _label(Project? project) {
+    final directory = project != null || group.folder;
     final label = Text.rich(
       ideSpeedSpan(group.label, speedMatch ?? const []),
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(
-        color: project != null ? AppColors.text : AppColors.textMuted,
-        fontSize: project != null ? 12.5 : 11.5,
+        color: directory ? AppColors.text : AppColors.textMuted,
+        fontSize: directory ? 12.5 : 11.5,
         fontWeight: FontWeight.w500,
       ),
     );
@@ -6302,6 +6308,9 @@ class _DialogButton extends StatelessWidget {
 /// A project's icon in its header (its folder, when it has none): a click
 /// opens the icon picker, or closes it.
 class _HeaderIcon extends StatelessWidget {
+  static const extent = 24.0;
+  static const iconSize = 22.0;
+
   const _HeaderIcon({
     required this.project,
     required this.workspace,
@@ -6326,8 +6335,8 @@ class _HeaderIcon extends StatelessWidget {
           child: OpticalControlSurface(
             tier: OpticalControlTier.ghost,
             hovered: hovered,
-            width: 24,
-            height: 24,
+            width: extent,
+            height: extent,
             alignment: Alignment.center,
             borderRadius: BorderRadius.circular(5),
             fallbackDecoration: BoxDecoration(
@@ -6340,7 +6349,7 @@ class _HeaderIcon extends StatelessWidget {
               child: ProjectIconView(
                 icon: workspace.iconOf(project),
                 library: workspace.icons,
-                size: 22,
+                size: iconSize,
                 color: AppColors.textMuted,
                 fallback: workspace.workspaceOf(project) != null
                     ? Codicons.folderLibrary
