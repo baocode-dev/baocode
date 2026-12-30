@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show listEquals, mapEquals;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, listEquals, mapEquals, visibleForTesting;
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, PointerScrollEvent;
 import 'package:flutter/material.dart';
@@ -97,6 +98,20 @@ class OrchestratorGraphView extends StatefulWidget {
   final String? coordinatorEffort;
   final bool coordinatorStreaming;
 
+  /// Incremented on caption regex/format cache misses; exposed for regression
+  /// tests verifying repeated rebuilds do not re-run caption regexes.
+  @visibleForTesting
+  static int debugCaptionComputeCount = 0;
+
+  /// Incremented when full graph layout runs; exposed for regression tests.
+  @visibleForTesting
+  static int debugLayoutComputeCount = 0;
+
+  /// Current hovered node canonical id; exposed for stale-hover cleanup tests.
+  @visibleForTesting
+  static String? debugHoveredNodeFor(State state) =>
+      (state as _OrchestratorGraphViewState)._hoveredNodeNotifier.value;
+
   @override
   State<OrchestratorGraphView> createState() => _OrchestratorGraphViewState();
 }
@@ -110,6 +125,14 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   static const double _panMargin = 240.0;
   static const double _minUserScale = 0.6;
   static const double _maxUserScale = 2.4;
+  static const double _nodeCullMarginX = 120.0;
+  static const double _nodeCullMarginY = 64.0;
+  static const int _maxCaptionSnippetChars = 320;
+
+  static final RegExp _whitespacePattern = RegExp(r'\s+');
+  static final ValueNotifier<Matrix4> _identityMatrix = ValueNotifier<Matrix4>(
+    Matrix4.identity(),
+  );
 
   static const Set<PointerDeviceKind> _nodeDragDevices = {
     PointerDeviceKind.mouse,
@@ -120,13 +143,21 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
 
   final TransformationController _camera = TransformationController();
   final GlobalKey _viewportKey = GlobalKey();
+  final ValueNotifier<String?> _hoveredNodeNotifier = ValueNotifier<String?>(
+    null,
+  );
+  final ValueNotifier<int> _visibleNodesVersion = ValueNotifier<int>(0);
+  late final Listenable _edgesRepaint = Listenable.merge([
+    _camera,
+    _hoveredNodeNotifier,
+  ]);
+  final _EdgeCountTextCache _edgeCountTextCache = _EdgeCountTextCache();
 
   bool _isLive = true;
   int _replayIndex = 0;
   bool _isPlaying = false;
   Timer? _playTimer;
 
-  String? _hoveredNodeCanonical;
   final Map<String, Offset> _dragOffsets = <String, Offset>{};
   int _dragRevision = 0;
   String? _draggingNodeCanonical;
@@ -139,11 +170,50 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   OrchestratorSnapshot? _cachedSnapshot;
   bool? _cachedIsLive;
   int? _cachedReplayIndex;
+  List<OrchestratorBoardMessage>? _cachedMessagesRef;
+  List<OrchestratorEdge>? _cachedEdgesRef;
+  int _nextTopologyKey = 1;
+  int _nextEdgesKey = 1;
 
-  _GraphModel? _cachedLayoutModel;
+  // Incremental replay state so stepping forward by 1 is O(1) instead of
+  // rescanning 0..step messages.
+  List<OrchestratorBoardMessage>? _replaySourceMessagesRef;
+  List<String>? _replayNodeCanonicals;
+  int _replayAccStep = -1;
+  Map<String, int> _replayAllBroadcasts = <String, int>{};
+  Map<String, int> _replayPostCounts = <String, int>{};
+  Map<(String, String), _MutableEdge> _replayEdgeMap =
+      <(String, String), _MutableEdge>{};
+
+  // Two-tier layout cache: base column placement (depends only on topology +
+  // viewport) and drag-shifted geometry + prepared edges.
+  int _cachedBaseTopologyKey = -1;
+  Size? _cachedBaseViewport;
+  _GraphBaseLayout? _cachedBaseLayout;
+
+  int _cachedLayoutTopologyKey = -1;
+  int _cachedLayoutEdgesKey = -1;
   Size? _cachedLayoutViewport;
   int _cachedLayoutDragRevision = -1;
   _GraphLayout? _cachedLayout;
+
+  // Viewport-culled mounted node canonical IDs (updated on camera pan/zoom
+  // ONLY when the visible set actually changes).
+  List<String> _visibleNodeCanonicals = const <String>[];
+
+  // Cached formatted caption text.
+  bool? _cachedCaptionIsLive;
+  int? _cachedCaptionReplayIndex;
+  int _cachedCaptionMessageCount = -1;
+  int? _cachedCaptionMsgSeq;
+  String? _cachedCaptionMsgText;
+  String _cachedCaption = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _camera.addListener(_onCameraChanged);
+  }
 
   @override
   void didChangeDependencies() {
@@ -167,9 +237,89 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
 
   @override
   void dispose() {
+    _camera.removeListener(_onCameraChanged);
     _playTimer?.cancel();
     _camera.dispose();
+    _hoveredNodeNotifier.dispose();
+    _visibleNodesVersion.dispose();
+    _edgeCountTextCache.dispose();
     super.dispose();
+  }
+
+  void _onCameraChanged() {
+    final model = _cachedModel;
+    final layout = _cachedLayout;
+    final viewport = _lastViewportSize;
+    if (model == null || layout == null || viewport == Size.zero) return;
+    final next = _computeVisibleNodeCanonicals(model, layout, viewport);
+    if (!listEquals(next, _visibleNodeCanonicals)) {
+      _visibleNodeCanonicals = next;
+      final hovered = _hoveredNodeNotifier.value;
+      if (hovered != null && !next.contains(hovered)) {
+        _hoveredNodeNotifier.value = null;
+      }
+      _visibleNodesVersion.value += 1;
+    }
+  }
+
+  List<String> _computeVisibleNodeCanonicals(
+    _GraphModel model,
+    _GraphLayout layout,
+    Size viewport,
+  ) {
+    final sorted = layout.sortedNodesByX;
+    if (sorted.isEmpty) return const <String>[];
+
+    final visRect = _computeVisibleSceneRect(
+      _camera.value,
+      layout.fitMatrix,
+      viewport,
+    );
+    if (visRect == null) {
+      return [for (final n in model.nodes) n.canonicalId];
+    }
+
+    final minLeft = visRect.left - _nodeCullMarginX;
+    final maxRight = visRect.right + _nodeCullMarginX;
+    final minTop = visRect.top - _nodeCullMarginY;
+    final maxBottom = visRect.bottom + _nodeCullMarginY;
+
+    // Binary search sorted-by-centerX list for candidate nodes whose rect can
+    // overlap [minLeft, maxRight].
+    final minCenterX = minLeft - _nodeWidth * 0.5;
+    final maxCenterX = maxRight + _nodeWidth * 0.5;
+    var lo = 0;
+    var hi = sorted.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (sorted[mid].cx < minCenterX) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+
+    final result = <String>[];
+    var draggingIncluded = false;
+    final dragging = _draggingNodeCanonical;
+    for (var i = lo; i < sorted.length; i++) {
+      final entry = sorted[i];
+      if (entry.cx > maxCenterX) break;
+      final r = entry.rect;
+      if (r.right >= minLeft &&
+          r.left <= maxRight &&
+          r.bottom >= minTop &&
+          r.top <= maxBottom) {
+        result.add(entry.id);
+        if (entry.id == dragging) draggingIncluded = true;
+      }
+    }
+    if (dragging != null &&
+        !draggingIncluded &&
+        layout.rects.containsKey(dragging)) {
+      result.add(dragging);
+    }
+    return result;
   }
 
   int get _effectiveIndex =>
@@ -350,32 +500,314 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     });
   }
 
+  static String _canonicalOf(String raw) =>
+      _isCoordinatorName(raw) ? 'coordinator' : raw.trim().toLowerCase();
+
+  static bool _sameMessages(
+    List<OrchestratorBoardMessage>? a,
+    List<OrchestratorBoardMessage> b,
+  ) {
+    if (a == null) return false;
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    if (a.isEmpty) return true;
+    if (a.first != b.first || a.last != b.last) return false;
+    return listEquals(a, b);
+  }
+
+  static bool _sameEdges(List<OrchestratorEdge>? a, List<OrchestratorEdge> b) {
+    if (a == null) return false;
+    if (identical(a, b)) return true;
+    return listEquals(a, b);
+  }
+
+  static bool _sameStringPairSets(
+    Set<(String, String)> a,
+    Set<(String, String)> b,
+  ) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (final pair in a) {
+      if (!b.contains(pair)) return false;
+    }
+    return true;
+  }
+
   _GraphModel _getModel() {
     final snapshot = widget.snapshot;
     final cached = _cachedModel;
     if (cached != null &&
         _cachedIsLive == _isLive &&
         _cachedReplayIndex == _replayIndex &&
-        (identical(_cachedSnapshot, snapshot) || _cachedSnapshot == snapshot)) {
+        identical(_cachedSnapshot, snapshot)) {
       return cached;
     }
-    final built = _buildModel();
+
+    // Fast path: messages, edges, and replay cursor did not change (e.g. a
+    // live probe update on a worker). Refresh only member view attachments on
+    // nodes and preserve topologyKey/edgesKey so layout and edge painting are
+    // completely skipped!
+    if (cached != null &&
+        _cachedIsLive == _isLive &&
+        _cachedReplayIndex == _replayIndex &&
+        _sameMessages(_cachedMessagesRef, snapshot.messages) &&
+        _sameEdges(_cachedEdgesRef, snapshot.edges)) {
+      final membersByCanonical = <String, OrchestratorMemberView>{};
+      for (final m in snapshot.members) {
+        membersByCanonical[m.name.toLowerCase()] = m;
+      }
+      // Verify the set of member-contributed nodes didn't change (e.g. a new
+      // unposted member spawned, removed, or an unposted member killed).
+      final existingCanonicals = cached.nodeByCanonical.keys;
+      var nodeSetChanged = false;
+      for (final m in snapshot.members) {
+        final canon = m.name.toLowerCase();
+        final shouldExist =
+            m.status != OrchestratorLiveStatus.killed ||
+            cached.activePosters.contains(canon);
+        if (shouldExist != cached.nodeByCanonical.containsKey(canon)) {
+          nodeSetChanged = true;
+          break;
+        }
+      }
+      if (!nodeSetChanged) {
+        for (final n in cached.nodes) {
+          if (n.isCoordinator || cached.activePosters.contains(n.canonicalId)) {
+            continue;
+          }
+          final m = membersByCanonical[n.canonicalId];
+          if (m == null || m.status == OrchestratorLiveStatus.killed) {
+            nodeSetChanged = true;
+            break;
+          }
+        }
+      }
+      if (!nodeSetChanged &&
+          snapshot.members.isNotEmpty &&
+          !existingCanonicals.contains('coordinator')) {
+        nodeSetChanged = true;
+      }
+      if (!nodeSetChanged) {
+        final updatedNodes = <_GraphNodeData>[
+          for (final n in cached.nodes)
+            _GraphNodeData(
+              id: n.id,
+              canonicalId: n.canonicalId,
+              displayName: n.displayName,
+              isCoordinator: n.isCoordinator,
+              member: membersByCanonical[n.canonicalId],
+              allBroadcastCount: n.allBroadcastCount,
+              postsCount: n.postsCount,
+            ),
+        ];
+        final updatedByCanonical = <String, _GraphNodeData>{
+          for (final n in updatedNodes) n.canonicalId: n,
+        };
+        final refreshed = _GraphModel(
+          nodes: updatedNodes,
+          nodeByCanonical: updatedByCanonical,
+          edges: cached.edges,
+          topologyDirectPairs: cached.topologyDirectPairs,
+          activePosters: cached.activePosters,
+          activeMessage: cached.activeMessage,
+          activeSenderCanonical: cached.activeSenderCanonical,
+          activeTargetCanonicals: cached.activeTargetCanonicals,
+          isReplayFocus: cached.isReplayFocus,
+          topologyKey: cached.topologyKey,
+          edgesKey: cached.edgesKey,
+        );
+        _cachedModel = refreshed;
+        _cachedSnapshot = snapshot;
+        return refreshed;
+      }
+    }
+
+    final built = _buildModel(previous: cached);
     _cachedModel = built;
     _cachedSnapshot = snapshot;
     _cachedIsLive = _isLive;
     _cachedReplayIndex = _replayIndex;
+    _cachedMessagesRef = snapshot.messages;
+    _cachedEdgesRef = snapshot.edges;
     return built;
   }
 
-  _GraphModel _buildModel() {
+  void _applyReplayMessage(
+    OrchestratorBoardMessage m, {
+    required Map<String, String> idByCanonical,
+    required Map<String, int> postCounts,
+    required Map<String, int> allBroadcasts,
+    required Map<(String, String), _MutableEdge> edgeMap,
+  }) {
+    final fromC = _canonicalOf(m.from);
+    postCounts[fromC] = (postCounts[fromC] ?? 0) + 1;
+    if (m.isAll) {
+      allBroadcasts[fromC] = (allBroadcasts[fromC] ?? 0) + 1;
+    }
+    if (!idByCanonical.containsKey(fromC)) return;
+    final directTargets = <String>{};
+    for (final t in m.mentions) {
+      final toC = _canonicalOf(t);
+      if (toC == fromC || !idByCanonical.containsKey(toC)) continue;
+      directTargets.add(toC);
+      final entry = edgeMap.putIfAbsent((
+        fromC,
+        toC,
+      ), () => _MutableEdge(fromC, toC));
+      entry.directCount += 1;
+    }
+    if (m.isAll && !m.isDone) {
+      final targets = m.broadcastTargets != null
+          ? <String>[
+              if (fromC != 'coordinator') 'coordinator',
+              for (final bt in m.broadcastTargets!) _canonicalOf(bt),
+            ]
+          : idByCanonical.keys;
+      for (final otherC in targets) {
+        if (otherC == fromC ||
+            directTargets.contains(otherC) ||
+            !idByCanonical.containsKey(otherC)) {
+          continue;
+        }
+        final entry = edgeMap.putIfAbsent((
+          fromC,
+          otherC,
+        ), () => _MutableEdge(fromC, otherC));
+        entry.viaAllCount += 1;
+      }
+    }
+  }
+
+  _GraphModel _buildModel({_GraphModel? previous}) {
     final snapshot = widget.snapshot;
     final messages = snapshot.messages;
     final step = _effectiveIndex.clamp(0, messages.length);
-    final visibleMessages = messages.take(step).toList();
 
     final membersByCanonical = <String, OrchestratorMemberView>{};
     for (final m in snapshot.members) {
       membersByCanonical[m.name.toLowerCase()] = m;
+    }
+
+    // Fast replay-cursor path: when scrubbing/stepping on the exact same
+    // snapshot, node roster & full-graph topologyDirectPairs are invariant;
+    // skip rescanning all 3,000 messages and advance replay accumulators in O(1).
+    if (!_isLive && previous != null && identical(_cachedSnapshot, snapshot)) {
+      final nodeIds = [for (final n in previous.nodes) n.id];
+      final idByCanonical = <String, String>{
+        for (final n in previous.nodes) n.canonicalId: n.id,
+      };
+      final canonicalList = [for (final n in previous.nodes) n.canonicalId];
+      final canStepForward =
+          identical(_replaySourceMessagesRef, messages) &&
+          _replayNodeCanonicals != null &&
+          listEquals(_replayNodeCanonicals, canonicalList) &&
+          _replayAccStep >= 0 &&
+          step >= _replayAccStep;
+      if (canStepForward) {
+        for (var i = _replayAccStep; i < step; i++) {
+          _applyReplayMessage(
+            messages[i],
+            idByCanonical: idByCanonical,
+            postCounts: _replayPostCounts,
+            allBroadcasts: _replayAllBroadcasts,
+            edgeMap: _replayEdgeMap,
+          );
+        }
+        _replayAccStep = step;
+      } else {
+        _replaySourceMessagesRef = messages;
+        _replayNodeCanonicals = canonicalList;
+        _replayPostCounts = <String, int>{};
+        _replayAllBroadcasts = <String, int>{};
+        _replayEdgeMap = <(String, String), _MutableEdge>{};
+        for (var i = 0; i < step; i++) {
+          _applyReplayMessage(
+            messages[i],
+            idByCanonical: idByCanonical,
+            postCounts: _replayPostCounts,
+            allBroadcasts: _replayAllBroadcasts,
+            edgeMap: _replayEdgeMap,
+          );
+        }
+        _replayAccStep = step;
+      }
+
+      final OrchestratorBoardMessage? activeMessage = step > 0
+          ? messages[step - 1]
+          : null;
+      final activeEdges = <(String, String)>{};
+      final activeTargets = <String>{};
+      String? activeSenderCanonical;
+      if (activeMessage != null) {
+        final fromC = _canonicalOf(activeMessage.from);
+        activeSenderCanonical = fromC;
+        for (final t in activeMessage.mentions) {
+          final toC = _canonicalOf(t);
+          if (toC != fromC && idByCanonical.containsKey(toC)) {
+            activeEdges.add((fromC, toC));
+            activeTargets.add(toC);
+          }
+        }
+        if (activeMessage.isAll && !activeMessage.isDone) {
+          final targets = activeMessage.broadcastTargets != null
+              ? <String>[
+                  if (fromC != 'coordinator') 'coordinator',
+                  for (final bt in activeMessage.broadcastTargets!)
+                    _canonicalOf(bt),
+                ]
+              : idByCanonical.keys;
+          for (final otherC in targets) {
+            if (otherC != fromC && idByCanonical.containsKey(otherC)) {
+              activeEdges.add((fromC, otherC));
+              activeTargets.add(otherC);
+            }
+          }
+        }
+      }
+
+      final nodes = <_GraphNodeData>[
+        for (final id in nodeIds)
+          _GraphNodeData(
+            id: id,
+            canonicalId: _canonicalOf(id),
+            displayName: _isCoordinatorName(id) ? '指挥官' : id,
+            isCoordinator: _isCoordinatorName(id),
+            member: membersByCanonical[_canonicalOf(id)],
+            allBroadcastCount: _replayAllBroadcasts[_canonicalOf(id)] ?? 0,
+            postsCount: _replayPostCounts[_canonicalOf(id)] ?? 0,
+          ),
+      ];
+      final nodeByCanonical = <String, _GraphNodeData>{
+        for (final n in nodes) n.canonicalId: n,
+      };
+      final edges = <_GraphEdgeData>[
+        for (final e in _replayEdgeMap.values)
+          if (e.directCount > 0 || e.viaAllCount > 0)
+            _GraphEdgeData(
+              fromCanonical: e.from,
+              toCanonical: e.to,
+              directCount: e.directCount,
+              viaAllCount: e.viaAllCount,
+              isActive: activeEdges.contains((e.from, e.to)),
+            ),
+      ];
+      final edgesKey = listEquals(previous.edges, edges)
+          ? previous.edgesKey
+          : _nextEdgesKey++;
+
+      return _GraphModel(
+        nodes: nodes,
+        nodeByCanonical: nodeByCanonical,
+        edges: edges,
+        topologyDirectPairs: previous.topologyDirectPairs,
+        activePosters: previous.activePosters,
+        activeMessage: activeMessage,
+        activeSenderCanonical: activeSenderCanonical,
+        activeTargetCanonicals: activeTargets,
+        isReplayFocus: activeMessage != null,
+        topologyKey: previous.topologyKey,
+        edgesKey: edgesKey,
+      );
     }
 
     final nodeIds = <String>[];
@@ -391,25 +823,47 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       }
     }
 
-    final coordReferenced =
-        snapshot.members.isNotEmpty ||
-        messages.any(
-          (m) =>
-              _isCoordinatorName(m.from) || m.mentions.any(_isCoordinatorName),
-        ) ||
-        snapshot.edges.any(
-          (e) => _isCoordinatorName(e.from) || _isCoordinatorName(e.to),
-        );
-    if (coordReferenced) {
-      addNode('coordinator');
-    }
-
+    // Single pass over messages to collect activePosters, coordinator
+    // reference, message participants, and (in Live mode) post/broadcast
+    // counts instead of 4 separate scans over 3,000 messages.
     final activePosters = <String>{};
+    final msgParticipantOrder = <String>[];
+    var coordReferenced = snapshot.members.isNotEmpty;
+    final liveAllBroadcasts = <String, int>{};
+    final livePostCounts = <String, int>{};
+
     for (final m in messages) {
-      activePosters.add(m.from.toLowerCase());
+      final fromLower = m.from.toLowerCase();
+      activePosters.add(fromLower);
+      final fromIsCoord = _isCoordinatorName(m.from);
+      if (fromIsCoord) coordReferenced = true;
+      if (!isOrchestratorSystemName(m.from)) {
+        msgParticipantOrder.add(m.from);
+      }
       for (final target in m.mentions) {
         activePosters.add(target.toLowerCase());
+        if (_isCoordinatorName(target)) coordReferenced = true;
+        msgParticipantOrder.add(target);
       }
+      if (_isLive) {
+        final fromC = fromIsCoord ? 'coordinator' : m.from.trim().toLowerCase();
+        livePostCounts[fromC] = (livePostCounts[fromC] ?? 0) + 1;
+        if (m.isAll) {
+          liveAllBroadcasts[fromC] = (liveAllBroadcasts[fromC] ?? 0) + 1;
+        }
+      }
+    }
+    if (!coordReferenced) {
+      for (final e in snapshot.edges) {
+        if (_isCoordinatorName(e.from) || _isCoordinatorName(e.to)) {
+          coordReferenced = true;
+          break;
+        }
+      }
+    }
+
+    if (coordReferenced) {
+      addNode('coordinator');
     }
     for (final m in snapshot.members) {
       if (m.status != OrchestratorLiveStatus.killed ||
@@ -417,13 +871,8 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         addNode(m.name);
       }
     }
-    for (final m in messages) {
-      if (!isOrchestratorSystemName(m.from)) {
-        addNode(m.from);
-      }
-      for (final target in m.mentions) {
-        addNode(target);
-      }
+    for (final raw in msgParticipantOrder) {
+      addNode(raw);
     }
     for (final e in snapshot.edges) {
       if (!isOrchestratorSystemName(e.from)) {
@@ -432,33 +881,16 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       addNode(e.to);
     }
 
-    String canonicalOf(String raw) =>
-        _isCoordinatorName(raw) ? 'coordinator' : raw.trim().toLowerCase();
-
     final idByCanonical = <String, String>{
-      for (final id in nodeIds) canonicalOf(id): id,
+      for (final id in nodeIds) _canonicalOf(id): id,
     };
 
-    // Count @all broadcasts and posts per sender up to current step.
-    final allBroadcasts = <String, int>{};
-    final postCounts = <String, int>{};
-    for (final m in visibleMessages) {
-      final c = canonicalOf(m.from);
-      postCounts[c] = (postCounts[c] ?? 0) + 1;
-      if (m.isAll) {
-        allBroadcasts[c] = (allBroadcasts[c] ?? 0) + 1;
-      }
-    }
-
-    Map<(String, String), _MutableEdge> collectEdges({
-      required bool useSnapshotEdges,
-      required List<OrchestratorBoardMessage> sourceMessages,
-    }) {
+    Map<(String, String), _MutableEdge> collectFullEdges() {
       final map = <(String, String), _MutableEdge>{};
-      if (useSnapshotEdges && snapshot.edges.isNotEmpty) {
+      if (snapshot.edges.isNotEmpty) {
         for (final e in snapshot.edges) {
-          final fromC = canonicalOf(e.from);
-          final toC = canonicalOf(e.to);
+          final fromC = _canonicalOf(e.from);
+          final toC = _canonicalOf(e.to);
           if (fromC == toC ||
               !idByCanonical.containsKey(fromC) ||
               !idByCanonical.containsKey(toC)) {
@@ -472,12 +904,12 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
           entry.viaAllCount += e.viaAllCount;
         }
       } else {
-        for (final m in sourceMessages) {
-          final fromC = canonicalOf(m.from);
+        for (final m in messages) {
+          final fromC = _canonicalOf(m.from);
           if (!idByCanonical.containsKey(fromC)) continue;
           final directTargets = <String>{};
           for (final t in m.mentions) {
-            final toC = canonicalOf(t);
+            final toC = _canonicalOf(t);
             if (toC == fromC || !idByCanonical.containsKey(toC)) continue;
             directTargets.add(toC);
             final entry = map.putIfAbsent((
@@ -486,9 +918,19 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
             ), () => _MutableEdge(fromC, toC));
             entry.directCount += 1;
           }
-          if (m.isAll) {
-            for (final otherC in idByCanonical.keys) {
-              if (otherC == fromC || directTargets.contains(otherC)) continue;
+          if (m.isAll && !m.isDone) {
+            final targets = m.broadcastTargets != null
+                ? <String>[
+                    if (fromC != 'coordinator') 'coordinator',
+                    for (final bt in m.broadcastTargets!) _canonicalOf(bt),
+                  ]
+                : idByCanonical.keys;
+            for (final otherC in targets) {
+              if (otherC == fromC ||
+                  directTargets.contains(otherC) ||
+                  !idByCanonical.containsKey(otherC)) {
+                continue;
+              }
               final entry = map.putIfAbsent((
                 fromC,
                 otherC,
@@ -503,21 +945,61 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
 
     // Full-graph direct peer pairs are used solely for stable topological
     // column placement so node positions never jump while scrubbing replay.
-    final fullEdgeMap = collectEdges(
-      useSnapshotEdges: true,
-      sourceMessages: messages,
-    );
+    final fullEdgeMap = collectFullEdges();
     final topologyDirectPairs = <(String, String)>{
       for (final e in fullEdgeMap.values)
         if (e.directCount > 0) (e.from, e.to),
     };
 
-    final edgeMap = _isLive
-        ? fullEdgeMap
-        : collectEdges(
-            useSnapshotEdges: false,
-            sourceMessages: visibleMessages,
+    final Map<String, int> allBroadcasts;
+    final Map<String, int> postCounts;
+    final Map<(String, String), _MutableEdge> edgeMap;
+
+    if (_isLive) {
+      allBroadcasts = liveAllBroadcasts;
+      postCounts = livePostCounts;
+      edgeMap = fullEdgeMap;
+      _replayAccStep = -1;
+    } else {
+      final canonicalList = [for (final id in nodeIds) _canonicalOf(id)];
+      final canStepForward =
+          identical(_replaySourceMessagesRef, messages) &&
+          _replayNodeCanonicals != null &&
+          listEquals(_replayNodeCanonicals, canonicalList) &&
+          _replayAccStep >= 0 &&
+          step >= _replayAccStep;
+      if (canStepForward) {
+        for (var i = _replayAccStep; i < step; i++) {
+          _applyReplayMessage(
+            messages[i],
+            idByCanonical: idByCanonical,
+            postCounts: _replayPostCounts,
+            allBroadcasts: _replayAllBroadcasts,
+            edgeMap: _replayEdgeMap,
           );
+        }
+        _replayAccStep = step;
+      } else {
+        _replaySourceMessagesRef = messages;
+        _replayNodeCanonicals = canonicalList;
+        _replayPostCounts = <String, int>{};
+        _replayAllBroadcasts = <String, int>{};
+        _replayEdgeMap = <(String, String), _MutableEdge>{};
+        for (var i = 0; i < step; i++) {
+          _applyReplayMessage(
+            messages[i],
+            idByCanonical: idByCanonical,
+            postCounts: _replayPostCounts,
+            allBroadcasts: _replayAllBroadcasts,
+            edgeMap: _replayEdgeMap,
+          );
+        }
+        _replayAccStep = step;
+      }
+      allBroadcasts = _replayAllBroadcasts;
+      postCounts = _replayPostCounts;
+      edgeMap = _replayEdgeMap;
+    }
 
     final OrchestratorBoardMessage? activeMessage = (!_isLive && step > 0)
         ? messages[step - 1]
@@ -526,18 +1008,25 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     final activeTargets = <String>{};
     String? activeSenderCanonical;
     if (activeMessage != null) {
-      final fromC = canonicalOf(activeMessage.from);
+      final fromC = _canonicalOf(activeMessage.from);
       activeSenderCanonical = fromC;
       for (final t in activeMessage.mentions) {
-        final toC = canonicalOf(t);
+        final toC = _canonicalOf(t);
         if (toC != fromC && idByCanonical.containsKey(toC)) {
           activeEdges.add((fromC, toC));
           activeTargets.add(toC);
         }
       }
-      if (activeMessage.isAll) {
-        for (final otherC in idByCanonical.keys) {
-          if (otherC != fromC) {
+      if (activeMessage.isAll && !activeMessage.isDone) {
+        final targets = activeMessage.broadcastTargets != null
+            ? <String>[
+                if (fromC != 'coordinator') 'coordinator',
+                for (final bt in activeMessage.broadcastTargets!)
+                  _canonicalOf(bt),
+              ]
+            : idByCanonical.keys;
+        for (final otherC in targets) {
+          if (otherC != fromC && idByCanonical.containsKey(otherC)) {
             activeEdges.add((fromC, otherC));
             activeTargets.add(otherC);
           }
@@ -549,14 +1038,17 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       for (final id in nodeIds)
         _GraphNodeData(
           id: id,
-          canonicalId: canonicalOf(id),
+          canonicalId: _canonicalOf(id),
           displayName: _isCoordinatorName(id) ? '指挥官' : id,
           isCoordinator: _isCoordinatorName(id),
-          member: membersByCanonical[canonicalOf(id)],
-          allBroadcastCount: allBroadcasts[canonicalOf(id)] ?? 0,
-          postsCount: postCounts[canonicalOf(id)] ?? 0,
+          member: membersByCanonical[_canonicalOf(id)],
+          allBroadcastCount: allBroadcasts[_canonicalOf(id)] ?? 0,
+          postsCount: postCounts[_canonicalOf(id)] ?? 0,
         ),
     ];
+    final nodeByCanonical = <String, _GraphNodeData>{
+      for (final n in nodes) n.canonicalId: n,
+    };
 
     final edges = <_GraphEdgeData>[
       for (final e in edgeMap.values)
@@ -570,43 +1062,91 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
           ),
     ];
 
+    final int topologyKey;
+    if (previous != null &&
+        previous.nodes.length == nodes.length &&
+        _sameNodeOrder(previous.nodes, nodes) &&
+        _sameStringPairSets(
+          previous.topologyDirectPairs,
+          topologyDirectPairs,
+        )) {
+      topologyKey = previous.topologyKey;
+    } else {
+      topologyKey = _nextTopologyKey++;
+    }
+
+    final int edgesKey;
+    if (previous != null && listEquals(previous.edges, edges)) {
+      edgesKey = previous.edgesKey;
+    } else {
+      edgesKey = _nextEdgesKey++;
+    }
+
     return _GraphModel(
       nodes: nodes,
+      nodeByCanonical: nodeByCanonical,
       edges: edges,
       topologyDirectPairs: topologyDirectPairs,
+      activePosters: activePosters,
       activeMessage: activeMessage,
       activeSenderCanonical: activeSenderCanonical,
       activeTargetCanonicals: activeTargets,
       isReplayFocus: activeMessage != null,
+      topologyKey: topologyKey,
+      edgesKey: edgesKey,
     );
+  }
+
+  static bool _sameNodeOrder(List<_GraphNodeData> a, List<_GraphNodeData> b) {
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].canonicalId != b[i].canonicalId) return false;
+    }
+    return true;
   }
 
   _GraphLayout _getLayout(_GraphModel model, Size viewport) {
     final cached = _cachedLayout;
     if (cached != null &&
-        identical(_cachedLayoutModel, model) &&
+        _cachedLayoutTopologyKey == model.topologyKey &&
+        _cachedLayoutEdgesKey == model.edgesKey &&
         _cachedLayoutViewport == viewport &&
         _cachedLayoutDragRevision == _dragRevision) {
       return cached;
     }
     final built = _computeLayout(model, viewport);
-    _cachedLayoutModel = model;
+    _cachedLayoutTopologyKey = model.topologyKey;
+    _cachedLayoutEdgesKey = model.edgesKey;
     _cachedLayoutViewport = viewport;
     _cachedLayoutDragRevision = _dragRevision;
     _cachedLayout = built;
     return built;
   }
 
-  _GraphLayout _computeLayout(_GraphModel model, Size viewport) {
+  _GraphBaseLayout _getBaseLayout(_GraphModel model, Size viewport) {
+    final cached = _cachedBaseLayout;
+    if (cached != null &&
+        _cachedBaseTopologyKey == model.topologyKey &&
+        _cachedBaseViewport == viewport) {
+      return cached;
+    }
+    final built = _computeBaseLayout(model, viewport);
+    _cachedBaseTopologyKey = model.topologyKey;
+    _cachedBaseViewport = viewport;
+    _cachedBaseLayout = built;
+    return built;
+  }
+
+  _GraphBaseLayout _computeBaseLayout(_GraphModel model, Size viewport) {
     final nodes = model.nodes;
     if (nodes.isEmpty) {
-      return _GraphLayout(
-        rects: const {},
-        portsByNode: const {},
-        sceneSize: viewport,
+      return _GraphBaseLayout(
+        baseRects: const {},
+        contentW: 0,
+        contentH: 0,
         fitMatrix: Matrix4.identity(),
         fitScale: 1.0,
-        boundaryMargin: const EdgeInsets.all(_panMargin),
+        tx: 0,
+        ty: 0,
       );
     }
 
@@ -680,59 +1220,27 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     final contentH = colHeights.fold<double>(_nodeHeight, math.max);
 
     final baseRects = <String, Rect>{};
+    var minX = double.infinity;
+    var minY = double.infinity;
+    var maxX = double.negativeInfinity;
+    var maxY = double.negativeInfinity;
     for (var colIdx = 0; colIdx < columns.length; colIdx++) {
       final col = columns[colIdx];
       final x = _scenePad + colIdx * (_nodeWidth + colGap);
       var y = _scenePad + (contentH - colHeights[colIdx]) / 2;
       for (final node in col) {
-        baseRects[node.canonicalId] = Rect.fromLTWH(
-          x,
-          y,
-          _nodeWidth,
-          _nodeHeight,
-        );
+        final rect = Rect.fromLTWH(x, y, _nodeWidth, _nodeHeight);
+        baseRects[node.canonicalId] = rect;
+        minX = math.min(minX, rect.left);
+        minY = math.min(minY, rect.top);
+        maxX = math.max(maxX, rect.right);
+        maxY = math.max(maxY, rect.bottom);
         y += _nodeHeight + rowGap;
       }
     }
 
-    // Apply user drag offsets on top of base layout, tracking dragged bounds
-    // so sceneSize and pan boundaries follow moved nodes without jittering
-    // fitMatrix underneath the cursor.
-    final rects = <String, Rect>{};
-    var rectMinX = double.infinity;
-    var rectMinY = double.infinity;
-    var rectMaxX = double.negativeInfinity;
-    var rectMaxY = double.negativeInfinity;
-    for (final entry in baseRects.entries) {
-      final drag = _dragOffsets[entry.key] ?? Offset.zero;
-      final rect = entry.value.shift(drag);
-      rects[entry.key] = rect;
-      rectMinX = math.min(rectMinX, rect.left);
-      rectMinY = math.min(rectMinY, rect.top);
-      rectMaxX = math.max(rectMaxX, rect.right);
-      rectMaxY = math.max(rectMaxY, rect.bottom);
-    }
-    final sceneW = math.max(
-      math.max(viewport.width, contentW + _scenePad * 2),
-      rectMaxX + _scenePad,
-    );
-    final sceneH = math.max(
-      math.max(viewport.height, contentH + _scenePad * 2),
-      rectMaxY + _scenePad,
-    );
-
     // Fit matrix uses the clean base bounds so dragging a single node never
     // causes the entire camera to jitter underneath the cursor.
-    var minX = double.infinity;
-    var minY = double.infinity;
-    var maxX = double.negativeInfinity;
-    var maxY = double.negativeInfinity;
-    for (final r in baseRects.values) {
-      minX = math.min(minX, r.left);
-      minY = math.min(minY, r.top);
-      maxX = math.max(maxX, r.right);
-      maxY = math.max(maxY, r.bottom);
-    }
     final graphW = math.max(1.0, maxX - minX);
     final graphH = math.max(1.0, maxY - minY);
     final padX = viewport.width < 420 ? 18.0 : 28.0;
@@ -750,16 +1258,85 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         Matrix4.translationValues(tx, ty, 0) *
         Matrix4.diagonal3Values(fitScale, fitScale, fitScale);
 
+    return _GraphBaseLayout(
+      baseRects: baseRects,
+      contentW: contentW,
+      contentH: contentH,
+      fitMatrix: fitMatrix,
+      fitScale: fitScale,
+      tx: tx,
+      ty: ty,
+    );
+  }
+
+  _GraphLayout _computeLayout(_GraphModel model, Size viewport) {
+    OrchestratorGraphView.debugLayoutComputeCount += 1;
+    if (model.nodes.isEmpty) {
+      return _GraphLayout(
+        rects: const {},
+        sortedNodesByX: const [],
+        portsByNode: const {},
+        preparedEdges: const [],
+        sceneSize: viewport,
+        fitMatrix: Matrix4.identity(),
+        fitScale: 1.0,
+        boundaryMargin: const EdgeInsets.all(_panMargin),
+      );
+    }
+
+    final base = _getBaseLayout(model, viewport);
+
+    // Apply user drag offsets on top of base layout, tracking dragged bounds
+    // so sceneSize and pan boundaries follow moved nodes without jittering
+    // fitMatrix underneath the cursor.
+    final rects = <String, Rect>{};
+    final sortedNodesByX = <_IndexedNodeRect>[];
+    var rectMinX = double.infinity;
+    var rectMinY = double.infinity;
+    var rectMaxX = double.negativeInfinity;
+    var rectMaxY = double.negativeInfinity;
+    for (final entry in base.baseRects.entries) {
+      final drag = _dragOffsets[entry.key] ?? Offset.zero;
+      final rect = drag == Offset.zero ? entry.value : entry.value.shift(drag);
+      rects[entry.key] = rect;
+      sortedNodesByX.add(
+        _IndexedNodeRect(
+          id: entry.key,
+          rect: rect,
+          cx: rect.center.dx,
+          cy: rect.center.dy,
+        ),
+      );
+      rectMinX = math.min(rectMinX, rect.left);
+      rectMinY = math.min(rectMinY, rect.top);
+      rectMaxX = math.max(rectMaxX, rect.right);
+      rectMaxY = math.max(rectMaxY, rect.bottom);
+    }
+    sortedNodesByX.sort((a, b) => a.cx.compareTo(b.cx));
+
+    final sceneW = math.max(
+      math.max(viewport.width, base.contentW + _scenePad * 2),
+      rectMaxX + _scenePad,
+    );
+    final sceneH = math.max(
+      math.max(viewport.height, base.contentH + _scenePad * 2),
+      rectMaxY + _scenePad,
+    );
+
     // InteractiveViewer computes its pan boundary by inflating `0..sceneSize`
     // with `boundaryMargin` in post-fitMatrix space. Derive asymmetric margins
     // so the boundary covers viewport union fitted nodes (including drags)
     // plus [_panMargin] breathing room on every side.
-    final boundLeft = math.min(0.0, tx + rectMinX * fitScale) - _panMargin;
-    final boundTop = math.min(0.0, ty + rectMinY * fitScale) - _panMargin;
+    final boundLeft =
+        math.min(0.0, base.tx + rectMinX * base.fitScale) - _panMargin;
+    final boundTop =
+        math.min(0.0, base.ty + rectMinY * base.fitScale) - _panMargin;
     final boundRight =
-        math.max(viewport.width, tx + rectMaxX * fitScale) + _panMargin;
+        math.max(viewport.width, base.tx + rectMaxX * base.fitScale) +
+        _panMargin;
     final boundBottom =
-        math.max(viewport.height, ty + rectMaxY * fitScale) + _panMargin;
+        math.max(viewport.height, base.ty + rectMaxY * base.fitScale) +
+        _panMargin;
     final boundaryMargin = EdgeInsets.fromLTRB(
       -boundLeft,
       -boundTop,
@@ -767,61 +1344,186 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       boundBottom - sceneH,
     );
 
-    // Precompute active port sides for each node so port dots match edges.
+    // Precompute active port sides AND full Bézier edge geometry once per
+    // layout using spatial-indexed obstacle lookup (O(E log N) instead of
+    // O(E * N) on every paint!).
+    final pairSet = <(String, String)>{
+      for (final e in model.edges) (e.fromCanonical, e.toCanonical),
+    };
     final portsByNode = <String, Set<_PortSide>>{};
+    final preparedEdges = <_PreparedEdge>[];
     for (final edge in model.edges) {
       final src = rects[edge.fromCanonical];
       final dst = rects[edge.toCanonical];
       if (src == null || dst == null) continue;
-      final (:fromSide, :toSide) = _pickSmartPorts(
+      final (:fromSide, :toSide) = _pickSmartPortsIndexed(
         src,
         dst,
-        allRects: rects,
+        sortedByX: sortedNodesByX,
         fromId: edge.fromCanonical,
         toId: edge.toCanonical,
       );
       (portsByNode[edge.fromCanonical] ??= <_PortSide>{}).add(fromSide);
       (portsByNode[edge.toCanonical] ??= <_PortSide>{}).add(toSide);
+
+      const sourceRimOffset = 3.5;
+      const targetRimOffset = 4.0;
+      final start = fromSide.pointOn(src) + fromSide.normal * sourceRimOffset;
+      final tip = toSide.pointOn(dst) + toSide.normal * targetRimOffset;
+      final chord = tip - start;
+      final dist = chord.distance;
+      if (dist < 2) continue;
+
+      final sameSideArch = fromSide == toSide;
+      final isBidirectional = pairSet.contains((
+        edge.toCanonical,
+        edge.fromCanonical,
+      ));
+
+      Offset c1;
+      Offset c2;
+      if (sameSideArch) {
+        final arch = math.max(36.0, dist * 0.22);
+        final laneSign = isBidirectional ? 1.0 : 0.0;
+        final extraArch = isBidirectional
+            ? (edge.fromCanonical.compareTo(edge.toCanonical) < 0 ? 12.0 : -8.0)
+            : 0.0;
+        final span = math.max(24.0, arch + extraArch * laneSign);
+        c1 = start + fromSide.normal * span;
+        c2 = tip + toSide.normal * span;
+      } else {
+        final handle = (dist * 0.42).clamp(24.0, 96.0);
+        c1 = start + fromSide.normal * handle;
+        c2 = tip + toSide.normal * handle;
+
+        if (isBidirectional) {
+          final u = chord / dist;
+          final perp = Offset(-u.dy, u.dx);
+          final laneOffset = (dist * 0.16).clamp(16.0, 28.0);
+          c1 = c1 + perp * laneOffset;
+          c2 = c2 + perp * laneOffset;
+        }
+      }
+
+      final tangent = tip - c2;
+      final fallback = -toSide.normal;
+      final dir = tangent.distance > 0.001 ? tangent : fallback;
+      final arrowAngle = math.atan2(dir.dy, dir.dx);
+      final mid = _cubicMidpoint(start, c1, c2, tip);
+      final dashedOnly = edge.directCount == 0 && edge.viaAllCount > 0;
+      final baseWeight = dashedOnly
+          ? 1.15
+          : 1.3 + math.min(edge.directCount - 1, 4) * 0.34;
+
+      // Convex hull of {start, c1, c2, tip} contains the entire cubic curve;
+      // inflate by 18px to cover glow stroke, arrowhead, and count pill.
+      final bx0 = math.min(math.min(start.dx, tip.dx), math.min(c1.dx, c2.dx));
+      final by0 = math.min(math.min(start.dy, tip.dy), math.min(c1.dy, c2.dy));
+      final bx1 = math.max(math.max(start.dx, tip.dx), math.max(c1.dx, c2.dx));
+      final by1 = math.max(math.max(start.dy, tip.dy), math.max(c1.dy, c2.dy));
+
+      preparedEdges.add(
+        _PreparedEdge(
+          edge: edge,
+          start: start,
+          tip: tip,
+          c1: c1,
+          c2: c2,
+          mid: mid,
+          arrowAngle: arrowAngle,
+          dashedOnly: dashedOnly,
+          baseWeight: baseWeight,
+          bounds: Rect.fromLTRB(bx0 - 18, by0 - 18, bx1 + 18, by1 + 18),
+        ),
+      );
     }
 
     return _GraphLayout(
       rects: rects,
+      sortedNodesByX: sortedNodesByX,
       portsByNode: portsByNode,
+      preparedEdges: preparedEdges,
       sceneSize: Size(sceneW, sceneH),
-      fitMatrix: fitMatrix,
-      fitScale: fitScale,
+      fitMatrix: base.fitMatrix,
+      fitScale: base.fitScale,
       boundaryMargin: boundaryMargin,
     );
   }
 
+  static String _truncateSurrogateSafe(String raw, int maxLen) {
+    if (raw.length <= maxLen) return raw;
+    var end = maxLen;
+    final unit = raw.codeUnitAt(end - 1);
+    if (unit >= 0xD800 && unit <= 0xDBFF) {
+      end -= 1;
+    }
+    return raw.substring(0, end);
+  }
+
   String _captionText(_GraphModel model) {
     final messages = widget.snapshot.messages;
+    final msg = messages.isEmpty
+        ? null
+        : (_isLive ? messages.last : model.activeMessage);
+    if (_cachedCaptionIsLive == _isLive &&
+        _cachedCaptionReplayIndex == _replayIndex &&
+        _cachedCaptionMessageCount == messages.length &&
+        _cachedCaptionMsgSeq == msg?.seq &&
+        identical(_cachedCaptionMsgText, msg?.text)) {
+      return _cachedCaption;
+    }
+
+    OrchestratorGraphView.debugCaptionComputeCount += 1;
+
+    final String computed;
     if (messages.isEmpty) {
-      return '暂无消息往来';
+      computed = '暂无消息往来';
+    } else if (!_isLive && _replayIndex == 0) {
+      computed = '起始状态 · 0/${messages.length} 条消息';
+    } else if (msg == null) {
+      computed = '共 ${messages.length} 条消息';
+    } else {
+      final sender = _isCoordinatorName(msg.from) ? '指挥官' : msg.from;
+      final target = msg.isAll
+          ? '@all'
+          : msg.mentions.isNotEmpty
+          ? msg.mentions
+                .map((m) => '@${_isCoordinatorName(m) ? '指挥官' : m}')
+                .join(' ')
+          : '';
+      // Caption is rendered as a single ellipsized line; cap raw input before
+      // collapsing whitespace so multi-KB messages never trigger regex jank.
+      final clipped = _truncateSurrogateSafe(
+        msg.text.trimLeft(),
+        _maxCaptionSnippetChars,
+      );
+      final snippet = clipped.replaceAll(_whitespacePattern, ' ').trim();
+      final prefix = target.isNotEmpty
+          ? '#${msg.seq} $sender → $target'
+          : '#${msg.seq} $sender';
+      computed = snippet.isEmpty ? prefix : '$prefix: $snippet';
     }
-    if (!_isLive && _replayIndex == 0) {
-      return '起始状态 · 0/${messages.length} 条消息';
-    }
-    final msg = _isLive ? messages.last : model.activeMessage;
-    if (msg == null) return '共 ${messages.length} 条消息';
-    final sender = _isCoordinatorName(msg.from) ? '指挥官' : msg.from;
-    final target = msg.isAll
-        ? '@all'
-        : msg.mentions.isNotEmpty
-        ? msg.mentions
-              .map((m) => '@${_isCoordinatorName(m) ? '指挥官' : m}')
-              .join(' ')
-        : '';
-    final snippet = msg.text.replaceAll(RegExp(r'\s+'), ' ').trim();
-    final prefix = target.isNotEmpty
-        ? '#${msg.seq} $sender → $target'
-        : '#${msg.seq} $sender';
-    return snippet.isEmpty ? prefix : '$prefix: $snippet';
+
+    _cachedCaptionIsLive = _isLive;
+    _cachedCaptionReplayIndex = _replayIndex;
+    _cachedCaptionMessageCount = messages.length;
+    _cachedCaptionMsgSeq = msg?.seq;
+    _cachedCaptionMsgText = msg?.text;
+    _cachedCaption = computed;
+    return computed;
   }
 
   @override
   Widget build(BuildContext context) {
     final model = _getModel();
+    final hovered = _hoveredNodeNotifier.value;
+    if (hovered != null && !model.nodeByCanonical.containsKey(hovered)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _hoveredNodeNotifier.value == hovered) {
+          _hoveredNodeNotifier.value = null;
+        }
+      });
+    }
     final total = widget.snapshot.messages.length;
     final current = _effectiveIndex.clamp(0, total);
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -829,6 +1531,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     final accent = AppColors.accent;
     final pass = AppColors.added;
     final edgeBase = AppColors.textMuted;
+    final countFontSize = MediaQuery.textScalerOf(context).scale(9.5);
 
     return LayoutBuilder(
       builder: (context, outerConstraints) {
@@ -854,10 +1557,13 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                       children: [
                         Positioned.fill(
                           child: IgnorePointer(
-                            child: CustomPaint(
-                              painter: _DotGridPainter(
-                                matrix: Matrix4.identity(),
-                                dotColor: dotColor,
+                            child: RepaintBoundary(
+                              child: CustomPaint(
+                                painter: _DotGridPainter(
+                                  camera: _identityMatrix,
+                                  fitMatrix: Matrix4.identity(),
+                                  dotColor: dotColor,
+                                ),
                               ),
                             ),
                           ),
@@ -884,19 +1590,26 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                         final layout = _getLayout(model, viewport);
                         _lastViewportSize = viewport;
                         _lastFitMatrix = layout.fitMatrix;
+                        _visibleNodeCanonicals = _computeVisibleNodeCanonicals(
+                          model,
+                          layout,
+                          viewport,
+                        );
 
                         return ClipRect(
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
                               // v2 dot-grid backdrop locked to live camera
+                              // via CustomPainter repaint listenable (zero
+                              // widget rebuilds on pan/zoom).
                               Positioned.fill(
                                 child: IgnorePointer(
-                                  child: ValueListenableBuilder<Matrix4>(
-                                    valueListenable: _camera,
-                                    builder: (context, cam, _) => CustomPaint(
+                                  child: RepaintBoundary(
+                                    child: CustomPaint(
                                       painter: _DotGridPainter(
-                                        matrix: cam * layout.fitMatrix,
+                                        camera: _camera,
+                                        fitMatrix: layout.fitMatrix,
                                         dotColor: dotColor,
                                       ),
                                     ),
@@ -904,7 +1617,47 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                 ),
                               ),
 
-                              // Interactive pan/zoom canvas with v2 optical cards
+                              // Viewport-sized, viewport-culled edge layer
+                              // isolated in its own RepaintBoundary so 60fps
+                              // PixelLoader / OpticalRunningBorder animations
+                              // never repaint edges and giant scenes never
+                              // allocate oversized offscreen textures.
+                              Positioned.fill(
+                                child: IgnorePointer(
+                                  child: RepaintBoundary(
+                                    child: CustomPaint(
+                                      key: const ValueKey(
+                                        'orchestrator-graph-painter',
+                                      ),
+                                      painter: _GraphEdgesPainter(
+                                        repaint: _edgesRepaint,
+                                        camera: _camera,
+                                        fitMatrix: layout.fitMatrix,
+                                        rects: layout.rects,
+                                        edges: model.edges,
+                                        preparedEdges: layout.preparedEdges,
+                                        isReplayFocus: model.isReplayFocus,
+                                        activeMsgIsDone:
+                                            model.activeMessage?.isDone ??
+                                            false,
+                                        hoveredNode: _hoveredNodeNotifier,
+                                        isDark: isDark,
+                                        accentColor: accent,
+                                        passColor: pass,
+                                        edgeColor: edgeBase,
+                                        labelBgColor: AppColors.surfaceRaised,
+                                        labelBorderColor: AppColors.partBorder,
+                                        labelTextColor: AppColors.textPrimary,
+                                        textCache: _edgeCountTextCache,
+                                        countFontSize: countFontSize,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+
+                              // Interactive pan/zoom canvas with viewport-culled
+                              // v2 optical cards
                               Listener(
                                 onPointerSignal: (event) {
                                   if (event is PointerScrollEvent &&
@@ -951,147 +1704,128 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                     child: SizedBox(
                                       width: layout.sceneSize.width,
                                       height: layout.sceneSize.height,
-                                      child: Stack(
-                                        clipBehavior: Clip.none,
-                                        children: [
-                                          Positioned.fill(
-                                            child: IgnorePointer(
-                                              child: CustomPaint(
-                                                key: const ValueKey(
-                                                  'orchestrator-graph-painter',
-                                                ),
-                                                painter: _GraphEdgesPainter(
-                                                  rects: layout.rects,
-                                                  edges: model.edges,
-                                                  isReplayFocus:
-                                                      model.isReplayFocus,
-                                                  activeMsgIsDone:
-                                                      model
-                                                          .activeMessage
-                                                          ?.isDone ??
-                                                      false,
-                                                  hoveredNodeCanonical:
-                                                      _hoveredNodeCanonical,
-                                                  isDark: isDark,
-                                                  accentColor: accent,
-                                                  passColor: pass,
-                                                  edgeColor: edgeBase,
-                                                  labelBgColor:
-                                                      AppColors.surfaceRaised,
-                                                  labelBorderColor:
-                                                      AppColors.partBorder,
-                                                  labelTextColor:
-                                                      AppColors.textPrimary,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                          for (final node in model.nodes)
-                                            if (layout.rects[node.canonicalId]
-                                                case final rect?)
-                                              Positioned(
-                                                left: rect.left,
-                                                top: rect.top,
-                                                width: rect.width,
-                                                height: rect.height,
-                                                child: GestureDetector(
-                                                  behavior:
-                                                      HitTestBehavior.opaque,
-                                                  supportedDevices:
-                                                      _nodeDragDevices,
-                                                  onPanStart: (d) =>
-                                                      _onNodePanStart(
-                                                        node.canonicalId,
-                                                        d,
+                                      child: ValueListenableBuilder<int>(
+                                        valueListenable: _visibleNodesVersion,
+                                        builder: (context, _, _) {
+                                          final teamRunning =
+                                              !widget.snapshot.closed &&
+                                              widget.snapshot.runningCount > 0;
+                                          return Stack(
+                                            clipBehavior: Clip.none,
+                                            children: [
+                                              for (final canon
+                                                  in _visibleNodeCanonicals)
+                                                if (model.nodeByCanonical[canon]
+                                                    case final node?)
+                                                  if (layout.rects[canon]
+                                                      case final rect?)
+                                                    Positioned(
+                                                      key: ValueKey(
+                                                        'graph-pos-${node.id}',
                                                       ),
-                                                  onPanUpdate: (d) =>
-                                                      _onNodePanUpdate(
-                                                        node.canonicalId,
-                                                        d,
-                                                      ),
-                                                  onPanEnd: (_) =>
-                                                      _onNodePanEnd(
-                                                        node.canonicalId,
-                                                      ),
-                                                  onPanCancel: () =>
-                                                      _onNodePanEnd(
-                                                        node.canonicalId,
-                                                      ),
-                                                  onTap:
-                                                      node.isCoordinator ||
-                                                          widget.onTapNode ==
-                                                              null
-                                                      ? null
-                                                      : () => widget.onTapNode!(
-                                                          node.id,
-                                                        ),
-                                                  child: _GraphNodeCard(
-                                                    key: ValueKey(
-                                                      'graph-node-${node.id}',
-                                                    ),
-                                                    node: node,
-                                                    isReplay: !_isLive,
-                                                    coordinatorAgent:
-                                                        widget.coordinatorAgent,
-                                                    coordinatorModel:
-                                                        widget.coordinatorModel,
-                                                    coordinatorEffort: widget
-                                                        .coordinatorEffort,
-                                                    coordinatorStreaming: widget
-                                                        .coordinatorStreaming,
-                                                    coordinatorPaused: widget
-                                                        .snapshot
-                                                        .coordinatorPaused,
-                                                    teamRunning:
-                                                        !widget
-                                                            .snapshot
-                                                            .closed &&
-                                                        widget
-                                                                .snapshot
-                                                                .runningCount >
-                                                            0,
-                                                    dragging:
-                                                        _draggingNodeCanonical ==
-                                                        node.canonicalId,
-                                                    isActiveSender:
-                                                        model
-                                                            .activeSenderCanonical ==
-                                                        node.canonicalId,
-                                                    isActiveTarget: model
-                                                        .activeTargetCanonicals
-                                                        .contains(
-                                                          node.canonicalId,
-                                                        ),
-                                                    clickable:
-                                                        !node.isCoordinator &&
-                                                        widget.onTapNode !=
-                                                            null,
-                                                    ports:
-                                                        layout.portsByNode[node
-                                                            .canonicalId] ??
-                                                        const {},
-                                                    onHoverChanged: (hovered) {
-                                                      if (hovered) {
-                                                        if (_hoveredNodeCanonical !=
-                                                            node.canonicalId) {
-                                                          setState(
-                                                            () => _hoveredNodeCanonical =
+                                                      left: rect.left,
+                                                      top: rect.top,
+                                                      width: rect.width,
+                                                      height: rect.height,
+                                                      child: GestureDetector(
+                                                        behavior:
+                                                            HitTestBehavior
+                                                                .opaque,
+                                                        supportedDevices:
+                                                            _nodeDragDevices,
+                                                        onPanStart: (d) =>
+                                                            _onNodePanStart(
+                                                              node.canonicalId,
+                                                              d,
+                                                            ),
+                                                        onPanUpdate: (d) =>
+                                                            _onNodePanUpdate(
+                                                              node.canonicalId,
+                                                              d,
+                                                            ),
+                                                        onPanEnd: (_) =>
+                                                            _onNodePanEnd(
+                                                              node.canonicalId,
+                                                            ),
+                                                        onPanCancel: () =>
+                                                            _onNodePanEnd(
+                                                              node.canonicalId,
+                                                            ),
+                                                        onTap:
+                                                            node.isCoordinator ||
+                                                                widget.onTapNode ==
+                                                                    null
+                                                            ? null
+                                                            : () =>
+                                                                  widget
+                                                                      .onTapNode!(
+                                                                    node.id,
+                                                                  ),
+                                                        child: _GraphNodeCard(
+                                                          key: ValueKey(
+                                                            'graph-node-${node.id}',
+                                                          ),
+                                                          node: node,
+                                                          isReplay: !_isLive,
+                                                          coordinatorAgent: widget
+                                                              .coordinatorAgent,
+                                                          coordinatorModel: widget
+                                                              .coordinatorModel,
+                                                          coordinatorEffort: widget
+                                                              .coordinatorEffort,
+                                                          coordinatorStreaming:
+                                                              widget
+                                                                  .coordinatorStreaming,
+                                                          coordinatorPaused: widget
+                                                              .snapshot
+                                                              .coordinatorPaused,
+                                                          teamRunning:
+                                                              teamRunning,
+                                                          dragging:
+                                                              _draggingNodeCanonical ==
+                                                              node.canonicalId,
+                                                          isActiveSender:
+                                                              model
+                                                                  .activeSenderCanonical ==
+                                                              node.canonicalId,
+                                                          isActiveTarget: model
+                                                              .activeTargetCanonicals
+                                                              .contains(
                                                                 node.canonicalId,
-                                                          );
-                                                        }
-                                                      } else if (_hoveredNodeCanonical ==
-                                                          node.canonicalId) {
-                                                        setState(
-                                                          () =>
-                                                              _hoveredNodeCanonical =
+                                                              ),
+                                                          clickable:
+                                                              !node
+                                                                  .isCoordinator &&
+                                                              widget.onTapNode !=
                                                                   null,
-                                                        );
-                                                      }
-                                                    },
-                                                  ),
-                                                ),
-                                              ),
-                                        ],
+                                                          ports:
+                                                              layout
+                                                                  .portsByNode[node
+                                                                  .canonicalId] ??
+                                                              const {},
+                                                          onHoverChanged: (hovered) {
+                                                            if (hovered) {
+                                                              if (_hoveredNodeNotifier
+                                                                      .value !=
+                                                                  node.canonicalId) {
+                                                                _hoveredNodeNotifier
+                                                                    .value = node
+                                                                    .canonicalId;
+                                                              }
+                                                            } else if (_hoveredNodeNotifier
+                                                                    .value ==
+                                                                node.canonicalId) {
+                                                              _hoveredNodeNotifier
+                                                                      .value =
+                                                                  null;
+                                                            }
+                                                          },
+                                                        ),
+                                                      ),
+                                                    ),
+                                            ],
+                                          );
+                                        },
                                       ),
                                     ),
                                   ),
@@ -1232,13 +1966,53 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   }
 }
 
+Rect? _computeVisibleSceneRect(
+  Matrix4 cameraMatrix,
+  Matrix4 fitMatrix,
+  Size viewport,
+) {
+  if (viewport.width <= 0 || viewport.height <= 0) return null;
+  final combined = cameraMatrix * fitMatrix;
+  if (combined.determinant().abs() < 1e-9) return null;
+  final inv = Matrix4.inverted(combined);
+  final p0 = MatrixUtils.transformPoint(inv, Offset.zero);
+  final p1 = MatrixUtils.transformPoint(
+    inv,
+    Offset(viewport.width, viewport.height),
+  );
+  return Rect.fromLTRB(
+    math.min(p0.dx, p1.dx),
+    math.min(p0.dy, p1.dy),
+    math.max(p0.dx, p1.dx),
+    math.max(p0.dy, p1.dy),
+  );
+}
+
+Offset _cubicMidpoint(Offset p0, Offset p1, Offset p2, Offset p3) =>
+    p0 * 0.125 + p1 * 0.375 + p2 * 0.375 + p3 * 0.125;
+
+class _IndexedNodeRect {
+  const _IndexedNodeRect({
+    required this.id,
+    required this.rect,
+    required this.cx,
+    required this.cy,
+  });
+
+  final String id;
+  final Rect rect;
+  final double cx;
+  final double cy;
+}
+
 /// Chooses non-tangling cardinal `(fromSide, toSide)` ports based on the live
 /// relative geometry of [fromRect] and [toRect], ported from BaoCode v2's
-/// `pickSmartOrchestratorPorts` with obstacle-aware arching for skip edges.
-({_PortSide fromSide, _PortSide toSide}) _pickSmartPorts(
+/// `pickSmartOrchestratorPorts` with binary-searched spatial obstacle checks
+/// (O(log N) instead of O(N) per edge).
+({_PortSide fromSide, _PortSide toSide}) _pickSmartPortsIndexed(
   Rect fromRect,
   Rect toRect, {
-  required Map<String, Rect> allRects,
+  required List<_IndexedNodeRect> sortedByX,
   required String fromId,
   required String toId,
 }) {
@@ -1247,6 +2021,20 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   final gapBottom = toRect.top - fromRect.bottom;
   final gapTop = fromRect.top - toRect.bottom;
 
+  int lowerBoundX(double x) {
+    var lo = 0;
+    var hi = sortedByX.length;
+    while (lo < hi) {
+      final mid = (lo + hi) >> 1;
+      if (sortedByX[mid].cx < x) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
   // Same-column link jumping over an intermediate sibling arches cleanly on
   // the outer right flank rather than slicing through the middle card.
   if (gapRight < 16 &&
@@ -1254,15 +2042,16 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       (gapBottom > fromRect.height + 26 || gapTop > fromRect.height + 26)) {
     final minY = math.min(fromRect.center.dy, toRect.center.dy);
     final maxY = math.max(fromRect.center.dy, toRect.center.dy);
-    final sameColObstacle = allRects.entries.any((entry) {
-      if (entry.key == fromId || entry.key == toId) return false;
-      final r = entry.value;
-      final xOverlap =
-          (r.center.dx - fromRect.center.dx).abs() < fromRect.width * 0.65;
-      return xOverlap && r.center.dy > minY + 4 && r.center.dy < maxY - 4;
-    });
-    if (sameColObstacle) {
-      return (fromSide: _PortSide.right, toSide: _PortSide.right);
+    final xBand = fromRect.width * 0.65;
+    final fromCx = fromRect.center.dx;
+    final startIdx = lowerBoundX(fromCx - xBand);
+    for (var i = startIdx; i < sortedByX.length; i++) {
+      final entry = sortedByX[i];
+      if (entry.cx >= fromCx + xBand) break;
+      if (entry.id == fromId || entry.id == toId) continue;
+      if (entry.cy > minY + 4 && entry.cy < maxY - 4) {
+        return (fromSide: _PortSide.right, toSide: _PortSide.right);
+      }
     }
   }
 
@@ -1273,15 +2062,16 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     final minX = math.min(fromRect.right, toRect.right);
     final maxX = math.max(fromRect.left, toRect.left);
     final midY = (fromRect.center.dy + toRect.center.dy) / 2;
-    final horizontalObstacle = allRects.entries.any((entry) {
-      if (entry.key == fromId || entry.key == toId) return false;
-      final r = entry.value;
-      return r.center.dx > minX &&
-          r.center.dx < maxX &&
-          (r.center.dy - midY).abs() < fromRect.height * 0.85;
-    });
-    if (horizontalObstacle) {
-      return (fromSide: _PortSide.top, toSide: _PortSide.top);
+    final yBand = fromRect.height * 0.85;
+    final startIdx = lowerBoundX(minX);
+    for (var i = startIdx; i < sortedByX.length; i++) {
+      final entry = sortedByX[i];
+      if (entry.cx >= maxX) break;
+      if (entry.cx <= minX) continue;
+      if (entry.id == fromId || entry.id == toId) continue;
+      if ((entry.cy - midY).abs() < yBand) {
+        return (fromSide: _PortSide.top, toSide: _PortSide.top);
+      }
     }
   }
 
@@ -1313,27 +2103,110 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
 class _GraphModel {
   const _GraphModel({
     required this.nodes,
+    required this.nodeByCanonical,
     required this.edges,
     required this.topologyDirectPairs,
+    required this.activePosters,
     required this.activeMessage,
     required this.activeSenderCanonical,
     required this.activeTargetCanonicals,
     required this.isReplayFocus,
+    required this.topologyKey,
+    required this.edgesKey,
   });
 
   final List<_GraphNodeData> nodes;
+  final Map<String, _GraphNodeData> nodeByCanonical;
   final List<_GraphEdgeData> edges;
   final Set<(String, String)> topologyDirectPairs;
+  final Set<String> activePosters;
   final OrchestratorBoardMessage? activeMessage;
   final String? activeSenderCanonical;
   final Set<String> activeTargetCanonicals;
   final bool isReplayFocus;
+  final int topologyKey;
+  final int edgesKey;
+}
+
+class _GraphBaseLayout {
+  const _GraphBaseLayout({
+    required this.baseRects,
+    required this.contentW,
+    required this.contentH,
+    required this.fitMatrix,
+    required this.fitScale,
+    required this.tx,
+    required this.ty,
+  });
+
+  final Map<String, Rect> baseRects;
+  final double contentW;
+  final double contentH;
+  final Matrix4 fitMatrix;
+  final double fitScale;
+  final double tx;
+  final double ty;
+}
+
+class _PreparedEdge {
+  _PreparedEdge({
+    required this.edge,
+    required this.start,
+    required this.tip,
+    required this.c1,
+    required this.c2,
+    required this.mid,
+    required this.arrowAngle,
+    required this.dashedOnly,
+    required this.baseWeight,
+    required this.bounds,
+  });
+
+  final _GraphEdgeData edge;
+  final Offset start;
+  final Offset tip;
+  final Offset c1;
+  final Offset c2;
+  final Offset mid;
+  final double arrowAngle;
+  final bool dashedOnly;
+  final double baseWeight;
+  final Rect bounds;
+
+  Path? _solidPath;
+  Path? _dashedPath;
+
+  Path get solidPath => _solidPath ??= (Path()
+    ..moveTo(start.dx, start.dy)
+    ..cubicTo(c1.dx, c1.dy, c2.dx, c2.dy, tip.dx, tip.dy));
+
+  /// Lazily extracted dashed path built at most once per visible dashed edge,
+  /// avoiding per-frame `Path.computeMetrics()` allocations and skipping
+  /// off-screen edges completely.
+  Path get dashedPath {
+    final existing = _dashedPath;
+    if (existing != null) return existing;
+    const dash = 4.5;
+    const gap = 3.5;
+    final built = Path();
+    for (final metric in solidPath.computeMetrics()) {
+      var d = 0.0;
+      while (d < metric.length) {
+        final next = math.min(d + dash, metric.length);
+        built.addPath(metric.extractPath(d, next), Offset.zero);
+        d += dash + gap;
+      }
+    }
+    return _dashedPath = built;
+  }
 }
 
 class _GraphLayout {
   const _GraphLayout({
     required this.rects,
+    required this.sortedNodesByX,
     required this.portsByNode,
+    required this.preparedEdges,
     required this.sceneSize,
     required this.fitMatrix,
     required this.fitScale,
@@ -1341,11 +2214,57 @@ class _GraphLayout {
   });
 
   final Map<String, Rect> rects;
+  final List<_IndexedNodeRect> sortedNodesByX;
   final Map<String, Set<_PortSide>> portsByNode;
+  final List<_PreparedEdge> preparedEdges;
   final Size sceneSize;
   final Matrix4 fitMatrix;
   final double fitScale;
   final EdgeInsets boundaryMargin;
+}
+
+/// Bounded LRU cache of laid-out [TextPainter] instances for edge count badges,
+/// eliminating per-frame `TextPainter.layout()` hotspots and properly disposing
+/// evicted/closed paragraphs.
+final class _EdgeCountTextCache {
+  static const int _maxEntries = 128;
+  final Map<(String, int, int), TextPainter> _entries =
+      <(String, int, int), TextPainter>{};
+
+  TextPainter get(String text, Color color, double fontSize) {
+    final key = (text, color.toARGB32(), (fontSize * 10).round());
+    final hit = _entries.remove(key);
+    if (hit != null) {
+      _entries[key] = hit;
+      return hit;
+    }
+    if (_entries.length >= _maxEntries) {
+      final oldestKey = _entries.keys.first;
+      _entries.remove(oldestKey)?.dispose();
+    }
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          color: color,
+          fontSize: fontSize,
+          fontWeight: FontWeight.w600,
+          fontFeatures: const [FontFeature.tabularFigures()],
+          height: 1.1,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    _entries[key] = tp;
+    return tp;
+  }
+
+  void dispose() {
+    for (final tp in _entries.values) {
+      tp.dispose();
+    }
+    _entries.clear();
+  }
 }
 
 class _GraphNodeData {
@@ -1826,13 +2745,19 @@ class _NodePortDot extends StatelessWidget {
 }
 
 class _DotGridPainter extends CustomPainter {
-  const _DotGridPainter({required this.matrix, required this.dotColor});
+  const _DotGridPainter({
+    required this.camera,
+    required this.fitMatrix,
+    required this.dotColor,
+  }) : super(repaint: camera);
 
-  final Matrix4 matrix;
+  final ValueListenable<Matrix4> camera;
+  final Matrix4 fitMatrix;
   final Color dotColor;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final matrix = camera.value * fitMatrix;
     final scale = matrix.getMaxScaleOnAxis().clamp(0.25, 4.0);
     var step = 22.0 * scale;
     while (step < 14) {
@@ -1860,16 +2785,22 @@ class _DotGridPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_DotGridPainter old) =>
-      old.matrix != matrix || old.dotColor != dotColor;
+      !identical(old.camera, camera) ||
+      old.fitMatrix != fitMatrix ||
+      old.dotColor != dotColor;
 }
 
 class _GraphEdgesPainter extends CustomPainter {
   const _GraphEdgesPainter({
+    required Listenable repaint,
+    required this.camera,
+    required this.fitMatrix,
     required this.rects,
     required this.edges,
+    required this.preparedEdges,
     required this.isReplayFocus,
     required this.activeMsgIsDone,
-    required this.hoveredNodeCanonical,
+    required this.hoveredNode,
     required this.isDark,
     required this.accentColor,
     required this.passColor,
@@ -1877,13 +2808,18 @@ class _GraphEdgesPainter extends CustomPainter {
     required this.labelBgColor,
     required this.labelBorderColor,
     required this.labelTextColor,
-  });
+    required this.textCache,
+    required this.countFontSize,
+  }) : super(repaint: repaint);
 
+  final ValueListenable<Matrix4> camera;
+  final Matrix4 fitMatrix;
   final Map<String, Rect> rects;
   final List<_GraphEdgeData> edges;
+  final List<_PreparedEdge> preparedEdges;
   final bool isReplayFocus;
   final bool activeMsgIsDone;
-  final String? hoveredNodeCanonical;
+  final ValueListenable<String?> hoveredNode;
   final bool isDark;
   final Color accentColor;
   final Color passColor;
@@ -1891,98 +2827,53 @@ class _GraphEdgesPainter extends CustomPainter {
   final Color labelBgColor;
   final Color labelBorderColor;
   final Color labelTextColor;
+  final _EdgeCountTextCache textCache;
+  final double countFontSize;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final pairSet = <(String, String)>{
-      for (final e in edges) (e.fromCanonical, e.toCanonical),
-    };
-    final hoverActive = !isReplayFocus && hoveredNodeCanonical != null;
+    if (preparedEdges.isEmpty || size.width <= 0 || size.height <= 0) return;
+
+    final combined = camera.value * fitMatrix;
+    final visRect = _computeVisibleSceneRect(
+      camera.value,
+      fitMatrix,
+      size,
+    )?.inflate(48.0);
+    final hoveredCanonical = hoveredNode.value;
+    final hoverActive = !isReplayFocus && hoveredCanonical != null;
 
     bool isEdgeHighlighted(_GraphEdgeData e) {
       if (isReplayFocus) return e.isActive;
       if (hoverActive) {
-        return e.fromCanonical == hoveredNodeCanonical ||
-            e.toCanonical == hoveredNodeCanonical;
+        return e.fromCanonical == hoveredCanonical ||
+            e.toCanonical == hoveredCanonical;
       }
       return false;
     }
 
-    // Paint inactive edges first, then highlighted edges cleanly on top.
-    final ordered = <_GraphEdgeData>[
-      ...edges.where((e) => !isEdgeHighlighted(e)),
-      ...edges.where(isEdgeHighlighted),
-    ];
-
-    for (final edge in ordered) {
-      final srcRect = rects[edge.fromCanonical];
-      final dstRect = rects[edge.toCanonical];
-      if (srcRect == null || dstRect == null) continue;
-
-      final (:fromSide, :toSide) = _pickSmartPorts(
-        srcRect,
-        dstRect,
-        allRects: rects,
-        fromId: edge.fromCanonical,
-        toId: edge.toCanonical,
-      );
-
-      // Exit cleanly from the source port dot's outer rim and land squarely on
-      // the destination port dot's outer rim along its exact normal vector.
-      const sourceRimOffset = 3.5;
-      const targetRimOffset = 4.0;
-      final start =
-          fromSide.pointOn(srcRect) + fromSide.normal * sourceRimOffset;
-      final tip = toSide.pointOn(dstRect) + toSide.normal * targetRimOffset;
-      final chord = tip - start;
-      final dist = chord.distance;
-      if (dist < 2) continue;
-
-      final sameSideArch = fromSide == toSide;
-      final isBidirectional = pairSet.contains((
-        edge.toCanonical,
-        edge.fromCanonical,
-      ));
-
-      Offset c1;
-      Offset c2;
-      if (sameSideArch) {
-        final arch = math.max(36.0, dist * 0.22);
-        final laneSign = isBidirectional ? 1.0 : 0.0;
-        final extraArch = isBidirectional
-            ? (edge.fromCanonical.compareTo(edge.toCanonical) < 0 ? 12.0 : -8.0)
-            : 0.0;
-        final span = math.max(24.0, arch + extraArch * laneSign);
-        c1 = start + fromSide.normal * span;
-        c2 = tip + toSide.normal * span;
+    // Viewport-cull off-screen edges in O(1) per edge and separate inactive vs
+    // highlighted edges so highlighted edges paint cleanly on top.
+    final inactiveVisible = <_PreparedEdge>[];
+    final highlightedVisible = <_PreparedEdge>[];
+    for (final pe in preparedEdges) {
+      if (visRect != null && !pe.bounds.overlaps(visRect)) continue;
+      if (isEdgeHighlighted(pe.edge)) {
+        highlightedVisible.add(pe);
       } else {
-        final handle = (dist * 0.42).clamp(24.0, 96.0);
-        c1 = start + fromSide.normal * handle;
-        c2 = tip + toSide.normal * handle;
-
-        if (isBidirectional) {
-          // Separate opposing edges into two graceful symmetric arcs so
-          // bidirectional curves and count badges never collide.
-          final u = chord / dist;
-          final perp = Offset(-u.dy, u.dx);
-          final laneOffset = (dist * 0.16).clamp(16.0, 28.0);
-          c1 = c1 + perp * laneOffset;
-          c2 = c2 + perp * laneOffset;
-        }
+        inactiveVisible.add(pe);
       }
+    }
+    if (inactiveVisible.isEmpty && highlightedVisible.isEmpty) return;
 
-      final path = Path()
-        ..moveTo(start.dx, start.dy)
-        ..cubicTo(c1.dx, c1.dy, c2.dx, c2.dy, tip.dx, tip.dy);
+    canvas.save();
+    canvas.transform(combined.storage);
 
-      final dashedOnly = edge.directCount == 0 && edge.viaAllCount > 0;
-      final highlighted = isEdgeHighlighted(edge);
+    void paintEdge(_PreparedEdge pe, {required bool highlighted}) {
+      final edge = pe.edge;
+      final dashedOnly = pe.dashedOnly;
       final dimmed = (isReplayFocus || hoverActive) && !highlighted;
-
-      final baseWeight = dashedOnly
-          ? 1.15
-          : 1.3 + math.min(edge.directCount - 1, 4) * 0.34;
-      final strokeWidth = highlighted ? baseWeight + 0.55 : baseWeight;
+      final strokeWidth = highlighted ? pe.baseWeight + 0.55 : pe.baseWeight;
 
       final Color baseHue;
       if (highlighted) {
@@ -2005,6 +2896,7 @@ class _GraphEdgesPainter extends CustomPainter {
       }
 
       final color = baseHue.withValues(alpha: alpha);
+      final drawPath = dashedOnly ? pe.dashedPath : pe.solidPath;
 
       // Soft luminous under-stroke for active / hovered flow edges.
       if (highlighted) {
@@ -2014,11 +2906,7 @@ class _GraphEdgesPainter extends CustomPainter {
           ..strokeWidth = strokeWidth + 3.2
           ..strokeCap = StrokeCap.round
           ..isAntiAlias = true;
-        if (dashedOnly) {
-          _drawDashedPath(canvas, path, glowPaint, dash: 4.5, gap: 3.5);
-        } else {
-          canvas.drawPath(path, glowPaint);
-        }
+        canvas.drawPath(drawPath, glowPaint);
       }
 
       final paint = Paint()
@@ -2028,20 +2916,13 @@ class _GraphEdgesPainter extends CustomPainter {
         ..strokeCap = StrokeCap.round
         ..strokeJoin = StrokeJoin.round
         ..isAntiAlias = true;
-
-      if (dashedOnly) {
-        _drawDashedPath(canvas, path, paint, dash: 4.5, gap: 3.5);
-      } else {
-        canvas.drawPath(path, paint);
-      }
+      canvas.drawPath(drawPath, paint);
 
       // v2 crisp open-V arrowhead aligned dead-center with arrival tangent.
-      final tangent = tip - c2;
-      final fallback = -toSide.normal;
-      final dir = tangent.distance > 0.001 ? tangent : fallback;
-      final angle = math.atan2(dir.dy, dir.dx);
       final headLen = highlighted ? 6.2 : 5.4;
       const spread = 0.50;
+      final tip = pe.tip;
+      final angle = pe.arrowAngle;
       final p1 = Offset(
         tip.dx - headLen * math.cos(angle - spread),
         tip.dy - headLen * math.sin(angle - spread),
@@ -2058,43 +2939,24 @@ class _GraphEdgesPainter extends CustomPainter {
 
       // Compact count badge at cubic midpoint B(0.5) when count > 1.
       if (edge.totalCount > 1) {
-        final mid = _cubicPoint(start, c1, c2, tip, 0.5);
         _drawCountLabel(
           canvas,
-          mid,
+          pe.mid,
           '${edge.totalCount}',
           highlightColor: highlighted ? baseHue : null,
           dimmed: dimmed,
         );
       }
     }
-  }
 
-  Offset _cubicPoint(Offset p0, Offset p1, Offset p2, Offset p3, double t) {
-    final mt = 1 - t;
-    final mt2 = mt * mt;
-    final t2 = t * t;
-    return p0 * (mt2 * mt) +
-        p1 * (3 * mt2 * t) +
-        p2 * (3 * mt * t2) +
-        p3 * (t2 * t);
-  }
-
-  void _drawDashedPath(
-    Canvas canvas,
-    Path path,
-    Paint paint, {
-    required double dash,
-    required double gap,
-  }) {
-    for (final metric in path.computeMetrics()) {
-      var d = 0.0;
-      while (d < metric.length) {
-        final next = math.min(d + dash, metric.length);
-        canvas.drawPath(metric.extractPath(d, next), paint);
-        d += dash + gap;
-      }
+    for (final pe in inactiveVisible) {
+      paintEdge(pe, highlighted: false);
     }
+    for (final pe in highlightedVisible) {
+      paintEdge(pe, highlighted: true);
+    }
+
+    canvas.restore();
   }
 
   void _drawCountLabel(
@@ -2104,21 +2966,10 @@ class _GraphEdgesPainter extends CustomPainter {
     required Color? highlightColor,
     required bool dimmed,
   }) {
-    final tp = TextPainter(
-      text: TextSpan(
-        text: text,
-        style: TextStyle(
-          color: (highlightColor ?? labelTextColor).withValues(
-            alpha: dimmed ? 0.30 : 0.92,
-          ),
-          fontSize: 9.5,
-          fontWeight: FontWeight.w600,
-          fontFeatures: const [FontFeature.tabularFigures()],
-          height: 1.1,
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
+    final textColor = (highlightColor ?? labelTextColor).withValues(
+      alpha: dimmed ? 0.30 : 0.92,
+    );
+    final tp = textCache.get(text, textColor, countFontSize);
 
     final pillRect = Rect.fromCenter(
       center: center,
@@ -2150,7 +3001,6 @@ class _GraphEdgesPainter extends CustomPainter {
     if (identical(oldDelegate, this)) return false;
     return oldDelegate.isReplayFocus != isReplayFocus ||
         oldDelegate.activeMsgIsDone != activeMsgIsDone ||
-        oldDelegate.hoveredNodeCanonical != hoveredNodeCanonical ||
         oldDelegate.isDark != isDark ||
         oldDelegate.accentColor != accentColor ||
         oldDelegate.passColor != passColor ||
@@ -2158,8 +3008,12 @@ class _GraphEdgesPainter extends CustomPainter {
         oldDelegate.labelBgColor != labelBgColor ||
         oldDelegate.labelBorderColor != labelBorderColor ||
         oldDelegate.labelTextColor != labelTextColor ||
-        !listEquals(oldDelegate.edges, edges) ||
-        !mapEquals(oldDelegate.rects, rects);
+        oldDelegate.countFontSize != countFontSize ||
+        oldDelegate.fitMatrix != fitMatrix ||
+        (!identical(oldDelegate.edges, edges) &&
+            !listEquals(oldDelegate.edges, edges)) ||
+        (!identical(oldDelegate.rects, rects) &&
+            !mapEquals(oldDelegate.rects, rects));
   }
 }
 

@@ -2,6 +2,14 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart'
+    show
+        BoxHitTestResult,
+        ContainerBoxParentData,
+        ContainerRenderObjectMixin,
+        RenderBoxContainerDefaultsMixin,
+        ScrollCacheExtent;
+import 'package:super_sliver_list/super_sliver_list.dart';
 
 import '../../chat/widgets/agent_message_block.dart' show ChatKernelAvatar;
 import '../../chat/widgets/hover_builder.dart';
@@ -72,33 +80,82 @@ class OrchestratorBoardFeed extends StatefulWidget {
   final String? coordinatorModel;
   final String? coordinatorEffort;
 
+  /// Total cached key references tracked across unresolved `#seq` buckets;
+  /// exposed for eviction leak regression tests.
+  @visibleForTesting
+  static int debugUnresolvedCiteKeyCount(State state) =>
+      (state as _OrchestratorBoardFeedState)._unresolvedCiteDependents.values
+          .fold<int>(0, (acc, set) => acc + set.length);
+
+  /// Number of non-empty unresolved `#seq` buckets currently tracked; exposed
+  /// for eviction leak regression tests.
+  @visibleForTesting
+  static int debugUnresolvedCiteBucketCount(State state) =>
+      (state as _OrchestratorBoardFeedState)._unresolvedCiteDependents.length;
+
+  @visibleForTesting
+  static Widget debugBuildHeaderMiddleRow({
+    required bool hasModel,
+    required bool hasMentions,
+    required List<Widget> children,
+  }) => _HeaderMiddleRow(
+    hasModel: hasModel,
+    hasMentions: hasMentions,
+    children: children,
+  );
+
   @override
   State<OrchestratorBoardFeed> createState() => _OrchestratorBoardFeedState();
 }
 
+typedef _SenderInfo = ({String? kernelId, String modelLabel});
+typedef _RichSpanCacheKey = (int, String, Brightness, int, int, int);
+
 class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
+  static const int _maxTokenCacheEntries = 256;
+  static const int _maxRichSpanCacheEntries = 256;
+  static const int _maxUnresolvedCiteBuckets = 512;
+  static const double _feedCacheExtent = 260.0;
+  static const double _estimatedRowExtent = 58.0;
+
   final ScrollController _scrollController = ScrollController();
-  final Map<int, GlobalKey> _rowKeys = <int, GlobalKey>{};
+  final ListController _listController = ListController();
   final Map<(int, String), List<_BodyToken>> _tokenCache =
       <(int, String), List<_BodyToken>>{};
-  final Map<
-    (int, String, int, Brightness, Color, Color, Color),
-    List<InlineSpan>
-  >
-  _richSpanCache =
-      <(int, String, int, Brightness, Color, Color, Color), List<InlineSpan>>{};
+  final Map<_RichSpanCacheKey, List<InlineSpan>> _richSpanCache =
+      <_RichSpanCacheKey, List<InlineSpan>>{};
+  final Map<int, Set<_RichSpanCacheKey>> _unresolvedCiteDependents =
+      <int, Set<_RichSpanCacheKey>>{};
+  final Map<_RichSpanCacheKey, Set<int>> _unresolvedCitesByCacheKey =
+      <_RichSpanCacheKey, Set<int>>{};
+
+  final ValueNotifier<({bool show, int unseen})> _jumpLatestNotifier =
+      ValueNotifier<({bool show, int unseen})>((show: false, unseen: 0));
+  final ValueNotifier<int?> _highlightedSeqNotifier = ValueNotifier<int?>(null);
 
   Timer? _highlightTimer;
 
-  List<String> _posters = const <String>[];
-  Map<String, int> _posterCounts = const <String, int>{};
-  Map<String, OrchestratorMemberView> _membersByLower =
-      const <String, OrchestratorMemberView>{};
-  Set<int> _existingSeqs = const <int>{};
-  int _existingSeqsHash = 0;
+  List<OrchestratorBoardMessage>? _syncedMessagesRef;
+  int _syncedCount = 0;
+  OrchestratorBoardMessage? _syncedFirstMsg;
+  OrchestratorBoardMessage? _syncedLastMsg;
+
+  final List<String> _posters = <String>[];
+  final Set<String> _seenPosters = <String>{};
+  final Map<String, int> _posterCounts = <String, int>{};
+  final Set<int> _existingSeqs = <int>{};
+  final Map<String, List<OrchestratorBoardMessage>> _messagesByPoster =
+      <String, List<OrchestratorBoardMessage>>{};
+
+  List<OrchestratorBoardMessage> _filtered = const <OrchestratorBoardMessage>[];
+  final Map<Key, int> _filteredKeyToIndex = <Key, int>{};
+  final Map<int, int> _filteredSeqToIndex = <int, int>{};
+
+  Map<String, _SenderInfo> _memberSenderInfoByLower =
+      const <String, _SenderInfo>{};
+  _SenderInfo _coordSenderInfo = (kernelId: null, modelLabel: '');
 
   String? _selectedPoster;
-  int? _highlightedSeq;
   bool _isAtBottom = true;
   int _unseenNewCount = 0;
   int _lastSeenFilteredSeq = 0;
@@ -106,12 +163,11 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
   @override
   void initState() {
     super.initState();
+    _syncCoordinatorInfo();
     _syncMembersIndex(widget.members);
     _syncMessageMeta(widget.messages);
-    final initialFiltered = _filteredMessages(widget.messages, _selectedPoster);
-    _lastSeenFilteredSeq = initialFiltered.isEmpty
-        ? 0
-        : initialFiltered.last.seq;
+    _rebuildFiltered(widget.messages);
+    _lastSeenFilteredSeq = _filtered.isEmpty ? 0 : _filtered.last.seq;
     _scrollController.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -119,71 +175,234 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     });
   }
 
-  void _syncMembersIndex(List<OrchestratorMemberView> members) {
-    _membersByLower = {for (final m in members) m.name.trim().toLowerCase(): m};
-  }
-
-  void _syncMessageMeta(List<OrchestratorBoardMessage> messages) {
-    final seenPosters = <String>{};
-    final posters = <String>[];
-    final counts = <String, int>{};
-    final seqs = <int>{};
-    for (final m in messages) {
-      if (!isOrchestratorSystemName(m.from) && seenPosters.add(m.from)) {
-        posters.add(m.from);
-      }
-      counts[m.from] = (counts[m.from] ?? 0) + 1;
-      seqs.add(m.seq);
-    }
-    _posters = posters;
-    _posterCounts = counts;
-    _existingSeqs = seqs;
-    _existingSeqsHash = Object.hashAll(messages.map((m) => m.seq));
-    _rowKeys.removeWhere((seq, _) => !seqs.contains(seq));
-    _tokenCache.removeWhere((key, _) => !seqs.contains(key.$1));
-    _richSpanCache.removeWhere(
-      (key, _) => !seqs.contains(key.$1) || key.$3 != _existingSeqsHash,
+  void _syncCoordinatorInfo() {
+    _coordSenderInfo = (
+      kernelId: resolveOrchestratorKernelId(
+        agent: widget.coordinatorAgent,
+        model: widget.coordinatorModel,
+      ),
+      modelLabel: formatOrchestratorModelAndEffort(
+        widget.coordinatorModel ?? '',
+        widget.coordinatorEffort ?? '',
+      ),
     );
   }
 
-  List<OrchestratorBoardMessage> _filteredMessages(
+  void _syncMembersIndex(List<OrchestratorMemberView> members) {
+    final next = <String, _SenderInfo>{};
+    for (final m in members) {
+      next[m.name.trim().toLowerCase()] = (
+        kernelId: resolveOrchestratorKernelId(agent: m.agent, model: m.model),
+        modelLabel: formatOrchestratorModelAndEffort(m.model, m.effort),
+      );
+    }
+    _memberSenderInfoByLower = next;
+  }
+
+  void _removeRichSpanCacheEntry(_RichSpanCacheKey key) {
+    _richSpanCache.remove(key);
+    if (_unresolvedCitesByCacheKey.remove(key) case final citedSeqs?) {
+      for (final seq in citedSeqs) {
+        final deps = _unresolvedCiteDependents[seq];
+        if (deps != null) {
+          deps.remove(key);
+          if (deps.isEmpty) {
+            _unresolvedCiteDependents.remove(seq);
+          }
+        }
+      }
+    }
+  }
+
+  void _trackUnresolvedCite(int seq, _RichSpanCacheKey cacheKey) {
+    if (!_unresolvedCiteDependents.containsKey(seq) &&
+        _unresolvedCiteDependents.length >= _maxUnresolvedCiteBuckets) {
+      final oldestSeq = _unresolvedCiteDependents.keys.first;
+      final evictedKeys = _unresolvedCiteDependents.remove(oldestSeq);
+      if (evictedKeys != null) {
+        for (final key in evictedKeys) {
+          final seqs = _unresolvedCitesByCacheKey[key];
+          if (seqs != null) {
+            seqs.remove(oldestSeq);
+            if (seqs.isEmpty) {
+              _unresolvedCitesByCacheKey.remove(key);
+            }
+          }
+        }
+      }
+    }
+    (_unresolvedCiteDependents[seq] ??= <_RichSpanCacheKey>{}).add(cacheKey);
+    (_unresolvedCitesByCacheKey[cacheKey] ??= <int>{}).add(seq);
+  }
+
+  void _recordMessage(OrchestratorBoardMessage m) {
+    if (!isOrchestratorSystemName(m.from) && _seenPosters.add(m.from)) {
+      _posters.add(m.from);
+    }
+    _posterCounts[m.from] = (_posterCounts[m.from] ?? 0) + 1;
+    _existingSeqs.add(m.seq);
+    (_messagesByPoster[m.from] ??= <OrchestratorBoardMessage>[]).add(m);
+    if (_unresolvedCiteDependents.remove(m.seq) case final keys?) {
+      for (final key in keys.toList()) {
+        _removeRichSpanCacheEntry(key);
+      }
+    }
+  }
+
+  /// Incrementally ingests newly appended messages in O(Δ) when [messages]
+  /// extends the previously synced prefix (verified by message object
+  /// identity so cross-board switches or reloads with matching `seq` numbers
+  /// always trigger a clean rebuild). Returns `true` when incremental append
+  /// was used.
+  bool _syncMessageMeta(List<OrchestratorBoardMessage> messages) {
+    if (identical(_syncedMessagesRef, messages)) return true;
+
+    final isAppendOnly =
+        _syncedCount > 0 &&
+        messages.length >= _syncedCount &&
+        identical(messages[0], _syncedFirstMsg) &&
+        identical(messages[_syncedCount - 1], _syncedLastMsg);
+
+    if (isAppendOnly) {
+      final prevCount = _syncedCount;
+      for (var i = prevCount; i < messages.length; i++) {
+        _recordMessage(messages[i]);
+      }
+      _syncedMessagesRef = messages;
+      _syncedCount = messages.length;
+      _syncedLastMsg = messages.last;
+      return true;
+    }
+
+    _posters.clear();
+    _seenPosters.clear();
+    _posterCounts.clear();
+    _existingSeqs.clear();
+    _messagesByPoster.clear();
+    for (final m in messages) {
+      _recordMessage(m);
+    }
+    _syncedMessagesRef = messages;
+    _syncedCount = messages.length;
+    _syncedFirstMsg = messages.isEmpty ? null : messages.first;
+    _syncedLastMsg = messages.isEmpty ? null : messages.last;
+
+    _tokenCache.removeWhere((key, _) => !_existingSeqs.contains(key.$1));
+    _richSpanCache.clear();
+    _unresolvedCiteDependents.clear();
+    _unresolvedCitesByCacheKey.clear();
+    return false;
+  }
+
+  void _rebuildFiltered(List<OrchestratorBoardMessage> messages) {
+    final poster = _selectedPoster;
+    final list = poster == null
+        ? messages
+        : (_messagesByPoster[poster] ?? const <OrchestratorBoardMessage>[]);
+    _filtered = list;
+    _filteredKeyToIndex.clear();
+    _filteredSeqToIndex.clear();
+    for (var i = 0; i < list.length; i++) {
+      final seq = list[i].seq;
+      _filteredKeyToIndex[ValueKey('board-msg-$seq')] = i;
+      _filteredSeqToIndex[seq] = i;
+    }
+  }
+
+  void _appendFilteredDelta(
     List<OrchestratorBoardMessage> messages,
-    String? poster,
+    int prevSyncedCount,
   ) {
-    if (poster == null) return messages;
-    return [
-      for (final m in messages)
-        if (m.from == poster) m,
-    ];
+    final poster = _selectedPoster;
+    if (poster == null) {
+      _filtered = messages;
+      for (var i = prevSyncedCount; i < messages.length; i++) {
+        final seq = messages[i].seq;
+        _filteredKeyToIndex[ValueKey('board-msg-$seq')] = i;
+        _filteredSeqToIndex[seq] = i;
+      }
+      return;
+    }
+    final list =
+        _messagesByPoster[poster] ?? const <OrchestratorBoardMessage>[];
+    final prevLen = _filteredKeyToIndex.length;
+    _filtered = list;
+    if (list.length >= prevLen) {
+      for (var i = prevLen; i < list.length; i++) {
+        final seq = list[i].seq;
+        _filteredKeyToIndex[ValueKey('board-msg-$seq')] = i;
+        _filteredSeqToIndex[seq] = i;
+      }
+    } else {
+      _rebuildFiltered(messages);
+    }
+  }
+
+  int _countAddedAfterSeq(List<OrchestratorBoardMessage> list, int afterSeq) {
+    var count = 0;
+    for (var i = list.length - 1; i >= 0; i--) {
+      if (list[i].seq > afterSeq) {
+        count++;
+      } else {
+        break;
+      }
+    }
+    return count;
+  }
+
+  void _syncJumpLatestNotifier() {
+    final hasOverflow =
+        _scrollController.hasClients &&
+        _scrollController.position.maxScrollExtent > 8;
+    final show = !_isAtBottom && (_unseenNewCount > 0 || hasOverflow);
+    final next = (show: show, unseen: _unseenNewCount);
+    if (_jumpLatestNotifier.value != next) {
+      _jumpLatestNotifier.value = next;
+    }
   }
 
   @override
   void didUpdateWidget(covariant OrchestratorBoardFeed oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.coordinatorAgent != widget.coordinatorAgent ||
+        oldWidget.coordinatorModel != widget.coordinatorModel ||
+        oldWidget.coordinatorEffort != widget.coordinatorEffort) {
+      _syncCoordinatorInfo();
+    }
     if (!identical(oldWidget.members, widget.members)) {
       _syncMembersIndex(widget.members);
     }
-    if (!identical(oldWidget.messages, widget.messages)) {
-      _syncMessageMeta(widget.messages);
+
+    final messagesChanged = !identical(oldWidget.messages, widget.messages);
+    final prevSyncedCount = _syncedCount;
+    var incremental = true;
+    if (messagesChanged) {
+      incremental = _syncMessageMeta(widget.messages);
     }
 
     var filterCleared = false;
-    if (_selectedPoster != null && !_posters.contains(_selectedPoster)) {
+    if (_selectedPoster != null && !_seenPosters.contains(_selectedPoster)) {
       _selectedPoster = null;
       _unseenNewCount = 0;
       filterCleared = true;
     }
 
-    final filtered = _filteredMessages(widget.messages, _selectedPoster);
-    final newFilteredHeadSeq = filtered.isEmpty ? 0 : filtered.last.seq;
+    if (filterCleared || (messagesChanged && !incremental)) {
+      _rebuildFiltered(widget.messages);
+    } else if (messagesChanged && widget.messages.length > prevSyncedCount) {
+      _appendFilteredDelta(widget.messages, prevSyncedCount);
+    }
+
+    final newFilteredHeadSeq = _filtered.isEmpty ? 0 : _filtered.last.seq;
     if (filterCleared) {
       _lastSeenFilteredSeq = newFilteredHeadSeq;
+      _syncJumpLatestNotifier();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         _recomputeAtBottom();
       });
-    } else {
-      final added = filtered.where((m) => m.seq > _lastSeenFilteredSeq).length;
+    } else if (messagesChanged) {
+      final added = _countAddedAfterSeq(_filtered, _lastSeenFilteredSeq);
       if (added > 0) {
         _lastSeenFilteredSeq = newFilteredHeadSeq;
         if (_isAtBottom) {
@@ -193,10 +412,15 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
           });
         } else {
           _unseenNewCount += added;
+          _syncJumpLatestNotifier();
         }
       } else if (newFilteredHeadSeq < _lastSeenFilteredSeq) {
         _lastSeenFilteredSeq = newFilteredHeadSeq;
       }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _recomputeAtBottom();
+      });
     }
   }
 
@@ -204,9 +428,14 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
   void dispose() {
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
+    _listController.dispose();
+    _jumpLatestNotifier.dispose();
+    _highlightedSeqNotifier.dispose();
     _highlightTimer?.cancel();
     _tokenCache.clear();
     _richSpanCache.clear();
+    _unresolvedCiteDependents.clear();
+    _unresolvedCitesByCacheKey.clear();
     super.dispose();
   }
 
@@ -217,32 +446,31 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
   void _recomputeAtBottom() {
     if (!_scrollController.hasClients) {
       if (!_isAtBottom || _unseenNewCount > 0) {
-        setState(() {
-          _isAtBottom = true;
-          _unseenNewCount = 0;
-        });
+        _isAtBottom = true;
+        _unseenNewCount = 0;
       }
+      _syncJumpLatestNotifier();
       return;
     }
     final pos = _scrollController.position;
     final atBottom =
         pos.maxScrollExtent <= 4 || pos.pixels >= pos.maxScrollExtent - 24;
     if (atBottom != _isAtBottom || (atBottom && _unseenNewCount > 0)) {
-      setState(() {
-        _isAtBottom = atBottom;
-        if (atBottom) _unseenNewCount = 0;
-      });
+      _isAtBottom = atBottom;
+      if (atBottom) _unseenNewCount = 0;
     }
+    _syncJumpLatestNotifier();
   }
 
   void _selectPoster(String? poster) {
     if (_selectedPoster == poster) return;
-    final nextFiltered = _filteredMessages(widget.messages, poster);
     setState(() {
       _selectedPoster = poster;
       _unseenNewCount = 0;
-      _lastSeenFilteredSeq = nextFiltered.isEmpty ? 0 : nextFiltered.last.seq;
+      _rebuildFiltered(widget.messages);
+      _lastSeenFilteredSeq = _filtered.isEmpty ? 0 : _filtered.last.seq;
     });
+    _syncJumpLatestNotifier();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _recomputeAtBottom();
@@ -250,149 +478,134 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
   }
 
   void _scrollToBottom() {
-    if (!_isAtBottom || _unseenNewCount > 0) {
-      setState(() {
-        _isAtBottom = true;
-        _unseenNewCount = 0;
-      });
-    }
+    _isAtBottom = true;
+    _unseenNewCount = 0;
+    _syncJumpLatestNotifier();
     if (!_scrollController.hasClients) return;
+    if (_filtered.isNotEmpty &&
+        _filtered.length > _shrinkWrapThreshold &&
+        _listController.isAttached &&
+        !_listController.isLocked &&
+        _listController.numberOfItems == _filtered.length) {
+      _listController.jumpToItem(
+        index: _filtered.length - 1,
+        scrollController: _scrollController,
+        alignment: 1.0,
+      );
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_isAtBottom || !_scrollController.hasClients) return;
+        final pos = _scrollController.position;
+        if (pos.maxScrollExtent > pos.pixels + 1) {
+          _scrollController.jumpTo(pos.maxScrollExtent);
+        }
+        _recomputeAtBottom();
+      });
+      return;
+    }
     final maxExtent = _scrollController.position.maxScrollExtent;
     if (maxExtent <= 0) return;
     _scrollController.jumpTo(maxExtent);
   }
 
+  int _findMessageIndexBySeq(List<OrchestratorBoardMessage> list, int seq) {
+    if (identical(list, _filtered)) {
+      return _filteredSeqToIndex[seq] ?? -1;
+    }
+    var lo = 0;
+    var hi = list.length - 1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      final midSeq = list[mid].seq;
+      if (midSeq == seq) return mid;
+      if (midSeq < seq) {
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].seq == seq) return i;
+    }
+    return -1;
+  }
+
   void _jumpToSeq(int seq) {
-    final targetIndex = widget.messages.indexWhere((m) => m.seq == seq);
+    if (!_existingSeqs.contains(seq)) return;
+    final targetIndex = _findMessageIndexBySeq(widget.messages, seq);
     if (targetIndex < 0) return;
     final target = widget.messages[targetIndex];
     final needsClearFilter =
         _selectedPoster != null && target.from != _selectedPoster;
 
     _highlightTimer?.cancel();
-    setState(() {
-      if (needsClearFilter) {
-        _selectedPoster = null;
-        _unseenNewCount = 0;
-        _lastSeenFilteredSeq = widget.messages.isEmpty
-            ? 0
-            : widget.messages.last.seq;
-      }
-      _highlightedSeq = seq;
-    });
+    _highlightedSeqNotifier.value = seq;
     _highlightTimer = Timer(const Duration(milliseconds: 1200), () {
       if (!mounted) return;
-      setState(() => _highlightedSeq = null);
+      _highlightedSeqNotifier.value = null;
     });
 
-    if (!needsClearFilter) {
-      final existingCtx = _rowKeys[seq]?.currentContext;
-      if (existingCtx != null) {
-        _revealRowContext(existingCtx);
-        return;
-      }
+    if (needsClearFilter) {
+      setState(() {
+        _selectedPoster = null;
+        _unseenNewCount = 0;
+        _rebuildFiltered(widget.messages);
+        _lastSeenFilteredSeq = _filtered.isEmpty ? 0 : _filtered.last.seq;
+      });
+      _syncJumpLatestNotifier();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _revealFilteredSeq(seq);
+      });
+      return;
     }
 
-    if (targetIndex == 0 && _scrollController.hasClients) {
+    _revealFilteredSeq(seq);
+  }
+
+  void _revealFilteredSeq(int seq) {
+    final resolvedIdx = _filteredSeqToIndex[seq];
+    if (resolvedIdx == null || !_scrollController.hasClients) return;
+    if (resolvedIdx == 0) {
       _scrollController.jumpTo(0);
+      _recomputeAtBottom();
+      return;
     }
-    _scheduleRevealSeq(seq, attemptsLeft: 10, initialEstimate: true);
-  }
-
-  void _revealRowContext(BuildContext ctx) {
-    Scrollable.ensureVisible(ctx, duration: Duration.zero, alignment: 0.25);
-  }
-
-  void _scheduleRevealSeq(
-    int seq, {
-    required int attemptsLeft,
-    required bool initialEstimate,
-  }) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final ctx = _rowKeys[seq]?.currentContext;
-      if (ctx != null) {
-        _revealRowContext(ctx);
-        return;
-      }
-      if (attemptsLeft <= 0 || !_scrollController.hasClients) return;
-
-      final activeList = _filteredMessages(widget.messages, _selectedPoster);
-      final resolvedIdx = activeList.indexWhere((m) => m.seq == seq);
-      if (resolvedIdx < 0) return;
-
-      final pos = _scrollController.position;
-      if (pos.maxScrollExtent <= 0) return;
-
-      final double targetOffset;
-      if (resolvedIdx == 0) {
-        targetOffset = 0;
-      } else if (resolvedIdx >= activeList.length - 1) {
-        targetOffset = pos.maxScrollExtent;
-      } else if (initialEstimate) {
-        final ratio = resolvedIdx / math.max(1, activeList.length - 1);
-        targetOffset = (pos.maxScrollExtent * ratio).clamp(
-          0.0,
-          pos.maxScrollExtent,
-        );
-      } else {
-        int? minMountedIdx;
-        int? maxMountedIdx;
-        for (var i = 0; i < activeList.length; i++) {
-          if (_rowKeys[activeList[i].seq]?.currentContext != null) {
-            minMountedIdx ??= i;
-            maxMountedIdx = i;
-          }
-        }
-        final step = math.max(pos.viewportDimension * 0.8, 120.0);
-        if (minMountedIdx != null && resolvedIdx < minMountedIdx) {
-          targetOffset = math.max(0.0, pos.pixels - step);
-        } else if (maxMountedIdx != null && resolvedIdx > maxMountedIdx) {
-          targetOffset = math.min(pos.maxScrollExtent, pos.pixels + step);
-        } else {
-          final ratio = resolvedIdx / math.max(1, activeList.length - 1);
-          targetOffset = (pos.maxScrollExtent * ratio).clamp(
-            0.0,
-            pos.maxScrollExtent,
-          );
-        }
-      }
-
-      if ((targetOffset - pos.pixels).abs() < 1.0) return;
-      _scrollController.jumpTo(targetOffset);
-      _scheduleRevealSeq(
-        seq,
-        attemptsLeft: attemptsLeft - 1,
-        initialEstimate: false,
+    if (_listController.isAttached &&
+        !_listController.isLocked &&
+        resolvedIdx < _listController.numberOfItems) {
+      _listController.jumpToItem(
+        index: resolvedIdx,
+        scrollController: _scrollController,
+        alignment: 0.25,
       );
+      _recomputeAtBottom();
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final idx = _filteredSeqToIndex[seq];
+      if (idx == null) return;
+      if (idx == 0) {
+        _scrollController.jumpTo(0);
+      } else if (_listController.isAttached &&
+          !_listController.isLocked &&
+          idx < _listController.numberOfItems) {
+        _listController.jumpToItem(
+          index: idx,
+          scrollController: _scrollController,
+          alignment: 0.25,
+        );
+      }
+      _recomputeAtBottom();
     });
   }
 
-  ({String? kernelId, String modelLabel}) _senderInfo(String sender) {
+  _SenderInfo _senderInfo(String sender) {
     if (isOrchestratorCoordinatorName(sender)) {
-      final kernelId = resolveOrchestratorKernelId(
-        agent: widget.coordinatorAgent,
-        model: widget.coordinatorModel,
-      );
-      final modelLabel = formatOrchestratorModelAndEffort(
-        widget.coordinatorModel ?? '',
-        widget.coordinatorEffort ?? '',
-      );
-      return (kernelId: kernelId, modelLabel: modelLabel);
+      return _coordSenderInfo;
     }
-    final member = _membersByLower[sender.trim().toLowerCase()];
-    if (member == null) {
-      return (kernelId: null, modelLabel: '');
-    }
-    final kernelId = resolveOrchestratorKernelId(
-      agent: member.agent,
-      model: member.model,
-    );
-    final modelLabel = formatOrchestratorModelAndEffort(
-      member.model,
-      member.effort,
-    );
-    return (kernelId: kernelId, modelLabel: modelLabel);
+    return _memberSenderInfoByLower[sender.trim().toLowerCase()] ??
+        const (kernelId: null, modelLabel: '');
   }
 
   String _displaySender(String name) =>
@@ -410,6 +623,9 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
   /// the 340px dock viewport anyway and stay non-shrinkWrap for lazy layout.
   static const int _shrinkWrapThreshold = 12;
 
+  static double _estimateRowExtent(int? index, double crossAxisExtent) =>
+      _estimatedRowExtent;
+
   @override
   Widget build(BuildContext context) {
     final allMessages = widget.messages;
@@ -425,13 +641,9 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
       );
     }
 
-    final filtered = _filteredMessages(allMessages, _selectedPoster);
+    final filtered = _filtered;
     final brightness = Theme.of(context).brightness;
-    final showJumpLatest =
-        !_isAtBottom &&
-        (_unseenNewCount > 0 ||
-            (_scrollController.hasClients &&
-                _scrollController.position.maxScrollExtent > 8));
+    final shrinkWrap = filtered.length <= _shrinkWrapThreshold;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -447,10 +659,16 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
         Flexible(
           child: Stack(
             children: [
-              ListView.builder(
+              SuperListView.builder(
                 key: const ValueKey('orchestrator-board-scroll'),
                 controller: _scrollController,
-                shrinkWrap: filtered.length <= _shrinkWrapThreshold,
+                listController: _listController,
+                shrinkWrap: shrinkWrap,
+                cacheExtent: _feedCacheExtent,
+                addAutomaticKeepAlives: false,
+                addRepaintBoundaries: true,
+                extentEstimation: _estimateRowExtent,
+                findChildIndexCallback: (key) => _filteredKeyToIndex[key],
                 padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
                 itemCount: filtered.length,
                 itemBuilder: (context, index) => _buildMessageRow(
@@ -460,12 +678,17 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
                   brightness,
                 ),
               ),
-              if (showJumpLatest)
-                Positioned(
-                  right: 10,
-                  bottom: 8,
-                  child: _buildJumpLatestPill(context),
-                ),
+              ValueListenableBuilder<({bool show, int unseen})>(
+                valueListenable: _jumpLatestNotifier,
+                builder: (context, state, _) {
+                  if (!state.show) return const SizedBox.shrink();
+                  return Positioned(
+                    right: 10,
+                    bottom: 8,
+                    child: _buildJumpLatestPill(context, state.unseen),
+                  );
+                },
+              ),
             ],
           ),
         ),
@@ -479,38 +702,48 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     Map<String, int> counts,
     int total,
   ) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 5, 10, 2),
-      child: SingleChildScrollView(
+    final textScaler = MediaQuery.textScalerOf(context);
+    final stripHeight = math.max(28.0, textScaler.scale(11.0) * 1.45 + 12.0);
+    return SizedBox(
+      height: stripHeight,
+      child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        child: Row(
-          children: [
-            _FilterChip(
-              key: const ValueKey('board-filter-all'),
-              label: '全部',
-              count: total,
-              selected: _selectedPoster == null,
-              onTap: () => _selectPoster(null),
+        scrollCacheExtent: const ScrollCacheExtent.pixels(160.0),
+        addAutomaticKeepAlives: false,
+        addRepaintBoundaries: true,
+        padding: const EdgeInsets.fromLTRB(10, 5, 10, 2),
+        itemCount: posters.length + 1,
+        separatorBuilder: (_, _) => const SizedBox(width: 5),
+        itemBuilder: (context, index) {
+          if (index == 0) {
+            return Align(
+              alignment: Alignment.centerLeft,
+              child: _FilterChip(
+                key: const ValueKey('board-filter-all'),
+                label: '全部',
+                count: total,
+                selected: _selectedPoster == null,
+                onTap: () => _selectPoster(null),
+              ),
+            );
+          }
+          final poster = posters[index - 1];
+          final info = _senderInfo(poster);
+          return Align(
+            alignment: Alignment.centerLeft,
+            child: _FilterChip(
+              key: ValueKey('board-filter-$poster'),
+              label: _displaySender(poster),
+              count: counts[poster] ?? 0,
+              showKernelIcon: true,
+              kernelId: info.kernelId,
+              outbound: isOrchestratorCoordinatorName(poster),
+              selected: _selectedPoster == poster,
+              onTap: () =>
+                  _selectPoster(_selectedPoster == poster ? null : poster),
             ),
-            for (final poster in posters) ...[
-              const SizedBox(width: 5),
-              () {
-                final info = _senderInfo(poster);
-                return _FilterChip(
-                  key: ValueKey('board-filter-$poster'),
-                  label: _displaySender(poster),
-                  count: counts[poster] ?? 0,
-                  showKernelIcon: true,
-                  kernelId: info.kernelId,
-                  outbound: isOrchestratorCoordinatorName(poster),
-                  selected: _selectedPoster == poster,
-                  onTap: () =>
-                      _selectPoster(_selectedPoster == poster ? null : poster),
-                );
-              }(),
-            ],
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -521,17 +754,117 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     Set<int> existingSeqs,
     Brightness brightness,
   ) {
-    final rowKey = _rowKeys.putIfAbsent(msg.seq, GlobalKey.new);
-    final isHighlighted = _highlightedSeq == msg.seq;
     final isCoord = isOrchestratorCoordinatorName(msg.from);
     final isSystem = isOrchestratorSystemName(msg.from);
     final senderInfo = _senderInfo(msg.from);
     final hasMentions = msg.isAll || msg.mentions.isNotEmpty;
+    final hasModel = senderInfo.modelLabel.isNotEmpty;
     final mentionSummary = msg.isAll
         ? '@all'
         : msg.mentions.map((m) => '@${_displaySender(m)}').join(' ');
 
-    Widget content = Padding(
+    final senderWidget = GestureDetector(
+      onTap: widget.onOpenSender == null || isCoord || isSystem
+          ? null
+          : () => widget.onOpenSender!(msg.from),
+      child: Text(
+        _displaySender(msg.from),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          color: AppColors.textPrimary,
+          fontSize: 11.5,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+
+    final Widget headerMiddle;
+    if (!hasModel && !hasMentions) {
+      headerMiddle = senderWidget;
+    } else if (hasModel && !hasMentions) {
+      headerMiddle = _HeaderMiddleRow(
+        hasModel: true,
+        hasMentions: false,
+        children: [
+          senderWidget,
+          Text(
+            senderInfo.modelLabel,
+            key: ValueKey('board-msg-model-${msg.seq}'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: AppFonts.uiCodeStyle(10.5).copyWith(
+              color: AppColors.textFaint,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              height: 1.2,
+            ),
+          ),
+        ],
+      );
+    } else if (!hasModel && hasMentions) {
+      headerMiddle = _HeaderMiddleRow(
+        hasModel: false,
+        hasMentions: true,
+        children: [
+          senderWidget,
+          Text(
+            ' → ',
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.clip,
+            style: TextStyle(color: AppColors.textFaint, fontSize: 11),
+          ),
+          Text(
+            mentionSummary,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: AppColors.accent,
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      );
+    } else {
+      headerMiddle = _HeaderMiddleRow(
+        hasModel: true,
+        hasMentions: true,
+        children: [
+          senderWidget,
+          Text(
+            senderInfo.modelLabel,
+            key: ValueKey('board-msg-model-${msg.seq}'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: AppFonts.uiCodeStyle(10.5).copyWith(
+              color: AppColors.textFaint,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              height: 1.2,
+            ),
+          ),
+          Text(
+            ' → ',
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.clip,
+            style: TextStyle(color: AppColors.textFaint, fontSize: 11),
+          ),
+          Text(
+            mentionSummary,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: AppColors.accent,
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      );
+    }
+
+    final Widget content = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -564,144 +897,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
                     : _displaySender(msg.from),
               ),
               const SizedBox(width: 5),
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final avail = constraints.maxWidth.isFinite
-                        ? constraints.maxWidth
-                        : 320.0;
-                    final senderWidget = GestureDetector(
-                      onTap: widget.onOpenSender == null || isCoord || isSystem
-                          ? null
-                          : () => widget.onOpenSender!(msg.from),
-                      child: Text(
-                        _displaySender(msg.from),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: AppColors.textPrimary,
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    );
-                    final hasModel = senderInfo.modelLabel.isNotEmpty;
-                    if (!hasModel && !hasMentions) {
-                      return senderWidget;
-                    }
-                    if (hasModel && !hasMentions) {
-                      final senderMax = math.min(
-                        140.0,
-                        math.max(0.0, (avail - 6.0) * 0.45),
-                      );
-                      return Row(
-                        children: [
-                          ConstrainedBox(
-                            constraints: BoxConstraints(maxWidth: senderMax),
-                            child: senderWidget,
-                          ),
-                          const SizedBox(width: 5),
-                          Expanded(
-                            child: Text(
-                              senderInfo.modelLabel,
-                              key: ValueKey('board-msg-model-${msg.seq}'),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppFonts.uiCodeStyle(10.5).copyWith(
-                                color: AppColors.textFaint,
-                                fontFeatures: const [
-                                  FontFeature.tabularFigures(),
-                                ],
-                                height: 1.2,
-                              ),
-                            ),
-                          ),
-                        ],
-                      );
-                    }
-                    if (!hasModel && hasMentions) {
-                      final senderMax = math.min(
-                        140.0,
-                        math.max(0.0, (avail - 20.0) * 0.45),
-                      );
-                      return Row(
-                        children: [
-                          ConstrainedBox(
-                            constraints: BoxConstraints(maxWidth: senderMax),
-                            child: senderWidget,
-                          ),
-                          Text(
-                            ' → ',
-                            style: TextStyle(
-                              color: AppColors.textFaint,
-                              fontSize: 11,
-                            ),
-                          ),
-                          Expanded(
-                            child: Text(
-                              mentionSummary,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: AppColors.accent,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                        ],
-                      );
-                    }
-                    final usable = math.max(0.0, avail - 24.0);
-                    final senderMax = math.min(120.0, usable * 0.34);
-                    final modelMax = math.min(180.0, usable * 0.44);
-                    return Row(
-                      children: [
-                        ConstrainedBox(
-                          constraints: BoxConstraints(maxWidth: senderMax),
-                          child: senderWidget,
-                        ),
-                        const SizedBox(width: 5),
-                        ConstrainedBox(
-                          constraints: BoxConstraints(maxWidth: modelMax),
-                          child: Text(
-                            senderInfo.modelLabel,
-                            key: ValueKey('board-msg-model-${msg.seq}'),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppFonts.uiCodeStyle(10.5).copyWith(
-                              color: AppColors.textFaint,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                              height: 1.2,
-                            ),
-                          ),
-                        ),
-                        Text(
-                          ' → ',
-                          style: TextStyle(
-                            color: AppColors.textFaint,
-                            fontSize: 11,
-                          ),
-                        ),
-                        Expanded(
-                          child: Text(
-                            mentionSummary,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: AppColors.accent,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                      ],
-                    );
-                  },
-                ),
-              ),
+              Expanded(child: headerMiddle),
               if (msg.isDone) ...[
                 const SizedBox(width: 6),
                 _TinyTag(label: 'done', color: AppColors.added),
@@ -732,21 +928,21 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
       ),
     );
 
-    if (isHighlighted) {
-      content = DecoratedBox(
-        key: ValueKey('board-msg-highlight-${msg.seq}'),
-        decoration: BoxDecoration(
-          color: AppColors.accent.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: content,
-      );
-    }
-
-    return Container(
-      key: rowKey,
-      child: KeyedSubtree(
-        key: ValueKey('board-msg-${msg.seq}'),
+    return KeyedSubtree(
+      key: ValueKey('board-msg-${msg.seq}'),
+      child: ValueListenableBuilder<int?>(
+        valueListenable: _highlightedSeqNotifier,
+        builder: (context, highlightedSeq, child) {
+          if (highlightedSeq != msg.seq) return child!;
+          return DecoratedBox(
+            key: ValueKey('board-msg-highlight-${msg.seq}'),
+            decoration: BoxDecoration(
+              color: AppColors.accent.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: child,
+          );
+        },
         child: content,
       ),
     );
@@ -758,30 +954,36 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
   );
 
   List<_BodyToken> _tokenizeBody(int seq, String text) {
-    return _tokenCache.putIfAbsent((seq, text), () {
-      final tokens = <_BodyToken>[];
-      var cursor = 0;
-      for (final match in _bodyTokenPattern.allMatches(text)) {
-        if (match.start > cursor) {
-          tokens.add(_PlainToken(text.substring(cursor, match.start)));
-        }
-        final citeNumStr = match.group(1);
-        final mentionName = match.group(2);
-        final doneTag = match.group(3);
-        if (citeNumStr != null) {
-          tokens.add(_CiteToken(citeNumStr, int.tryParse(citeNumStr)));
-        } else if (mentionName != null) {
-          tokens.add(_MentionToken(mentionName));
-        } else if (doneTag != null) {
-          tokens.add(_DoneToken(doneTag));
-        }
-        cursor = match.end;
+    final key = (seq, text);
+    final existing = _tokenCache[key];
+    if (existing != null) return existing;
+    if (_tokenCache.length >= _maxTokenCacheEntries) {
+      _tokenCache.remove(_tokenCache.keys.first);
+    }
+    final tokens = <_BodyToken>[];
+    var cursor = 0;
+    for (final match in _bodyTokenPattern.allMatches(text)) {
+      if (match.start > cursor) {
+        tokens.add(_PlainToken(text.substring(cursor, match.start)));
       }
-      if (cursor < text.length) {
-        tokens.add(_PlainToken(text.substring(cursor)));
+      final citeNumStr = match.group(1);
+      final mentionName = match.group(2);
+      final doneTag = match.group(3);
+      if (citeNumStr != null) {
+        tokens.add(_CiteToken(citeNumStr, int.tryParse(citeNumStr)));
+      } else if (mentionName != null) {
+        tokens.add(_MentionToken(mentionName));
+      } else if (doneTag != null) {
+        tokens.add(_DoneToken(doneTag));
       }
-      return List<_BodyToken>.unmodifiable(tokens);
-    });
+      cursor = match.end;
+    }
+    if (cursor < text.length) {
+      tokens.add(_PlainToken(text.substring(cursor)));
+    }
+    final frozen = List<_BodyToken>.unmodifiable(tokens);
+    _tokenCache[key] = frozen;
+    return frozen;
   }
 
   Widget _buildRichBody(
@@ -797,13 +999,16 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     final cacheKey = (
       msg.seq,
       text,
-      _existingSeqsHash,
       brightness,
-      accentColor,
-      addedColor,
-      mutedColor,
+      accentColor.toARGB32(),
+      addedColor.toARGB32(),
+      mutedColor.toARGB32(),
     );
-    final spans = _richSpanCache.putIfAbsent(cacheKey, () {
+    var spans = _richSpanCache[cacheKey];
+    if (spans == null) {
+      if (_richSpanCache.length >= _maxRichSpanCacheEntries) {
+        _removeRichSpanCacheEntry(_richSpanCache.keys.first);
+      }
       final tokens = _tokenizeBody(msg.seq, text);
       final built = <InlineSpan>[];
       final seenCitations = <int, int>{};
@@ -830,6 +1035,9 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
                 ),
               );
             } else {
+              if (seq != null) {
+                _trackUnresolvedCite(seq, cacheKey);
+              }
               built.add(
                 TextSpan(
                   text: '#$rawNum',
@@ -859,8 +1067,9 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
             );
         }
       }
-      return List<InlineSpan>.unmodifiable(built);
-    });
+      spans = List<InlineSpan>.unmodifiable(built);
+      _richSpanCache[cacheKey] = spans;
+    }
 
     return Text.rich(
       TextSpan(
@@ -870,8 +1079,8 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     );
   }
 
-  Widget _buildJumpLatestPill(BuildContext context) {
-    final label = _unseenNewCount > 0 ? '最新 (+$_unseenNewCount)' : '最新';
+  Widget _buildJumpLatestPill(BuildContext context, int unseenCount) {
+    final label = unseenCount > 0 ? '最新 (+$unseenCount)' : '最新';
     return HoverBuilder(
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) => GestureDetector(
@@ -1071,4 +1280,307 @@ final class _MentionToken extends _BodyToken {
 final class _DoneToken extends _BodyToken {
   const _DoneToken(this.raw);
   final String raw;
+}
+
+/// Zero-`LayoutBuilder` single-pass horizontal layout for the message header
+/// middle segment (`sender`, optional `model`, optional `' → '` + `mentions`)
+/// that clamps sender/model proportionally to exact available width and never
+/// overflows regardless of font metrics.
+class _HeaderMiddleRow extends MultiChildRenderObjectWidget {
+  const _HeaderMiddleRow({
+    required this.hasModel,
+    required this.hasMentions,
+    required super.children,
+  });
+
+  final bool hasModel;
+  final bool hasMentions;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderHeaderMiddleRow(hasModel, hasMentions);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _RenderHeaderMiddleRow renderObject,
+  ) {
+    renderObject
+      ..hasModel = hasModel
+      ..hasMentions = hasMentions;
+  }
+}
+
+class _HeaderMiddleParentData extends ContainerBoxParentData<RenderBox> {}
+
+class _RenderHeaderMiddleRow extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _HeaderMiddleParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _HeaderMiddleParentData> {
+  _RenderHeaderMiddleRow(this._hasModel, this._hasMentions);
+
+  bool _hasModel;
+  bool _hasMentions;
+
+  set hasModel(bool value) {
+    if (_hasModel == value) return;
+    _hasModel = value;
+    markNeedsLayout();
+  }
+
+  set hasMentions(bool value) {
+    if (_hasMentions == value) return;
+    _hasMentions = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _HeaderMiddleParentData) {
+      child.parentData = _HeaderMiddleParentData();
+    }
+  }
+
+  @override
+  Size computeDryLayout(covariant BoxConstraints constraints) {
+    final avail = constraints.maxWidth.isFinite ? constraints.maxWidth : 320.0;
+    final maxH = constraints.maxHeight;
+    final boxes = <RenderBox>[];
+    for (var child = firstChild; child != null; child = childAfter(child)) {
+      boxes.add(child);
+    }
+    if (boxes.isEmpty) {
+      return constraints.constrain(Size.zero);
+    }
+
+    var height = 0.0;
+    if (_hasModel && !_hasMentions && boxes.length >= 2) {
+      final gap = math.min(5.0, avail);
+      final senderMax = math.min(140.0, math.max(0.0, (avail - gap) * 0.45));
+      final senderSz = boxes[0].getDryLayout(
+        BoxConstraints(maxWidth: senderMax, maxHeight: maxH),
+      );
+      final effectiveGap = math.min(gap, math.max(0.0, avail - senderSz.width));
+      final modelW = math.max(0.0, avail - senderSz.width - effectiveGap);
+      final modelSz = boxes[1].getDryLayout(
+        BoxConstraints(minWidth: modelW, maxWidth: modelW, maxHeight: maxH),
+      );
+      height = math.max(senderSz.height, modelSz.height);
+    } else if (!_hasModel && _hasMentions && boxes.length >= 3) {
+      final arrowSz = boxes[1].getDryLayout(
+        BoxConstraints(maxWidth: avail, maxHeight: maxH),
+      );
+      final arrowW = math.min(arrowSz.width, avail);
+      final senderMax = math.min(140.0, math.max(0.0, (avail - arrowW) * 0.45));
+      final senderSz = boxes[0].getDryLayout(
+        BoxConstraints(maxWidth: senderMax, maxHeight: maxH),
+      );
+      final mentionsW = math.max(0.0, avail - senderSz.width - arrowW);
+      final mentionsSz = boxes[2].getDryLayout(
+        BoxConstraints(
+          minWidth: mentionsW,
+          maxWidth: mentionsW,
+          maxHeight: maxH,
+        ),
+      );
+      height = math.max(
+        senderSz.height,
+        math.max(arrowSz.height, mentionsSz.height),
+      );
+    } else if (_hasModel && _hasMentions && boxes.length >= 4) {
+      final arrowSz = boxes[2].getDryLayout(
+        BoxConstraints(maxWidth: avail, maxHeight: maxH),
+      );
+      final arrowW = math.min(arrowSz.width, avail);
+      final remForSenderAndModel = math.max(0.0, avail - arrowW);
+      final gap = math.min(5.0, remForSenderAndModel);
+      final usable = math.max(0.0, remForSenderAndModel - gap);
+      final senderMax = math.min(120.0, usable * 0.34);
+      final modelCap = math.min(180.0, usable * 0.44);
+      final senderSz = boxes[0].getDryLayout(
+        BoxConstraints(maxWidth: senderMax, maxHeight: maxH),
+      );
+      final effectiveGap = math.min(
+        gap,
+        math.max(0.0, remForSenderAndModel - senderSz.width),
+      );
+      final modelMax = math.min(
+        modelCap,
+        math.max(0.0, remForSenderAndModel - senderSz.width - effectiveGap),
+      );
+      final modelSz = boxes[1].getDryLayout(
+        BoxConstraints(maxWidth: modelMax, maxHeight: maxH),
+      );
+      final used = senderSz.width + effectiveGap + modelSz.width + arrowW;
+      final mentionsW = math.max(0.0, avail - used);
+      final mentionsSz = boxes[3].getDryLayout(
+        BoxConstraints(
+          minWidth: mentionsW,
+          maxWidth: mentionsW,
+          maxHeight: maxH,
+        ),
+      );
+      height = math.max(
+        math.max(senderSz.height, modelSz.height),
+        math.max(arrowSz.height, mentionsSz.height),
+      );
+    } else {
+      final firstSz = boxes.first.getDryLayout(
+        BoxConstraints(maxWidth: avail, maxHeight: maxH),
+      );
+      height = firstSz.height;
+    }
+
+    return constraints.constrain(Size(avail, height));
+  }
+
+  @override
+  void performLayout() {
+    final avail = constraints.maxWidth.isFinite ? constraints.maxWidth : 320.0;
+    final maxH = constraints.maxHeight;
+    final boxes = <RenderBox>[];
+    for (var child = firstChild; child != null; child = childAfter(child)) {
+      boxes.add(child);
+    }
+    if (boxes.isEmpty) {
+      size = constraints.constrain(Size.zero);
+      return;
+    }
+
+    var height = 0.0;
+    var x = 0.0;
+    void place(RenderBox box, double dx) {
+      (box.parentData! as _HeaderMiddleParentData).offset = Offset(dx, 0);
+      height = math.max(height, box.size.height);
+    }
+
+    void zeroRest(int fromIndex) {
+      for (var i = fromIndex; i < boxes.length; i++) {
+        boxes[i].layout(BoxConstraints.tight(Size.zero), parentUsesSize: true);
+        (boxes[i].parentData! as _HeaderMiddleParentData).offset = Offset.zero;
+      }
+    }
+
+    if (_hasModel && !_hasMentions && boxes.length >= 2) {
+      final gap = math.min(5.0, avail);
+      final sender = boxes[0];
+      final model = boxes[1];
+      final senderMax = math.min(140.0, math.max(0.0, (avail - gap) * 0.45));
+      sender.layout(
+        BoxConstraints(maxWidth: senderMax, maxHeight: maxH),
+        parentUsesSize: true,
+      );
+      place(sender, 0);
+      final effectiveGap = math.min(
+        gap,
+        math.max(0.0, avail - sender.size.width),
+      );
+      x = sender.size.width + effectiveGap;
+      final modelW = math.max(0.0, avail - x);
+      model.layout(
+        BoxConstraints(minWidth: modelW, maxWidth: modelW, maxHeight: maxH),
+        parentUsesSize: true,
+      );
+      place(model, x);
+      zeroRest(2);
+    } else if (!_hasModel && _hasMentions && boxes.length >= 3) {
+      final sender = boxes[0];
+      final arrow = boxes[1];
+      final mentions = boxes[2];
+      arrow.layout(
+        BoxConstraints(maxWidth: avail, maxHeight: maxH),
+        parentUsesSize: true,
+      );
+      final arrowW = math.min(arrow.size.width, avail);
+      final senderMax = math.min(140.0, math.max(0.0, (avail - arrowW) * 0.45));
+      sender.layout(
+        BoxConstraints(maxWidth: senderMax, maxHeight: maxH),
+        parentUsesSize: true,
+      );
+      place(sender, 0);
+      x = sender.size.width;
+      place(arrow, x);
+      x += arrowW;
+      final mentionsW = math.max(0.0, avail - x);
+      mentions.layout(
+        BoxConstraints(
+          minWidth: mentionsW,
+          maxWidth: mentionsW,
+          maxHeight: maxH,
+        ),
+        parentUsesSize: true,
+      );
+      place(mentions, x);
+      zeroRest(3);
+    } else if (_hasModel && _hasMentions && boxes.length >= 4) {
+      final sender = boxes[0];
+      final model = boxes[1];
+      final arrow = boxes[2];
+      final mentions = boxes[3];
+      arrow.layout(
+        BoxConstraints(maxWidth: avail, maxHeight: maxH),
+        parentUsesSize: true,
+      );
+      final arrowW = math.min(arrow.size.width, avail);
+      final remForSenderAndModel = math.max(0.0, avail - arrowW);
+      final gap = math.min(5.0, remForSenderAndModel);
+      final usable = math.max(0.0, remForSenderAndModel - gap);
+      final senderMax = math.min(120.0, usable * 0.34);
+      final modelCap = math.min(180.0, usable * 0.44);
+      sender.layout(
+        BoxConstraints(maxWidth: senderMax, maxHeight: maxH),
+        parentUsesSize: true,
+      );
+      place(sender, 0);
+      final effectiveGap = math.min(
+        gap,
+        math.max(0.0, remForSenderAndModel - sender.size.width),
+      );
+      x = sender.size.width + effectiveGap;
+      final modelMax = math.min(
+        modelCap,
+        math.max(0.0, remForSenderAndModel - sender.size.width - effectiveGap),
+      );
+      model.layout(
+        BoxConstraints(maxWidth: modelMax, maxHeight: maxH),
+        parentUsesSize: true,
+      );
+      place(model, x);
+      x += model.size.width;
+      place(arrow, x);
+      x += arrowW;
+      final mentionsW = math.max(0.0, avail - x);
+      mentions.layout(
+        BoxConstraints(
+          minWidth: mentionsW,
+          maxWidth: mentionsW,
+          maxHeight: maxH,
+        ),
+        parentUsesSize: true,
+      );
+      place(mentions, x);
+      zeroRest(4);
+    } else {
+      boxes.first.layout(
+        BoxConstraints(maxWidth: avail, maxHeight: maxH),
+        parentUsesSize: true,
+      );
+      place(boxes.first, 0);
+      zeroRest(1);
+    }
+
+    size = constraints.constrain(Size(avail, height));
+    for (final box in boxes) {
+      final pd = box.parentData! as _HeaderMiddleParentData;
+      pd.offset = Offset(pd.offset.dx, (size.height - box.size.height) / 2);
+    }
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      defaultPaint(context, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
 }
