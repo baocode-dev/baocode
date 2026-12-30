@@ -16320,4 +16320,11 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get schedulesModelDefault => '默认模型';
+
+  @override
+  String get generalSettingsIsolatePanelVisibility => '按对话独立记忆面板状态';
+
+  @override
+  String get generalSettingsIsolatePanelVisibilityDescription =>
+      '开启后，切换对话时各对话单独保持右侧侧栏和底部终端的展开与收起状态；关闭时所有对话共享展开状态。';
 }

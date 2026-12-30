@@ -17337,4 +17337,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get schedulesModelDefault => 'Workspace default';
+
+  @override
+  String get generalSettingsIsolatePanelVisibility =>
+      'Remember Panel Visibility per Chat';
+
+  @override
+  String get generalSettingsIsolatePanelVisibilityDescription =>
+      'Keep the right side panel and bottom terminal open or closed independently for each conversation when switching chats. When off, all conversations share the same panel visibility.';
 }

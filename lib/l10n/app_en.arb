@@ -10898,5 +10898,7 @@
   "webhookSummaryScheduleDone": "Scheduled task delivered",
   "webhookSummaryScheduleFailed": "Scheduled task failed",
   "schedulesFieldModel": "Model",
-  "schedulesModelDefault": "Workspace default"
+  "schedulesModelDefault": "Workspace default",
+  "generalSettingsIsolatePanelVisibility": "Remember Panel Visibility per Chat",
+  "generalSettingsIsolatePanelVisibilityDescription": "Keep the right side panel and bottom terminal open or closed independently for each conversation when switching chats. When off, all conversations share the same panel visibility."
 }

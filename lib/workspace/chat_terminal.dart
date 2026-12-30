@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../chat/chat_keys.dart';
+import '../chat/side_panel/session_panel_isolation_setting.dart';
 import '../ide/file_service.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_rows.dart';
@@ -46,7 +47,22 @@ class ChatTerminals extends ChangeNotifier {
     this.backendFor,
     this.pathOf,
     this.foldersOf,
-  });
+    this.isolatePerSession,
+  }) : _isolationChanges = SessionPanelIsolationSetting.changes {
+    _wasIsolating = _isolatePerSession;
+    _isolationChanges?.addListener(_onIsolationSettingChanged);
+  }
+
+  /// Whether terminal panel visibility is isolated per conversation.
+  /// Defaults to [SessionPanelIsolationSetting.current] when omitted.
+  final bool Function()? isolatePerSession;
+
+  final Listenable? _isolationChanges;
+  late bool _wasIsolating;
+  bool _disposed = false;
+
+  bool get _isolatePerSession =>
+      isolatePerSession?.call() ?? SessionPanelIsolationSetting.current();
 
   final TerminalBackend backend;
 
@@ -98,6 +114,9 @@ class ChatTerminals extends ChangeNotifier {
   /// first shows there.
   TerminalService? get current => serviceOf(root);
 
+  /// The projects whose panel is open when per-session isolation is off.
+  final Set<String> _shownRoots = {};
+
   /// Monotonic generation per project, bumped whenever its last terminal
   /// closes so every session's saved visibility for that project is cleared
   /// without retaining references to disposed sessions.
@@ -125,13 +144,60 @@ class ChatTerminals extends ChangeNotifier {
     return true;
   }
 
-  bool _markedShown(String root) => switch (sharedSessionsOf) {
+  bool _markedShownIsolated(String root) => switch (sharedSessionsOf) {
     final shared? => shared(root).any((each) => _isShownFor(root, each)),
     null => switch (session) {
       final current? => _isShownFor(root, current),
       null => false,
     },
   };
+
+  bool _markedShown(String root) => _isolatePerSession
+      ? _markedShownIsolated(root)
+      : _shownRoots.contains(root);
+
+  void _onIsolationSettingChanged() {
+    if (_disposed) return;
+    final isolating = _isolatePerSession;
+    if (isolating == _wasIsolating) return;
+    _wasIsolating = isolating;
+    final activeRoot = root;
+    final roots = <String>{..._services.keys, ?activeRoot};
+    if (isolating) {
+      if (sharedSessionsOf case final shared?) {
+        for (final projectRoot in roots) {
+          final isOpen = _shownRoots.contains(projectRoot);
+          for (final each in shared(projectRoot)) {
+            if (isOpen) {
+              _setShownFor(projectRoot, each);
+            } else {
+              _clearShownFor(projectRoot, each);
+            }
+          }
+        }
+      } else if (activeRoot != null && session != null) {
+        if (_shownRoots.contains(activeRoot)) {
+          _setShownFor(activeRoot, session!);
+        } else {
+          _clearShownFor(activeRoot, session!);
+        }
+      }
+    } else {
+      for (final projectRoot in roots) {
+        final hasVisibleSession = switch (sharedSessionsOf) {
+          final shared? => shared(projectRoot).isNotEmpty,
+          null => projectRoot == activeRoot && session != null,
+        };
+        if (!hasVisibleSession) continue;
+        if (_markedShownIsolated(projectRoot)) {
+          _shownRoots.add(projectRoot);
+        } else {
+          _shownRoots.remove(projectRoot);
+        }
+      }
+    }
+    notifyListeners();
+  }
 
   Object? _targetSession(String target, Object? session) =>
       session ??
@@ -143,8 +209,9 @@ class ChatTerminals extends ChangeNotifier {
   bool shownFor(String root, {Object? session}) {
     final service = serviceOf(root);
     if (service == null || service.instances.isEmpty) return false;
+    if (!_isolatePerSession) return _shownRoots.contains(root);
     if (session != null) return _isShownFor(root, session);
-    return _markedShown(root);
+    return _markedShownIsolated(root);
   }
 
   /// Whether [root]'s panel, the focused conversation's, shows.
@@ -159,7 +226,7 @@ class ChatTerminals extends ChangeNotifier {
     if (_shown[from] case final entry?
         when entry.generation == _generationOf(entry.root)) {
       _shown[to] = entry;
-      notifyListeners();
+      if (_isolatePerSession) notifyListeners();
     }
   }
 
@@ -217,6 +284,7 @@ class ChatTerminals extends ChangeNotifier {
   void _changed(String root, TerminalService service) {
     if (service.instances.isEmpty) {
       final focusedWasShown = root == this.root && _markedShown(root);
+      _shownRoots.remove(root);
       _shownGenerations[root] = _generationOf(root) + 1;
       notifyListeners();
       // Only the focused conversation's open panel, whose terminal may have
@@ -234,6 +302,15 @@ class ChatTerminals extends ChangeNotifier {
   void show({String? root, Object? session}) {
     final target = root ?? this.root;
     if (target == null) return;
+    if (!_isolatePerSession) {
+      final service = _serviceOf(target);
+      _shownRoots.add(target);
+      _shownTasks.remove(target);
+      hosts.claim(service.ensureTerminal(), service);
+      notifyListeners();
+      _focusSoon(service);
+      return;
+    }
     final targetSession = _targetSession(target, session);
     if (targetSession == null) return;
     final service = _serviceOf(target);
@@ -249,7 +326,13 @@ class ChatTerminals extends ChangeNotifier {
   bool hide({String? root, Object? session}) {
     final target = root ?? this.root;
     if (target == null) return false;
-    final wasVisible = _markedShown(target);
+    if (!_isolatePerSession) {
+      if (!_shownRoots.remove(target)) return false;
+      final hadFocus = serviceOf(target)?.active?.focusNode.hasFocus ?? false;
+      notifyListeners();
+      return hadFocus;
+    }
+    final wasVisible = _markedShownIsolated(target);
     var changed = false;
     if (session != null) {
       changed = _clearShownFor(target, session);
@@ -261,7 +344,7 @@ class ChatTerminals extends ChangeNotifier {
       changed = _clearShownFor(target, current);
     }
     if (!changed) return false;
-    final hidVisible = wasVisible && !_markedShown(target);
+    final hidVisible = wasVisible && !_markedShownIsolated(target);
     final hadFocus =
         hidVisible && (serviceOf(target)?.active?.focusNode.hasFocus ?? false);
     notifyListeners();
@@ -279,9 +362,19 @@ class ChatTerminals extends ChangeNotifier {
   }) {
     final target = root ?? this.root;
     if (target == null) return null;
+    if (!_isolatePerSession) {
+      final service = _serviceOf(target);
+      final terminal = service.create(profile: profile, cwd: cwd);
+      _shownRoots.add(target);
+      _shownTasks.remove(target);
+      hosts.claim(terminal, service);
+      notifyListeners();
+      _focusSoon(service);
+      return terminal;
+    }
     final wasShown = session != null
         ? _isShownFor(target, session)
-        : _markedShown(target);
+        : _markedShownIsolated(target);
     final targetSession = _targetSession(target, session);
     if (!wasShown && targetSession == null) return null;
     final service = _serviceOf(target);
@@ -334,10 +427,13 @@ class ChatTerminals extends ChangeNotifier {
   /// Hangs up every terminal.
   @override
   void dispose() {
+    _disposed = true;
+    _isolationChanges?.removeListener(_onIsolationSettingChanged);
     for (final service in _services.values) {
       service.dispose();
     }
     _services.clear();
+    _shownRoots.clear();
     _shownGenerations.clear();
     hosts.dispose();
     super.dispose();

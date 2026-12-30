@@ -4678,5 +4678,7 @@
   "webhookSummaryScheduleDone": "定时任务已派发",
   "webhookSummaryScheduleFailed": "定时任务执行失败",
   "schedulesFieldModel": "模型",
-  "schedulesModelDefault": "默认模型"
+  "schedulesModelDefault": "默认模型",
+  "generalSettingsIsolatePanelVisibility": "按对话独立记忆面板状态",
+  "generalSettingsIsolatePanelVisibilityDescription": "开启后，切换对话时各对话单独保持右侧侧栏和底部终端的展开与收起状态；关闭时所有对话共享展开状态。"
 }
