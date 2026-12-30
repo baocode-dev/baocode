@@ -1,17 +1,20 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
-import 'package:flutter/material.dart' show Colors, SelectableText;
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/material.dart' show Colors, Icons, SelectableText;
+import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
 
 import '../base/smooth_scroll.dart';
 import '../chat/chat_session.dart';
 import '../chat/composer/session_model_picker.dart';
+import '../chat/floating/floating_layer.dart';
 import '../chat/floating/floating_placement.dart';
 import '../chat/floating/floating_registry.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../chat/widgets/scroll_edge_fade.dart';
+import '../icons/project_icon_view.dart';
 import '../ide/ide_back_button.dart';
 import '../ide/ide_button.dart';
 import '../ide/ide_hover.dart';
@@ -122,14 +125,18 @@ class _ScheduleEditorPageState extends State<ScheduleEditorPage> {
       _initialRunAtText != null &&
       _runAt.text.trim() == _initialRunAtText;
 
+  bool _isSelectableSession(AgentThread thread) =>
+      !thread.archived &&
+      widget.workspace.listsInSidebar(thread) &&
+      !widget.workspace.isHidden(thread.project) &&
+      !RemoteLocation.isRemote(thread.project.path) &&
+      thread.id != null &&
+      thread.id!.trim().isNotEmpty;
+
   List<AgentThread> get _localSessions {
     final items = <AgentThread>[
       for (final thread in widget.workspace.threads)
-        if (!thread.archived &&
-            !RemoteLocation.isRemote(thread.project.path) &&
-            thread.id != null &&
-            thread.id!.trim().isNotEmpty)
-          thread,
+        if (_isSelectableSession(thread)) thread,
     ];
     items.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     return items;
@@ -166,11 +173,7 @@ class _ScheduleEditorPageState extends State<ScheduleEditorPage> {
 
     final currentThread = widget.workspace.current;
     final currentId =
-        currentThread != null &&
-            !currentThread.archived &&
-            !RemoteLocation.isRemote(currentThread.project.path) &&
-            currentThread.id != null &&
-            currentThread.id!.trim().isNotEmpty
+        currentThread != null && _isSelectableSession(currentThread)
         ? currentThread.id!.trim()
         : null;
 
@@ -1266,11 +1269,12 @@ class _ScheduleEditorPageState extends State<ScheduleEditorPage> {
       );
     }
 
+    final missingLabel = hasPreservedMissing
+        ? l10n.schedulesSessionMissing(_shortId(selectedId))
+        : null;
     final currentLabel = matched != null
         ? _sessionLabel(matched, l10n)
-        : hasPreservedMissing
-        ? l10n.schedulesSessionMissing(_shortId(selectedId))
-        : l10n.schedulesNoSessions;
+        : missingLabel ?? l10n.schedulesNoSessions;
 
     final boundModelLabel =
         matched != null && matched.isOpen && !matched.session.isDisposed
@@ -1280,26 +1284,17 @@ class _ScheduleEditorPageState extends State<ScheduleEditorPage> {
     return SettingsRow(
       label: l10n.schedulesFieldSession,
       description: boundModelLabel,
-      trailing: SettingsDropdown(
-        current: currentLabel,
-        semanticLabel: l10n.schedulesFieldSession,
-        entries: () => [
-          if (hasPreservedMissing) ...[
-            IdeMenuAction(
-              l10n.schedulesSessionMissing(_shortId(selectedId)),
-              checked: true,
-              onSelected: () => setState(() => _selectedSessionId = selectedId),
-            ),
-            if (sessions.isNotEmpty) const IdeMenuSeparator(),
-          ],
-          for (final thread in sessions)
-            IdeMenuAction(
-              _sessionLabel(thread, l10n),
-              checked: thread.id?.trim() == selectedId,
-              onSelected: () =>
-                  setState(() => _selectedSessionId = thread.id?.trim()),
-            ),
-        ],
+      trailing: ScheduleSessionPicker(
+        workspace: widget.workspace,
+        sessions: sessions,
+        selectedSessionId: selectedId,
+        currentLabel: currentLabel,
+        semanticLabel: '${l10n.schedulesFieldSession}: $currentLabel',
+        missingLabel: missingLabel,
+        onSelected: (sessionId) => setState(() {
+          _selectedSessionId = sessionId;
+          _submitError = null;
+        }),
       ),
     );
   }
@@ -1462,6 +1457,757 @@ class _DeletePageButtonState extends State<_DeletePageButton> {
       iconSize: 13.5,
       color: _hovered && widget.onPressed != null ? AppColors.removed : null,
       onPressed: widget.onPressed,
+    ),
+  );
+}
+
+/// Anchored sidebar-style session picker for selecting a target conversation.
+///
+/// Renders a bounded-height popover grouped by project with live search and
+/// keyboard navigation, matching the sidebar's visible session rules and
+/// styling.
+class ScheduleSessionPicker extends StatefulWidget {
+  const ScheduleSessionPicker({
+    super.key,
+    required this.workspace,
+    required this.sessions,
+    required this.selectedSessionId,
+    required this.currentLabel,
+    required this.semanticLabel,
+    required this.onSelected,
+    this.missingLabel,
+  });
+
+  static const double preferredWidth = 416;
+  static const double maxPopoverHeight = 420;
+
+  final Workspace workspace;
+  final List<AgentThread> sessions;
+  final String? selectedSessionId;
+  final String currentLabel;
+  final String semanticLabel;
+  final String? missingLabel;
+  final ValueChanged<String> onSelected;
+
+  @override
+  State<ScheduleSessionPicker> createState() => _ScheduleSessionPickerState();
+}
+
+typedef _SessionProjectGroup = ({Project project, List<AgentThread> threads});
+
+class _ScheduleSessionPickerState extends State<ScheduleSessionPicker> {
+  final Object _tapRegion = Object();
+  final TextEditingController _search = TextEditingController();
+  late final FocusNode _searchFocus = FocusNode(onKeyEvent: _onSearchKeyEvent);
+  final SmoothScrollController _scroll = SmoothScrollController();
+  final Set<String> _collapsedProjects = {};
+
+  bool _open = false;
+  bool _hovered = false;
+  int _highlightedIndex = -1;
+
+  @override
+  void dispose() {
+    FloatingRegistry.closePopover(this);
+    _search.dispose();
+    _searchFocus.dispose();
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  void deactivate() {
+    _hovered = false;
+    super.deactivate();
+  }
+
+  void _toggle() {
+    if (_open) {
+      _close();
+    } else {
+      _openPopover();
+    }
+  }
+
+  void _openPopover() {
+    if (_open) return;
+    _search.clear();
+    setState(() {
+      _open = true;
+      _highlightedIndex = -1;
+    });
+    FloatingRegistry.openPopover(this, () {
+      if (mounted) _close();
+    }, onKey: _handleKey);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _open) {
+        _searchFocus.requestFocus();
+      }
+    });
+  }
+
+  void _close() {
+    if (!_open) return;
+    FloatingRegistry.closePopover(this);
+    if (_searchFocus.hasFocus) _searchFocus.unfocus();
+    _search.clear();
+    setState(() {
+      _open = false;
+      _highlightedIndex = -1;
+    });
+  }
+
+  KeyEventResult _onSearchKeyEvent(FocusNode node, KeyEvent event) =>
+      _handleKey(event) ?? KeyEventResult.ignored;
+
+  KeyEventResult? _handleKey(KeyEvent event) {
+    if (!_open || event is! KeyDownEvent) return null;
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      _close();
+      return KeyEventResult.handled;
+    }
+    final l10n = context.l10n;
+    final visible = _visibleThreads(_buildGroups(l10n));
+    if (event.logicalKey == LogicalKeyboardKey.arrowDown) {
+      if (visible.isNotEmpty) {
+        setState(() {
+          _highlightedIndex = (_highlightedIndex + 1) % visible.length;
+        });
+      }
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.arrowUp) {
+      if (visible.isNotEmpty) {
+        setState(() {
+          _highlightedIndex = _highlightedIndex <= 0
+              ? visible.length - 1
+              : _highlightedIndex - 1;
+        });
+      }
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.enter) {
+      if (visible.isNotEmpty) {
+        final pick =
+            _highlightedIndex >= 0 && _highlightedIndex < visible.length
+            ? visible[_highlightedIndex]
+            : visible.first;
+        _pickThread(pick);
+      }
+      return KeyEventResult.handled;
+    }
+    return null;
+  }
+
+  void _pickThread(AgentThread thread) {
+    final id = thread.id?.trim();
+    if (id == null || id.isEmpty) return;
+    _close();
+    widget.onSelected(id);
+  }
+
+  List<_SessionProjectGroup> _buildGroups(AppLocalizations l10n) {
+    final byPath = <String, List<AgentThread>>{};
+    final projectByPath = <String, Project>{};
+    for (final thread in widget.sessions) {
+      final path = thread.project.path;
+      projectByPath.putIfAbsent(path, () => thread.project);
+      byPath.putIfAbsent(path, () => []).add(thread);
+    }
+
+    final orderedPaths = <String>[];
+    final seen = <String>{};
+    for (final project in widget.workspace.sidebarProjectsOn(null)) {
+      if (byPath.containsKey(project.path) && seen.add(project.path)) {
+        orderedPaths.add(project.path);
+      }
+    }
+    final remaining = byPath.keys.where((path) => !seen.contains(path)).toList()
+      ..sort(
+        (a, b) =>
+            byPath[b]!.first.updatedAt.compareTo(byPath[a]!.first.updatedAt),
+      );
+    orderedPaths.addAll(remaining);
+
+    final query = _search.text.trim().toLowerCase();
+    final terms = query.isEmpty
+        ? const <String>[]
+        : query.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+
+    final groups = <_SessionProjectGroup>[];
+    for (final path in orderedPaths) {
+      final project = projectByPath[path]!;
+      final threads = byPath[path]!;
+      if (terms.isEmpty) {
+        groups.add((project: project, threads: threads));
+        continue;
+      }
+      final projectLower = project.name.toLowerCase();
+      final projectMatchesAll = terms.every(projectLower.contains);
+      if (projectMatchesAll) {
+        groups.add((project: project, threads: threads));
+        continue;
+      }
+      final matched = <AgentThread>[];
+      for (final thread in threads) {
+        final combined =
+            '${thread.localizedTitle(l10n).toLowerCase()} $projectLower';
+        if (terms.every(combined.contains)) {
+          matched.add(thread);
+        }
+      }
+      if (matched.isNotEmpty) {
+        groups.add((project: project, threads: matched));
+      }
+    }
+    return groups;
+  }
+
+  List<AgentThread> _visibleThreads(List<_SessionProjectGroup> groups) {
+    final searching = _search.text.trim().isNotEmpty;
+    return [
+      for (final group in groups)
+        if (searching || !_collapsedProjects.contains(group.project.path))
+          ...group.threads,
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) => FloatingLayer(
+    visible: _open,
+    placement: const (side: FloatingSide.bottom, align: FloatingAlign.end),
+    gap: 6,
+    tapRegionGroupId: _tapRegion,
+    onTapOutside: _close,
+    builder: _buildPopover,
+    child: TapRegion(groupId: _tapRegion, child: _buildTrigger(context)),
+  );
+
+  Widget _buildTrigger(BuildContext context) {
+    final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
+    final lit = _hovered || _open;
+    final fg = style != null && lit
+        ? AppColors.textPrimary
+        : colors['dropdown.foreground'];
+    final chevronColor = style != null
+        ? _open
+              ? AppColors.accent
+              : _hovered
+              ? AppColors.textPrimary
+              : AppColors.textMuted
+        : fg;
+    final radius = BorderRadius.circular(6);
+
+    return Semantics(
+      button: true,
+      label: widget.semanticLabel,
+      excludeSemantics: true,
+      onTap: _toggle,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _toggle,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.row,
+            borderRadius: radius,
+            hovered: _hovered,
+            selected: _open,
+            height: 26,
+            constraints: const BoxConstraints(maxWidth: 280),
+            padding: const EdgeInsets.only(left: 9, right: 6),
+            fallbackDecoration: BoxDecoration(
+              color: lit ? AppColors.hover : Colors.transparent,
+              borderRadius: radius,
+              border: Border.all(color: AppColors.borderStrong),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Codicons.commentDiscussion,
+                  size: 13,
+                  color: style != null && lit
+                      ? AppColors.textPrimary
+                      : SettingsColors.textTertiary,
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    widget.currentLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, color: fg, height: 1.25),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Icon(Codicons.chevronDown, size: 12, color: chevronColor),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPopover(BuildContext context) {
+    final l10n = context.l10n;
+    final style = ThemeSurfaceStyle.current;
+    final fallbackDecoration = BoxDecoration(
+      color: IdeMenuColors.background,
+      borderRadius: BorderRadius.circular(8),
+      border: Border.all(color: IdeMenuColors.border),
+      boxShadow: themeColors.highContrast ? null : IdeHoverColors.shadow,
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxAvailW = constraints.hasBoundedWidth
+            ? constraints.maxWidth
+            : ScheduleSessionPicker.preferredWidth;
+        final maxAvailH = constraints.hasBoundedHeight
+            ? constraints.maxHeight
+            : ScheduleSessionPicker.maxPopoverHeight;
+        final panelWidth = math.min(
+          ScheduleSessionPicker.preferredWidth,
+          maxAvailW,
+        );
+        final panelMaxHeight = math.min(
+          ScheduleSessionPicker.maxPopoverHeight,
+          maxAvailH,
+        );
+
+        return OpticalDialogSurface.wrap(
+          width: panelWidth,
+          borderRadius: const BorderRadius.all(Radius.circular(8)),
+          showTopHighlight: false,
+          showTopAura: false,
+          shadows: style?.menuShadows,
+          fallbackDecoration: fallbackDecoration,
+          child: KeyedSubtree(
+            key: const ValueKey('schedule-session-picker-panel'),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: panelMaxHeight),
+              child: ListenableBuilder(
+                listenable: _search,
+                builder: (context, _) {
+                  final groups = _buildGroups(l10n);
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _buildSearchLine(l10n),
+                      Container(height: 1, color: IdeMenuColors.separator),
+                      Flexible(child: _buildListBody(l10n, groups)),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSearchLine(AppLocalizations l10n) {
+    const inputStyle = TextStyle(fontSize: 12.5, height: 1.25);
+    return MouseRegion(
+      cursor: SystemMouseCursors.text,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: _searchFocus.requestFocus,
+        child: ListenableBuilder(
+          listenable: _searchFocus,
+          builder: (context, child) => Container(
+            height: 30,
+            margin: const EdgeInsets.all(5),
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            decoration: BoxDecoration(
+              color: themeColors['input.background'],
+              border: Border.all(
+                color: _searchFocus.hasFocus
+                    ? themeColors['focusBorder']
+                    : SettingsColors.stroke,
+              ),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: child,
+          ),
+          child: Row(
+            children: [
+              Icon(Codicons.search, size: 13.5, color: AppColors.textFaint),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Stack(
+                  alignment: Alignment.centerLeft,
+                  children: [
+                    if (_search.text.isEmpty)
+                      ExcludeSemantics(
+                        child: Text(
+                          l10n.sidebarSearchAgents,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: inputStyle.copyWith(
+                            color: AppColors.textFaint,
+                          ),
+                        ),
+                      ),
+                    Semantics(
+                      container: true,
+                      label: l10n.sidebarSearchAgents,
+                      textField: true,
+                      child: EditableText(
+                        key: const ValueKey('schedule-session-picker-search'),
+                        controller: _search,
+                        focusNode: _searchFocus,
+                        style: DefaultTextStyle.of(context).style
+                            .merge(inputStyle.copyWith(color: AppColors.text)),
+                        cursorColor: AppColors.text,
+                        cursorWidth: 1,
+                        backgroundCursorColor: AppColors.textFaint,
+                        onChanged: (_) => setState(() => _highlightedIndex = 0),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (_search.text.isNotEmpty) ...[
+                const SizedBox(width: 4),
+                HoverBuilder(
+                  cursor: SystemMouseCursors.click,
+                  builder: (context, hovered) => GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      _search.clear();
+                      setState(() => _highlightedIndex = -1);
+                      _searchFocus.requestFocus();
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: Icon(
+                        Codicons.close,
+                        size: 12,
+                        color: hovered
+                            ? AppColors.textPrimary
+                            : AppColors.textFaint,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildListBody(
+    AppLocalizations l10n,
+    List<_SessionProjectGroup> groups,
+  ) {
+    final searching = _search.text.trim().isNotEmpty;
+    final showMissing = !searching && widget.missingLabel != null;
+
+    if (groups.isEmpty && !showMissing) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 14),
+        child: Text(
+          l10n.sidebarNoMatchingAgents,
+          style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+        ),
+      );
+    }
+
+    final rows = <Widget>[];
+    if (showMissing) {
+      rows.add(
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 2, 4, 2),
+          child: _SessionOptionRow(
+            label: widget.missingLabel!,
+            selected: true,
+            highlighted: false,
+            muted: true,
+            indent: 8,
+            leading: Icon(
+              Codicons.commentDiscussion,
+              size: 12.5,
+              color: SettingsColors.textQuaternary,
+            ),
+            onHover: () {},
+            onTap: _close,
+          ),
+        ),
+      );
+      if (groups.isNotEmpty) {
+        rows.add(
+          Container(
+            height: 1,
+            margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            color: IdeMenuColors.separator,
+          ),
+        );
+      }
+    }
+
+    var flatIndex = 0;
+    for (final (groupIndex, group) in groups.indexed) {
+      final collapsed =
+          !searching && _collapsedProjects.contains(group.project.path);
+      rows.add(
+        _SessionProjectHeader(
+          project: group.project,
+          workspace: widget.workspace,
+          count: group.threads.length,
+          collapsed: collapsed,
+          first: groupIndex == 0 && !showMissing,
+          onTap: searching
+              ? null
+              : () => setState(() {
+                  if (collapsed) {
+                    _collapsedProjects.remove(group.project.path);
+                  } else {
+                    _collapsedProjects.add(group.project.path);
+                  }
+                }),
+        ),
+      );
+      if (!collapsed) {
+        for (final thread in group.threads) {
+          final currentFlat = flatIndex++;
+          final threadId = thread.id?.trim();
+          final selected =
+              threadId != null && threadId == widget.selectedSessionId;
+          rows.add(
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: _SessionOptionRow(
+                label: thread.localizedTitle(l10n),
+                selected: selected,
+                highlighted: _highlightedIndex == currentFlat,
+                onHover: () {
+                  if (_highlightedIndex != currentFlat) {
+                    setState(() => _highlightedIndex = currentFlat);
+                  }
+                },
+                onTap: () => _pickThread(thread),
+              ),
+            ),
+          );
+        }
+      }
+    }
+
+    return ScrollEdgeFade(
+      fadeLength: 16,
+      repaint: _scroll,
+      child: ListView(
+        controller: _scroll,
+        shrinkWrap: true,
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        children: rows,
+      ),
+    );
+  }
+}
+
+class _SessionProjectHeader extends StatelessWidget {
+  const _SessionProjectHeader({
+    required this.project,
+    required this.workspace,
+    required this.count,
+    required this.collapsed,
+    required this.first,
+    this.onTap,
+  });
+
+  final Project project;
+  final Workspace workspace;
+  final int count;
+  final bool collapsed;
+  final bool first;
+  final VoidCallback? onTap;
+
+  Widget _buildIcon() {
+    final custom = workspace.iconOf(project);
+    if (custom != null) {
+      return ProjectIconView(
+        icon: custom,
+        library: workspace.icons,
+        size: 13.5,
+        color: AppColors.textFaint,
+      );
+    }
+    if (workspace.workspaceOf(project) != null) {
+      return Icon(
+        Codicons.folderLibrary,
+        size: 12.5,
+        color: AppColors.textFaint,
+      );
+    }
+    return Icon(Codicons.folder, size: 12.5, color: AppColors.textFaint);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final content = HoverBuilder(
+      cursor: onTap == null ? MouseCursor.defer : SystemMouseCursors.click,
+      builder: (context, hovered) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: OpticalControlSurface(
+          tier: OpticalControlTier.row,
+          hovered: hovered && onTap != null,
+          enabled: onTap != null,
+          height: 24,
+          margin: EdgeInsets.fromLTRB(4, first ? 2 : 6, 4, 1),
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          borderRadius: BorderRadius.circular(5),
+          fallbackDecoration: BoxDecoration(
+            color: hovered && onTap != null
+                ? SettingsColors.hover
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(5),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                collapsed ? Codicons.chevronRight : Codicons.chevronDown,
+                size: 12,
+                color: AppColors.textFaint,
+              ),
+              const SizedBox(width: 4),
+              _buildIcon(),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  project.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: SettingsColors.textSecondary,
+                    height: 1.2,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '$count',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: SettingsColors.textQuaternary,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    return content;
+  }
+}
+
+class _SessionOptionRow extends StatelessWidget {
+  const _SessionOptionRow({
+    required this.label,
+    required this.selected,
+    required this.highlighted,
+    required this.onHover,
+    required this.onTap,
+    this.muted = false,
+    this.indent = 22,
+    this.leading,
+  });
+
+  final String label;
+  final bool selected;
+  final bool highlighted;
+  final bool muted;
+  final double indent;
+  final Widget? leading;
+  final VoidCallback onHover;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    selected: selected,
+    label: label,
+    child: HoverBuilder(
+      cursor: SystemMouseCursors.click,
+      builder: (context, hovered) {
+        final active = hovered || highlighted;
+        return MouseRegion(
+          onEnter: (_) => onHover(),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: OpticalControlSurface(
+              tier: OpticalControlTier.row,
+              hovered: active,
+              selected: selected,
+              height: 28,
+              padding: EdgeInsets.only(left: indent, right: 8),
+              borderRadius: BorderRadius.circular(6),
+              fallbackDecoration: BoxDecoration(
+                color: active
+                    ? IdeMenuColors.selectionBackground
+                    : selected
+                    ? SettingsColors.hover
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: Row(
+                children: [
+                  if (leading case final icon?) ...[
+                    icon,
+                    const SizedBox(width: 6),
+                  ],
+                  Expanded(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        height: 1.25,
+                        fontWeight: selected
+                            ? FontWeight.w500
+                            : FontWeight.normal,
+                        color: muted
+                            ? SettingsColors.textQuaternary
+                            : active
+                            ? IdeMenuColors.selectionForeground
+                            : selected
+                            ? AppColors.textPrimary
+                            : IdeMenuColors.foreground,
+                      ),
+                    ),
+                  ),
+                  if (selected) ...[
+                    const SizedBox(width: 8),
+                    Icon(
+                      Icons.check_rounded,
+                      size: 14,
+                      color: active
+                          ? IdeMenuColors.selectionForeground
+                          : AppColors.accent,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     ),
   );
 }
