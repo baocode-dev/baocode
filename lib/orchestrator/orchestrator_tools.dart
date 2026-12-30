@@ -1315,6 +1315,8 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     String title,
     String? projectPath,
     String? agentId,
+    String? model,
+    String? effort,
     String? cwd,
     String? parentSessionId,
     bool adopted,
@@ -1333,6 +1335,8 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
           title: member.name,
           projectPath: member.projectPath ?? rt.cwd,
           agentId: member.agent,
+          model: member.model.isEmpty ? null : member.model,
+          effort: member.effort.isEmpty ? null : member.effort,
           cwd:
               member.worktreePath ??
               (member.adopted ? member.projectPath : rt.cwd),

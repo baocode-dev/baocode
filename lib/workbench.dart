@@ -438,6 +438,81 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// instead of staying alive during the slide-out animation.
   final Expando<AgentThread> _lastInspectedOrchestratorChild = Expando();
 
+  /// Last `(agent, model, effort)` synced from an orchestrator board member
+  /// onto a worker's [ChatSession], so reopening the same worker preserves any
+  /// manual model pick the user made in its composer.
+  final Expando<(String, String, String)> _appliedOrchestratorMemberModel =
+      Expando();
+
+  /// Pending one-shot listeners waiting for async kernel model options (e.g.
+  /// `PluginKernel` `session/create`) to arrive before syncing a worker's model.
+  final Map<ChatSession, VoidCallback> _pendingWorkerModelSyncs =
+      Map.identity();
+
+  void _cancelPendingWorkerModelSync(ChatSession session) {
+    final listener = _pendingWorkerModelSyncs.remove(session);
+    if (listener != null && !session.isDisposed) {
+      session.removeListener(listener);
+    }
+  }
+
+  /// Syncs an orchestrator member's recorded `(agent, model, effort)` onto
+  /// [worker]'s [ChatSession] so the secondary composer's model/effort picker
+  /// shows the worker's own model (both synchronously and once async plugin
+  /// kernel options load).
+  void _syncOrchestratorWorkerModel(
+    AgentThread worker,
+    OrchestratorMemberView? member,
+  ) {
+    if (member == null || member.adopted) return;
+    final agent = member.agent.trim();
+    final model = member.model.trim();
+    final effort = member.effort.trim();
+    if (agent.isEmpty && model.isEmpty && effort.isEmpty) return;
+    final session = worker.session;
+    if (session.isDisposed || session.isStreaming) return;
+    final spec = (agent, model, effort);
+    if (_appliedOrchestratorMemberModel[session] == spec) return;
+
+    _cancelPendingWorkerModelSync(session);
+
+    bool applyNow() {
+      if (session.isDisposed || session.isStreaming) return true;
+      if (session.models == null) return false;
+      final bridge = SessionTools.orchestratorBridge;
+      if (bridge != null && agent.isNotEmpty) {
+        bridge.selectModelForAgent(
+          session,
+          agent,
+          model.isEmpty ? null : model,
+          effort: effort.isEmpty ? null : effort,
+        );
+      } else {
+        session.selectModelAndEffort(
+          agentId: agent.isEmpty ? null : agent,
+          modelId: model.isEmpty ? null : model,
+          effortId: effort.isEmpty ? null : effort,
+        );
+      }
+      _appliedOrchestratorMemberModel[session] = spec;
+      return true;
+    }
+
+    if (applyNow()) return;
+    late final VoidCallback listener;
+    listener = () {
+      if (!mounted || session.isDisposed) {
+        _cancelPendingWorkerModelSync(session);
+        return;
+      }
+      if (applyNow()) {
+        _cancelPendingWorkerModelSync(session);
+      }
+    };
+    _pendingWorkerModelSyncs[session] = listener;
+    session.addListener(listener);
+  }
+
   bool _clearInspectedFor(AgentThread thread) {
     var changed = _inspectedOrchestratorChild.remove(thread) != null;
     final before = _inspectedOrchestratorChild.length;
@@ -479,13 +554,14 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       _openAgent(worker);
       return;
     }
-    _openInspectedOrchestratorChild(coordinator, worker);
+    _openInspectedOrchestratorChild(coordinator, worker, member: member);
   }
 
   void _openInspectedOrchestratorChild(
     AgentThread coordinator,
-    AgentThread worker,
-  ) {
+    AgentThread worker, {
+    OrchestratorMemberView? member,
+  }) {
     if (identical(coordinator, worker)) {
       _closeInspectedOrchestratorChild(coordinator);
       return;
@@ -507,8 +583,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       _inspectedOrchestratorChild[coordinator] = worker;
       changed = true;
     }
-    // Lazily open/hydrate the worker session before rendering its chat view.
+    // Lazily open/hydrate the worker session before rendering its chat view,
+    // and ensure its composer displays the worker's own recorded model/effort.
     _chatSessions[worker] = worker.session;
+    _syncOrchestratorWorkerModel(worker, member);
     if (changed && mounted) setState(() {});
     _focusChat(worker);
   }
@@ -534,7 +612,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       if (coordinator != null &&
           (_workspace.grid.contains(coordinator) ||
               identical(_workspace.current, coordinator))) {
-        _openInspectedOrchestratorChild(coordinator, thread);
+        final snap = coordinator.isOpen
+            ? coordinator.session.orchestratorOrNull?.snapshot
+            : null;
+        final member = snap == null
+            ? null
+            : snap.memberByNameOrSession(SessionTools.idOf(thread)) ??
+                  (thread.id != null
+                      ? snap.memberByNameOrSession(thread.id!)
+                      : null);
+        _openInspectedOrchestratorChild(coordinator, thread, member: member);
         return;
       }
     }
@@ -1180,6 +1267,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       }
     }
 
+    if (_pendingWorkerModelSyncs.isNotEmpty) {
+      for (final session in _pendingWorkerModelSyncs.keys.toList()) {
+        if (session.isDisposed) _pendingWorkerModelSyncs.remove(session);
+      }
+    }
+
     if (_inspectedOrchestratorChild.isNotEmpty) {
       final before = _inspectedOrchestratorChild.length;
       _inspectedOrchestratorChild.removeWhere(
@@ -1497,6 +1590,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       }
     }
     _pluginPromptManager = null;
+    for (final entry in _pendingWorkerModelSyncs.entries.toList()) {
+      if (!entry.key.isDisposed) entry.key.removeListener(entry.value);
+    }
+    _pendingWorkerModelSyncs.clear();
     _sessionLinks.dispose();
     ChannelGate.current?.removeListener(_channelGateChanged);
     for (final edits in _ideAgentEdits.values) {
@@ -6221,7 +6318,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           ),
           _ => null,
         },
-        below: _branchBar(thread),
+        below: _branchBar(inspected ?? thread),
         sessions: () => _mentionable(thread),
         fileMentions: _fileMentionsOf(thread.project),
         commandFile: widget.customizations == null

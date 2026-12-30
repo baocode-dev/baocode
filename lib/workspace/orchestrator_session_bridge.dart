@@ -294,6 +294,8 @@ abstract class OrchestratorSessionBridge {
     String title,
     String? projectPath,
     String? agentId,
+    String? model,
+    String? effort,
     String? cwd,
     String? parentSessionId,
     bool adopted,
@@ -451,6 +453,35 @@ abstract class OrchestratorSessionBridge {
                 )
                 .firstOrNull ??
             pluginOpts.first;
+      }
+
+      if (wanted.isNotEmpty) {
+        final providerOpts = [
+          for (final o in options)
+            if (parsePluginModelRef(o.id) == null &&
+                (parseModelRef(o.id)?.provider.toLowerCase() ==
+                        canonicalAgent ||
+                    o.group?.id.toLowerCase() == canonicalAgent ||
+                    o.group?.label.toLowerCase() == canonicalAgent))
+              o,
+        ];
+        if (providerOpts.isNotEmpty) {
+          final rawLower = rawModel.toLowerCase();
+          return providerOpts
+                  .where((o) => o.id.toLowerCase() == rawLower)
+                  .firstOrNull ??
+              providerOpts
+                  .where((o) => o.id.toLowerCase() == wanted)
+                  .firstOrNull ??
+              providerOpts
+                  .where(
+                    (o) => parseModelRef(o.id)?.model.toLowerCase() == wanted,
+                  )
+                  .firstOrNull ??
+              providerOpts
+                  .where((o) => o.label.toLowerCase() == wanted)
+                  .firstOrNull;
+        }
       }
 
       if (wanted.isNotEmpty &&

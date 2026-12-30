@@ -909,17 +909,46 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
                   )
                   .firstOrNull ??
               pluginOptions.first;
-        } else if (wanted.isNotEmpty &&
-            !choice.options.any((o) => parsePluginModelRef(o.id) != null)) {
-          // Fallback only for mocked/non-plugin kernels that do not expose
-          // `@plugin:` options at all.
-          match =
-              choice.options
-                  .where((o) => o.id.toLowerCase() == wanted)
-                  .firstOrNull ??
-              choice.options
-                  .where((o) => o.label.toLowerCase() == wanted)
-                  .firstOrNull;
+        } else if (wanted.isNotEmpty) {
+          final providerOptions = [
+            for (final o in choice.options)
+              if (parsePluginModelRef(o.id) == null &&
+                  (parseModelRef(o.id)?.provider.toLowerCase() ==
+                          canonicalAgent ||
+                      o.group?.id.toLowerCase() == canonicalAgent ||
+                      o.group?.label.toLowerCase() == canonicalAgent))
+                o,
+          ];
+          if (providerOptions.isNotEmpty) {
+            final rawLower = rawModel.toLowerCase();
+            match =
+                providerOptions
+                    .where((o) => o.id.toLowerCase() == rawLower)
+                    .firstOrNull ??
+                providerOptions
+                    .where((o) => o.id.toLowerCase() == wanted)
+                    .firstOrNull ??
+                providerOptions
+                    .where(
+                      (o) => parseModelRef(o.id)?.model.toLowerCase() == wanted,
+                    )
+                    .firstOrNull ??
+                providerOptions
+                    .where((o) => o.label.toLowerCase() == wanted)
+                    .firstOrNull;
+          } else if (!choice.options.any(
+            (o) => parsePluginModelRef(o.id) != null,
+          )) {
+            // Fallback only for mocked/non-plugin kernels that do not expose
+            // `@plugin:` options at all.
+            match =
+                choice.options
+                    .where((o) => o.id.toLowerCase() == wanted)
+                    .firstOrNull ??
+                choice.options
+                    .where((o) => o.label.toLowerCase() == wanted)
+                    .firstOrNull;
+          }
         }
       } else if (wanted.isNotEmpty) {
         final pool = canonicalAgent == 'claude-code'

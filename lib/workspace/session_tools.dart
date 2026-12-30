@@ -942,6 +942,8 @@ abstract final class SessionTools {
               sessionId: desc.sessionId,
               title: desc.title,
               kernel: targetKernel,
+              model: desc.model,
+              effort: desc.effort,
               cwd: desc.cwd,
               parentSessionId: desc.parentSessionId,
               hideFromSidebar: !desc.adopted,

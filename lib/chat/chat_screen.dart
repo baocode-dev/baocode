@@ -1680,7 +1680,7 @@ class _ChatScreenState extends State<ChatScreen>
   /// where the row has more after it (the IDE's status bar's items).
   Widget _buildFoot() {
     final below = _agentShown == null ? widget.below : null;
-    final meter = _agentShown == null
+    final meter = _agentShown == null && widget.secondaryConversation == null
         ? ListenableBuilder(
             listenable: _session,
             builder: (context, _) => switch (_session.context) {

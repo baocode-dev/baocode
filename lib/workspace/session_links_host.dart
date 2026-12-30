@@ -224,6 +224,8 @@ class WorkspaceSessionLinks extends ChangeNotifier
       sessionId: desc.sessionId,
       title: desc.title,
       kernel: kernel,
+      model: desc.model,
+      effort: desc.effort,
       cwd: desc.cwd,
       parentSessionId: desc.parentSessionId,
       hideFromSidebar: !desc.adopted,

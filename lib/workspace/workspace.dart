@@ -5444,6 +5444,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     required String sessionId,
     required String title,
     KernelDescriptor? kernel,
+    String? model,
+    String? effort,
     String? cwd,
     String? parentSessionId,
     String? workerName,
@@ -5492,10 +5494,17 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final workerDisallowedTools = hideFromSidebar
         ? const ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode']
         : const <String>[];
+    final trimmedModel = model?.trim();
+    final trimmedEffort = effort?.trim();
     final settings = _sanitizeModeForAgent(
       _setUp(project.path, {
         ..._preferredSettingsFor(project.path),
         KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
+        ...?_agentSettings[trimmedId],
+        if (trimmedModel != null && trimmedModel.isNotEmpty)
+          KernelChoiceKind.model.name: trimmedModel,
+        if (trimmedEffort != null && trimmedEffort.isNotEmpty)
+          KernelChoiceKind.effort.name: trimmedEffort,
         KernelChoiceKind.mode.name: 'agent',
         if (hideFromSidebar)
           KernelChoiceKind.permission.name: 'bypassPermissions',
