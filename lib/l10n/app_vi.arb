@@ -4494,5 +4494,7 @@
   "voiceMicPermissionDenied": "Quyền micro bị từ chối. Hãy bật trong cài đặt quyền riêng tư của hệ thống.",
   "voiceNoMicDevice": "Không tìm thấy thiết bị micro khả dụng.",
   "voiceNoLinuxAudioBackend": "Không tìm thấy công cụ thu âm Linux. Hãy cài đặt PipeWire (pw-record), PulseAudio (parec) hoặc ALSA (arecord).",
-  "voiceInputFailed": "Nhập giọng nói thất bại: {error}"
+  "voiceInputFailed": "Nhập giọng nói thất bại: {error}",
+  "sidebarTagFilterEmpty": "Không có cuộc trò chuyện nào khớp với thẻ đã chọn",
+  "sidebarTagFilterClear": "Xóa bộ lọc"
 }

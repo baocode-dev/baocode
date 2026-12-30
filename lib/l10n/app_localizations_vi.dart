@@ -16711,4 +16711,11 @@ class AppLocalizationsVi extends AppLocalizations {
   String voiceInputFailed(String error) {
     return 'Nhập giọng nói thất bại: $error';
   }
+
+  @override
+  String get sidebarTagFilterEmpty =>
+      'Không có cuộc trò chuyện nào khớp với thẻ đã chọn';
+
+  @override
+  String get sidebarTagFilterClear => 'Xóa bộ lọc';
 }

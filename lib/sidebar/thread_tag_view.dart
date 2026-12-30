@@ -8,6 +8,9 @@ import '../ide/ide_hover.dart';
 import '../ide/ide_menu.dart' show IdeMenuColors;
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
+import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/thread_tag.dart';
 
@@ -531,6 +534,277 @@ class _MenuTagActionButton extends StatelessWidget {
             );
           },
         ),
+      ),
+    );
+  }
+}
+
+/// Right-hand column rendered beside the sidebar grouping/sort menu for
+/// multi-select conversation tag filtering.
+///
+/// Matches the "All" state-machine semantics of the priority filter bar:
+/// - Empty [selectedTagIds] checks "All" (shows all conversations including
+///   untagged ones).
+/// - Tapping a tag toggles it in [selectedTagIds] without closing the popover,
+///   supporting multi-select; unselecting the last tag returns to "All".
+/// - Tapping "All" clears all active tag filters immediately.
+class ThreadTagFilterPanel extends StatelessWidget {
+  const ThreadTagFilterPanel({
+    super.key,
+    required this.tags,
+    required this.selectedTagIds,
+    required this.onClear,
+    required this.onToggle,
+  });
+
+  /// Height cap for the tag list (~8 rows at 28px each before scrolling).
+  static const maxListHeight = 224.0;
+  static const rowHeight = 28.0;
+
+  final List<ThreadTag> tags;
+  final Set<String> selectedTagIds;
+  final VoidCallback onClear;
+  final ValueChanged<ThreadTag> onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final allSelected = selectedTagIds.isEmpty;
+    final dividerColor =
+        ThemeSurfaceStyle.current?.cardHeaderDividerColor ??
+        themeColors['menu.separatorBackground'];
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _TagFilterRow(
+          label: l10n.sidebarAttentionFilterAll,
+          checked: allSelected,
+          onTap: onClear,
+          content: (context, foreground, hovered, onSolidSelection) => Row(
+            children: [
+              Icon(
+                Codicons.layers,
+                size: 14,
+                color: hovered || allSelected
+                    ? foreground
+                    : AppColors.textMuted,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  l10n.sidebarAttentionFilterAll,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: foreground,
+                    fontSize: 12.5,
+                    fontWeight: allSelected ? FontWeight.w500 : null,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        Container(
+          height: 1,
+          margin: const EdgeInsets.symmetric(vertical: 4, horizontal: 4),
+          color: dividerColor,
+        ),
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: maxListHeight),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final tag in tags)
+                  _TagFilterRow(
+                    label: threadTagDisplayLabel(tag, l10n),
+                    checked: selectedTagIds.contains(tag.id),
+                    onTap: () => onToggle(tag),
+                    content: (context, foreground, hovered, onSolidSelection) =>
+                        Row(
+                          children: [
+                            if (tag.isColorOnly) ...[
+                              ThreadTagChip(
+                                tag: tag,
+                                onSolidSelection: onSolidSelection,
+                              ),
+                              const SizedBox(width: 7),
+                              Flexible(
+                                child: Text(
+                                  threadTagColorName(tag.color, l10n),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color:
+                                        hovered ||
+                                            selectedTagIds.contains(tag.id)
+                                        ? foreground
+                                        : AppColors.textMuted,
+                                    fontSize: 12.5,
+                                    fontWeight: selectedTagIds.contains(tag.id)
+                                        ? FontWeight.w500
+                                        : null,
+                                  ),
+                                ),
+                              ),
+                            ] else
+                              Flexible(
+                                child: ThreadTagChip(
+                                  tag: tag,
+                                  maxLabelWidth: 124,
+                                  onSolidSelection: onSolidSelection,
+                                ),
+                              ),
+                          ],
+                        ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TagFilterRow extends StatelessWidget {
+  const _TagFilterRow({
+    required this.label,
+    required this.checked,
+    required this.onTap,
+    required this.content,
+  });
+
+  final String label;
+  final bool checked;
+  final VoidCallback onTap;
+  final Widget Function(
+    BuildContext context,
+    Color foreground,
+    bool hovered,
+    bool onSolidSelection,
+  )
+  content;
+
+  Widget _surface({
+    required ThemeSurfaceStyle? style,
+    required Color? outline,
+    required bool highlighted,
+    required Widget child,
+  }) {
+    if (style != null) {
+      final showRim = checked || highlighted;
+      return OpticalHoverRim(
+        scale: SpecularScale.compact,
+        borderRadius: BorderRadius.circular(6),
+        selected: checked,
+        showStaticRim: showRim,
+        staticRimTopColor: checked
+            ? style.menuSelectedRimTop
+            : highlighted
+            ? style.hoverRimTop
+            : null,
+        staticRimBottomColor: checked
+            ? style.menuSelectedRimBottom
+            : highlighted
+            ? style.hoverRimBottom
+            : null,
+        showInnerTopHighlight: false,
+        enabled: !themeColors.highContrast,
+        height: ThreadTagFilterPanel.rowHeight,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        backgroundDuration: const Duration(milliseconds: 110),
+        backgroundGradient: checked
+            ? LinearGradient(
+                colors: [
+                  style.menuSelectedFillStart,
+                  style.menuSelectedFillEnd,
+                ],
+              )
+            : highlighted
+            ? LinearGradient(colors: [style.hoverFillStart, style.hoverFillEnd])
+            : null,
+        child: child,
+      );
+    }
+    return Container(
+      height: ThreadTagFilterPanel.rowHeight,
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      decoration: BoxDecoration(
+        color: highlighted
+            ? IdeMenuColors.selectionBackground
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(5),
+      ),
+      foregroundDecoration: outline == null
+          ? null
+          : BoxDecoration(
+              border: Border.all(color: outline),
+              borderRadius: BorderRadius.circular(5),
+            ),
+      child: child,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
+    return Semantics(
+      button: true,
+      selected: checked,
+      label: label,
+      child: HoverBuilder(
+        cursor: SystemMouseCursors.click,
+        builder: (context, hovered) {
+          final foreground = style != null && (hovered || checked)
+              ? AppColors.textPrimary
+              : hovered
+              ? IdeMenuColors.selectionForeground
+              : IdeMenuColors.foreground;
+          final outline = hovered && colors.highContrast
+              ? IdeMenuColors.selectionBorder
+              : null;
+          final onSolidSelection =
+              hovered &&
+              style == null &&
+              !colors.dark &&
+              IdeMenuColors.selectionForeground.computeLuminance() > 0.5;
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: _surface(
+              style: style,
+              outline: outline,
+              highlighted: hovered,
+              child: Row(
+                children: [
+                  Expanded(
+                    child: content(
+                      context,
+                      foreground,
+                      hovered,
+                      onSolidSelection,
+                    ),
+                  ),
+                  if (checked) ...[
+                    const SizedBox(width: 6),
+                    Icon(
+                      Icons.check_rounded,
+                      size: 14,
+                      color: style != null
+                          ? style.selectedTimeColor
+                          : foreground,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }

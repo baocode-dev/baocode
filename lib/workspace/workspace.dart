@@ -3406,6 +3406,48 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   bool hasThreadTag(AgentThread thread, String tagId) =>
       _tagIdsOf(thread).contains(tagId);
 
+  /// Active sidebar tag filter (in-memory view state). Empty means "All"
+  /// (all conversations including untagged ones are shown).
+  final Set<String> _sidebarTagFilter = {};
+
+  /// Tag IDs currently filtering sidebar and attention conversations.
+  Set<String> get sidebarTagFilter => Set.unmodifiable(_sidebarTagFilter);
+
+  /// Whether any sidebar tag filter is currently active.
+  bool get hasSidebarTagFilter => _sidebarTagFilter.isNotEmpty;
+
+  /// Whether [tagId] is currently active in the sidebar tag filter.
+  bool isSidebarTagFilterSelected(String tagId) =>
+      _sidebarTagFilter.contains(tagId);
+
+  /// Whether [thread] passes the active sidebar tag filter.
+  /// Empty filter ("All") matches every conversation; non-empty matches any
+  /// conversation carrying at least one selected tag.
+  bool matchesSidebarTagFilter(AgentThread thread) {
+    if (_sidebarTagFilter.isEmpty) return true;
+    for (final id in _tagIdsOf(thread)) {
+      if (_sidebarTagFilter.contains(id)) return true;
+    }
+    return false;
+  }
+
+  /// Toggles [tagId] in the sidebar tag filter. Unselecting the last active
+  /// tag automatically returns to "All".
+  void toggleSidebarTagFilter(String tagId) {
+    if (!_threadTags.any((tag) => tag.id == tagId)) return;
+    if (!_sidebarTagFilter.remove(tagId)) {
+      _sidebarTagFilter.add(tagId);
+    }
+    notifyListeners();
+  }
+
+  /// Clears all active sidebar tag filters, returning to "All".
+  void clearSidebarTagFilter() {
+    if (_sidebarTagFilter.isEmpty) return;
+    _sidebarTagFilter.clear();
+    notifyListeners();
+  }
+
   /// Creates a new tag definition, optionally attaching it to [attachTo].
   ThreadTag createThreadTag({
     String label = '',
@@ -3458,6 +3500,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       tags.remove(id);
       return tags.isEmpty;
     });
+    _sidebarTagFilter.remove(id);
     _save();
     notifyListeners();
     return true;
@@ -4183,6 +4226,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
           _threadTags.add(tag);
         }
       }
+      _sidebarTagFilter.retainWhere(seen.contains);
     }
     if (kept['threadTagLinks'] case final Map<Object?, Object?> rawLinks) {
       final knownIds = {for (final tag in _threadTags) tag.id};

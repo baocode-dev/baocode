@@ -9,6 +9,7 @@ import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/sidebar/sidebar.dart';
+import 'package:baocode/sidebar/sidebar_attention.dart';
 import 'package:baocode/sidebar/thread_tag_picker.dart';
 import 'package:baocode/sidebar/thread_tag_view.dart';
 import 'package:baocode/workspace/preference_store.dart';
@@ -43,27 +44,27 @@ class _KeptCatalog implements SessionCatalog {
   Future<void> delete(String id) async {}
 }
 
-SessionRecord _kept(String id, int minutesAgo) => SessionRecord(
-  id: id,
-  title: 'Chat $id',
-  updatedAt: DateTime.now().subtract(Duration(minutes: minutesAgo)),
-  cwd: '/tmp/project',
-);
+SessionRecord _kept(String id, int minutesAgo, {String cwd = '/tmp/project'}) =>
+    SessionRecord(
+      id: id,
+      title: 'Chat $id',
+      updatedAt: DateTime.now().subtract(Duration(minutes: minutesAgo)),
+      cwd: cwd,
+    );
 
 Future<Workspace> _pumpApp(
   WidgetTester tester, {
   PreferenceStore? preferences,
+  List<SessionRecord>? records,
 }) async {
   tester.view.physicalSize = const Size(1400, 900);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
   addTearDown(ThreadTagPicker.close);
 
-  final catalog = _KeptCatalog([
-    _kept('a1', 1),
-    _kept('a2', 2),
-    _kept('a3', 3),
-  ]);
+  final catalog = _KeptCatalog(
+    records ?? [_kept('a1', 1), _kept('a2', 2), _kept('a3', 3)],
+  );
   late final KernelDescriptor claude;
   claude = KernelDescriptor(
     id: 'claude-code',
@@ -105,6 +106,9 @@ Finder _pickerButton(String label) =>
 
 Finder _menuTagButton(String label) =>
     _semanticButton(find.byType(ThreadTagMenuSection), label);
+
+Finder _filterTagButton(String label) =>
+    _semanticButton(find.byType(ThreadTagFilterPanel), label);
 
 AgentThread _thread(Workspace workspace, String id) =>
     workspace.threads.firstWhere((t) => t.record?.id == id);
@@ -786,6 +790,299 @@ void main() {
         final sectionRect = tester.getRect(find.byType(ThreadTagMenuSection));
         final p0Rect = tester.getRect(_menuTagButton('P0'));
         expect(p0Rect.width, lessThan(sectionRect.width * 0.6));
+      },
+    );
+  });
+
+  group('Grouping dropdown two-column tag filter', () {
+    testWidgets(
+      'omits right tag column when workspace has no tags and reveals two-column layout once tags exist',
+      (tester) async {
+        final workspace = await _pumpApp(tester);
+
+        // No tags yet -> single-column grouping menu without ThreadTagFilterPanel.
+        await tester.tap(_inSidebar(find.bySemanticsLabel('By project')));
+        await _settleMenu(tester);
+        expect(find.text('Folder tree'), findsOneWidget);
+        expect(find.text('Recent activity'), findsOneWidget);
+        expect(find.byType(ThreadTagFilterPanel), findsNothing);
+
+        // Dismiss menu, create tags, reopen -> two-column layout with natural-width tag pills.
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await _settleMenu(tester);
+        workspace.createThreadTag(label: 'Bug', color: 'charts.red');
+        workspace.createThreadTag(label: 'Ship', color: 'charts.green');
+        workspace.createThreadTag(color: 'charts.blue');
+        await tester.pump();
+
+        await tester.tap(_inSidebar(find.bySemanticsLabel('By project')));
+        await _settleMenu(tester);
+        expect(find.text('Folder tree'), findsOneWidget);
+        expect(find.text('Manual'), findsOneWidget);
+        expect(find.byType(ThreadTagFilterPanel), findsOneWidget);
+        expect(_filterTagButton('All'), findsOneWidget);
+        expect(_filterTagButton('Bug'), findsOneWidget);
+        expect(_filterTagButton('Ship'), findsOneWidget);
+        expect(_filterTagButton('Blue'), findsOneWidget);
+
+        // Right column sits to the right of left column items.
+        final leftRect = tester.getRect(find.text('Folder tree'));
+        final panelRect = tester.getRect(find.byType(ThreadTagFilterPanel));
+        expect(panelRect.left, greaterThan(leftRect.right));
+
+        // Colored tag pill inside right column keeps natural content width (never stretched).
+        final bugChip = find.descendant(
+          of: _filterTagButton('Bug'),
+          matching: find.byType(ThreadTagChip),
+        );
+        expect(bugChip, findsOneWidget);
+        expect(tester.getRect(bugChip).width, lessThan(panelRect.width * 0.55));
+      },
+    );
+
+    testWidgets(
+      'supports All / multi-select / last-uncheck fallback while keeping dropdown open and showing active count',
+      (tester) async {
+        final workspace = await _pumpApp(tester);
+        final t1 = _thread(workspace, 'a1');
+        final t2 = _thread(workspace, 'a2');
+        final bug = workspace.createThreadTag(
+          label: 'Bug',
+          color: 'charts.red',
+          attachTo: [t1],
+        );
+        final ship = workspace.createThreadTag(
+          label: 'Ship',
+          color: 'charts.green',
+          attachTo: [t2],
+        );
+        final empty = workspace.createThreadTag(
+          label: 'Unused',
+          color: 'charts.purple',
+        );
+        await tester.pump();
+
+        await tester.tap(_inSidebar(find.bySemanticsLabel('By project')));
+        await _settleMenu(tester);
+
+        // Initially "All" is checked and all 3 chats (including untagged a3) are shown.
+        expect(
+          find.descendant(
+            of: _filterTagButton('All'),
+            matching: find.byIcon(Icons.check_rounded),
+          ),
+          findsOneWidget,
+        );
+        expect(_inSidebar(find.text('Chat a1')), findsOneWidget);
+        expect(_inSidebar(find.text('Chat a2')), findsOneWidget);
+        expect(_inSidebar(find.text('Chat a3')), findsOneWidget);
+
+        // Tap 'Bug' -> popover stays open, filters to a1, trigger displays active count '1'.
+        await tester.tap(_filterTagButton('Bug'));
+        await tester.pump();
+        expect(find.byType(ThreadTagFilterPanel), findsOneWidget);
+        expect(workspace.sidebarTagFilter, {bug.id});
+        expect(_inSidebar(find.text('1')), findsOneWidget);
+        expect(_inSidebar(find.text('Chat a1')), findsOneWidget);
+        expect(_inSidebar(find.text('Chat a2')), findsNothing);
+        expect(_inSidebar(find.text('Chat a3')), findsNothing);
+        expect(
+          find.descendant(
+            of: _filterTagButton('All'),
+            matching: find.byIcon(Icons.check_rounded),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: _filterTagButton('Bug'),
+            matching: find.byIcon(Icons.check_rounded),
+          ),
+          findsOneWidget,
+        );
+
+        // Tap 'Ship' -> popover STILL stays open, multi-select union shows a1 + a2 (not a3).
+        await tester.tap(_filterTagButton('Ship'));
+        await tester.pump();
+        expect(find.byType(ThreadTagFilterPanel), findsOneWidget);
+        expect(workspace.sidebarTagFilter, {bug.id, ship.id});
+        expect(_inSidebar(find.text('2')), findsOneWidget);
+        expect(_inSidebar(find.text('Chat a1')), findsOneWidget);
+        expect(_inSidebar(find.text('Chat a2')), findsOneWidget);
+        expect(_inSidebar(find.text('Chat a3')), findsNothing);
+
+        // Untoggle 'Bug', then untoggle 'Ship' -> returns automatically to "All".
+        await tester.tap(_filterTagButton('Bug'));
+        await tester.pump();
+        expect(workspace.sidebarTagFilter, {ship.id});
+        expect(_inSidebar(find.text('1')), findsOneWidget);
+
+        await tester.tap(_filterTagButton('Ship'));
+        await tester.pump();
+        expect(workspace.hasSidebarTagFilter, isFalse);
+        expect(_inSidebar(find.text('1')), findsNothing);
+        expect(
+          find.descendant(
+            of: _filterTagButton('All'),
+            matching: find.byIcon(Icons.check_rounded),
+          ),
+          findsOneWidget,
+        );
+        expect(_inSidebar(find.text('Chat a3')), findsOneWidget);
+
+        // Select 'Bug', then tap 'All' -> clears back to "All" while menu remains open.
+        await tester.tap(_filterTagButton('Bug'));
+        await tester.pump();
+        expect(workspace.sidebarTagFilter, {bug.id});
+        await tester.tap(_filterTagButton('All'));
+        await tester.pump();
+        expect(find.byType(ThreadTagFilterPanel), findsOneWidget);
+        expect(workspace.hasSidebarTagFilter, isFalse);
+
+        // Filter by tag with 0 matching threads -> shows empty state + 1-click Clear filter.
+        await tester.tap(_filterTagButton('Unused'));
+        await tester.pump();
+        expect(workspace.sidebarTagFilter, {empty.id});
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await _settleMenu(tester);
+        expect(
+          _inSidebar(find.text('No conversations match the selected tags')),
+          findsOneWidget,
+        );
+        await tester.tap(_inSidebar(find.text('Clear filter')));
+        await tester.pump();
+        expect(workspace.hasSidebarTagFilter, isFalse);
+        expect(_inSidebar(find.text('Chat a1')), findsOneWidget);
+        expect(_inSidebar(find.text('Chat a3')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'composes tag filtering across all 4 grouping modes, pinned threads, priority attention, and deleting active tag',
+      (tester) async {
+        final workspace = await _pumpApp(
+          tester,
+          records: [
+            _kept('p1', 1, cwd: '/tmp/work/alpha'),
+            _kept('p2', 2, cwd: '/tmp/work/alpha'),
+            _kept('b1', 3, cwd: '/tmp/work/beta'),
+            _kept('b2', 60 * 48, cwd: '/tmp/work/beta'),
+          ],
+        );
+        final p1 = _thread(workspace, 'p1');
+        final b1 = _thread(workspace, 'b1');
+
+        workspace.setPinned(p1, true);
+        final hot = workspace.createThreadTag(
+          label: 'Hot',
+          color: 'charts.red',
+          attachTo: [p1, b1],
+        );
+        workspace.toggleSidebarTagFilter(hot.id);
+        await tester.pump();
+
+        // 1. Project grouping: pinned p1 + beta/b1 shown; p2 & b2 hidden.
+        expect(_inSidebar(find.textContaining('Chat p1')), findsOneWidget);
+        expect(_inSidebar(find.textContaining('Chat b1')), findsOneWidget);
+        expect(_inSidebar(find.textContaining('Chat p2')), findsNothing);
+        expect(_inSidebar(find.textContaining('Chat b2')), findsNothing);
+
+        // 2. Folders grouping: keeps filtered threads only.
+        workspace.sidebarGrouping = SidebarGrouping.folders.name;
+        await tester.pump();
+        expect(_inSidebar(find.textContaining('Chat p1')), findsOneWidget);
+        expect(_inSidebar(find.textContaining('Chat b1')), findsOneWidget);
+        expect(_inSidebar(find.textContaining('Chat p2')), findsNothing);
+
+        // 3. Date grouping: keeps filtered threads only.
+        workspace.sidebarGrouping = SidebarGrouping.time.name;
+        await tester.pump();
+        expect(_inSidebar(find.textContaining('Chat p1')), findsOneWidget);
+        expect(_inSidebar(find.textContaining('Chat b1')), findsOneWidget);
+        expect(_inSidebar(find.textContaining('Chat p2')), findsNothing);
+        expect(_inSidebar(find.textContaining('Chat b2')), findsNothing);
+
+        // 4. Status grouping: keeps filtered threads only.
+        workspace.sidebarGrouping = SidebarGrouping.status.name;
+        await tester.pump();
+        expect(_inSidebar(find.textContaining('Chat p1')), findsOneWidget);
+        expect(_inSidebar(find.textContaining('Chat b1')), findsOneWidget);
+        expect(_inSidebar(find.textContaining('Chat p2')), findsNothing);
+
+        // 5. Priority attention popover respects active tag filter + project filter + search.
+        await tester.tap(find.byKey(sidebarAttentionButtonKey));
+        await _settleMenu(tester);
+        Finder inAttention(Finder f) => find.descendant(
+          of: find.byKey(sidebarAttentionPopoverKey),
+          matching: f,
+        );
+        expect(inAttention(find.text('Chat p1')), findsOneWidget);
+        expect(inAttention(find.text('Chat b1')), findsOneWidget);
+        expect(inAttention(find.text('Chat p2')), findsNothing);
+
+        // Stack project filter chip ('beta') on top of tag filter.
+        await tester.tap(
+          inAttention(
+            find.byKey(
+              const ValueKey('sidebar-attention-project-/tmp/work/beta'),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(inAttention(find.text('Chat b1')), findsOneWidget);
+        expect(inAttention(find.text('Chat p1')), findsNothing);
+
+        // Stack search query on top of project + tag filter.
+        await tester.enterText(
+          find.byKey(sidebarAttentionSearchFieldKey),
+          'b1',
+        );
+        await tester.pump();
+        expect(inAttention(find.text('Chat b1')), findsOneWidget);
+        await tester.tap(find.byKey(sidebarAttentionFilterAllKey));
+        await tester.pump();
+        await tester.enterText(find.byKey(sidebarAttentionSearchFieldKey), '');
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await _settleMenu(tester);
+
+        // 6. Deleting the active tag automatically resets to "All" and restores every thread.
+        workspace.deleteThreadTag(hot.id);
+        await tester.pump();
+        expect(workspace.hasSidebarTagFilter, isFalse);
+        expect(_inSidebar(find.textContaining('Chat p1')), findsOneWidget);
+        expect(_inSidebar(find.textContaining('Chat p2')), findsOneWidget);
+        expect(_inSidebar(find.textContaining('Chat b1')), findsOneWidget);
+        expect(_inSidebar(find.textContaining('Chat b2')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'caps right tag filter column height and scrolls cleanly when more than 8 tags exist',
+      (tester) async {
+        final workspace = await _pumpApp(tester);
+        for (var i = 1; i <= 12; i++) {
+          workspace.createThreadTag(
+            label: i == 1 ? 'VeryLongFilterTagNameExceedingColumn' : 'Tag $i',
+            color: ThreadTag.palette[i % ThreadTag.palette.length],
+          );
+        }
+        await tester.pump();
+
+        await tester.tap(_inSidebar(find.bySemanticsLabel('By project')));
+        await _settleMenu(tester);
+        expect(tester.takeException(), isNull);
+
+        final panel = find.byType(ThreadTagFilterPanel);
+        expect(panel, findsOneWidget);
+        final scroll = find.descendant(
+          of: panel,
+          matching: find.byType(SingleChildScrollView),
+        );
+        expect(
+          tester.getRect(scroll).height,
+          lessThanOrEqualTo(ThreadTagFilterPanel.maxListHeight + 1),
+        );
       },
     );
   });

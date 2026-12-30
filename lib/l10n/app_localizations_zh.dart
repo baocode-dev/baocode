@@ -15734,4 +15734,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String voiceInputFailed(String error) {
     return '语音输入失败：$error';
   }
+
+  @override
+  String get sidebarTagFilterEmpty => '没有匹配所选标签的对话';
+
+  @override
+  String get sidebarTagFilterClear => '清除筛选';
 }

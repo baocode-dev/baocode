@@ -16716,4 +16716,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String voiceInputFailed(String error) {
     return 'Voice input failed: $error';
   }
+
+  @override
+  String get sidebarTagFilterEmpty =>
+      'No conversations match the selected tags';
+
+  @override
+  String get sidebarTagFilterClear => 'Clear filter';
 }

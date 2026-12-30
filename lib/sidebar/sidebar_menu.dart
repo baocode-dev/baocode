@@ -81,12 +81,23 @@ class SidebarMenu extends StatefulWidget {
     required this.builder,
     this.placement = (side: FloatingSide.bottom, align: FloatingAlign.start),
     this.width = 184,
+    this.sidePanelBuilder,
+    this.sidePanelWidth = 176,
   });
 
   final List<SidebarMenuItem> Function() items;
   final Widget Function(BuildContext context, SidebarMenuState menu) builder;
   final FloatingPlacement placement;
   final double width;
+
+  /// Optional right-hand column rendered beside [items] inside the same menu
+  /// surface, separated by a 1px vertical hairline divider. Returning `null`
+  /// renders the standard single-column menu.
+  final Widget? Function(BuildContext context, VoidCallback close)?
+  sidePanelBuilder;
+
+  /// Width of the right-hand column built by [sidePanelBuilder].
+  final double sidePanelWidth;
 
   @override
   State<SidebarMenu> createState() => SidebarMenuState();
@@ -203,19 +214,48 @@ class SidebarMenuState extends State<SidebarMenu> {
 
   Widget _buildMenu(BuildContext context) {
     final items = widget.items();
+    final sidePanel = widget.sidePanelBuilder?.call(context, close);
+    final leftColumn = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final item in items)
+          if (item.divider)
+            const _MenuDivider()
+          else if (item.customBuilder case final builder?)
+            builder(context, close)
+          else
+            _MenuRow(item: item, onTap: () => _select(item)),
+      ],
+    );
+    if (sidePanel == null) {
+      return _MenuSurface(width: widget.width, child: leftColumn);
+    }
+    const dividerGap = 9.0;
+    final leftWidth = widget.width - 10.0;
+    final totalWidth = widget.width + dividerGap + widget.sidePanelWidth;
+    final dividerColor =
+        ThemeSurfaceStyle.current?.cardHeaderDividerColor ??
+        themeColors['menu.separatorBackground'];
     return _MenuSurface(
-      width: widget.width,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      width: totalWidth,
+      child: Stack(
         children: [
-          for (final item in items)
-            if (item.divider)
-              const _MenuDivider()
-            else if (item.customBuilder case final builder?)
-              builder(context, close)
-            else
-              _MenuRow(item: item, onTap: () => _select(item)),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SizedBox(width: leftWidth, child: leftColumn),
+              const SizedBox(width: dividerGap),
+              Expanded(child: sidePanel),
+            ],
+          ),
+          Positioned(
+            left: leftWidth + 4,
+            top: 4,
+            bottom: 4,
+            width: 1,
+            child: ColoredBox(color: dividerColor),
+          ),
         ],
       ),
     );
