@@ -445,6 +445,12 @@ class BaoWindow: NSWindow {
       let pasteboard = NSPasteboard.general
       result(pasteboard.canReadObject(
         forClasses: [NSString.self, NSURL.self, NSImage.self], options: nil))
+    case "pasteboardState":
+      let pasteboard = NSPasteboard.general
+      result([
+        "changeCount": pasteboard.changeCount,
+        "isEmpty": (pasteboard.types ?? []).isEmpty,
+      ])
     case "hasPasteboardText":
       // The text fields' Paste (the engine's Clipboard.hasStrings, see
       // lib/platform/app_binding.dart): the types alone. Reading the text

@@ -596,9 +596,34 @@ abstract final class WindowControls {
     if (AppPlatform.isLinux) return true;
     if (!hasNativeMenus) return false;
     try {
-      return await _channel.invokeMethod<bool>('canPaste') ?? false;
+      if (await _channel.invokeMethod<bool>('canPaste') ?? false) return true;
     } on MissingPluginException {
       return false;
+    }
+    if (!AppPlatform.isMacOS) return false;
+    final fallback = await uuRemoteClearedPasteFallback(
+      readPasteboardState: pasteboardState,
+    );
+    return fallback.isNotEmpty;
+  }
+
+  /// Snapshot of the macOS general pasteboard (`changeCount` and whether it
+  /// currently holds no types), without reading any pasteboard data.
+  static Future<PasteboardState?> pasteboardState() async {
+    if (!AppPlatform.isMacOS) return null;
+    try {
+      final state = await _main.invokeMapMethod<Object?, Object?>(
+        'pasteboardState',
+      );
+      if (state case {
+        'changeCount': final int changeCount,
+        'isEmpty': final bool isEmpty,
+      }) {
+        return (changeCount: changeCount, isEmpty: isEmpty);
+      }
+      return null;
+    } on MissingPluginException {
+      return null;
     }
   }
 
@@ -662,8 +687,15 @@ abstract final class WindowControls {
     bool materialize = true,
   }) async {
     final files = await _files('readPasteboardFiles');
-    if (!materialize || files.isEmpty || !AppPlatform.isMacOS) return files;
-    return resolveUuRemotePasteFiles(files);
+    if (!AppPlatform.isMacOS) return files;
+    if (files.isEmpty) {
+      return uuRemoteClearedPasteFallback(readPasteboardState: pasteboardState);
+    }
+    if (!materialize) return files;
+    return resolveUuRemotePasteFiles(
+      files,
+      readPasteboardState: pasteboardState,
+    );
   }
 
   /// Puts [paths] on the clipboard as files, as Finder and Explorer copy

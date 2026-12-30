@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:baocode/chat/composer/composer_files.dart';
+import 'package:baocode/platform/uuremote_paste.dart' show PasteboardState;
 import 'package:baocode/platform/uuremote_paste_io.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -86,14 +87,20 @@ void main() {
     UuRemotePasteResolver makeResolver({
       Duration initialTimeout = const Duration(seconds: 2),
       Duration transferTimeout = const Duration(seconds: 5),
+      Future<PasteboardState?> Function()? readPasteboardState,
+      Duration pendingClearWindow = const Duration(seconds: 5),
+      DateTime Function()? now,
     }) => UuRemotePasteResolver(
       stagingParent: () => stagingParent.path,
       cacheRoot: () => cacheRoot.path,
+      readPasteboardState: readPasteboardState,
       pollInterval: const Duration(milliseconds: 15),
       initialTimeout: initialTimeout,
       transferTimeout: transferTimeout,
       settleDuration: const Duration(milliseconds: 50),
       zeroByteSettleDuration: const Duration(milliseconds: 100),
+      pendingClearWindow: pendingClearWindow,
+      now: now,
     );
 
     /// Simulates `com.netease.uuremote.server` watching [stagingParent] for a
@@ -279,6 +286,89 @@ void main() {
       expect(await resolver.resolve([ComposerFile(missingPath)]), isEmpty);
       expect(await resolver.resolve([ComposerFile(timedOut.path)]), isEmpty);
       expect(await stagingParent.list().toList(), isEmpty);
+    });
+
+    test('serves cached files on repeat paste after UU Remote clears pasteboard', () async {
+      final sentinel = createSentinel('.uuremote_clears_pb');
+      PasteboardState pb = (changeCount: 100, isEmpty: false);
+
+      final timer = startFakeUuRemote(
+        sentinelName: '.uuremote_clears_pb',
+        onTrigger: (dir) async {
+          await File(p.join(dir.path, 'wechat.png')).writeAsBytes([1, 2, 3]);
+          // Mimic UURemoteServer calling NSPasteboard.general.clearContents().
+          pb = (changeCount: 101, isEmpty: true);
+        },
+      );
+      addTearDown(timer.cancel);
+
+      final resolver = makeResolver(readPasteboardState: () async => pb);
+      final first = await resolver.resolve([ComposerFile(sentinel.path)]);
+      expect(first, hasLength(1));
+      expect(first.single.name, 'wechat.png');
+
+      // Repeated pastes see an empty pasteboard at changeCount 101.
+      expect(await resolver.fallbackIfCleared(), first);
+      expect(await resolver.fallbackIfCleared(), first);
+
+      // Copying anything new invalidates the cleared fallback immediately.
+      pb = (changeCount: 102, isEmpty: false);
+      expect(await resolver.fallbackIfCleared(), isEmpty);
+
+      // Even if the clipboard is later cleared again, the old fallback stays gone.
+      pb = (changeCount: 103, isEmpty: true);
+      expect(await resolver.fallbackIfCleared(), isEmpty);
+    });
+
+    test('promotes pending fallback when UU Remote clears pasteboard slightly after settle', () async {
+      final sentinel = createSentinel('.uuremote_late_clear');
+      PasteboardState pb = (changeCount: 200, isEmpty: false);
+
+      final timer = startFakeUuRemote(
+        sentinelName: '.uuremote_late_clear',
+        onTrigger: (dir) async {
+          await File(p.join(dir.path, 'late.png')).writeAsBytes([4, 5, 6]);
+        },
+      );
+      addTearDown(timer.cancel);
+
+      final resolver = makeResolver(readPasteboardState: () async => pb);
+      final first = await resolver.resolve([ComposerFile(sentinel.path)]);
+      expect(first, hasLength(1));
+
+      // UURemoteServer clears the pasteboard after resolve() returned.
+      pb = (changeCount: 201, isEmpty: true);
+      expect(await resolver.fallbackIfCleared(), first);
+      // Now pinned to changeCount 201.
+      expect(await resolver.fallbackIfCleared(), first);
+
+      // An unrelated subsequent clear bumps changeCount and invalidates it.
+      pb = (changeCount: 202, isEmpty: true);
+      expect(await resolver.fallbackIfCleared(), isEmpty);
+    });
+
+    test('does not arm cleared fallback if user copied something else during transfer', () async {
+      final sentinel = createSentinel('.uuremote_concurrent_copy');
+      PasteboardState pb = (changeCount: 300, isEmpty: false);
+
+      final timer = startFakeUuRemote(
+        sentinelName: '.uuremote_concurrent_copy',
+        onTrigger: (dir) async {
+          await File(p.join(dir.path, 'old.png')).writeAsBytes([7, 8, 9]);
+          // User copied plain text while transfer was running.
+          pb = (changeCount: 301, isEmpty: false);
+        },
+      );
+      addTearDown(timer.cancel);
+
+      final resolver = makeResolver(readPasteboardState: () async => pb);
+      final first = await resolver.resolve([ComposerFile(sentinel.path)]);
+      expect(first, hasLength(1));
+      expect(await resolver.fallbackIfCleared(), isEmpty);
+
+      // Even if the clipboard becomes empty later, old.png must not return.
+      pb = (changeCount: 302, isEmpty: true);
+      expect(await resolver.fallbackIfCleared(), isEmpty);
     });
   });
 }

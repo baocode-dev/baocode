@@ -232,6 +232,12 @@ final class StashPanel: NSPanel, FlutterHostWindow {
     case "canPaste":
       result(NSPasteboard.general.canReadObject(
         forClasses: [NSString.self, NSURL.self, NSImage.self], options: nil))
+    case "pasteboardState":
+      let pasteboard = NSPasteboard.general
+      result([
+        "changeCount": pasteboard.changeCount,
+        "isEmpty": (pasteboard.types ?? []).isEmpty,
+      ])
     case "writePasteboardMarkdown":
       result(BaoWindow.writePasteboardMarkdown(call.arguments as? [String: Any] ?? [:]))
     case "readPasteboardMarkdown":

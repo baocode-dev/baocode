@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../chat/composer/composer_files.dart';
 import 'data_dir.dart';
+import 'uuremote_paste.dart' show PasteboardState, PasteboardStateReader;
 
 /// Resolves macOS UU Remote lazy-transfer clipboard sentinels
 /// (`.../com.netease.uuremote.server/Clipboard/.uuremote_*`, 0 bytes) into the
@@ -14,10 +15,23 @@ import 'data_dir.dart';
 /// is synced across UU Remote to macOS, `com.netease.uuremote.server` places a
 /// 0-byte hidden sentinel file on `NSPasteboard` and watches FSEvents for that
 /// sentinel to be copied into another directory, where it replaces the sentinel
-/// with the real transferred file(s).
+/// with the real transferred file(s) and clears `NSPasteboard.general`.
 Future<List<ComposerFile>> resolveUuRemotePasteFiles(
-  List<ComposerFile> files,
-) => UuRemotePasteResolver.instance.resolve(files);
+  List<ComposerFile> files, {
+  PasteboardStateReader? readPasteboardState,
+}) => UuRemotePasteResolver.instance.resolve(
+  files,
+  readPasteboardState: readPasteboardState,
+);
+
+/// Returns the last materialized UU Remote paste files when `UURemoteServer`
+/// cleared `NSPasteboard.general` after the first paste and nothing new has
+/// been copied since.
+Future<List<ComposerFile>> uuRemoteClearedPasteFallback({
+  PasteboardStateReader? readPasteboardState,
+}) => UuRemotePasteResolver.instance.fallbackIfCleared(
+  readPasteboardState: readPasteboardState,
+);
 
 /// Materializes macOS UU Remote 0-byte clipboard sentinel files into real
 /// cached files so any paste target (composer, stash, markdown, explorer)
@@ -26,11 +40,13 @@ class UuRemotePasteResolver {
   UuRemotePasteResolver({
     String? Function()? stagingParent,
     String? Function()? cacheRoot,
+    this.readPasteboardState,
     this.pollInterval = const Duration(milliseconds: 50),
     this.initialTimeout = const Duration(seconds: 6),
     this.transferTimeout = const Duration(seconds: 30),
     this.settleDuration = const Duration(milliseconds: 180),
     this.zeroByteSettleDuration = const Duration(milliseconds: 600),
+    this.pendingClearWindow = const Duration(seconds: 5),
     this.cacheTtl = const Duration(hours: 24),
     DateTime Function()? now,
   }) : _stagingParent = stagingParent ?? _defaultStagingParent,
@@ -46,16 +62,19 @@ class UuRemotePasteResolver {
 
   final String? Function() _stagingParent;
   final String? Function() _cacheRoot;
+  final PasteboardStateReader? readPasteboardState;
   final Duration pollInterval;
   final Duration initialTimeout;
   final Duration transferTimeout;
   final Duration settleDuration;
   final Duration zeroByteSettleDuration;
+  final Duration pendingClearWindow;
   final Duration cacheTtl;
   final DateTime Function() _now;
 
   final Map<String, _CacheEntry> _cache = {};
   final Map<String, Future<List<ComposerFile>>> _inFlight = {};
+  _ClearedFallback? _clearedFallback;
   var _nextNonce = 0;
 
   static String? _defaultStagingParent() => Platform.environment['HOME'];
@@ -66,7 +85,10 @@ class UuRemotePasteResolver {
   /// Whether [path] matches UU Remote's macOS clipboard sentinel layout:
   /// `.../*uuremote*/Clipboard/.uuremote_*`.
   static bool isSentinelPath(String path) {
-    final parts = p.split(path);
+    final parts = path
+        .split(RegExp(r'[/\\]+'))
+        .where((part) => part.isNotEmpty)
+        .toList();
     if (parts.length < 3) return false;
     final name = parts.last;
     if (!name.startsWith(_sentinelPrefix)) return false;
@@ -79,10 +101,17 @@ class UuRemotePasteResolver {
   /// Replaces any 0-byte UU Remote sentinel files in [files] with their
   /// materialized real files. Non-sentinel entries are returned as-is; expired
   /// or timed-out sentinels are dropped rather than pasted as broken chips.
-  Future<List<ComposerFile>> resolve(List<ComposerFile> files) async {
+  Future<List<ComposerFile>> resolve(
+    List<ComposerFile> files, {
+    PasteboardStateReader? readPasteboardState,
+  }) async {
     if (!files.any((f) => !f.directory && isSentinelPath(f.path))) {
+      if (files.isNotEmpty) _clearedFallback = null;
       return files;
     }
+    final stateReader = readPasteboardState ?? this.readPasteboardState;
+    final preState = stateReader != null ? await stateReader() : null;
+
     final resolved = <ComposerFile>[];
     for (final file in files) {
       if (file.directory || !isSentinelPath(file.path)) {
@@ -94,7 +123,86 @@ class UuRemotePasteResolver {
         resolved.addAll(materialized);
       }
     }
+
+    if (resolved.isNotEmpty && stateReader != null) {
+      final postState = await stateReader();
+      _recordClearedFallback(preState, postState, resolved);
+    }
     return resolved;
+  }
+
+  /// Returns the last materialized files if `UURemoteServer` cleared
+  /// `NSPasteboard.general` after materializing a sentinel and the user has
+  /// not copied anything else since.
+  Future<List<ComposerFile>> fallbackIfCleared({
+    PasteboardStateReader? readPasteboardState,
+  }) async {
+    final fallback = _clearedFallback;
+    if (fallback == null) return const [];
+    final stateReader = readPasteboardState ?? this.readPasteboardState;
+    if (stateReader == null) return const [];
+    final state = await stateReader();
+    if (state == null) return const [];
+
+    if (!state.isEmpty) {
+      if (fallback.pinnedChangeCount != null ||
+          state.changeCount != fallback.pendingFromChangeCount) {
+        _clearedFallback = null;
+      }
+      return const [];
+    }
+
+    if (!_allExist(fallback.files)) {
+      _clearedFallback = null;
+      return const [];
+    }
+
+    if (fallback.pinnedChangeCount case final pinned?) {
+      if (state.changeCount == pinned) return fallback.files;
+      _clearedFallback = null;
+      return const [];
+    }
+
+    final from = fallback.pendingFromChangeCount;
+    final expiresAt = fallback.expiresAt;
+    if (from != null &&
+        expiresAt != null &&
+        state.changeCount > from &&
+        !_now().isAfter(expiresAt)) {
+      _clearedFallback = _ClearedFallback.pinned(
+        changeCount: state.changeCount,
+        files: fallback.files,
+      );
+      return fallback.files;
+    }
+
+    _clearedFallback = null;
+    return const [];
+  }
+
+  void _recordClearedFallback(
+    PasteboardState? preState,
+    PasteboardState? postState,
+    List<ComposerFile> resolved,
+  ) {
+    if (postState == null) return;
+    if (postState.isEmpty) {
+      _clearedFallback = _ClearedFallback.pinned(
+        changeCount: postState.changeCount,
+        files: List.unmodifiable(resolved),
+      );
+      return;
+    }
+    if (preState != null && postState.changeCount == preState.changeCount) {
+      _clearedFallback = _ClearedFallback.pending(
+        fromChangeCount: preState.changeCount,
+        expiresAt: _now().add(pendingClearWindow),
+        files: List.unmodifiable(resolved),
+      );
+      return;
+    }
+    // Something else was copied to the pasteboard during materialization.
+    _clearedFallback = null;
   }
 
   Future<List<ComposerFile>?> _resolveOne(ComposerFile file) async {
@@ -354,6 +462,8 @@ class UuRemotePasteResolver {
     final protectedDirs = <String>{
       for (final entry in _cache.values)
         for (final file in entry.files) p.dirname(file.path),
+      if (_clearedFallback case final fallback?)
+        for (final file in fallback.files) p.dirname(file.path),
     };
     try {
       final root = Directory(cacheBase);
@@ -375,5 +485,24 @@ class _CacheEntry {
   _CacheEntry({required this.sentinelModified, required this.files});
 
   final DateTime sentinelModified;
+  final List<ComposerFile> files;
+}
+
+class _ClearedFallback {
+  _ClearedFallback.pinned({required int changeCount, required this.files})
+    : pinnedChangeCount = changeCount,
+      pendingFromChangeCount = null,
+      expiresAt = null;
+
+  _ClearedFallback.pending({
+    required int fromChangeCount,
+    required this.expiresAt,
+    required this.files,
+  }) : pinnedChangeCount = null,
+       pendingFromChangeCount = fromChangeCount;
+
+  final int? pinnedChangeCount;
+  final int? pendingFromChangeCount;
+  final DateTime? expiresAt;
   final List<ComposerFile> files;
 }
