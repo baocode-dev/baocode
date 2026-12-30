@@ -343,7 +343,7 @@ describe("@baocode/kernel-codex", () => {
     expect(pkg.license).toBe("GPL-3.0-only");
     expect(pkg.dependencies).toBeUndefined();
     expect(pkg.peerDependencies["@baocode/kernel-sdk"]).toBe("^0.1.0");
-    expect(pkg.version).toBe("0.3.0");
+    expect(pkg.version).toBe("0.3.1");
     expect(pkg.baocode.type).toBe("kernel");
     expect(pkg.baocode.apiVersion).toBe(2);
     expect(pkg.baocode.protocolMode).toBe("events");

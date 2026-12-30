@@ -1517,6 +1517,7 @@ function createAcpKernel(opts) {
     let currentModel = null;
     let serverModel = null;
     let serverMode = null;
+    let selectChain = Promise.resolve();
     let startGen = 0;
     const seenTurns = new Set;
     const briefInjectedSessions = new Set;
@@ -1531,6 +1532,10 @@ function createAcpKernel(opts) {
         continue;
       }
       desiredSettings[key] = value;
+    }
+    if (!desiredSettings.mode && typeof ctx.permissionMode === "string" && ctx.permissionMode.trim().length > 0) {
+      const pm = ctx.permissionMode.trim();
+      desiredSettings.mode = pm === "plan" ? "plan" : "default";
     }
     const configOptionIds = new Map;
     const toolCalls = new Map;
@@ -2120,6 +2125,8 @@ function createAcpKernel(opts) {
         });
         if (res.configOptions !== undefined) {
           applyStatePatch(parseConfigOptions(res.configOptions, configOptionIds, opts.parseConfigOptions));
+        } else if (kind === "mode") {
+          applyStatePatch({ mode: { selected: id } });
         }
         return;
       }
@@ -2468,6 +2475,7 @@ function createAcpKernel(opts) {
         emit.activity("waiting", startedAt);
         try {
           await ensureStarted();
+          await selectChain;
           if (cancelled || disposed) {
             flushStreaming();
             clearActivity();
@@ -2482,8 +2490,16 @@ function createAcpKernel(opts) {
             }
             return;
           }
-          if (!client || !acpSessionId) {
+          if (!client || client.closed || !acpSessionId) {
             throw new Error("ACP session failed to initialize");
+          }
+          const desiredMode = desiredSettings.mode;
+          if (desiredMode && desiredMode !== serverMode) {
+            try {
+              await applySettingToServer(client, acpSessionId, "mode", desiredMode);
+            } catch (err) {
+              host.log("warn", `[${opts.id}] Pre-prompt mode sync (${desiredMode}) failed: ${String(err)}`);
+            }
           }
           let reminder = null;
           if (!opts.skipBriefInjection && ctx.brief && !briefInjectedSessions.has(acpSessionId)) {
@@ -2614,19 +2630,37 @@ function createAcpKernel(opts) {
         if (model && model !== currentModel) {
           desiredSettings.model = model;
         }
-        if (!client || client.closed || !acpSessionId) {
-          if (normalizedKind === "model") {
-            applyStatePatch({ model: { selected: id } }, false);
+        const task = selectChain.then(async () => {
+          if (disposed)
+            return;
+          if (startPromise) {
+            try {
+              await startPromise;
+            } catch {}
           }
-          if (normalizedKind === "mode") {
-            applyStatePatch({ mode: { selected: id } }, false);
+          if (disposed)
+            return;
+          if (!client || client.closed || !acpSessionId) {
+            if (normalizedKind === "model") {
+              applyStatePatch({ model: { selected: id } }, false);
+            }
+            if (normalizedKind === "mode") {
+              applyStatePatch({ mode: { selected: id } }, false);
+            }
+            return;
           }
-          return;
-        }
-        if (model && model !== serverModel) {
-          await applySettingToServer(client, acpSessionId, "model", model);
-        }
-        await applySettingToServer(client, acpSessionId, normalizedKind, id);
+          if (model && desiredSettings.model === model && model !== serverModel) {
+            await applySettingToServer(client, acpSessionId, "model", model);
+          }
+          const latestId = desiredSettings[normalizedKind];
+          if (!latestId || latestId !== id)
+            return;
+          if (normalizedKind === "mode" && latestId === serverMode)
+            return;
+          await applySettingToServer(client, acpSessionId, normalizedKind, latestId);
+        });
+        selectChain = task.catch(() => {});
+        return task;
       },
       mcp(params) {
         if (params.action === "refresh") {
