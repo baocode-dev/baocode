@@ -107,7 +107,10 @@ class _OpenInEditorButtonState extends State<OpenInEditorButton> {
         for (final option in Editor.availableEditors)
           SidebarMenuItem(
             option.localizedPlatformLabel(context.l10n),
-            leading: EditorIcon(option, size: 16),
+            icon: option == Editor.fastIde ? option.icon : null,
+            leading: option == Editor.fastIde
+                ? null
+                : EditorIcon(option, size: 16),
             checked: option == widget.workspace.preferredEditor,
             onSelected: () => widget.workspace.preferredEditor = option,
           ),
@@ -152,8 +155,13 @@ class _OpenInEditorButtonState extends State<OpenInEditorButton> {
                 childBuilder: (fg) => Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    EditorIcon(editor, size: 15),
-                    const SizedBox(width: 5),
+                    if (editor == Editor.fastIde) ...[
+                      Icon(editor.icon, size: 16, color: fg),
+                      const SizedBox(width: 4),
+                    ] else ...[
+                      EditorIcon(editor, size: 15),
+                      const SizedBox(width: 5),
+                    ],
                     Text(
                       editor.localizedPlatformLabel(context.l10n),
                       style: TextStyle(
