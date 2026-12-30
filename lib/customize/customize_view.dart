@@ -183,7 +183,6 @@ class CustomizeViewState extends State<CustomizeView> {
   List<Customization>? _items;
   Object? _error;
   int _generation = 0;
-  bool _browseScrolled = false;
   double _savedScrollTop = 0;
 
   /// The item currently open in the secondary detail view; null while browsing.
@@ -207,7 +206,6 @@ class CustomizeViewState extends State<CustomizeView> {
         if (mounted) setState(() {});
       },
     );
-    _scroll.addListener(_onBrowseScroll);
     HardwareKeyboard.instance.addHandler(_handleKey);
     ExtensionSwitches.changes?.addListener(_switchesChanged);
     unawaited(_load());
@@ -239,20 +237,11 @@ class CustomizeViewState extends State<CustomizeView> {
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_handleKey);
     ExtensionSwitches.changes?.removeListener(_switchesChanged);
-    _scroll
-      ..removeListener(_onBrowseScroll)
-      ..dispose();
+    _scroll.dispose();
     _search.dispose();
     _searchFocus.dispose();
     _query.dispose();
     super.dispose();
-  }
-
-  void _onBrowseScroll() {
-    final next = _scroll.hasClients && _scroll.offset > 6;
-    if (next != _browseScrolled && mounted) {
-      setState(() => _browseScrolled = next);
-    }
   }
 
   bool _handleKey(KeyEvent event) {
@@ -293,7 +282,6 @@ class CustomizeViewState extends State<CustomizeView> {
       _open = null;
       _detailKey = GlobalKey();
       _savedScrollTop = 0;
-      _browseScrolled = false;
     });
     if (_scroll.hasClients) _scroll.jumpTo(0);
     await _load();
@@ -973,18 +961,8 @@ class CustomizeViewState extends State<CustomizeView> {
       ),
     );
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 140),
+    return Padding(
       padding: EdgeInsets.fromLTRB(side, 20, side, 12),
-      decoration: BoxDecoration(
-        border: Border(
-          bottom: BorderSide(
-            color: _browseScrolled
-                ? SettingsColors.divider
-                : Colors.transparent,
-          ),
-        ),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1548,11 +1526,6 @@ class _CustomizationDetailState extends State<_CustomizationDetail> {
               ),
               trailing: [?widget.headerToggle],
             ),
-          ),
-          Container(
-            height: 1,
-            margin: EdgeInsets.symmetric(horizontal: side),
-            color: SettingsColors.divider,
           ),
           if (_error case final error?)
             Padding(

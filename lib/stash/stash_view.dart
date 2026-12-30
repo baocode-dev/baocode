@@ -143,7 +143,6 @@ class StashViewState extends State<StashView> with _StashActions {
   bool _aiSearching = false;
   String? _aiError;
 
-  bool _browseScrolled = false;
   double _savedScrollTop = 0;
 
   /// The stash just made with New, whose editor has the keyboard as it shows.
@@ -165,7 +164,6 @@ class StashViewState extends State<StashView> with _StashActions {
       },
     );
     _restoreFilters();
-    _scroll.addListener(_onBrowseScroll);
     HardwareKeyboard.instance.addHandler(_handleKey);
     _controller.addListener(_changed);
     _controller.store.addListener(_changed);
@@ -190,20 +188,11 @@ class StashViewState extends State<StashView> with _StashActions {
     _controller.removeListener(_changed);
     _controller.store.removeListener(_changed);
     _controller.forge?.removeListener(_changed);
-    _scroll
-      ..removeListener(_onBrowseScroll)
-      ..dispose();
+    _scroll.dispose();
     _search.dispose();
     _searchFocus.dispose();
     _query.dispose();
     super.dispose();
-  }
-
-  void _onBrowseScroll() {
-    final next = _scroll.hasClients && _scroll.offset > 6;
-    if (next != _browseScrolled && mounted) {
-      setState(() => _browseScrolled = next);
-    }
   }
 
   bool _handleKey(KeyEvent event) {
@@ -1054,18 +1043,8 @@ class StashViewState extends State<StashView> with _StashActions {
             ],
           );
 
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 140),
+    return Padding(
       padding: EdgeInsets.fromLTRB(side, 20, side, 10),
-      decoration: BoxDecoration(
-        border: Border(
-          bottom: BorderSide(
-            color: _browseScrolled
-                ? SettingsColors.divider
-                : Colors.transparent,
-          ),
-        ),
-      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1766,7 +1745,6 @@ class StashDetail extends StatefulWidget {
 class _StashDetailState extends State<StashDetail> with _StashActions {
   final GlobalKey<StashNoteEditorState> _editor = GlobalKey();
   ScrollController? _ownScroll;
-  bool _scrolled = false;
   bool _showMini = false;
   StashNews? _news;
   int? _seenOf;
@@ -1816,14 +1794,9 @@ class _StashDetailState extends State<StashDetail> with _StashActions {
 
   void _onScroll() {
     if (!_scroll.hasClients) return;
-    final y = _scroll.offset;
-    final scrolled = y > 6;
-    final showMini = y > 68;
-    if ((scrolled != _scrolled || showMini != _showMini) && mounted) {
-      setState(() {
-        _scrolled = scrolled;
-        _showMini = showMini;
-      });
+    final showMini = _scroll.offset > 68;
+    if (showMini != _showMini && mounted) {
+      setState(() => _showMini = showMini);
     }
   }
 
@@ -2033,11 +2006,7 @@ class _StashDetailState extends State<StashDetail> with _StashActions {
             ),
           ),
         ),
-        Container(
-          height: 1,
-          margin: EdgeInsets.fromLTRB(side, 14, side, 0),
-          color: SettingsColors.divider,
-        ),
+        const SizedBox(height: 14),
         if (forge != null && note.ownIssue != null)
           Padding(
             padding: EdgeInsets.fromLTRB(side, 4, side, 0),
@@ -2170,7 +2139,6 @@ class _StashDetailState extends State<StashDetail> with _StashActions {
             title: '${note.tag} ${note.displayTitle}',
             backLabel: l10n.stashTitle,
             showMiniIcon: false,
-            scrolled: _scrolled,
             showMini: _showMini,
             onBack: close,
             trailing: _buildBarTrailing(
@@ -2191,19 +2159,9 @@ class _StashDetailState extends State<StashDetail> with _StashActions {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 140),
+            Container(
               height: 48,
               padding: EdgeInsets.symmetric(horizontal: side),
-              decoration: BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(
-                    color: _scrolled
-                        ? SettingsColors.divider
-                        : Colors.transparent,
-                  ),
-                ),
-              ),
               alignment: AlignmentDirectional.centerEnd,
               child: _buildBarTrailing(
                 l10n,

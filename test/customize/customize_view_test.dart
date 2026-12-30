@@ -10,6 +10,7 @@ import 'package:bao_editor/monaco/flutter/editor_surface_controller.dart';
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_width.dart';
 import 'package:baocode/chat/side_panel/side_panel_view.dart';
+import 'package:baocode/chat/widgets/scroll_edge_fade.dart';
 import 'package:baocode/customize/agent_plugins_pane.dart'
     show PluginDetailFrame, PluginGridCard;
 import 'package:baocode/customize/customization_store.dart';
@@ -17,7 +18,8 @@ import 'package:baocode/customize/customizations.dart';
 import 'package:baocode/customize/customize_view.dart';
 import 'package:baocode/customize/mcp_probe.dart';
 import 'package:baocode/settings/pages/customize_page.dart';
-import 'package:baocode/settings/pages/settings_widgets.dart' show SettingsCard;
+import 'package:baocode/settings/pages/settings_widgets.dart'
+    show SettingsCard, SettingsColors;
 import 'package:baocode/ide/ide_code_editor.dart';
 import 'package:baocode/ide/ide_switch.dart';
 import 'package:baocode/kernel/extension_switches.dart';
@@ -689,6 +691,76 @@ void main() {
         tester.widget<TextField>(fallbackField).decoration?.filled,
         isTrue,
       );
+    },
+  );
+
+  testWidgets(
+    'CustomizeView browse header and document detail draw no header bottom border over ScrollEdgeFade',
+    (tester) async {
+      tester.view.physicalSize = const Size(960, 420);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      bool hasBottomBorder(Finder headerContent) {
+        final boxes = tester.widgetList<DecoratedBox>(
+          find.ancestor(of: headerContent, matching: find.byType(DecoratedBox)),
+        );
+        for (final box in boxes) {
+          final dec = box.decoration;
+          if (dec is BoxDecoration && dec.border is Border) {
+            if ((dec.border! as Border).bottom != BorderSide.none) return true;
+          }
+        }
+        return false;
+      }
+
+      final store = _MemoryStore();
+      for (var i = 0; i < 16; i++) {
+        store.files['/c/skills/skill-$i/SKILL.md'] =
+            '---\nname: skill-$i\ndescription: Skill $i\n---\n\n'
+            '${List.filled(40, 'Paragraph line $i').join('\n\n')}\n';
+      }
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CustomizeView(
+              store: store,
+              projects: const [],
+              showTitleBar: false,
+              onClose: () {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Scroll browse list past old threshold (> 6px): no header bottom border.
+      expect(find.byType(ScrollEdgeFade), findsOneWidget);
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -240));
+      await tester.pumpAndSettle();
+      expect(hasBottomBorder(find.text('Skills').first), isFalse);
+
+      // Open skill document detail: no back-bar border and no 1px divider
+      // between PluginDetailHero and ScrollEdgeFade.
+      await tester.tap(find.byType(PluginGridCard).first);
+      await tester.pumpAndSettle();
+      expect(find.byType(PluginDetailFrame), findsOneWidget);
+      expect(find.byType(ScrollEdgeFade), findsOneWidget);
+      expect(hasBottomBorder(find.bySemanticsLabel('Back')), isFalse);
+      final dividerBars = tester.widgetList<Container>(
+        find.descendant(
+          of: find.byType(PluginDetailFrame),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Container &&
+                w.constraints?.minHeight == 1 &&
+                w.constraints?.maxHeight == 1 &&
+                w.color == SettingsColors.divider,
+          ),
+        ),
+      );
+      expect(dividerBars, isEmpty);
     },
   );
 }

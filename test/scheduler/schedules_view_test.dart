@@ -1,5 +1,6 @@
 import 'package:baocode/chat/chat_session.dart' show ComposerMessage;
 import 'package:baocode/chat/composer/session_model_picker.dart';
+import 'package:baocode/chat/widgets/scroll_edge_fade.dart';
 import 'package:baocode/customize/customization_store.dart';
 import 'package:baocode/ide/ide_back_button.dart';
 import 'package:baocode/ide/ide_modal.dart';
@@ -1691,6 +1692,93 @@ void main() {
         // Dispose armed scheduler services before widget test invariant checks.
         service.dispose();
         emptyService.dispose();
+      },
+    );
+
+    testWidgets(
+      'SchedulesView list header and ScheduleEditorPage top bar draw no bottom border when scrolled',
+      (tester) async {
+        tester.view.physicalSize = const Size(960, 420);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        bool hasBottomBorder(Finder headerContent) {
+          final boxes = tester.widgetList<DecoratedBox>(
+            find.ancestor(
+              of: headerContent,
+              matching: find.byType(DecoratedBox),
+            ),
+          );
+          for (final box in boxes) {
+            final dec = box.decoration;
+            if (dec is BoxDecoration && dec.border is Border) {
+              if ((dec.border! as Border).bottom != BorderSide.none) {
+                return true;
+              }
+            }
+          }
+          return false;
+        }
+
+        final service = TaskSchedulerService(
+          store: MemoryScheduleStore(),
+          clock: () => fixedNow,
+        );
+        addTearDown(service.dispose);
+        await service.load();
+        final workspace = makeWorkspaceWithSession();
+        addTearDown(workspace.dispose);
+
+        for (var i = 0; i < 12; i++) {
+          await service.createTask(
+            name: 'Task $i',
+            prompt: 'Run check $i',
+            cron: '0 9 * * 1-5',
+            newChat: true,
+            cwd: '/tmp/baocode-app',
+          );
+        }
+
+        await tester.pumpWidget(
+          wrap(
+            SchedulesView(
+              scheduler: service,
+              workspace: workspace,
+              onClose: () {},
+              clock: () => fixedNow,
+              showTitleBar: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(ScrollEdgeFade), findsOneWidget);
+        await tester.drag(find.byType(CustomScrollView), const Offset(0, -240));
+        await tester.pumpAndSettle();
+        expect(hasBottomBorder(find.text('Schedules')), isFalse);
+
+        // Open create secondary page and scroll past old threshold (> 6px).
+        await tester.tap(find.text('New Schedule'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ScheduleEditorPage), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(ScheduleEditorPage),
+            matching: find.byType(ScrollEdgeFade),
+          ),
+          findsOneWidget,
+        );
+        await tester.drag(
+          find.descendant(
+            of: find.byType(ScheduleEditorPage),
+            matching: find.byType(ListView),
+          ),
+          const Offset(0, -240),
+        );
+        await tester.pumpAndSettle();
+        expect(hasBottomBorder(find.byType(IdeBackButton)), isFalse);
+
+        service.dispose();
       },
     );
   });

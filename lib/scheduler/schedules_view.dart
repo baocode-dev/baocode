@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart' show Colors;
 import 'package:flutter/services.dart'
     show HardwareKeyboard, KeyDownEvent, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
@@ -117,7 +116,6 @@ class SchedulesViewState extends State<SchedulesView>
 
   ScheduleFilterTab _filter = ScheduleFilterTab.all;
   bool _showOneTime = false;
-  bool _scrolled = false;
   final Set<String> _runningIds = {};
   final Set<String> _togglingIds = {};
 
@@ -145,7 +143,6 @@ class SchedulesViewState extends State<SchedulesView>
       },
     );
     _layerController.addStatusListener(_onLayerStatus);
-    _scroll.addListener(_onScroll);
     widget.scheduler.addListener(_onExternalChange);
     widget.workspace.addListener(_onExternalChange);
     HardwareKeyboard.instance.addHandler(_handleKey);
@@ -180,9 +177,7 @@ class SchedulesViewState extends State<SchedulesView>
     _layerController.removeStatusListener(_onLayerStatus);
     _layerAnimation.dispose();
     _layerController.dispose();
-    _scroll
-      ..removeListener(_onScroll)
-      ..dispose();
+    _scroll.dispose();
     _search.dispose();
     _searchFocus.dispose();
     _query.dispose();
@@ -206,13 +201,6 @@ class SchedulesViewState extends State<SchedulesView>
       return;
     }
     setState(() {});
-  }
-
-  void _onScroll() {
-    final next = _scroll.hasClients && _scroll.offset > 6;
-    if (next != _scrolled && mounted) {
-      setState(() => _scrolled = next);
-    }
   }
 
   bool _handleKey(KeyEvent event) {
@@ -723,24 +711,14 @@ class SchedulesViewState extends State<SchedulesView>
           );
         }
 
-        return AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
-          decoration: BoxDecoration(
-            border: Border(
-              bottom: BorderSide(
-                color: _scrolled ? SettingsColors.divider : Colors.transparent,
-              ),
-            ),
+        return Padding(
+          padding: EdgeInsets.fromLTRB(
+            side,
+            compact ? 16 : 20,
+            side,
+            compact ? 12 : 14,
           ),
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(
-              side,
-              compact ? 16 : 20,
-              side,
-              compact ? 12 : 14,
-            ),
-            child: inner,
-          ),
+          child: inner,
         );
       },
     );

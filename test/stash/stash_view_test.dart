@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:baocode/chat/chat_width.dart';
+import 'package:baocode/chat/widgets/scroll_edge_fade.dart';
 import 'package:baocode/customize/agent_plugins_pane.dart'
     show PluginDetailFrame;
 import 'package:baocode/customize/plugins_view.dart' show CompactSearchField;
@@ -1074,6 +1075,105 @@ void main() {
 
       await unmount(tester);
       debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'StashView browse header and StashDetail draw no header bottom border over ScrollEdgeFade',
+    (tester) async {
+      tester.view.physicalSize = const Size(960, 420);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      bool hasBottomBorder(Finder headerContent) {
+        final boxes = tester.widgetList<DecoratedBox>(
+          find.ancestor(of: headerContent, matching: find.byType(DecoratedBox)),
+        );
+        for (final box in boxes) {
+          final dec = box.decoration;
+          if (dec is BoxDecoration && dec.border is Border) {
+            if ((dec.border! as Border).bottom != BorderSide.none) return true;
+          }
+        }
+        return false;
+      }
+
+      late StashNote topNote;
+      await tester.runAsync(() async {
+        for (var i = 0; i < 15; i++) {
+          await store.create(body: 'Note $i');
+        }
+        topNote = await store.create(
+          body:
+              'Top Note\n\n${List.filled(40, 'Line of stash body').join('\n')}',
+        );
+      });
+
+      await pumpView(tester);
+      tester.view.physicalSize = const Size(960, 420);
+      await tester.pumpAndSettle();
+      expect(find.byType(ScrollEdgeFade), findsOneWidget);
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -240));
+      await tester.pumpAndSettle();
+      expect(
+        hasBottomBorder(find.text(englishLocalizations.stashTitle)),
+        isFalse,
+      );
+
+      // Open StashDetail via PluginDetailFrame (onClose != null).
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, 240));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Top Note'));
+      await tester.pumpAndSettle();
+      expect(find.byType(StashDetail), findsOneWidget);
+      expect(find.byType(PluginDetailFrame), findsOneWidget);
+      expect(find.byType(ScrollEdgeFade), findsOneWidget);
+      expect(hasBottomBorder(find.bySemanticsLabel('Back')), isFalse);
+      final headerDividerBars = tester.widgetList<Container>(
+        find.descendant(
+          of: find.byType(StashDetail),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Container &&
+                w.constraints?.minHeight == 1 &&
+                w.constraints?.maxHeight == 1 &&
+                w.color == SettingsColors.divider,
+          ),
+        ),
+      );
+      expect(headerDividerBars, isEmpty);
+
+      await unmount(tester);
+
+      // Also verify standalone StashDetail (onClose == null) draws no header
+      // bottom border when scrolled.
+      final detailScroll = ScrollController();
+      addTearDown(detailScroll.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('en'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: StashDetail(
+              controller: controller,
+              id: topNote.id,
+              scrollController: detailScroll,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      if (detailScroll.hasClients &&
+          detailScroll.position.maxScrollExtent > 0) {
+        detailScroll.jumpTo(80);
+        await tester.pumpAndSettle();
+      }
+      expect(
+        hasBottomBorder(find.text(englishLocalizations.stashImplementShort)),
+        isFalse,
+      );
+      await unmount(tester);
     },
   );
 }
