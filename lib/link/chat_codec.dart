@@ -310,6 +310,33 @@ abstract final class ChatCodec {
           _ => null,
         },
       },
+      if (_isOutboundAgentMessageTool(item.tool))
+        if ({
+              'text': ?_nonEmptyHead(
+                item.input['text'] ??
+                    item.input['body'] ??
+                    item.input['message'],
+              ),
+              'to': ?_nonEmptyString(
+                item.input['to'] ??
+                    item.input['recipient'] ??
+                    item.input['name'],
+              ),
+            }
+            case final agentMsg when agentMsg.isNotEmpty)
+          'agentMsg': agentMsg,
+      if (item.tool == 'orchestrator_control')
+        if ({
+              'action': ?_nonEmptyString(item.input['action']),
+              'target': ?_nonEmptyString(
+                item.input['target'] ?? item.input['name'],
+              ),
+              'title': ?_nonEmptyString(item.input['title']),
+              'model': ?_nonEmptyString(item.input['model']),
+              'effort': ?_nonEmptyString(item.input['effort']),
+            }
+            case final orchCtrl when orchCtrl.isNotEmpty)
+          'orchCtrl': orchCtrl,
       'url': ?botImageUrl(item),
       'sent': ?botSentToUser(item),
       // What a browser's call does, for its line to say.
@@ -518,6 +545,24 @@ abstract final class ChatCodec {
             'to': botToUser,
             'text': json['sent'],
           },
+          _ when json['agentMsg'] is Map => {
+            for (final key in const ['text', 'to'])
+              if ((json['agentMsg'] as Map)[key] case final String value
+                  when value.isNotEmpty)
+                key: value,
+          },
+          _ when json['orchCtrl'] is Map => {
+            for (final key in const [
+              'action',
+              'target',
+              'title',
+              'model',
+              'effort',
+            ])
+              if ((json['orchCtrl'] as Map)[key] case final String value
+                  when value.isNotEmpty)
+                key: value,
+          },
           (final Map<String, Object?> making, _) => {
             'prompt': '',
             'count': ?making['count'],
@@ -657,6 +702,27 @@ abstract final class ChatCodec {
       costUsd: (usage['cost'] as num?)?.toDouble(),
     ),
     _ => null,
+  };
+
+  static const _outboundAgentMessageTools = {
+    'board_post',
+    'SendMessage',
+    'send_message',
+    'post_message',
+  };
+
+  static bool _isOutboundAgentMessageTool(String? tool) =>
+      tool != null && _outboundAgentMessageTools.contains(tool);
+
+  static String? _nonEmptyString(Object? raw) {
+    if (raw is! String) return null;
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  static String? _nonEmptyHead(Object? raw) => switch (_nonEmptyString(raw)) {
+    final text? => _head(text),
+    null => null,
   };
 
   static String _same(String id) => id;
