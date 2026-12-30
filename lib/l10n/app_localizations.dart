@@ -27779,6 +27779,348 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, =1{1 error} other{{count} errors}}'**
   String orchestratorStatusErrors(int count);
+
+  /// No description provided for @webhookEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Webhook / Push Notifications'**
+  String get webhookEnabled;
+
+  /// No description provided for @webhookEnabledDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Send status-only alerts to an external endpoint or push app. Independent of local system notifications.'**
+  String get webhookEnabledDescription;
+
+  /// No description provided for @webhookPreset.
+  ///
+  /// In en, this message translates to:
+  /// **'Channel'**
+  String get webhookPreset;
+
+  /// No description provided for @webhookPresetLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Webhook channel: {name}'**
+  String webhookPresetLabel(String name);
+
+  /// No description provided for @webhookPresetGeneric.
+  ///
+  /// In en, this message translates to:
+  /// **'Generic Webhook'**
+  String get webhookPresetGeneric;
+
+  /// No description provided for @webhookPresetNtfy.
+  ///
+  /// In en, this message translates to:
+  /// **'ntfy'**
+  String get webhookPresetNtfy;
+
+  /// No description provided for @webhookPresetServerChan.
+  ///
+  /// In en, this message translates to:
+  /// **'ServerChan'**
+  String get webhookPresetServerChan;
+
+  /// No description provided for @webhookPresetBark.
+  ///
+  /// In en, this message translates to:
+  /// **'Bark'**
+  String get webhookPresetBark;
+
+  /// No description provided for @webhookPresetGotify.
+  ///
+  /// In en, this message translates to:
+  /// **'Gotify'**
+  String get webhookPresetGotify;
+
+  /// No description provided for @webhookUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Endpoint URL'**
+  String get webhookUrl;
+
+  /// No description provided for @webhookUrlDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Stored in the system keychain, never in settings.json.'**
+  String get webhookUrlDescription;
+
+  /// No description provided for @webhookUrlHint.
+  ///
+  /// In en, this message translates to:
+  /// **'https://ntfy.sh/your-topic'**
+  String get webhookUrlHint;
+
+  /// No description provided for @webhookToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Auth Token'**
+  String get webhookToken;
+
+  /// No description provided for @webhookTokenDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional token stored in the system keychain.'**
+  String get webhookTokenDescription;
+
+  /// No description provided for @webhookTokenHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional'**
+  String get webhookTokenHint;
+
+  /// No description provided for @webhookTokenShow.
+  ///
+  /// In en, this message translates to:
+  /// **'Show token'**
+  String get webhookTokenShow;
+
+  /// No description provided for @webhookTokenHide.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide token'**
+  String get webhookTokenHide;
+
+  /// No description provided for @webhookWhen.
+  ///
+  /// In en, this message translates to:
+  /// **'When'**
+  String get webhookWhen;
+
+  /// No description provided for @webhookWhenLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Send webhook: {name}'**
+  String webhookWhenLabel(String name);
+
+  /// No description provided for @webhookEventInteraction.
+  ///
+  /// In en, this message translates to:
+  /// **'Approval & input'**
+  String get webhookEventInteraction;
+
+  /// No description provided for @webhookEventInteractionDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'A conversation pauses for a question, permission, or plan approval.'**
+  String get webhookEventInteractionDetail;
+
+  /// No description provided for @webhookEventTurn.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn finished & error'**
+  String get webhookEventTurn;
+
+  /// No description provided for @webhookEventTurnDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'A regular turn completes or stops unexpectedly (manual stops are skipped).'**
+  String get webhookEventTurnDetail;
+
+  /// No description provided for @webhookEventSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Orchestrator / Swarm'**
+  String get webhookEventSwarm;
+
+  /// No description provided for @webhookEventSwarmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'A swarm completes or is blocked waiting for input or recovery.'**
+  String get webhookEventSwarmDetail;
+
+  /// No description provided for @webhookEventSchedule.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduled tasks'**
+  String get webhookEventSchedule;
+
+  /// No description provided for @webhookEventScheduleDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'A built-in scheduled task dispatches or fails.'**
+  String get webhookEventScheduleDetail;
+
+  /// No description provided for @webhookIncludeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Include conversation / task title'**
+  String get webhookIncludeTitle;
+
+  /// No description provided for @webhookIncludeTitleDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Off by default for privacy. When on, titles are secret-redacted and truncated to 80 characters.'**
+  String get webhookIncludeTitleDescription;
+
+  /// No description provided for @webhookAllowPrivateNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow LAN self-hosted endpoints'**
+  String get webhookAllowPrivateNetwork;
+
+  /// No description provided for @webhookAllowPrivateNetworkDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Allows http(s) to RFC1918 / ULA / CGNAT addresses (e.g. self-hosted ntfy or Gotify). Loopback and cloud metadata remain blocked.'**
+  String get webhookAllowPrivateNetworkDescription;
+
+  /// No description provided for @webhookTest.
+  ///
+  /// In en, this message translates to:
+  /// **'Test Delivery'**
+  String get webhookTest;
+
+  /// No description provided for @webhookTestButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Send test notification'**
+  String get webhookTestButton;
+
+  /// No description provided for @webhookTestSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Test notification from BaoCode'**
+  String get webhookTestSummary;
+
+  /// No description provided for @webhookTestSuccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Sent (HTTP {status}).'**
+  String webhookTestSuccess(int status);
+
+  /// No description provided for @webhookTestFailedHttp.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed (HTTP {status}).'**
+  String webhookTestFailedHttp(int status);
+
+  /// No description provided for @webhookTestFailedRedirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Blocked redirect (HTTP {status}).'**
+  String webhookTestFailedRedirect(int status);
+
+  /// No description provided for @webhookTestFailedTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Timed out.'**
+  String get webhookTestFailedTimeout;
+
+  /// No description provided for @webhookTestFailedNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Network error.'**
+  String get webhookTestFailedNetwork;
+
+  /// No description provided for @webhookTestFailedMissingUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an endpoint URL first.'**
+  String get webhookTestFailedMissingUrl;
+
+  /// No description provided for @webhookErrorKeychain.
+  ///
+  /// In en, this message translates to:
+  /// **'System keychain is unavailable. Credentials were not saved to settings.json.'**
+  String get webhookErrorKeychain;
+
+  /// No description provided for @webhookErrorInvalidUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid http:// or https:// URL.'**
+  String get webhookErrorInvalidUrl;
+
+  /// No description provided for @webhookErrorControlChars.
+  ///
+  /// In en, this message translates to:
+  /// **'Value must not contain control characters.'**
+  String get webhookErrorControlChars;
+
+  /// No description provided for @webhookErrorUnsupportedScheme.
+  ///
+  /// In en, this message translates to:
+  /// **'Only http:// and https:// URLs are allowed.'**
+  String get webhookErrorUnsupportedScheme;
+
+  /// No description provided for @webhookErrorUserInfo.
+  ///
+  /// In en, this message translates to:
+  /// **'URL must not include username or password.'**
+  String get webhookErrorUserInfo;
+
+  /// No description provided for @webhookErrorHttpsRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'HTTPS is required for public endpoints.'**
+  String get webhookErrorHttpsRequired;
+
+  /// No description provided for @webhookErrorLoopback.
+  ///
+  /// In en, this message translates to:
+  /// **'Loopback addresses (localhost, 127.0.0.0/8, ::1) are always blocked.'**
+  String get webhookErrorLoopback;
+
+  /// No description provided for @webhookErrorMetadata.
+  ///
+  /// In en, this message translates to:
+  /// **'Link-local and cloud metadata addresses are always blocked.'**
+  String get webhookErrorMetadata;
+
+  /// No description provided for @webhookErrorReserved.
+  ///
+  /// In en, this message translates to:
+  /// **'Unspecified, multicast, or reserved addresses are blocked.'**
+  String get webhookErrorReserved;
+
+  /// No description provided for @webhookErrorPrivateNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Private network addresses are blocked unless LAN access is enabled.'**
+  String get webhookErrorPrivateNetwork;
+
+  /// No description provided for @webhookSummaryInteractionRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for approval or input'**
+  String get webhookSummaryInteractionRequired;
+
+  /// No description provided for @webhookSummaryTurnDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn completed'**
+  String get webhookSummaryTurnDone;
+
+  /// No description provided for @webhookSummaryTurnError.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn stopped with an error'**
+  String get webhookSummaryTurnError;
+
+  /// No description provided for @webhookSummarySwarmDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm completed'**
+  String get webhookSummarySwarmDone;
+
+  /// No description provided for @webhookSummarySwarmBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm blocked'**
+  String get webhookSummarySwarmBlocked;
+
+  /// No description provided for @webhookSummaryScheduleDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduled task delivered'**
+  String get webhookSummaryScheduleDone;
+
+  /// No description provided for @webhookSummaryScheduleFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduled task failed'**
+  String get webhookSummaryScheduleFailed;
 }
 
 class _AppLocalizationsDelegate

@@ -29,7 +29,10 @@ import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../models/model_providers.dart';
 import '../orchestrator/orchestrator_board.dart'
-    show OrchestratorBoardStore, orchestratorModeId;
+    show
+        OrchestratorBoardStore,
+        OrchestratorCoordinatorBlock,
+        orchestratorModeId;
 import '../orchestrator/orchestrator_runtime.dart'
     show OrchestratorRuntimeRegistry;
 import '../theme/workbench_theme.dart' show ColorThemeStorage;
@@ -474,6 +477,7 @@ class AgentThread {
     effort: _session?.selected(KernelChoiceKind.effort),
     context: _session?.selected(KernelChoiceKind.context),
     fast: _session?.selected(KernelChoiceKind.fast),
+    coordinatorBlock: _session?.orchestratorOrNull?.coordinatorBlock,
   );
 }
 
@@ -491,6 +495,7 @@ typedef _Snapshot = ({
   String? effort,
   String? context,
   String? fast,
+  OrchestratorCoordinatorBlock? coordinatorBlock,
 });
 
 /// Projects and their agents. Any number of agents may run at once; the

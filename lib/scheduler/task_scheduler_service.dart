@@ -56,6 +56,13 @@ typedef ScheduleDispatcher = Future<ScheduleDispatchResult> Function(
   String formattedPrompt,
 );
 
+/// Observer notified after a scheduled task dispatch settles as
+/// [ScheduleDispatchOutcome.delivered] or [ScheduleDispatchOutcome.failed].
+typedef ScheduleRunListener = void Function(
+  ScheduledTask task,
+  ScheduleDispatchResult result,
+);
+
 /// BaoCode's built-in persistent task scheduler engine.
 ///
 /// Maintains a single wall-clock-aware [Timer] aimed at the nearest upcoming
@@ -80,6 +87,7 @@ class TaskSchedulerService extends ChangeNotifier {
   final Map<String, DateTime> _pendingManualRuns = {};
   final Map<String, int> _taskRevisions = {};
   final Set<String> _inFlight = {};
+  final Set<ScheduleRunListener> _runListeners = {};
   final math.Random _random = math.Random.secure();
 
   ScheduleDispatcher? _dispatcher;
@@ -104,6 +112,28 @@ class TaskSchedulerService extends ChangeNotifier {
 
   /// Snapshot of all tasks ordered by creation time (newest last).
   List<ScheduledTask> get tasks => List.unmodifiable(_tasks.values);
+
+  /// Registers [listener] to observe settled dispatch outcomes (delivered or
+  /// failed; `deferredBusy` retries do not trigger it).
+  void addRunListener(ScheduleRunListener listener) {
+    _runListeners.add(listener);
+  }
+
+  /// Removes a previously registered [listener].
+  void removeRunListener(ScheduleRunListener listener) {
+    _runListeners.remove(listener);
+  }
+
+  void _emitRun(ScheduledTask task, ScheduleDispatchResult result) {
+    if (result.outcome == ScheduleDispatchOutcome.deferredBusy) return;
+    for (final listener in List.of(_runListeners)) {
+      try {
+        listener(task, result);
+      } on Object catch (error) {
+        debugPrint('ScheduleRunListener failed: $error');
+      }
+    }
+  }
 
   /// Formats the prompt delivered to a `ChatSession` when [task] fires.
   static String formatDispatchPrompt(ScheduledTask task) {
@@ -497,6 +527,10 @@ class TaskSchedulerService extends ChangeNotifier {
     } else if (!_disposed) {
       _arm();
     }
+    if (!_disposed) {
+      final updated = _tasks[latest.id] ?? latest;
+      _emitRun(updated, result);
+    }
     return result;
   }
 
@@ -692,6 +726,7 @@ class TaskSchedulerService extends ChangeNotifier {
     _timer = null;
 
     var changed = false;
+    final settledRuns = <(ScheduledTask, ScheduleDispatchResult)>[];
     try {
       final now = _localNow();
       final due = <({String id, DateTime dueAt, bool isManual})>[];
@@ -763,6 +798,9 @@ class TaskSchedulerService extends ChangeNotifier {
           if (_applyManualDispatchOutcome(latest, result, finishedAt)) {
             changed = true;
           }
+          if (result.outcome != ScheduleDispatchOutcome.deferredBusy) {
+            settledRuns.add((_tasks[latest.id] ?? latest, result));
+          }
           continue;
         }
 
@@ -799,6 +837,7 @@ class TaskSchedulerService extends ChangeNotifier {
               lastError: nextError,
             );
             changed = true;
+            settledRuns.add((_tasks[latest.id]!, result));
 
           case ScheduleDispatchOutcome.deferredBusy:
             _deferredRetryAt[latest.id] = finishedAt.add(busyRetryDelay);
@@ -822,6 +861,7 @@ class TaskSchedulerService extends ChangeNotifier {
               );
             }
             changed = true;
+            settledRuns.add((_tasks[latest.id]!, result));
         }
       }
     } finally {
@@ -831,6 +871,12 @@ class TaskSchedulerService extends ChangeNotifier {
     if (changed && !_disposed) {
       await _persist();
       _notify();
+    }
+
+    if (!_disposed) {
+      for (final (task, result) in settledRuns) {
+        _emitRun(task, result);
+      }
     }
 
     if (!_disposed) {
@@ -964,6 +1010,7 @@ class TaskSchedulerService extends ChangeNotifier {
     _disposed = true;
     _timer?.cancel();
     _timer = null;
+    _runListeners.clear();
     super.dispose();
   }
 }

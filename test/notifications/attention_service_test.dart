@@ -10,13 +10,20 @@ import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/l10n.dart';
+import 'package:baocode/models/secret_store.dart';
 import 'package:baocode/notifications/attention_host.dart';
 import 'package:baocode/notifications/attention_service.dart';
 import 'package:baocode/notifications/attention_settings.dart';
+import 'package:baocode/notifications/webhook_dispatcher.dart';
+import 'package:baocode/notifications/webhook_settings.dart';
+import 'package:baocode/notifications/webhook_transport.dart';
 import 'package:baocode/orchestrator/orchestrator_host.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
+import 'package:baocode/scheduler/task_scheduler_service.dart';
 import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
+
+import 'dart:convert';
 
 /// Records what the service asks of the system.
 class _FakeHost implements AttentionHost {
@@ -1096,4 +1103,366 @@ void main() {
       expect(fakeHost.badge, 1);
     });
   });
+
+  group('webhook integration', () {
+    late List<_FakeKernel> spawned;
+    late KernelDescriptor descriptor;
+    late Workspace liveWorkspace;
+    late _FakeHost fakeHost;
+    late _RecordingWebhookTransport webhookTransport;
+    late WebhookDispatcher dispatcher;
+    late TaskSchedulerService scheduler;
+    late AttentionService liveService;
+    var desktopSettings = const AttentionSettings(enabled: false);
+    var webhookSettings = const WebhookSettings(enabled: true);
+    var isFocused = false;
+    late OrchestratorHostDelegate Function({String? sessionId, String? cwd})?
+    prevBuilder;
+
+    setUp(() async {
+      OrchestratorRuntimeRegistry.clear();
+      prevBuilder = OrchestratorRuntime.defaultHostBuilder;
+      spawned = [];
+      var nextId = 1;
+      desktopSettings = const AttentionSettings(enabled: false);
+      webhookSettings = const WebhookSettings(enabled: true);
+      isFocused = false;
+
+      descriptor = KernelDescriptor(
+        id: 'fake-wh',
+        label: 'Fake WH',
+        icon: Icons.smart_toy_rounded,
+        description: '',
+        create: (_, {sessionId, resume = false, cwd, project}) {
+          final kernel = _FakeKernel(
+            descriptor,
+            sessionId: sessionId ?? 'wh-${nextId++}',
+          );
+          spawned.add(kernel);
+          return kernel;
+        },
+      );
+      liveWorkspace = Workspace(
+        kernels: [descriptor],
+        projects: [const Project('baocode', '/Users/dev/baocode')],
+      );
+      OrchestratorRuntime.defaultHostBuilder = ({sessionId, cwd}) =>
+          WorkspaceOrchestratorHost(
+            workspace: liveWorkspace,
+            coordinatorSessionId: sessionId,
+            cwd: cwd,
+            stallDelay: const Duration(seconds: 60),
+            liveThrottleDuration: Duration.zero,
+          );
+      fakeHost = _FakeHost();
+      webhookTransport = _RecordingWebhookTransport();
+      dispatcher = WebhookDispatcher(
+        settings: () => webhookSettings,
+        secrets: MemorySecretStore({
+          WebhookSettings.urlSecretKey: 'https://hooks.example.com/wh',
+        }),
+        transport: webhookTransport,
+        maxPerMinute: 100,
+        dedupeWindow: Duration.zero,
+      );
+      scheduler = TaskSchedulerService(store: MemoryScheduleStore());
+      await scheduler.load();
+
+      liveService = AttentionService(
+        workspace: liveWorkspace,
+        host: fakeHost,
+        settings: () => desktopSettings,
+        l10n: () => englishLocalizations,
+        onOpen: (_) {},
+        focused: () => isFocused,
+        webhook: dispatcher,
+        scheduler: scheduler,
+      )..start();
+
+      addTearDown(() {
+        liveService.dispose();
+        scheduler.dispose();
+        dispatcher.dispose();
+        liveWorkspace.dispose();
+        OrchestratorRuntime.defaultHostBuilder = prevBuilder;
+        OrchestratorRuntimeRegistry.clear();
+      });
+    });
+
+    List<String> sentEvents() => [
+      for (final req in webhookTransport.requests)
+        (jsonDecode(req.body) as Map<String, Object?>)['event']! as String,
+    ];
+
+    test('emits interaction_required, turn_done, turn_error (skipping manual '
+        'stop) independently of desktop notifications.enabled', () async {
+      final project = liveWorkspace.projectAt('/Users/dev/baocode');
+      final thread = liveWorkspace.startAgent(project);
+      thread.session;
+      final kernel = spawned.last;
+      liveWorkspace.rename(thread, 'Secret sk-1234567890abcdef');
+
+      // Needs input -> interaction_required (desktop notifications disabled!)
+      thread.session.send(const ComposerMessage(text: 'secret prompt text'));
+      await _pumpMicrotasks();
+      kernel.ask(
+        const ApprovalRequest(
+          id: 'req-wh-1',
+          toolName: 'Bash',
+          title: 'Run secret command',
+        ),
+      );
+      await _pumpMicrotasks();
+      await dispatcher.drain();
+      expect(fakeHost.notifications, isEmpty);
+      expect(sentEvents(), ['interaction_required']);
+      expect(
+        webhookTransport.requests.last.body,
+        isNot(contains('secret prompt')),
+      );
+      expect(
+        webhookTransport.requests.last.body,
+        isNot(contains('/Users/dev')),
+      );
+      expect(webhookTransport.requests.last.body, isNot(contains('sk-123456')));
+      expect(
+        (jsonDecode(webhookTransport.requests.last.body) as Map)['project'],
+        'baocode',
+      );
+      expect(
+        (jsonDecode(webhookTransport.requests.last.body)
+            as Map)['sessionTitle'],
+        isNull,
+      );
+
+      // Complete turn -> turn_done
+      thread.session.answer(const ApprovalAnswer(ApprovalDecision.allowOnce));
+      kernel.finishLastTurn(reply: 'Private reply content');
+      await _pumpMicrotasks();
+      await dispatcher.drain();
+      expect(sentEvents(), ['interaction_required', 'turn_done']);
+      expect(
+        webhookTransport.requests.last.body,
+        isNot(contains('Private reply')),
+      );
+
+      // User manual stop -> NO turn_error
+      thread.session.send(const ComposerMessage(text: 'run long task'));
+      await _pumpMicrotasks();
+      thread.session.stop();
+      await _pumpMicrotasks();
+      await dispatcher.drain();
+      expect(sentEvents(), ['interaction_required', 'turn_done']);
+
+      // Unexpected interruption -> turn_error
+      thread.session.send(const ComposerMessage(text: 'flaky task'));
+      await _pumpMicrotasks();
+      kernel.failLastTurnWithoutStart('boom');
+      await _pumpMicrotasks();
+      await dispatcher.drain();
+      expect(sentEvents(), ['interaction_required', 'turn_done', 'turn_error']);
+    });
+
+    test(
+      'emits swarm_blocked and swarm_done for orchestrator lifecycle',
+      () async {
+        final project = liveWorkspace.projectAt('/Users/dev/baocode');
+        final coord = liveWorkspace.startAgent(project);
+        coord.session.enterOrchestratorMode();
+        final coordKernel = spawned.last;
+
+        coord.session.send(const ComposerMessage(text: 'coordinate'));
+        await _pumpMicrotasks();
+
+        // Coordinator block triggers swarm_blocked.
+        coord.session.orchestrator.setCoordinatorBlock(
+          OrchestratorCoordinatorBlock(
+            kind: OrchestratorCoordinatorBlockKind.quota,
+            reason: 'Quota reached',
+            detectedAt: DateTime.utc(2026, 12, 30),
+          ),
+        );
+        await _pumpMicrotasks();
+        await dispatcher.drain();
+        expect(sentEvents(), ['swarm_blocked']);
+
+        coord.session.orchestrator.clearCoordinatorBlock();
+        coordKernel.finishLastTurn(reply: 'Swarm finished');
+        await _pumpMicrotasks();
+        await dispatcher.drain();
+        expect(sentEvents(), ['swarm_blocked', 'swarm_done']);
+      },
+    );
+
+    test('does not double-emit turn_error alongside coordinatorBlock on the '
+        'same transition', () async {
+      final project = liveWorkspace.projectAt('/Users/dev/baocode');
+      final coord = liveWorkspace.startAgent(project);
+      coord.session.enterOrchestratorMode();
+      final coordKernel = spawned.last;
+
+      coord.session.send(const ComposerMessage(text: 'coordinate'));
+      await _pumpMicrotasks();
+
+      // Set coordinatorBlock while the turn fails with interrupted: true.
+      coord.session.orchestrator.setCoordinatorBlock(
+        OrchestratorCoordinatorBlock(
+          kind: OrchestratorCoordinatorBlockKind.auth,
+          reason: 'Auth expired',
+          detectedAt: DateTime.utc(2026, 12, 30),
+        ),
+      );
+      coordKernel.failLastTurnWithoutStart('Auth expired');
+      await _pumpMicrotasks();
+      await dispatcher.drain();
+      expect(sentEvents(), ['swarm_blocked']);
+    });
+
+    test(
+      'never lazily opens closed historical threads during _update()',
+      () async {
+        final catalog = _ClosedHistoryCatalog();
+        final createdIds = <String?>[];
+        late KernelDescriptor histDescriptor;
+        histDescriptor = KernelDescriptor(
+          id: 'fake-hist',
+          label: 'Fake Hist',
+          icon: Icons.smart_toy_rounded,
+          description: '',
+          catalog: catalog,
+          create: (_, {sessionId, resume = false, cwd, project}) {
+            createdIds.add(sessionId);
+            return _FakeKernel(histDescriptor, sessionId: sessionId);
+          },
+        );
+        final histWorkspace = Workspace(kernels: [histDescriptor]);
+        await histWorkspace.load();
+        final closed = histWorkspace.threads.firstWhere(
+          (thread) => thread.record?.id == 'hist-1',
+        );
+        expect(closed.isOpen, isFalse);
+        final createdBefore = createdIds.length;
+
+        final histService = AttentionService(
+          workspace: histWorkspace,
+          host: _FakeHost(),
+          settings: () => const AttentionSettings(enabled: true),
+          l10n: () => englishLocalizations,
+          onOpen: (_) {},
+          focused: () => false,
+          webhook: dispatcher,
+        )..start();
+        histService.refresh();
+        expect(closed.isOpen, isFalse);
+        expect(createdIds, hasLength(createdBefore));
+
+        histService.dispose();
+        histWorkspace.dispose();
+      },
+    );
+
+    test(
+      'emits schedule_done and schedule_failed without leaking task prompt',
+      () async {
+        var outcome = ScheduleDispatchOutcome.delivered;
+        scheduler.dispatcher = (_, _) async => (
+          outcome: outcome,
+          error: outcome == ScheduleDispatchOutcome.failed
+              ? 'internal secret error'
+              : null,
+        );
+        final task = await scheduler.createTask(
+          delay: '10m',
+          name: 'Nightly build',
+          prompt: 'TOP SECRET PROMPT',
+          newChat: true,
+          cwd: '/Users/dev/baocode',
+        );
+        await scheduler.runTaskNow(task.id);
+        await dispatcher.drain();
+        expect(sentEvents(), ['schedule_done']);
+        expect(
+          webhookTransport.requests.last.body,
+          isNot(contains('TOP SECRET PROMPT')),
+        );
+        expect(
+          webhookTransport.requests.last.body,
+          isNot(contains('/Users/dev')),
+        );
+
+        outcome = ScheduleDispatchOutcome.failed;
+        await scheduler.runTaskNow(task.id);
+        await dispatcher.drain();
+        expect(sentEvents(), ['schedule_done', 'schedule_failed']);
+        expect(
+          webhookTransport.requests.last.body,
+          isNot(contains('internal secret error')),
+        );
+      },
+    );
+
+    test(
+      'suppresses webhook when unfocused mode and thread is in view',
+      () async {
+        isFocused = true;
+        final project = liveWorkspace.projectAt('/Users/dev/baocode');
+        final thread = liveWorkspace.startAgent(project);
+        thread.session;
+        final kernel = spawned.last;
+        liveWorkspace.select(thread);
+
+        thread.session.send(const ComposerMessage(text: 'hi'));
+        await _pumpMicrotasks();
+        kernel.finishLastTurn(reply: 'done');
+        await _pumpMicrotasks();
+        await dispatcher.drain();
+        expect(webhookTransport.requests, isEmpty);
+
+        // With when: always it delivers even while focused.
+        webhookSettings = const WebhookSettings(
+          enabled: true,
+          when: NotifyWhen.always,
+        );
+        thread.session.send(const ComposerMessage(text: 'hi again'));
+        await _pumpMicrotasks();
+        kernel.finishLastTurn(reply: 'done again');
+        await _pumpMicrotasks();
+        await dispatcher.drain();
+        expect(sentEvents(), ['turn_done']);
+      },
+    );
+  });
+}
+
+class _RecordingWebhookTransport implements WebhookTransport {
+  final List<WebhookRequest> requests = [];
+
+  @override
+  Future<WebhookResponse> post(WebhookRequest request) async {
+    requests.add(request);
+    return const WebhookResponse(statusCode: 200);
+  }
+}
+
+class _ClosedHistoryCatalog implements SessionCatalog {
+  @override
+  Future<List<ProjectRecord>> projects() async => [
+    ProjectRecord(
+      path: '/Users/dev/history',
+      sessions: [
+        SessionRecord(
+          id: 'hist-1',
+          title: 'Old conversation',
+          updatedAt: DateTime(2026, 1, 1),
+          cwd: '/Users/dev/history',
+        ),
+      ],
+    ),
+  ];
+
+  @override
+  Future<List<SessionRecord>> sessionsIn(String cwd) async => const [];
+
+  @override
+  Future<void> delete(String id) async {}
 }
