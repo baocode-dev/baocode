@@ -10459,6 +10459,17 @@
   "todoTreeFilterPlaceholder": "Filter todos...",
   "todoTreeClearFilter": "Clear Filter",
   "todoTreeEmpty": "No TODO comments found.",
+  "todoTreeEmptyExcluded": "No TODO comments found (some items are ignored).",
+  "todoTreeIgnore": "Ignore in Todo Tree",
+  "todoTreeInclude": "Include in Todo Tree",
+  "todoTreeIgnoreFolder": "Ignore Folder '{folder}' in Todo Tree",
+  "@todoTreeIgnoreFolder": {
+    "placeholders": {
+      "folder": {
+        "type": "String"
+      }
+    }
+  },
   "todoTreeNoMatches": "No matching TODO comments.",
   "todoTreeLimitHit": "Result limit reached",
   "todoTreeSummaryFiles": "{items, plural, =1{1 item} other{{items} items}} in {files, plural, =1{1 file} other{{files} files}}",

@@ -2,6 +2,7 @@ import 'package:bao_editor/monaco/flutter/editor_document_model.dart';
 import 'package:bao_editor/monaco/flutter/editor_surface.dart';
 import 'package:bao_editor/monaco/flutter/editor_surface_controller.dart';
 import 'package:baocode/ide/ide_code_editor.dart';
+import 'package:baocode/ide/ide_explorer.dart';
 import 'package:baocode/ide/ide_workspace.dart';
 import 'package:baocode/ide/lsp/lsp_protocol.dart';
 import 'package:baocode/ide/search/text_search.dart';
@@ -17,8 +18,10 @@ import 'package:baocode/ide/workbench/contributions/todo_tree.dart';
 import 'package:baocode/ide/workbench/services.dart';
 import 'package:baocode/ide/workbench/storage.dart';
 import 'package:baocode/ide/workbench/views.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 import '../workbench/fake_files.dart';
 import '../workbench/services/fake_host.dart';
@@ -114,6 +117,185 @@ void main() {
         expect(controller.tags, defaultTodoTags);
       },
     );
+
+    testWidgets(
+      'file group context menu ignores single file or parent subdirectory and shows excluded empty hint',
+      (tester) async {
+        final controller = TodoTreeController(
+          engine: (root, query) => Stream.fromIterable(const [
+            IdeFileMatches('/repo/root_file.dart', [
+              IdeTextMatch(0, 0, 7, '// TODO: root task'),
+            ]),
+            IdeFileMatches('/repo/dist/a.js', [
+              IdeTextMatch(0, 0, 7, '// TODO: dist a'),
+            ]),
+            IdeFileMatches('/repo/dist/b.js', [
+              IdeTextMatch(0, 0, 7, '// TODO: dist b'),
+            ]),
+            IdeTextSearchComplete(limitHit: false),
+          ]),
+        )..setVisible(true);
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 320,
+                height: 500,
+                child: IdeTodoTreeView(
+                  controller: controller,
+                  root: '/repo',
+                  onOpen: (path, range, {required focusEditor}) async {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Right-click file in subdirectory -> offers both file ignore and folder ignore.
+        await tester.tap(
+          find.textContaining('a.js'),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Ignore in Todo Tree'), findsOneWidget);
+        expect(find.text("Ignore Folder 'dist' in Todo Tree"), findsOneWidget);
+
+        // Ignore single file `dist/a.js`: removes only a.js, keeps b.js.
+        await tester.tap(find.text('Ignore in Todo Tree'));
+        await tester.pumpAndSettle();
+        expect(controller.excludes, ['dist/a.js']);
+        expect(find.text('dist a'), findsNothing);
+        expect(find.text('dist b'), findsOneWidget);
+
+        // Right-click `b.js` -> ignore folder `dist`: removes b.js as well.
+        await tester.tap(
+          find.textContaining('b.js'),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text("Ignore Folder 'dist' in Todo Tree"));
+        await tester.pumpAndSettle();
+        expect(controller.excludes, ['dist/a.js', 'dist/']);
+        expect(find.text('dist b'), findsNothing);
+        expect(find.text('root task'), findsOneWidget);
+
+        // Right-click file directly at workspace root -> no "Ignore Folder" option.
+        await tester.tap(
+          find.textContaining('root_file.dart'),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Ignore in Todo Tree'), findsOneWidget);
+        expect(find.textContaining('Ignore Folder'), findsNothing);
+
+        // Ignoring the last remaining file shows the excluded empty hint.
+        await tester.tap(find.text('Ignore in Todo Tree'));
+        await tester.pumpAndSettle();
+        expect(
+          find.text('No TODO comments found (some items are ignored).'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'IdeExplorer context menu toggles Ignore/Include in Todo Tree for folders and files and omits it when unwired',
+      (tester) async {
+        final files = TreeFiles({
+          inRoot('dist/bundle.js'): '// TODO: dist',
+          inRoot('lib/app.dart'): '// TODO: app',
+          inRoot('README.md'): '// TODO: readme',
+        });
+        final explorer = IdeExplorerController(
+          files: files,
+          root: testRoot,
+          watch: (_) => const Stream.empty(),
+          paths: p.posix,
+          compactFolders: false,
+        );
+        final todoController = TodoTreeController(root: testRoot);
+        addTearDown(() {
+          explorer.dispose();
+          todoController.dispose();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 300,
+                height: 400,
+                child: IdeExplorer(
+                  controller: explorer,
+                  onOpen: (_, _) {},
+                  isTodoExcluded: todoController.hasExclude,
+                  onToggleTodoExclude: todoController.toggleExclude,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Folder toggle: Ignore -> Include -> Ignore.
+        await tester.tap(find.text('dist'), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettle();
+        expect(find.text('Ignore in Todo Tree'), findsOneWidget);
+        await tester.tap(find.text('Ignore in Todo Tree'));
+        await tester.pumpAndSettle();
+        expect(todoController.excludes, ['dist/']);
+
+        await tester.tap(find.text('dist'), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettle();
+        expect(find.text('Include in Todo Tree'), findsOneWidget);
+        await tester.tap(find.text('Include in Todo Tree'));
+        await tester.pumpAndSettle();
+        expect(todoController.excludes, isEmpty);
+
+        // File toggle: Ignore -> Include.
+        await tester.tap(
+          find.text('README.md'),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Ignore in Todo Tree'), findsOneWidget);
+        await tester.tap(find.text('Ignore in Todo Tree'));
+        await tester.pumpAndSettle();
+        expect(todoController.excludes, ['README.md']);
+
+        await tester.tap(
+          find.text('README.md'),
+          buttons: kSecondaryMouseButton,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Include in Todo Tree'), findsOneWidget);
+        await tester.tap(find.text('Include in Todo Tree'));
+        await tester.pumpAndSettle();
+        expect(todoController.excludes, isEmpty);
+
+        // Unwired IdeExplorer (e.g. Chat side panel) shows no Todo Tree menu item.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 300,
+                height: 400,
+                child: IdeExplorer(controller: explorer, onOpen: (_, _) {}),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('dist'), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettle();
+        expect(find.text('Ignore in Todo Tree'), findsNothing);
+        expect(find.text('Include in Todo Tree'), findsNothing);
+      },
+    );
   });
 
   group('Editor inline comment tag highlights', () {
@@ -172,77 +354,170 @@ void main() {
   });
 
   group('TodoTreeService & TodoTreeContribution', () {
-    test('lazy-scans on show, persists groupMode, and syncs config tags', () {
-      var scans = 0;
-      final workspace = IdeWorkspace(
-        testRoot,
-        files: TreeFiles({inRoot('a.dart'): '// TODO: check'}),
-      );
-      final host = FakeWorkbenchHost();
-      final layout = LayoutService(host: host, layout: () => workspace.layout)
-        ..attach(workspace.layout);
-      final config = ConfigurationService(settings: () => null);
-      var storageChanges = 0;
-      final storage = WorkbenchStorage(onChanged: () => storageChanges++);
-      final service = TodoTreeService(
-        host: host,
-        layout: layout,
-        config: config,
-        workspace: () => workspace,
-        textSearch: () => (root, query) {
-          scans++;
-          return Stream.value(const IdeTextSearchComplete(limitHit: false));
-        },
-        storage: storage,
-      );
-      storage.register(service);
+    test(
+      'lazy-scans on show, persists groupMode, and syncs config tags',
+      () async {
+        var scans = 0;
+        final workspace = IdeWorkspace(
+          testRoot,
+          files: TreeFiles({inRoot('a.dart'): '// TODO: check'}),
+        );
+        final host = FakeWorkbenchHost();
+        final layout = LayoutService(host: host, layout: () => workspace.layout)
+          ..attach(workspace.layout);
+        final config = ConfigurationService(settings: () => null);
+        var storageChanges = 0;
+        final storage = WorkbenchStorage(onChanged: () => storageChanges++);
+        final service = TodoTreeService(
+          host: host,
+          layout: layout,
+          config: config,
+          workspace: () => workspace,
+          textSearch: () => (root, query) {
+            scans++;
+            return Stream.value(const IdeTextSearchComplete(limitHit: false));
+          },
+          storage: storage,
+        );
+        storage.register(service);
 
-      final services = WorkbenchServices()
-        ..add(ActionRegistry())
-        ..add(ContextKeyService())
-        ..add(layout)
-        ..add(config)
-        ..add(service);
-      final contribution = TodoTreeContribution(services);
-      addTearDown(() {
-        contribution.dispose();
-        services.dispose();
-        workspace.dispose();
-      });
+        final services = WorkbenchServices()
+          ..add(ActionRegistry())
+          ..add(ContextKeyService())
+          ..add(layout)
+          ..add(config)
+          ..add(service);
+        final contribution = TodoTreeContribution(services);
+        addTearDown(() {
+          contribution.dispose();
+          services.dispose();
+          workspace.dispose();
+        });
 
-      // Idle while Explorer is active.
-      expect(scans, 0);
-      expect(
-        services.get<ContextKeyService>().getValue('todoTreeVisible'),
-        isFalse,
-      );
+        // Idle while Explorer is active.
+        expect(scans, 0);
+        expect(
+          services.get<ContextKeyService>().getValue('todoTreeVisible'),
+          isFalse,
+        );
 
-      // Opening Todo Tree triggers lazy scan.
-      layout.showView(IdeSideView.todoTree);
-      expect(scans, 1);
-      expect(
-        services.get<ContextKeyService>().getValue('todoTreeVisible'),
-        isTrue,
-      );
+        // Opening Todo Tree triggers lazy scan.
+        layout.showView(IdeSideView.todoTree);
+        expect(scans, 1);
+        expect(
+          services.get<ContextKeyService>().getValue('todoTreeVisible'),
+          isTrue,
+        );
 
-      // Switching group mode via command persists to view state.
-      services
-          .get<ActionRegistry>()
-          .byId('todoTree.groupByTag')!
-          .run(services, null);
-      expect(service.controller.groupMode, TodoGroupMode.byTag);
-      expect(storageChanges, greaterThan(0));
+        // Switching group mode via command persists to view state.
+        services
+            .get<ActionRegistry>()
+            .byId('todoTree.groupByTag')!
+            .run(services, null);
+        expect(service.controller.groupMode, TodoGroupMode.byTag);
+        expect(storageChanges, greaterThan(0));
 
-      final saved = <String, Object?>{};
-      service.saveState(saved);
-      expect(saved['todoTree'], {'groupMode': 'byTag'});
+        final saved = <String, Object?>{};
+        service.saveState(saved);
+        expect(saved['todoTree'], {'groupMode': 'byTag'});
 
-      // Custom tags flow through ConfigurationService.
-      service.setTags(const ['TODO', 'REVIEW']);
-      expect(config.todoTags, ['TODO', 'REVIEW']);
-      expect(service.controller.tags, ['TODO', 'REVIEW']);
-      expect(scans, 2);
-    });
+        // Custom tags flow through ConfigurationService.
+        service.setTags(const ['TODO', 'REVIEW']);
+        expect(config.todoTags, ['TODO', 'REVIEW']);
+        expect(service.controller.tags, ['TODO', 'REVIEW']);
+        expect(scans, 2);
+        await Future<void>.delayed(Duration.zero);
+        expect(service.controller.scanning, isFalse);
+
+        // Toggling folder and file ignores persists via WorkbenchStorageParticipant
+        // without triggering a redundant rescan while idle.
+        final changesBeforeToggle = storageChanges;
+        service.togglePathExcluded(inRoot('dist'), isDirectory: true);
+        service.togglePathExcluded(inRoot('src/gen.dart'), isDirectory: false);
+        expect(
+          service.isPathExcluded(inRoot('dist'), isDirectory: true),
+          isTrue,
+        );
+        expect(
+          service.isPathExcluded(inRoot('src/gen.dart'), isDirectory: false),
+          isTrue,
+        );
+        expect(storageChanges, greaterThan(changesBeforeToggle));
+        expect(scans, 2);
+
+        final persisted = <String, Object?>{};
+        service.saveState(persisted);
+        expect(persisted['todoTree'], {
+          'groupMode': 'byTag',
+          'excludes': ['dist/', 'src/gen.dart'],
+        });
+
+        // Restoring persisted state does not spuriously mark storage dirty.
+        final changesBeforeRestore = storageChanges;
+        service.restoreState(persisted);
+        expect(storageChanges, changesBeforeRestore);
+        expect(service.controller.excludes, ['dist/', 'src/gen.dart']);
+
+        // Un-ignoring folder triggers rescan when visible and updates storage.
+        service.togglePathExcluded(inRoot('dist'), isDirectory: true);
+        expect(
+          service.isPathExcluded(inRoot('dist'), isDirectory: true),
+          isFalse,
+        );
+        expect(scans, 3);
+      },
+    );
+
+    test(
+      'empty-window open files and documentsChanged respect ignored files',
+      () async {
+        final files = TreeFiles({
+          inRoot('lib/app.dart'): '// TODO: visible open doc\n',
+          inRoot('dist/bundle.js'): '// TODO: ignored open doc\n',
+        });
+        final workspace = IdeWorkspace('', hasFolder: false, files: files);
+        final host = FakeWorkbenchHost();
+        final layout = LayoutService(host: host, layout: () => workspace.layout)
+          ..attach(workspace.layout);
+        final config = ConfigurationService(settings: () => null);
+        final storage = WorkbenchStorage();
+        final service = TodoTreeService(
+          host: host,
+          layout: layout,
+          config: config,
+          workspace: () => workspace,
+          textSearch: () => ideSearchText,
+          storage: storage,
+        );
+        addTearDown(() {
+          service.dispose();
+          layout.dispose();
+          config.dispose();
+          workspace.dispose();
+        });
+
+        await workspace.open(inRoot('lib/app.dart'));
+        await workspace.open(inRoot('dist/bundle.js'));
+        service.togglePathExcluded(
+          inRoot('dist/bundle.js'),
+          isDirectory: false,
+        );
+
+        layout.showView(IdeSideView.todoTree);
+        service.refresh();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(service.controller.itemsByFile.keys, [inRoot('lib/app.dart')]);
+
+        // Editing the ignored open document must not pull it into Todo Tree.
+        service.documentsChanged();
+        workspace.edit(inRoot('dist/bundle.js'), '// FIXME: still ignored\n');
+        service.documentsChanged();
+        await Future<void>.delayed(const Duration(milliseconds: 350));
+
+        expect(service.controller.itemsByFile.keys, [inRoot('lib/app.dart')]);
+      },
+    );
 
     test('scans un-starred multiline comments in empty-window open files and skips untouched open documents on documentsChanged', () async {
       final files = TreeFiles({

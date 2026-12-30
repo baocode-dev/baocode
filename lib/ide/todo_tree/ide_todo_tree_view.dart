@@ -10,6 +10,7 @@ import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
 import '../../theme/workbench_theme.dart';
 import '../../workspace/islands.dart';
+import '../host_paths.dart';
 import '../ide_hover.dart';
 import '../ide_input.dart';
 import '../ide_list.dart';
@@ -483,6 +484,8 @@ class IdeTodoTreeViewState extends State<IdeTodoTreeView>
       if (controller.scanning) return const SizedBox.shrink();
       final message = controller.filter.trim().isNotEmpty
           ? l10n.todoTreeNoMatches
+          : controller.excludes.isNotEmpty
+          ? l10n.todoTreeEmptyExcluded
           : l10n.todoTreeEmpty;
       return Padding(
         padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
@@ -557,17 +560,42 @@ class IdeTodoTreeViewState extends State<IdeTodoTreeView>
     );
   }
 
-  Future<void> _showFileMenu(Offset position, String path) => showIdeMenu(
-    context,
-    position: position,
-    entries: [
-      IdeMenuAction(
-        context.l10n.tabCopyPath,
-        onSelected: () =>
-            unawaited(Clipboard.setData(ClipboardData(text: path))),
-      ),
-    ],
-  );
+  Future<void> _showFileMenu(Offset position, String path) {
+    final l10n = context.l10n;
+    final parentDir = _controller.parentSubdirectoryOf(path);
+    return showIdeMenu(
+      context,
+      position: position,
+      entries: ideMenuGroups([
+        [
+          IdeMenuAction(
+            l10n.todoTreeIgnore,
+            onSelected: () => _controller.setPathExcluded(
+              path,
+              isDirectory: false,
+              excluded: true,
+            ),
+          ),
+          if (parentDir != null)
+            IdeMenuAction(
+              l10n.todoTreeIgnoreFolder(hostBasename(parentDir)),
+              onSelected: () => _controller.setPathExcluded(
+                parentDir,
+                isDirectory: true,
+                excluded: true,
+              ),
+            ),
+        ],
+        [
+          IdeMenuAction(
+            l10n.tabCopyPath,
+            onSelected: () =>
+                unawaited(Clipboard.setData(ClipboardData(text: path))),
+          ),
+        ],
+      ]),
+    );
+  }
 
   Future<void> _showItemMenu(Offset position, TodoItem item) => showIdeMenu(
     context,

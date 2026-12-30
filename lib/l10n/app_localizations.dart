@@ -27054,6 +27054,30 @@ abstract class AppLocalizations {
   /// **'No TODO comments found.'**
   String get todoTreeEmpty;
 
+  /// No description provided for @todoTreeEmptyExcluded.
+  ///
+  /// In en, this message translates to:
+  /// **'No TODO comments found (some items are ignored).'**
+  String get todoTreeEmptyExcluded;
+
+  /// No description provided for @todoTreeIgnore.
+  ///
+  /// In en, this message translates to:
+  /// **'Ignore in Todo Tree'**
+  String get todoTreeIgnore;
+
+  /// No description provided for @todoTreeInclude.
+  ///
+  /// In en, this message translates to:
+  /// **'Include in Todo Tree'**
+  String get todoTreeInclude;
+
+  /// No description provided for @todoTreeIgnoreFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Ignore Folder \'{folder}\' in Todo Tree'**
+  String todoTreeIgnoreFolder(String folder);
+
   /// No description provided for @todoTreeNoMatches.
   ///
   /// In en, this message translates to:

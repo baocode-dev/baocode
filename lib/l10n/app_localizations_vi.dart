@@ -16690,6 +16690,21 @@ class AppLocalizationsVi extends AppLocalizations {
   String get todoTreeEmpty => 'Không tìm thấy chú thích TODO nào.';
 
   @override
+  String get todoTreeEmptyExcluded =>
+      'Không tìm thấy chú thích TODO nào (một số tệp hoặc thư mục đang bị bỏ qua).';
+
+  @override
+  String get todoTreeIgnore => 'Bỏ qua trong Cây Todo';
+
+  @override
+  String get todoTreeInclude => 'Hiển thị lại trong Cây Todo';
+
+  @override
+  String todoTreeIgnoreFolder(String folder) {
+    return 'Bỏ qua thư mục \'$folder\' trong Cây Todo';
+  }
+
+  @override
   String get todoTreeNoMatches => 'Không có chú thích TODO phù hợp.';
 
   @override
