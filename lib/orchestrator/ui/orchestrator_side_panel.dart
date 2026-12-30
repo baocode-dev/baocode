@@ -26,10 +26,11 @@ import '../orchestrator_runtime.dart';
 import 'orchestrator_board_feed.dart';
 import 'orchestrator_graph_view.dart';
 
-enum _OrchestratorPanelTab { overview, board, graph }
+enum _OrchestratorPanelTab { overview, agents, activity }
 
 /// Remembers each conversation's selected Orchestrator sub-tab (`总览` /
-/// `消息板` / `关系图`) across side-panel tab switches and conversation switches.
+/// `智能体` / `工作过程`) across side-panel tab switches and conversation
+/// switches.
 final Expando<_OrchestratorPanelTab> _rememberedTab = Expando(
   'orchestrator side panel tab',
 );
@@ -125,7 +126,7 @@ String? _warningFor(OrchestratorSnapshot? snapshot) {
 /// Full-height Orchestrator board panel hosted inside the right side panel
 /// (`SidePanelSection.orchestrator`).
 ///
-/// Renders the compact header bar (title, `总览` / `消息板` / `关系图` tabs,
+/// Renders the compact header bar (title, `总览` / `智能体` / `工作过程` tabs,
 /// alerts, counts) followed by an expanded body that takes the full vertical
 /// height of the side panel without clamping to a fixed dock maxHeight.
 class OrchestratorSidePanel extends StatefulWidget {
@@ -187,7 +188,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
   OrchestratorBoardMessage? _latestPostLastMsg;
   final Map<String, String> _latestPostByMember = <String, String>{};
 
-  // Cached Overview tab partition (`liveOrdered`, `killed`, `alerts`, and
+  // Cached Agents tab partition (`liveOrdered`, `killed`, `alerts`, and
   // O(1) key->index maps for SliverChildBuilderDelegate.findChildIndexCallback).
   List<OrchestratorMemberView>? _partitionMembersRef;
   OrchestratorStallAlert? _partitionStallAlert;
@@ -198,7 +199,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
   List<OrchestratorMemberView> _feedMembersRef = const [];
 
   // Lightweight cache for formatted `(agent, model, effort, agentLabel)` ->
-  // `(kernelId, modelLabel)` so member row builds during Overview scrolling
+  // `(kernelId, modelLabel)` so member row builds during Agents tab scrolling
   // avoid repeating regex-based model prefix stripping.
   final Map<
     (String, String, String, String),
@@ -252,10 +253,10 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     final nextStructureRev = runtime.structureRevision;
     final nextCoordStreaming = runtime.host.isCoordinatorWorking();
 
-    // Board feed and graph tabs never render live `currentActivity` or
-    // `stepsCount` ticks; skip panel rebuilds when only non-structural live
-    // ticks fire while viewing those tabs.
-    if (_activeTab != _OrchestratorPanelTab.overview &&
+    // Overview (graph) and activity (board feed) tabs never render live
+    // `currentActivity` or `stepsCount` ticks; skip panel rebuilds when only
+    // non-structural live ticks fire while viewing those tabs.
+    if (_activeTab != _OrchestratorPanelTab.agents &&
         nextStructureRev == _lastStructureRevision &&
         nextCoordStreaming == _lastCoordinatorStreaming &&
         nextSummary == _headerSummary) {
@@ -625,9 +626,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
                 child: _TabPill(
                   key: const ValueKey('orchestrator-tab-overview'),
                   label: '总览',
-                  count: activeCount > 0
-                      ? activeCount
-                      : snapshot.members.length,
+                  count: edgeCount > 0 ? edgeCount : null,
                   selected: _activeTab == _OrchestratorPanelTab.overview,
                   onTap: () => _selectTab(_OrchestratorPanelTab.overview),
                 ),
@@ -637,21 +636,23 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
               Padding(
                 padding: const EdgeInsets.only(right: 2),
                 child: _TabPill(
-                  key: const ValueKey('orchestrator-tab-board'),
-                  label: '消息板',
-                  count: msgCount,
-                  selected: _activeTab == _OrchestratorPanelTab.board,
-                  onTap: () => _selectTab(_OrchestratorPanelTab.board),
+                  key: const ValueKey('orchestrator-tab-agents'),
+                  label: '智能体',
+                  count: activeCount > 0
+                      ? activeCount
+                      : snapshot.members.length,
+                  selected: _activeTab == _OrchestratorPanelTab.agents,
+                  onTap: () => _selectTab(_OrchestratorPanelTab.agents),
                 ),
               ),
             ),
             GiveWay(
               _TabPill(
-                key: const ValueKey('orchestrator-tab-graph'),
-                label: '关系图',
-                count: edgeCount > 0 ? edgeCount : null,
-                selected: _activeTab == _OrchestratorPanelTab.graph,
-                onTap: () => _selectTab(_OrchestratorPanelTab.graph),
+                key: const ValueKey('orchestrator-tab-activity'),
+                label: '工作过程',
+                count: msgCount,
+                selected: _activeTab == _OrchestratorPanelTab.activity,
+                onTap: () => _selectTab(_OrchestratorPanelTab.activity),
               ),
             ),
             const GiveWay.fill(SizedBox(height: _headerHeight)),
@@ -723,18 +724,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
   ) {
     final coordDefaults = widget.runtime?.host.coordinatorDefaults();
     return switch (_activeTab) {
-      _OrchestratorPanelTab.overview => _buildOverviewTab(context, snapshot),
-      _OrchestratorPanelTab.board => OrchestratorBoardFeed(
-        key: const ValueKey('orchestrator-board-feed-view'),
-        messages: snapshot.messages,
-        members: _stableFeedMembers(snapshot.members),
-        onOpenSender: (name) => _openByName(context, name),
-        coordinatorAgent: coordDefaults?.agentId,
-        coordinatorModel: coordDefaults?.modelId,
-        coordinatorEffort: coordDefaults?.effort,
-        fillHeight: true,
-      ),
-      _OrchestratorPanelTab.graph => OrchestratorGraphView(
+      _OrchestratorPanelTab.overview => OrchestratorGraphView(
         key: const ValueKey('orchestrator-graph-tab-view'),
         snapshot: snapshot,
         onTapNode: (name) => _openByName(context, name),
@@ -745,13 +735,21 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
             widget.runtime?.host.isCoordinatorWorking() ?? false,
         fillHeight: true,
       ),
+      _OrchestratorPanelTab.agents => _buildAgentsTab(context, snapshot),
+      _OrchestratorPanelTab.activity => OrchestratorBoardFeed(
+        key: const ValueKey('orchestrator-board-feed-view'),
+        messages: snapshot.messages,
+        members: _stableFeedMembers(snapshot.members),
+        onOpenSender: (name) => _openByName(context, name),
+        coordinatorAgent: coordDefaults?.agentId,
+        coordinatorModel: coordDefaults?.modelId,
+        coordinatorEffort: coordDefaults?.effort,
+        fillHeight: true,
+      ),
     };
   }
 
-  Widget _buildOverviewTab(
-    BuildContext context,
-    OrchestratorSnapshot snapshot,
-  ) {
+  Widget _buildAgentsTab(BuildContext context, OrchestratorSnapshot snapshot) {
     final latestPostByMember = _getLatestPostByMember(snapshot.messages);
     final partition = _getOverviewPartition(snapshot);
     final liveOrdered = partition.liveOrdered;

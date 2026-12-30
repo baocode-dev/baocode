@@ -995,7 +995,192 @@ void main() {
     );
   });
 
-  group('OrchestratorSidePanel tab persistence & Overview tab', () {
+  group('OrchestratorSidePanel tab order, persistence & Agents tab', () {
+    testWidgets(
+      'orders tabs 总览 / 智能体 / 工作过程 left-to-right, defaults to graph canvas, updates Agents on live ticks, and shows empty activity state',
+      (tester) async {
+        final host = _TestHostDelegate(
+          probes: {
+            'alpha': const OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: true,
+              stepsCount: 3,
+              currentActivity: '初始构建',
+            ),
+            'beta': const OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: false,
+            ),
+          },
+        );
+        final runtime = _makeRuntime(host: host, sessionId: 'tab-order-1');
+        addTearDown(runtime.dispose);
+
+        await runtime.recordSpawn(
+          name: 'alpha',
+          sessionId: 'sid-alpha',
+          agent: 'codex',
+          model: '@plugin:codex/gpt-5.4-codex',
+          brief: '任务 alpha',
+        );
+        await runtime.recordSpawn(
+          name: 'beta',
+          sessionId: 'sid-beta',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: '任务 beta',
+        );
+        await runtime.postMessage(from: 'alpha', text: '@beta 接口已就绪');
+
+        final opened = <OrchestratorMemberView>[];
+        await tester.pumpWidget(
+          _wrapPanel(
+            width: 560,
+            height: 620,
+            child: OrchestratorSidePanel(
+              runtime: runtime,
+              onOpenMember: opened.add,
+            ),
+          ),
+        );
+        await _settleDock(tester);
+
+        // Verify left-to-right order & labels: 总览, 智能体, 工作过程.
+        final overviewTab = find.byKey(
+          const ValueKey('orchestrator-tab-overview'),
+        );
+        final agentsTab = find.byKey(const ValueKey('orchestrator-tab-agents'));
+        final activityTab = find.byKey(
+          const ValueKey('orchestrator-tab-activity'),
+        );
+        expect(overviewTab, findsOneWidget);
+        expect(agentsTab, findsOneWidget);
+        expect(activityTab, findsOneWidget);
+
+        expect(
+          find.descendant(of: overviewTab, matching: find.text('总览')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: agentsTab, matching: find.text('智能体')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: activityTab, matching: find.text('工作过程')),
+          findsOneWidget,
+        );
+
+        final overviewX = tester.getTopLeft(overviewTab).dx;
+        final agentsX = tester.getTopLeft(agentsTab).dx;
+        final activityX = tester.getTopLeft(activityTab).dx;
+        expect(overviewX, lessThan(agentsX));
+        expect(agentsX, lessThan(activityX));
+
+        // Tab counts: edgeCount, activeCount, msgCount.
+        final snap = runtime.snapshot;
+        expect(
+          find.descendant(
+            of: overviewTab,
+            matching: find.text('${snap.edges.length}'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: agentsTab,
+            matching: find.text('${snap.activeMemberCount}'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: activityTab,
+            matching: find.text('${snap.messages.length}'),
+          ),
+          findsOneWidget,
+        );
+
+        // Default tab is 总览 rendering full-height OrchestratorGraphView.
+        expect(
+          find.byKey(const ValueKey('orchestrator-graph-tab-view')),
+          findsOneWidget,
+        );
+        expect(find.byType(OrchestratorGraphView), findsOneWidget);
+        expect(
+          tester.getSize(find.byType(InteractiveViewer)).height,
+          greaterThan(500),
+        );
+
+        // Switch to 智能体 -> live non-structural ticks still refresh member row.
+        await tester.tap(agentsTab);
+        await _settleDock(tester);
+        expect(
+          find.byKey(const ValueKey('orchestrator-overview-scroll')),
+          findsOneWidget,
+        );
+        expect(find.text('初始构建'), findsOneWidget);
+        expect(find.text('3 步 · 1 帖'), findsOneWidget);
+
+        host.setProbe(
+          'alpha',
+          const OrchestratorLiveProbe(
+            isOpen: true,
+            isStreaming: true,
+            stepsCount: 9,
+            currentActivity: '实时更新活动文本',
+          ),
+        );
+        runtime.notifyLiveChanged(structural: false);
+        await _settleDock(tester);
+        expect(find.text('实时更新活动文本'), findsOneWidget);
+        expect(find.text('9 步 · 1 帖'), findsOneWidget);
+
+        // Switch to 工作过程 -> tapping sender opens that member's conversation.
+        await tester.tap(activityTab);
+        await _settleDock(tester);
+        expect(
+          find.byKey(const ValueKey('orchestrator-board-feed-view')),
+          findsOneWidget,
+        );
+        expect(find.byType(OrchestratorBoardFeed), findsOneWidget);
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const ValueKey('board-msg-3')),
+            matching: find.text('alpha'),
+          ),
+        );
+        expect(opened.map((m) => m.name), ['alpha']);
+
+        // Empty board activity tab shows updated empty-state copy & hides 0 edge count.
+        final emptyRuntime = _makeRuntime(
+          host: _TestHostDelegate(),
+          sessionId: 'tab-order-empty',
+        );
+        addTearDown(emptyRuntime.dispose);
+        await tester.pumpWidget(
+          _wrapPanel(
+            width: 560,
+            height: 480,
+            child: OrchestratorSidePanel(runtime: emptyRuntime),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('orchestrator-tab-overview')),
+            matching: find.text('0'),
+          ),
+          findsNothing,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-tab-activity')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('暂无工作过程记录'), findsOneWidget);
+        expect(find.text('消息板暂无记录'), findsNothing);
+      },
+    );
+
     testWidgets('persists active sub-tab per stateKey', (tester) async {
       final keyA = Object();
       final keyB = Object();
@@ -1036,19 +1221,19 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
-        find.byKey(const ValueKey('orchestrator-overview-scroll')),
+        find.byKey(const ValueKey('orchestrator-graph-tab-view')),
         findsOneWidget,
       );
 
-      // Switch session A to Board tab.
-      await tester.tap(find.byKey(const ValueKey('orchestrator-tab-board')));
+      // Switch session A to Activity (工作过程) tab.
+      await tester.tap(find.byKey(const ValueKey('orchestrator-tab-activity')));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('orchestrator-board-feed-view')),
         findsOneWidget,
       );
 
-      // Switch to session B -> starts on Overview tab.
+      // Switch to session B -> starts on default Overview (关系图) tab, then switch to Agents (智能体).
       await tester.pumpWidget(
         _wrapPanel(
           child: OrchestratorSidePanel(runtime: runtimeB, stateKey: keyB),
@@ -1056,11 +1241,17 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(
+        find.byKey(const ValueKey('orchestrator-graph-tab-view')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));
+      await tester.pumpAndSettle();
+      expect(
         find.byKey(const ValueKey('orchestrator-overview-scroll')),
         findsOneWidget,
       );
 
-      // Switch back to session A -> remembered Board tab.
+      // Switch back to session A -> remembered Activity tab.
       await tester.pumpWidget(
         _wrapPanel(
           child: OrchestratorSidePanel(runtime: runtimeA, stateKey: keyA),
@@ -1069,6 +1260,18 @@ void main() {
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('orchestrator-board-feed-view')),
+        findsOneWidget,
+      );
+
+      // Switch back to session B -> remembered Agents tab.
+      await tester.pumpWidget(
+        _wrapPanel(
+          child: OrchestratorSidePanel(runtime: runtimeB, stateKey: keyB),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('orchestrator-overview-scroll')),
         findsOneWidget,
       );
     });
@@ -1155,6 +1358,10 @@ void main() {
             ),
           ),
         );
+        await _settleDock(tester);
+
+        // Switch to 智能体 tab to inspect member list & alert strip.
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));
         await _settleDock(tester);
 
         // Header shows default title, warning, and factual working/waiting counts.
@@ -1287,7 +1494,7 @@ void main() {
     );
   });
 
-  group('OrchestratorSidePanel Board tab', () {
+  group('OrchestratorSidePanel Activity tab', () {
     testWidgets(
       'filters by poster, highlights @mentions, and clicking #seq citation scrolls & highlights target post',
       (tester) async {
@@ -1344,27 +1551,36 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Switch to 消息板 tab.
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-board')));
+        // Switch to 工作过程 tab.
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-tab-activity')),
+        );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
         // Selected tab uses BaoCode's raised glass capsule (OpticalControlSurface
         // + ThicknessBorderDecoration), matching Priority popover & reply pills.
-        final boardTabSurface = tester.widget<OpticalControlSurface>(
+        final activityTabSurface = tester.widget<OpticalControlSurface>(
           find.descendant(
-            of: find.byKey(const ValueKey('orchestrator-tab-board')),
+            of: find.byKey(const ValueKey('orchestrator-tab-activity')),
             matching: find.byType(OpticalControlSurface),
           ),
         );
-        expect(boardTabSurface.tier, OpticalControlTier.glass);
+        expect(activityTabSurface.tier, OpticalControlTier.glass);
         expect(
-          boardTabSurface.fallbackDecoration,
+          activityTabSurface.fallbackDecoration,
           isA<ThicknessBorderDecoration>(),
         );
         expect(
           find.descendant(
             of: find.byKey(const ValueKey('orchestrator-tab-overview')),
+            matching: find.byType(OpticalControlSurface),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('orchestrator-tab-agents')),
             matching: find.byType(OpticalControlSurface),
           ),
           findsNothing,
@@ -1446,7 +1662,7 @@ void main() {
     );
   });
 
-  group('OrchestratorSidePanel Graph tab & EdgeFadeMask', () {
+  group('OrchestratorSidePanel Overview (Graph) tab & EdgeFadeMask', () {
     testWidgets(
       'uses EdgeFadeMask without header divider or painted shadow, renders graph nodes/edges, opens member on tap, and omits replay scrubber chrome',
       (tester) async {
@@ -1519,10 +1735,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Switch to 关系图 tab.
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
-        await tester.pumpAndSettle();
-
+        // Default tab is 总览 (graph view).
         expect(tester.takeException(), isNull);
         // v2 canvas chrome: InteractiveViewer + dot-grid + edge painter + zoom indicator.
         expect(find.byType(InteractiveViewer), findsOneWidget);
@@ -1613,18 +1826,20 @@ void main() {
           findsNothing,
         );
 
-        // Overview and Board tabs wrap scroll views in ScrollEdgeFade.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-tab-overview')),
-        );
+        // Agents and Activity tabs wrap scroll views in ScrollEdgeFade.
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));
         await tester.pumpAndSettle();
         expect(find.byType(ScrollEdgeFade), findsOneWidget);
 
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-board')));
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-tab-activity')),
+        );
         await tester.pumpAndSettle();
         expect(find.byType(ScrollEdgeFade), findsAtLeastNWidgets(1));
 
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-tab-overview')),
+        );
         await tester.pumpAndSettle();
 
         // Tapping a worker node opens its conversation.
@@ -1671,9 +1886,6 @@ void main() {
             ),
           ),
         );
-        await _settleDock(tester);
-
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
         await _settleDock(tester);
 
         final viewerFinder = find.byType(InteractiveViewer);
@@ -1807,9 +2019,6 @@ void main() {
         );
         await _settleDock(tester);
 
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
-        await _settleDock(tester);
-
         final viewerFinder = find.byType(InteractiveViewer);
         final coordFinder = find.byKey(
           const ValueKey('graph-node-coordinator'),
@@ -1940,8 +2149,8 @@ void main() {
 
         for (final key in const [
           'orchestrator-tab-overview',
-          'orchestrator-tab-board',
-          'orchestrator-tab-graph',
+          'orchestrator-tab-agents',
+          'orchestrator-tab-activity',
         ]) {
           final finder = find.byKey(ValueKey(key));
           expect(finder, findsOneWidget, reason: 'missing $key at 280px');
@@ -1958,7 +2167,14 @@ void main() {
           );
         }
 
-        // Zero pause/resume controls, paused rows, or 已暂停 labels rendered.
+        // Default Overview (Graph) tab omits pause icons / 已暂停 labels.
+        expect(find.textContaining('已暂停'), findsNothing);
+        expect(find.byIcon(Codicons.debugPause), findsNothing);
+
+        // Switching to Agents tab also renders zero pause/resume controls,
+        // paused rows, or 已暂停 labels.
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));
+        await _settleDock(tester);
         expect(
           find.byKey(const ValueKey('orchestrator-dock-pause-all')),
           findsNothing,
@@ -1990,12 +2206,6 @@ void main() {
         expect(find.textContaining('已暂停'), findsNothing);
         expect(find.text('恢复全部'), findsNothing);
         expect(find.text('暂停全部'), findsNothing);
-
-        // Switching to Graph also omits pause icons / 已暂停 labels.
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
-        await _settleDock(tester);
-        expect(find.textContaining('已暂停'), findsNothing);
-        expect(find.byIcon(Codicons.debugPause), findsNothing);
       },
     );
   });
@@ -2045,10 +2255,7 @@ void main() {
         );
         await _settleDock(tester);
 
-        // Switch to 关系图 -> InteractiveViewer utilizes full side panel height (600 - 36px header = 564px).
-        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
-        await _settleDock(tester);
-
+        // Default tab is 总览 (graph view) -> InteractiveViewer utilizes full side panel height (680 - 36px header = 644px).
         final viewerSize = tester.getSize(find.byType(InteractiveViewer));
         expect(viewerSize.height, greaterThan(550));
         expect(find.byKey(const ValueKey('graph-replay-slider')), findsNothing);
