@@ -17,7 +17,9 @@ import 'browser/browser_tools.dart';
 import 'browser/browser_welcome.dart';
 import 'images/image_tools.dart';
 import 'kernel/plugins/plugin_tools.dart';
-import 'orchestrator/orchestrator_board.dart' show OrchestratorMemberView;
+import 'orchestrator/orchestrator_board.dart'
+    show OrchestratorMemberView, OrchestratorSnapshot;
+import 'orchestrator/orchestrator_runtime.dart' show OrchestratorRuntime;
 import 'orchestrator/orchestrator_tools.dart';
 import 'usage/usage_tools.dart';
 import 'channel/channel_setup.dart';
@@ -217,6 +219,38 @@ import 'remote/port_forwards.dart';
 /// This machine's files, for what is shown as a file in the IDE (see
 /// FileOpenScope.showLocal).
 final IdeFileService _localFiles = IdeFileService(p.current);
+
+/// Minimum comfortable panel width reserved for the right-hand Orchestrator
+/// overview graph when auto-opening the side panel.
+const double _orchestratorAutoOpenMinPanelWidth = 320.0;
+
+/// Minimum width of chat + sash + Orchestrator panel needed to auto-open the
+/// side panel side-by-side without crowding chat or falling back to an overlay.
+const double _orchestratorAutoOpenMinContentWidth =
+    AgentSidePanelArea.minChat +
+    AgentSidePanelArea.sashWidth +
+    _orchestratorAutoOpenMinPanelWidth;
+
+/// Whether the window has enough horizontal room to auto-open the Orchestrator
+/// side panel without displacing a docked sidebar, crowding a multi-pane split,
+/// or collapsing into an overlay over the conversation.
+@visibleForTesting
+bool hasRoomToAutoOpenOrchestratorPanel({
+  required bool narrow,
+  required double windowWidth,
+  required bool sidebarDocked,
+  required double sidebarWidth,
+  required bool roomForSides,
+  required int paneCount,
+}) {
+  if (narrow || paneCount > 1 || !windowWidth.isFinite) return false;
+  if (sidebarDocked) {
+    if (!roomForSides || !sidebarWidth.isFinite) return false;
+    final available = windowWidth - sidebarWidth - _WorkbenchState._handleWidth;
+    return available >= _orchestratorAutoOpenMinContentWidth;
+  }
+  return windowWidth >= _orchestratorAutoOpenMinContentWidth;
+}
 
 class Workbench extends StatefulWidget {
   const Workbench({
@@ -448,6 +482,190 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// `PluginKernel` `session/create`) to arrive before syncing a worker's model.
   final Map<ChatSession, VoidCallback> _pendingWorkerModelSyncs =
       Map.identity();
+
+  /// Per-session marker recording that first-time Orchestrator side-panel
+  /// auto-open has already been handled for that [ChatSession].
+  final Expando<bool> _orchestratorAutoOpenHandled = Expando();
+
+  /// Per-session marker recording whether the session's [OrchestratorRuntime]
+  /// already had a non-empty overview graph when first observed by [Workbench].
+  final Expando<bool> _orchestratorHadGraphAtAttach = Expando();
+
+  AgentThread? _watchedOrchestratorThread;
+  ChatSession? _watchedOrchestratorSession;
+  OrchestratorRuntime? _watchedOrchestratorRuntime;
+  bool _orchestratorAutoOpenDeferred = false;
+  bool _orchestratorAutoOpenPostFrameScheduled = false;
+
+  static bool _hasOrchestratorGraph(OrchestratorSnapshot snap) =>
+      snap.members.isNotEmpty || snap.edges.isNotEmpty;
+
+  bool get _inNormalChatView =>
+      !_ideWindow &&
+      !_showsIde &&
+      (_agentWindow || _workspace.layout != WorkspaceLayout.ide) &&
+      !_replacingChat &&
+      !_settingsOpen;
+
+  void _detachOrchestratorAutoOpenWatch() {
+    final session = _watchedOrchestratorSession;
+    final runtime = _watchedOrchestratorRuntime;
+    _watchedOrchestratorThread = null;
+    _watchedOrchestratorSession = null;
+    _watchedOrchestratorRuntime = null;
+    _orchestratorAutoOpenDeferred = false;
+    final sessionAlive = session != null && !session.isDisposed;
+    if (runtime != null && sessionAlive) {
+      runtime.removeListener(_onWatchedOrchestratorChanged);
+    }
+    if (sessionAlive) {
+      session.removeListener(_onWatchedOrchestratorSessionChanged);
+    }
+  }
+
+  void _attachWatchedOrchestratorRuntime(
+    ChatSession session,
+    OrchestratorRuntime? runtime,
+  ) {
+    if (identical(runtime, _watchedOrchestratorRuntime)) return;
+    if (_watchedOrchestratorRuntime case final previous?) {
+      if (!session.isDisposed) {
+        previous.removeListener(_onWatchedOrchestratorChanged);
+      }
+    }
+    _watchedOrchestratorRuntime = runtime;
+    if (runtime == null) return;
+    runtime.addListener(_onWatchedOrchestratorChanged);
+    _orchestratorHadGraphAtAttach[session] ??= _hasOrchestratorGraph(
+      runtime.snapshot,
+    );
+  }
+
+  void _syncOrchestratorAutoOpenWatch({bool fromPostFrame = false}) {
+    if (!mounted || _ideWindow) {
+      _detachOrchestratorAutoOpenWatch();
+      return;
+    }
+    final thread = _agentThread ?? _workspace.current;
+    final session =
+        (thread != null && thread.isOpen && !thread.session.isDisposed)
+        ? thread.session
+        : null;
+
+    if (!identical(session, _watchedOrchestratorSession)) {
+      _detachOrchestratorAutoOpenWatch();
+      _watchedOrchestratorThread = thread;
+      _watchedOrchestratorSession = session;
+      if (session == null) return;
+      session.addListener(_onWatchedOrchestratorSessionChanged);
+      _attachWatchedOrchestratorRuntime(session, session.orchestratorOrNull);
+      if (!fromPostFrame) _evaluateOrchestratorAutoOpen(allowOpenNow: false);
+      return;
+    }
+
+    _watchedOrchestratorThread = thread;
+    if (session == null) return;
+    _attachWatchedOrchestratorRuntime(session, session.orchestratorOrNull);
+    if (!fromPostFrame && _orchestratorAutoOpenDeferred) {
+      _evaluateOrchestratorAutoOpen(allowOpenNow: false);
+    }
+  }
+
+  void _onWatchedOrchestratorSessionChanged() {
+    if (!mounted) return;
+    final session = _watchedOrchestratorSession;
+    if (session == null || session.isDisposed) {
+      _detachOrchestratorAutoOpenWatch();
+      return;
+    }
+    _attachWatchedOrchestratorRuntime(session, session.orchestratorOrNull);
+    _evaluateOrchestratorAutoOpen(allowOpenNow: false);
+  }
+
+  void _onWatchedOrchestratorChanged() {
+    if (!mounted) return;
+    _evaluateOrchestratorAutoOpen(allowOpenNow: false);
+  }
+
+  void _scheduleOrchestratorAutoOpenCheck() {
+    if (_orchestratorAutoOpenPostFrameScheduled || !mounted || _ideWindow) {
+      return;
+    }
+    _orchestratorAutoOpenPostFrameScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _orchestratorAutoOpenPostFrameScheduled = false;
+      if (!mounted) return;
+      _syncOrchestratorAutoOpenWatch(fromPostFrame: true);
+      _evaluateOrchestratorAutoOpen(allowOpenNow: true);
+    });
+    SchedulerBinding.instance.ensureVisualUpdate();
+  }
+
+  void _evaluateOrchestratorAutoOpen({required bool allowOpenNow}) {
+    if (!mounted || _ideWindow) return;
+    final thread = _watchedOrchestratorThread;
+    final session = _watchedOrchestratorSession;
+    if (thread == null || session == null || session.isDisposed) return;
+    if (!identical(thread, _agentThread ?? _workspace.current)) return;
+
+    if (_orchestratorAutoOpenHandled[session] == true) {
+      _orchestratorAutoOpenDeferred = false;
+      return;
+    }
+
+    final runtime = session.orchestratorOrNull;
+    if (runtime == null) return;
+    final snap = runtime.snapshot;
+    if (!_hasOrchestratorGraph(snap)) return;
+
+    final hadGraphAtAttach = _orchestratorHadGraphAtAttach[session] ?? false;
+    final isActiveEligible =
+        runtime.isEnabled &&
+        !snap.closed &&
+        isOrchestratorSectionOffered(session);
+
+    // Historical / finished / closed / disabled orchestration that already had
+    // a graph at attach: mark handled immediately and never auto-open.
+    if (hadGraphAtAttach && (!isActiveEligible || snap.runningCount == 0)) {
+      _orchestratorAutoOpenHandled[session] = true;
+      _orchestratorAutoOpenDeferred = false;
+      return;
+    }
+
+    if (!isActiveEligible) return;
+
+    final qualifies = !hadGraphAtAttach || snap.runningCount > 0;
+    if (!qualifies) return;
+
+    if (!_windowWidth.isFinite || !_inNormalChatView) {
+      _orchestratorAutoOpenDeferred = true;
+      return;
+    }
+
+    if (!allowOpenNow) {
+      _orchestratorAutoOpenDeferred = false;
+      _scheduleOrchestratorAutoOpenCheck();
+      return;
+    }
+
+    _orchestratorAutoOpenDeferred = false;
+    _orchestratorAutoOpenHandled[session] = true;
+
+    // Never hijack a side panel the user already has open (e.g. files/terminal).
+    if (_sidePanelShownFor(thread)) return;
+
+    final hasRoom = hasRoomToAutoOpenOrchestratorPanel(
+      narrow: _narrow,
+      windowWidth: _windowWidth,
+      sidebarDocked: _sidebarDocked,
+      sidebarWidth: _shownWidth,
+      roomForSides: _roomForSides,
+      paneCount: _agentThread != null ? 1 : _workspace.grid.length,
+    );
+    if (!hasRoom) return;
+
+    _sidePanel.showSection(session, SidePanelSection.orchestrator);
+  }
 
   void _cancelPendingWorkerModelSync(ChatSession session) {
     final listener = _pendingWorkerModelSyncs.remove(session);
@@ -1073,6 +1291,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     }
     _workspace.addListener(_syncWorkspaceFolders);
     _workspace.addListener(_reloadedElsewhere);
+    _workspace.addListener(_syncOrchestratorAutoOpenWatch);
+    _syncOrchestratorAutoOpenWatch();
     _workspace.addListener(_syncChatNavigation);
     _syncChatNavigation();
   }
@@ -1218,6 +1438,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       _chatSessions[thread] = thread.session;
       _sidePanel.carryOver(was, thread.session);
       _terminals?.carryOver(was, thread.session);
+      if (_orchestratorAutoOpenHandled[was] == true) {
+        _orchestratorAutoOpenHandled[thread.session] = true;
+      }
       // A chat of the conversation before is not shown again: built anew.
       _chatKeys[thread] = GlobalKey();
       _ideChatKeys[thread] = GlobalKey();
@@ -1612,10 +1835,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ?..removeListener(_terminalsChanged)
       ..dispose();
     _chatCode?.dispose();
+    _detachOrchestratorAutoOpenWatch();
     _workspace.removeListener(_restoreSidePanel);
     _workspace.removeListener(_syncSidePanelState);
     _workspace.removeListener(_syncWorkspaceFolders);
     _workspace.removeListener(_reloadedElsewhere);
+    _workspace.removeListener(_syncOrchestratorAutoOpenWatch);
     _workspace.removeListener(_syncChatNavigation);
     _chatNavigation.dispose();
     _givingWayTimer?.cancel();
@@ -3731,6 +3956,29 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           // Crossing the breakpoint never leaves a drawer over the chat.
           _drawerOpen = false;
           _drawerClosing = false;
+        }
+        final currentThread = _agentThread ?? _workspace.current;
+        final currentSession =
+            (currentThread != null &&
+                currentThread.isOpen &&
+                !currentThread.session.isDisposed)
+            ? currentThread.session
+            : null;
+        final needsOrchestratorWatchSync =
+            !_ideWindow &&
+            ((_inNormalChatView &&
+                    currentThread != null &&
+                    !currentThread.isOpen) ||
+                !identical(currentSession, _watchedOrchestratorSession) ||
+                !identical(
+                  currentSession?.orchestratorOrNull,
+                  _watchedOrchestratorRuntime,
+                ));
+        if (needsOrchestratorWatchSync ||
+            (_orchestratorAutoOpenDeferred &&
+                _windowWidth.isFinite &&
+                _inNormalChatView)) {
+          _scheduleOrchestratorAutoOpenCheck();
         }
         // The text style (and ink) for what is not inside a panel's own:
         // the empty workspace, the dragged agent over the window.
