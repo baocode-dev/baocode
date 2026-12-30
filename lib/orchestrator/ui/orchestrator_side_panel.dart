@@ -21,6 +21,7 @@ import '../../chat/widgets/scroll_edge_fade.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/theme_optical_widgets.dart';
+import '../../theme/workbench_theme.dart' show themeColors;
 import '../orchestrator_runtime.dart';
 import 'orchestrator_board_feed.dart';
 import 'orchestrator_graph_view.dart';
@@ -1752,44 +1753,56 @@ class _TabPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return HoverBuilder(
-      cursor: SystemMouseCursors.click,
-      builder: (context, hovered) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-          decoration: BoxDecoration(
-            color: selected
-                ? AppColors.bubbleHover
-                : hovered
-                ? AppColors.bubbleHover.withValues(alpha: 0.5)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(5.5),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                label,
-                style: TextStyle(
-                  color: selected ? AppColors.textPrimary : AppColors.textMuted,
-                  fontSize: 11.5,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+    final activeBorder = themeColors['panelTitle.activeBorder'];
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: HoverBuilder(
+        cursor: SystemMouseCursors.click,
+        builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Container(
+            height: 36,
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(horizontal: 7),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  width: 1.5,
+                  color: selected ? activeBorder : Colors.transparent,
                 ),
               ),
-              if (count != null) ...[
-                const SizedBox(width: 4),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
                 Text(
-                  '$count',
+                  label,
                   style: TextStyle(
-                    color: selected ? AppColors.textMuted : AppColors.textFaint,
-                    fontSize: 10.5,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                    color: selected || hovered
+                        ? AppColors.textPrimary
+                        : AppColors.textMuted,
+                    fontSize: 11.5,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
                   ),
                 ),
+                if (count != null) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    '$count',
+                    style: TextStyle(
+                      color: selected || hovered
+                          ? AppColors.textMuted
+                          : AppColors.textFaint,
+                      fontSize: 10.5,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),

@@ -7,17 +7,21 @@ import 'package:flutter/rendering.dart'
         BoxHitTestResult,
         ContainerBoxParentData,
         ContainerRenderObjectMixin,
-        RenderBoxContainerDefaultsMixin,
-        ScrollCacheExtent;
+        RenderBoxContainerDefaultsMixin;
 import 'package:super_sliver_list/super_sliver_list.dart';
 
 import '../../chat/widgets/agent_message_block.dart' show ChatKernelAvatar;
 import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/scroll_edge_fade.dart';
 import '../../kernel/plugins/plugin_model_ref.dart' show parsePluginModelRef;
+import '../../l10n/l10n.dart';
 import '../../models/model_provider.dart' show parseModelRef;
 import '../../theme/app_theme.dart';
-import '../../theme/codicons.dart';
+import '../../theme/theme_optical_widgets.dart'
+    show OpticalFrostedSurface, OpticalHoverRim;
+import '../../theme/theme_surface_style.dart'
+    show SpecularScale, ThemeSurfaceStyle;
+import '../../theme/workbench_theme.dart' show themeColors;
 import '../orchestrator_board.dart';
 
 /// Whether [name] refers to the orchestration coordinator.
@@ -55,14 +59,13 @@ String? resolveOrchestratorKernelId({String? agent, String? model}) {
   return a.isNotEmpty ? a : null;
 }
 
-/// Compact chronological board message feed for the Orchestrator dock's
+/// Compact chronological board message feed for the Orchestrator side panel's
 /// `消息板` tab.
 ///
-/// Features poster filter chips (when > 1 poster exists), real kernel icons
-/// with compact model annotations, highlighted `@mention` tags, clickable
-/// `#<seq>` citation pills that scroll to and briefly highlight the referenced
-/// post, and bottom-sticky auto-scroll with a compact `最新` jump button when
-/// scrolled up.
+/// Features real kernel icons with compact model annotations, highlighted
+/// `@mention` tags, clickable `#<seq>` citation pills that scroll to and
+/// briefly highlight the referenced post, and bottom-sticky auto-scroll with
+/// a circular scroll-to-bottom button matching the chat history view.
 class OrchestratorBoardFeed extends StatefulWidget {
   const OrchestratorBoardFeed({
     super.key,
@@ -135,8 +138,9 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
   final Map<_RichSpanCacheKey, Set<int>> _unresolvedCitesByCacheKey =
       <_RichSpanCacheKey, Set<int>>{};
 
-  final ValueNotifier<({bool show, int unseen})> _jumpLatestNotifier =
-      ValueNotifier<({bool show, int unseen})>((show: false, unseen: 0));
+  final ValueNotifier<bool> _showJumpToBottomNotifier = ValueNotifier<bool>(
+    false,
+  );
   final ValueNotifier<int?> _highlightedSeqNotifier = ValueNotifier<int?>(null);
 
   Timer? _highlightTimer;
@@ -146,25 +150,18 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
   OrchestratorBoardMessage? _syncedFirstMsg;
   OrchestratorBoardMessage? _syncedLastMsg;
 
-  final List<String> _posters = <String>[];
-  final Set<String> _seenPosters = <String>{};
-  final Map<String, int> _posterCounts = <String, int>{};
   final Set<int> _existingSeqs = <int>{};
-  final Map<String, List<OrchestratorBoardMessage>> _messagesByPoster =
-      <String, List<OrchestratorBoardMessage>>{};
-
-  List<OrchestratorBoardMessage> _filtered = const <OrchestratorBoardMessage>[];
-  final Map<Key, int> _filteredKeyToIndex = <Key, int>{};
-  final Map<int, int> _filteredSeqToIndex = <int, int>{};
+  final Map<Key, int> _keyToIndex = <Key, int>{};
+  final Map<int, int> _seqToIndex = <int, int>{};
 
   Map<String, _SenderInfo> _memberSenderInfoByLower =
       const <String, _SenderInfo>{};
   _SenderInfo _coordSenderInfo = (kernelId: null, modelLabel: '');
 
-  String? _selectedPoster;
   bool _isAtBottom = true;
-  int _unseenNewCount = 0;
-  int _lastSeenFilteredSeq = 0;
+  bool _programmaticJump = false;
+  bool _settleBottomScheduled = false;
+  int _lastSeenSeq = 0;
 
   @override
   void initState() {
@@ -172,8 +169,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     _syncCoordinatorInfo();
     _syncMembersIndex(widget.members);
     _syncMessageMeta(widget.messages);
-    _rebuildFiltered(widget.messages);
-    _lastSeenFilteredSeq = _filtered.isEmpty ? 0 : _filtered.last.seq;
+    _lastSeenSeq = widget.messages.isEmpty ? 0 : widget.messages.last.seq;
     _scrollController.addListener(_onScroll);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -241,13 +237,10 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     (_unresolvedCitesByCacheKey[cacheKey] ??= <int>{}).add(seq);
   }
 
-  void _recordMessage(OrchestratorBoardMessage m) {
-    if (!isOrchestratorSystemName(m.from) && _seenPosters.add(m.from)) {
-      _posters.add(m.from);
-    }
-    _posterCounts[m.from] = (_posterCounts[m.from] ?? 0) + 1;
+  void _recordMessage(OrchestratorBoardMessage m, int index) {
     _existingSeqs.add(m.seq);
-    (_messagesByPoster[m.from] ??= <OrchestratorBoardMessage>[]).add(m);
+    _keyToIndex[ValueKey('board-msg-${m.seq}')] = index;
+    _seqToIndex[m.seq] = index;
     if (_unresolvedCiteDependents.remove(m.seq) case final keys?) {
       for (final key in keys.toList()) {
         _removeRichSpanCacheEntry(key);
@@ -272,7 +265,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     if (isAppendOnly) {
       final prevCount = _syncedCount;
       for (var i = prevCount; i < messages.length; i++) {
-        _recordMessage(messages[i]);
+        _recordMessage(messages[i], i);
       }
       _syncedMessagesRef = messages;
       _syncedCount = messages.length;
@@ -280,13 +273,11 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
       return true;
     }
 
-    _posters.clear();
-    _seenPosters.clear();
-    _posterCounts.clear();
     _existingSeqs.clear();
-    _messagesByPoster.clear();
-    for (final m in messages) {
-      _recordMessage(m);
+    _keyToIndex.clear();
+    _seqToIndex.clear();
+    for (var i = 0; i < messages.length; i++) {
+      _recordMessage(messages[i], i);
     }
     _syncedMessagesRef = messages;
     _syncedCount = messages.length;
@@ -298,50 +289,6 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     _unresolvedCiteDependents.clear();
     _unresolvedCitesByCacheKey.clear();
     return false;
-  }
-
-  void _rebuildFiltered(List<OrchestratorBoardMessage> messages) {
-    final poster = _selectedPoster;
-    final list = poster == null
-        ? messages
-        : (_messagesByPoster[poster] ?? const <OrchestratorBoardMessage>[]);
-    _filtered = list;
-    _filteredKeyToIndex.clear();
-    _filteredSeqToIndex.clear();
-    for (var i = 0; i < list.length; i++) {
-      final seq = list[i].seq;
-      _filteredKeyToIndex[ValueKey('board-msg-$seq')] = i;
-      _filteredSeqToIndex[seq] = i;
-    }
-  }
-
-  void _appendFilteredDelta(
-    List<OrchestratorBoardMessage> messages,
-    int prevSyncedCount,
-  ) {
-    final poster = _selectedPoster;
-    if (poster == null) {
-      _filtered = messages;
-      for (var i = prevSyncedCount; i < messages.length; i++) {
-        final seq = messages[i].seq;
-        _filteredKeyToIndex[ValueKey('board-msg-$seq')] = i;
-        _filteredSeqToIndex[seq] = i;
-      }
-      return;
-    }
-    final list =
-        _messagesByPoster[poster] ?? const <OrchestratorBoardMessage>[];
-    final prevLen = _filteredKeyToIndex.length;
-    _filtered = list;
-    if (list.length >= prevLen) {
-      for (var i = prevLen; i < list.length; i++) {
-        final seq = list[i].seq;
-        _filteredKeyToIndex[ValueKey('board-msg-$seq')] = i;
-        _filteredSeqToIndex[seq] = i;
-      }
-    } else {
-      _rebuildFiltered(messages);
-    }
   }
 
   int _countAddedAfterSeq(List<OrchestratorBoardMessage> list, int afterSeq) {
@@ -356,14 +303,13 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     return count;
   }
 
-  void _syncJumpLatestNotifier() {
+  void _syncJumpToBottomNotifier() {
     final hasOverflow =
         _scrollController.hasClients &&
         _scrollController.position.maxScrollExtent > 8;
-    final show = !_isAtBottom && (_unseenNewCount > 0 || hasOverflow);
-    final next = (show: show, unseen: _unseenNewCount);
-    if (_jumpLatestNotifier.value != next) {
-      _jumpLatestNotifier.value = next;
+    final show = !_isAtBottom && hasOverflow;
+    if (_showJumpToBottomNotifier.value != show) {
+      _showJumpToBottomNotifier.value = show;
     }
   }
 
@@ -380,48 +326,42 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     }
 
     final messagesChanged = !identical(oldWidget.messages, widget.messages);
-    final prevSyncedCount = _syncedCount;
     var incremental = true;
     if (messagesChanged) {
       incremental = _syncMessageMeta(widget.messages);
     }
 
-    var filterCleared = false;
-    if (_selectedPoster != null && !_seenPosters.contains(_selectedPoster)) {
-      _selectedPoster = null;
-      _unseenNewCount = 0;
-      filterCleared = true;
-    }
-
-    if (filterCleared || (messagesChanged && !incremental)) {
-      _rebuildFiltered(widget.messages);
-    } else if (messagesChanged && widget.messages.length > prevSyncedCount) {
-      _appendFilteredDelta(widget.messages, prevSyncedCount);
-    }
-
-    final newFilteredHeadSeq = _filtered.isEmpty ? 0 : _filtered.last.seq;
-    if (filterCleared) {
-      _lastSeenFilteredSeq = newFilteredHeadSeq;
-      _syncJumpLatestNotifier();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        _recomputeAtBottom();
-      });
-    } else if (messagesChanged) {
-      final added = _countAddedAfterSeq(_filtered, _lastSeenFilteredSeq);
-      if (added > 0) {
-        _lastSeenFilteredSeq = newFilteredHeadSeq;
+    if (messagesChanged) {
+      final newHeadSeq = widget.messages.isEmpty ? 0 : widget.messages.last.seq;
+      if (!incremental) {
+        _lastSeenSeq = newHeadSeq;
         if (_isAtBottom) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted) return;
             _scrollToBottom();
           });
         } else {
-          _unseenNewCount += added;
-          _syncJumpLatestNotifier();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            _recomputeAtBottom();
+          });
         }
-      } else if (newFilteredHeadSeq < _lastSeenFilteredSeq) {
-        _lastSeenFilteredSeq = newFilteredHeadSeq;
+        return;
+      }
+
+      final added = _countAddedAfterSeq(widget.messages, _lastSeenSeq);
+      if (added > 0) {
+        _lastSeenSeq = newHeadSeq;
+        if (_isAtBottom) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            _scrollToBottom();
+          });
+        } else {
+          _syncJumpToBottomNotifier();
+        }
+      } else if (newHeadSeq < _lastSeenSeq) {
+        _lastSeenSeq = newHeadSeq;
       }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -435,7 +375,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _listController.dispose();
-    _jumpLatestNotifier.dispose();
+    _showJumpToBottomNotifier.dispose();
     _highlightedSeqNotifier.dispose();
     _highlightTimer?.cancel();
     _tokenCache.clear();
@@ -446,103 +386,90 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
   }
 
   void _onScroll() {
+    if (_programmaticJump) return;
     _recomputeAtBottom();
+  }
+
+  bool _onScrollMetrics(ScrollMetricsNotification notification) {
+    if (notification.depth != 0) return false;
+    final metrics = notification.metrics;
+    if (_isAtBottom && metrics.maxScrollExtent > metrics.pixels + 1) {
+      _scheduleSettleToBottom();
+    } else if (!_programmaticJump) {
+      _recomputeAtBottom();
+    }
+    return false;
+  }
+
+  void _scheduleSettleToBottom() {
+    if (_settleBottomScheduled) return;
+    _settleBottomScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _settleBottomScheduled = false;
+      if (!mounted || !_isAtBottom || !_scrollController.hasClients) return;
+      final pos = _scrollController.position;
+      if (pos.maxScrollExtent > pos.pixels + 1) {
+        _programmaticJump = true;
+        try {
+          _scrollController.jumpTo(pos.maxScrollExtent);
+        } finally {
+          _programmaticJump = false;
+        }
+      }
+      _syncJumpToBottomNotifier();
+    });
   }
 
   void _recomputeAtBottom() {
     if (!_scrollController.hasClients) {
-      if (!_isAtBottom || _unseenNewCount > 0) {
-        _isAtBottom = true;
-        _unseenNewCount = 0;
-      }
-      _syncJumpLatestNotifier();
+      _isAtBottom = true;
+      _syncJumpToBottomNotifier();
       return;
     }
     final pos = _scrollController.position;
     final atBottom =
-        pos.maxScrollExtent <= 4 || pos.pixels >= pos.maxScrollExtent - 24;
-    if (atBottom != _isAtBottom || (atBottom && _unseenNewCount > 0)) {
+        pos.maxScrollExtent <= 4 || pos.pixels >= pos.maxScrollExtent - 16;
+    if (atBottom != _isAtBottom) {
       _isAtBottom = atBottom;
-      if (atBottom) _unseenNewCount = 0;
     }
-    _syncJumpLatestNotifier();
-  }
-
-  void _selectPoster(String? poster) {
-    if (_selectedPoster == poster) return;
-    setState(() {
-      _selectedPoster = poster;
-      _unseenNewCount = 0;
-      _rebuildFiltered(widget.messages);
-      _lastSeenFilteredSeq = _filtered.isEmpty ? 0 : _filtered.last.seq;
-    });
-    _syncJumpLatestNotifier();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _recomputeAtBottom();
-    });
+    _syncJumpToBottomNotifier();
   }
 
   void _scrollToBottom() {
     _isAtBottom = true;
-    _unseenNewCount = 0;
-    _syncJumpLatestNotifier();
+    _syncJumpToBottomNotifier();
     if (!_scrollController.hasClients) return;
-    if (_filtered.isNotEmpty &&
-        _filtered.length > _shrinkWrapThreshold &&
+    final messages = widget.messages;
+    if (messages.isNotEmpty &&
         _listController.isAttached &&
         !_listController.isLocked &&
-        _listController.numberOfItems == _filtered.length) {
-      _listController.jumpToItem(
-        index: _filtered.length - 1,
-        scrollController: _scrollController,
-        alignment: 1.0,
-      );
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_isAtBottom || !_scrollController.hasClients) return;
-        final pos = _scrollController.position;
-        if (pos.maxScrollExtent > pos.pixels + 1) {
-          _scrollController.jumpTo(pos.maxScrollExtent);
-        }
-        _recomputeAtBottom();
-      });
+        _listController.numberOfItems == messages.length) {
+      _programmaticJump = true;
+      try {
+        _listController.jumpToItem(
+          index: messages.length - 1,
+          scrollController: _scrollController,
+          alignment: 1.0,
+        );
+      } finally {
+        _programmaticJump = false;
+      }
+      _scheduleSettleToBottom();
       return;
     }
     final maxExtent = _scrollController.position.maxScrollExtent;
     if (maxExtent <= 0) return;
-    _scrollController.jumpTo(maxExtent);
-  }
-
-  int _findMessageIndexBySeq(List<OrchestratorBoardMessage> list, int seq) {
-    if (identical(list, _filtered)) {
-      return _filteredSeqToIndex[seq] ?? -1;
+    _programmaticJump = true;
+    try {
+      _scrollController.jumpTo(maxExtent);
+    } finally {
+      _programmaticJump = false;
     }
-    var lo = 0;
-    var hi = list.length - 1;
-    while (lo <= hi) {
-      final mid = (lo + hi) >> 1;
-      final midSeq = list[mid].seq;
-      if (midSeq == seq) return mid;
-      if (midSeq < seq) {
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    for (var i = 0; i < list.length; i++) {
-      if (list[i].seq == seq) return i;
-    }
-    return -1;
+    _scheduleSettleToBottom();
   }
 
   void _jumpToSeq(int seq) {
     if (!_existingSeqs.contains(seq)) return;
-    final targetIndex = _findMessageIndexBySeq(widget.messages, seq);
-    if (targetIndex < 0) return;
-    final target = widget.messages[targetIndex];
-    final needsClearFilter =
-        _selectedPoster != null && target.from != _selectedPoster;
-
     _highlightTimer?.cancel();
     _highlightedSeqNotifier.value = seq;
     _highlightTimer = Timer(const Duration(milliseconds: 1200), () {
@@ -550,26 +477,11 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
       _highlightedSeqNotifier.value = null;
     });
 
-    if (needsClearFilter) {
-      setState(() {
-        _selectedPoster = null;
-        _unseenNewCount = 0;
-        _rebuildFiltered(widget.messages);
-        _lastSeenFilteredSeq = _filtered.isEmpty ? 0 : _filtered.last.seq;
-      });
-      _syncJumpLatestNotifier();
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        _revealFilteredSeq(seq);
-      });
-      return;
-    }
-
-    _revealFilteredSeq(seq);
+    _revealSeq(seq);
   }
 
-  void _revealFilteredSeq(int seq) {
-    final resolvedIdx = _filteredSeqToIndex[seq];
+  void _revealSeq(int seq) {
+    final resolvedIdx = _seqToIndex[seq];
     if (resolvedIdx == null || !_scrollController.hasClients) return;
     if (resolvedIdx == 0) {
       _scrollController.jumpTo(0);
@@ -589,7 +501,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollController.hasClients) return;
-      final idx = _filteredSeqToIndex[seq];
+      final idx = _seqToIndex[seq];
       if (idx == null) return;
       if (idx == 0) {
         _scrollController.jumpTo(0);
@@ -634,8 +546,8 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
 
   @override
   Widget build(BuildContext context) {
-    final allMessages = widget.messages;
-    if (allMessages.isEmpty) {
+    final messages = widget.messages;
+    if (messages.isEmpty) {
       return Padding(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
         child: Center(
@@ -647,7 +559,6 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
       );
     }
 
-    final filtered = _filtered;
     final brightness = Theme.of(context).brightness;
 
     return LayoutBuilder(
@@ -655,120 +566,53 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
         final expandHeight =
             widget.fillHeight && constraints.maxHeight.isFinite;
         final shrinkWrap =
-            !expandHeight && filtered.length <= _shrinkWrapThreshold;
+            !expandHeight && messages.length <= _shrinkWrapThreshold;
 
-        final listStack = Stack(
+        return Stack(
+          fit: expandHeight ? StackFit.expand : StackFit.loose,
           children: [
-            ScrollEdgeFade(
-              fadeLength: 28,
-              child: SuperListView.builder(
-                key: const ValueKey('orchestrator-board-scroll'),
-                controller: _scrollController,
-                listController: _listController,
-                shrinkWrap: shrinkWrap,
-                cacheExtent: _feedCacheExtent,
-                addAutomaticKeepAlives: false,
-                addRepaintBoundaries: true,
-                extentEstimation: _estimateRowExtent,
-                findChildIndexCallback: (key) => _filteredKeyToIndex[key],
-                padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
-                itemCount: filtered.length,
-                itemBuilder: (context, index) => _buildMessageRow(
-                  context,
-                  filtered[index],
-                  _existingSeqs,
-                  brightness,
+            NotificationListener<ScrollMetricsNotification>(
+              onNotification: _onScrollMetrics,
+              child: ScrollEdgeFade(
+                fadeLength: 28,
+                child: SuperListView.builder(
+                  key: const ValueKey('orchestrator-board-scroll'),
+                  controller: _scrollController,
+                  listController: _listController,
+                  shrinkWrap: shrinkWrap,
+                  cacheExtent: _feedCacheExtent,
+                  addAutomaticKeepAlives: false,
+                  addRepaintBoundaries: true,
+                  extentEstimation: _estimateRowExtent,
+                  findChildIndexCallback: (key) => _keyToIndex[key],
+                  padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
+                  itemCount: messages.length,
+                  itemBuilder: (context, index) => _buildMessageRow(
+                    context,
+                    messages[index],
+                    _existingSeqs,
+                    brightness,
+                  ),
                 ),
               ),
             ),
-            ValueListenableBuilder<({bool show, int unseen})>(
-              valueListenable: _jumpLatestNotifier,
-              builder: (context, state, _) {
-                if (!state.show) return const SizedBox.shrink();
-                return Positioned(
-                  right: 10,
-                  bottom: 8,
-                  child: _buildJumpLatestPill(context, state.unseen),
-                );
-              },
-            ),
-          ],
-        );
-
-        return Column(
-          mainAxisSize: expandHeight ? MainAxisSize.max : MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (_posters.length > 1)
-              _buildFilterStrip(
-                context,
-                _posters,
-                _posterCounts,
-                allMessages.length,
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 12,
+              child: Center(
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: _showJumpToBottomNotifier,
+                  builder: (context, visible, _) => _BoardJumpToBottomButton(
+                    visible: visible,
+                    onTap: _scrollToBottom,
+                  ),
+                ),
               ),
-            if (expandHeight)
-              Expanded(child: listStack)
-            else
-              Flexible(child: listStack),
+            ),
           ],
         );
       },
-    );
-  }
-
-  Widget _buildFilterStrip(
-    BuildContext context,
-    List<String> posters,
-    Map<String, int> counts,
-    int total,
-  ) {
-    final textScaler = MediaQuery.textScalerOf(context);
-    final stripHeight = math.max(28.0, textScaler.scale(11.0) * 1.45 + 12.0);
-    return SizedBox(
-      height: stripHeight,
-      child: ScrollEdgeFade(
-        axis: Axis.horizontal,
-        fadeLength: 20,
-        child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          scrollCacheExtent: const ScrollCacheExtent.pixels(160.0),
-          addAutomaticKeepAlives: false,
-          addRepaintBoundaries: true,
-          padding: const EdgeInsets.fromLTRB(10, 5, 10, 2),
-          itemCount: posters.length + 1,
-          separatorBuilder: (_, _) => const SizedBox(width: 5),
-          itemBuilder: (context, index) {
-            if (index == 0) {
-              return Align(
-                alignment: Alignment.centerLeft,
-                child: _FilterChip(
-                  key: const ValueKey('board-filter-all'),
-                  label: '全部',
-                  count: total,
-                  selected: _selectedPoster == null,
-                  onTap: () => _selectPoster(null),
-                ),
-              );
-            }
-            final poster = posters[index - 1];
-            final info = _senderInfo(poster);
-            return Align(
-              alignment: Alignment.centerLeft,
-              child: _FilterChip(
-                key: ValueKey('board-filter-$poster'),
-                label: _displaySender(poster),
-                count: counts[poster] ?? 0,
-                showKernelIcon: true,
-                kernelId: info.kernelId,
-                outbound: isOrchestratorCoordinatorName(poster),
-                selected: _selectedPoster == poster,
-                onTap: () =>
-                    _selectPoster(_selectedPoster == poster ? null : poster),
-              ),
-            );
-          },
-        ),
-      ),
     );
   }
 
@@ -1102,112 +946,112 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
       ),
     );
   }
-
-  Widget _buildJumpLatestPill(BuildContext context, int unseenCount) {
-    final label = unseenCount > 0 ? '最新 (+$unseenCount)' : '最新';
-    return HoverBuilder(
-      cursor: SystemMouseCursors.click,
-      builder: (context, hovered) => GestureDetector(
-        key: const ValueKey('board-jump-latest'),
-        behavior: HitTestBehavior.opaque,
-        onTap: _scrollToBottom,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
-          decoration: BoxDecoration(
-            color: hovered ? AppColors.surfaceRaised : AppColors.surface,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: AppColors.accent.withValues(alpha: hovered ? 0.65 : 0.4),
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Codicons.arrowDown, size: 11, color: AppColors.accent),
-              const SizedBox(width: 3),
-              Text(
-                label,
-                style: TextStyle(
-                  color: AppColors.accent,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w500,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
 }
 
-class _FilterChip extends StatelessWidget {
-  const _FilterChip({
-    super.key,
-    required this.label,
-    required this.count,
-    required this.selected,
-    required this.onTap,
-    this.showKernelIcon = false,
-    this.kernelId,
-    this.outbound = false,
-  });
+/// Circular scroll-to-bottom button matching `ChatHistoryView._JumpToBottomButton`.
+class _BoardJumpToBottomButton extends StatelessWidget {
+  const _BoardJumpToBottomButton({required this.visible, required this.onTap});
 
-  final String label;
-  final int count;
-  final bool selected;
+  final bool visible;
   final VoidCallback onTap;
-  final bool showKernelIcon;
-  final String? kernelId;
-  final bool outbound;
 
   @override
   Widget build(BuildContext context) {
-    return HoverBuilder(
-      cursor: SystemMouseCursors.click,
-      builder: (context, hovered) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-          decoration: BoxDecoration(
-            color: selected
-                ? AppColors.accent.withValues(alpha: 0.14)
-                : hovered
-                ? AppColors.bubbleHover
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(999),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (showKernelIcon) ...[
-                ChatKernelAvatar(
-                  kernelId: kernelId,
-                  outbound: outbound,
-                  size: 11,
+    final label =
+        AppLocalizations.of(context)?.cmdTerminalScrollToBottom ?? '滚动到底部';
+    return IgnorePointer(
+      key: const ValueKey('board-jump-latest-ignore'),
+      ignoring: !visible,
+      child: AnimatedOpacity(
+        key: const ValueKey('board-jump-latest-opacity'),
+        opacity: visible ? 1 : 0,
+        duration: const Duration(milliseconds: 150),
+        child: AnimatedSlide(
+          offset: visible ? Offset.zero : const Offset(0, 0.4),
+          duration: const Duration(milliseconds: 150),
+          child: Tooltip(
+            message: label,
+            child: Semantics(
+              button: true,
+              label: label,
+              child: switch (ThemeSurfaceStyle.current) {
+                final style? => HoverBuilder(
+                  cursor: SystemMouseCursors.click,
+                  builder: (context, hovered) => GestureDetector(
+                    key: const ValueKey('board-jump-latest'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onTap,
+                    child: OpticalHoverRim(
+                      scale: SpecularScale.micro,
+                      borderRadius: BorderRadius.circular(14),
+                      enabled: !themeColors.highContrast,
+                      showStaticRim: true,
+                      staticRimTopColor: hovered ? style.hoverRimTop : null,
+                      staticRimBottomColor: hovered
+                          ? style.hoverRimBottom
+                          : null,
+                      showInnerTopHighlight: false,
+                      outsetShadows: themeColors.highContrast
+                          ? null
+                          : style.elev2Shadows,
+                      child: OpticalFrostedSurface(
+                        borderRadius: BorderRadius.circular(14),
+                        topColor: hovered
+                            ? Color.alphaBlend(
+                                style.hoverFillStart,
+                                style.composerFrostedTop,
+                              )
+                            : style.composerFrostedTop,
+                        bottomColor: hovered
+                            ? Color.alphaBlend(
+                                style.hoverFillEnd,
+                                style.composerFrostedBottom,
+                              )
+                            : style.composerFrostedBottom,
+                        child: SizedBox.square(
+                          dimension: 28,
+                          child: Icon(
+                            Icons.arrow_downward_rounded,
+                            size: 15,
+                            color: hovered
+                                ? AppColors.textPrimary
+                                : AppColors.text,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
-                const SizedBox(width: 4),
-              ],
-              Text(
-                label,
-                style: TextStyle(
-                  color: selected ? AppColors.textPrimary : AppColors.textMuted,
-                  fontSize: 11,
-                  fontWeight: selected ? FontWeight.w500 : FontWeight.normal,
+                null => HoverBuilder(
+                  cursor: SystemMouseCursors.click,
+                  builder: (context, hovered) => GestureDetector(
+                    key: const ValueKey('board-jump-latest'),
+                    behavior: HitTestBehavior.opaque,
+                    onTap: onTap,
+                    child: Container(
+                      width: 28,
+                      height: 28,
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceRaised,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AppColors.borderStrong),
+                        boxShadow: [
+                          BoxShadow(
+                            color: themeColors['widget.shadow'],
+                            blurRadius: 12,
+                          ),
+                        ],
+                      ),
+                      child: Icon(
+                        Icons.arrow_downward_rounded,
+                        size: 15,
+                        color: hovered ? AppColors.textPrimary : AppColors.text,
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 3),
-              Text(
-                '$count',
-                style: TextStyle(
-                  color: selected ? AppColors.accent : AppColors.textFaint,
-                  fontSize: 10.5,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ],
+              },
+            ),
           ),
         ),
       ),

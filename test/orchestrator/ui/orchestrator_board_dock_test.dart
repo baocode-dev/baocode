@@ -1338,23 +1338,27 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // Filter chips rendered with real ChatKernelAvatar icons.
-        expect(find.byKey(const ValueKey('board-filter-all')), findsOneWidget);
+        // Tab header uses bottom underline without any clicked background fill.
+        final boardTabContainer = tester.widget<Container>(
+          find.descendant(
+            of: find.byKey(const ValueKey('orchestrator-tab-board')),
+            matching: find.byType(Container),
+          ),
+        );
+        final boardTabDeco = boardTabContainer.decoration! as BoxDecoration;
+        expect(boardTabDeco.color, isNull);
+        expect(boardTabDeco.border, isNotNull);
+
+        // Poster filter strip is removed.
+        expect(find.byKey(const ValueKey('board-filter-all')), findsNothing);
         expect(
           find.byKey(const ValueKey('board-filter-core-bus')),
-          findsOneWidget,
+          findsNothing,
         );
         expect(
           find.byKey(const ValueKey('board-filter-dock-ui')),
-          findsOneWidget,
+          findsNothing,
         );
-        final coreChipAvatar = tester.widget<ChatKernelAvatar>(
-          find.descendant(
-            of: find.byKey(const ValueKey('board-filter-core-bus')),
-            matching: find.byType(ChatKernelAvatar),
-          ),
-        );
-        expect(coreChipAvatar.kernelId, 'codex');
 
         // Visible message rows show real ChatKernelAvatar + sender model info.
         final msg10Row = find.byKey(const ValueKey('board-msg-10'));
@@ -1383,16 +1387,7 @@ void main() {
           );
         }
 
-        // Filter to dock-ui only -> #1 (from 指挥官) hidden.
-        final dockUiFilter = find.byKey(const ValueKey('board-filter-dock-ui'));
-        await tester.ensureVisible(dockUiFilter);
-        await tester.pumpAndSettle();
-        await tester.tap(dockUiFilter);
-        await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('board-msg-1')), findsNothing);
-        expect(find.byKey(const ValueKey('board-msg-10')), findsOneWidget);
-
-        // Click #1 citation inside post #10 -> clears filter, reveals & highlights #1!
+        // Click #1 citation inside post #10 -> reveals & highlights #1!
         final citeFinder = find.byKey(const ValueKey('board-cite-10-1'));
         expect(citeFinder, findsOneWidget);
         await tester.ensureVisible(citeFinder);
@@ -2385,25 +2380,19 @@ void main() {
     );
   });
 
-  group('OrchestratorBoardFeed filtered unseen counter & scrollToBottom', () {
+  group('OrchestratorBoardFeed circular scroll-to-bottom & auto-follow', () {
     testWidgets(
-      'filtered unseen badge ignores other posters, resets on filter switch, and clears even when content does not overflow',
+      'shows circular scroll-to-bottom button when scrolled up, re-anchors on reaching bottom, and auto-follows new posts',
       (tester) async {
         final baseTs = DateTime.utc(2026, 12, 25, 10, 0, 0);
         final messages = <OrchestratorBoardMessage>[
-          for (var i = 1; i <= 12; i++)
+          for (var i = 1; i <= 14; i++)
             OrchestratorBoardMessage(
               seq: i,
               ts: baseTs.add(Duration(seconds: i)),
-              from: 'alice',
-              text: 'alice 的进度消息 #$i，内容足够长以保证列表可以滚动查看历史记录',
+              from: i.isOdd ? 'alice' : 'bob',
+              text: '进度消息 #$i，内容足够长以保证列表可以滚动查看历史记录',
             ),
-          OrchestratorBoardMessage(
-            seq: 13,
-            ts: baseTs.add(const Duration(seconds: 13)),
-            from: 'bob',
-            text: 'bob 的单条消息',
-          ),
         ];
 
         Widget buildFeed(List<OrchestratorBoardMessage> list) {
@@ -2413,107 +2402,86 @@ void main() {
               body: SizedBox(
                 width: 480,
                 height: 200,
-                child: OrchestratorBoardFeed(messages: list, members: const []),
+                child: OrchestratorBoardFeed(
+                  messages: list,
+                  members: const [],
+                  fillHeight: true,
+                ),
               ),
             ),
           );
         }
 
+        bool isJumpButtonVisible() {
+          final op = tester.widget<AnimatedOpacity>(
+            find.byKey(const ValueKey('board-jump-latest-opacity')),
+          );
+          final ign = tester.widget<IgnorePointer>(
+            find.byKey(const ValueKey('board-jump-latest-ignore')),
+          );
+          return op.opacity == 1.0 && !ign.ignoring;
+        }
+
         await tester.pumpWidget(buildFeed(List.of(messages)));
         await tester.pumpAndSettle();
 
-        // Filter to alice and scroll to the very top (not at bottom).
-        await tester.tap(find.byKey(const ValueKey('board-filter-alice')));
-        await tester.pumpAndSettle();
+        // Starts anchored at bottom with scroll-to-bottom button hidden.
+        expect(isJumpButtonVisible(), isFalse);
+        expect(find.byKey(const ValueKey('board-filter-all')), findsNothing);
+        expect(find.byIcon(Icons.arrow_downward_rounded), findsOneWidget);
 
+        // Scroll up to top -> circular scroll-to-bottom button appears.
         final scrollFinder = find.byKey(
           const ValueKey('orchestrator-board-scroll'),
         );
-        final scrollState = tester.widget<BoxScrollView>(scrollFinder);
-        scrollState.controller!.jumpTo(0);
+        final scrollView = tester.widget<BoxScrollView>(scrollFinder);
+        scrollView.controller!.jumpTo(0);
         await tester.pumpAndSettle();
+        expect(isJumpButtonVisible(), isTrue);
 
-        // Jump-latest pill visible without unseen badge.
-        expect(find.byKey(const ValueKey('board-jump-latest')), findsOneWidget);
-        expect(find.text('最新'), findsOneWidget);
-
-        // Bob posts twice while filtered to alice -> unseen badge MUST NOT inflate!
-        messages.addAll([
-          OrchestratorBoardMessage(
-            seq: 14,
-            ts: baseTs.add(const Duration(seconds: 14)),
-            from: 'bob',
-            text: 'bob 新增消息 14',
-          ),
+        // New message arriving while scrolled up does NOT yank scroll away from top.
+        messages.add(
           OrchestratorBoardMessage(
             seq: 15,
             ts: baseTs.add(const Duration(seconds: 15)),
             from: 'bob',
             text: 'bob 新增消息 15',
           ),
-        ]);
+        );
         await tester.pumpWidget(buildFeed(List.of(messages)));
         await tester.pumpAndSettle();
-        expect(find.text('最新'), findsOneWidget);
-        expect(find.textContaining('(+'), findsNothing);
+        expect(scrollView.controller!.position.pixels, lessThan(20));
+        expect(isJumpButtonVisible(), isTrue);
 
-        // Alice posts once -> unseen badge shows (+1).
+        // Scrolling back down to bottom manually hides button and re-anchors!
+        scrollView.controller!.jumpTo(
+          scrollView.controller!.position.maxScrollExtent,
+        );
+        await tester.pumpAndSettle();
+        expect(isJumpButtonVisible(), isFalse);
+
+        // Next incoming message auto-scrolls to bottom automatically!
         messages.add(
           OrchestratorBoardMessage(
             seq: 16,
             ts: baseTs.add(const Duration(seconds: 16)),
             from: 'alice',
-            text: 'alice 新增消息 16',
+            text: 'alice 触底自动跟随消息 16',
           ),
         );
         await tester.pumpWidget(buildFeed(List.of(messages)));
         await tester.pumpAndSettle();
-        expect(find.text('最新 (+1)'), findsOneWidget);
+        expect(find.byKey(const ValueKey('board-msg-16')), findsOneWidget);
+        expect(isJumpButtonVisible(), isFalse);
 
-        // Switching filter to bob (only 3 messages, does not overflow) resets unseen count & hides pill.
-        await tester.tap(find.byKey(const ValueKey('board-filter-bob')));
+        // Scroll up again and tap the circular scroll-to-bottom button.
+        scrollView.controller!.jumpTo(0);
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('board-jump-latest')), findsNothing);
-        expect(find.textContaining('(+'), findsNothing);
-
-        // Verify tapping 最新 (+N) clears badge even if maxScrollExtent becomes <= 0.
-        await tester.tap(find.byKey(const ValueKey('board-filter-alice')));
+        expect(isJumpButtonVisible(), isTrue);
+        await tester.tap(find.byKey(const ValueKey('board-jump-latest')));
         await tester.pumpAndSettle();
-        scrollState.controller!.jumpTo(0);
-        await tester.pumpAndSettle();
-        messages.add(
-          OrchestratorBoardMessage(
-            seq: 17,
-            ts: baseTs.add(const Duration(seconds: 17)),
-            from: 'alice',
-            text: 'alice 新增消息 17',
-          ),
-        );
-        await tester.pumpWidget(buildFeed(List.of(messages)));
-        await tester.pumpAndSettle();
-        expect(find.text('最新 (+1)'), findsOneWidget);
-
-        // Shrink list to 1 message (maxScrollExtent <= 0) while keeping unseen state, then tap pill.
-        final shortMessages = <OrchestratorBoardMessage>[
-          messages.last,
-          OrchestratorBoardMessage(
-            seq: 18,
-            ts: baseTs.add(const Duration(seconds: 18)),
-            from: 'bob',
-            text: 'bob 18',
-          ),
-        ];
-        await tester.pumpWidget(buildFeed(shortMessages));
-        await tester.pump();
-        if (find
-            .byKey(const ValueKey('board-jump-latest'))
-            .evaluate()
-            .isNotEmpty) {
-          await tester.tap(find.byKey(const ValueKey('board-jump-latest')));
-          await tester.pump();
-        }
-        expect(find.byKey(const ValueKey('board-jump-latest')), findsNothing);
-        expect(find.textContaining('(+'), findsNothing);
+        expect(find.byKey(const ValueKey('board-msg-16')), findsOneWidget);
+        expect(isJumpButtonVisible(), isFalse);
       },
     );
   });
