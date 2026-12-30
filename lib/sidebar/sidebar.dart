@@ -321,6 +321,8 @@ class Sidebar extends StatefulWidget {
     this.onOpenSettings,
     this.onPlugins,
     this.pluginsOpen = false,
+    this.onSchedules,
+    this.schedulesOpen = false,
     this.onSearch,
     this.onCustomize,
     this.customizing = false,
@@ -411,6 +413,13 @@ class Sidebar extends StatefulWidget {
 
   /// It shows: the Plugins row is selected.
   final bool pluginsOpen;
+
+  /// Shows the built-in task scheduler in place of the chat; no Schedules row
+  /// without it.
+  final VoidCallback? onSchedules;
+
+  /// It shows: the Schedules row is selected.
+  final bool schedulesOpen;
 
   /// Opens the search palette (agents, what was said in them, files,
   /// actions); no Search row without it.
@@ -647,19 +656,23 @@ class _SidebarState extends State<Sidebar>
       _detachDrag(oldWidget.drag);
       _attachDrag(widget.drag);
     }
-    // Plugins, Customize or the Stash shown: its row is the one picked, not
-    // the conversation picked before it.
+    // Plugins, Schedules, Customize or the Stash shown: its row is the one
+    // picked, not the conversation picked before it.
     if (_onPage &&
         !(oldWidget.pluginsOpen ||
+            oldWidget.schedulesOpen ||
             oldWidget.customizing ||
             oldWidget.stashing)) {
       _listSelection.select(null);
     }
   }
 
-  /// Plugins, Customize or the Stash is shown in place of the chat.
+  /// Plugins, Schedules, Customize or the Stash is shown in place of the chat.
   bool get _onPage =>
-      widget.pluginsOpen || widget.customizing || widget.stashing;
+      widget.pluginsOpen ||
+      widget.schedulesOpen ||
+      widget.customizing ||
+      widget.stashing;
 
   @override
   void dispose() {
@@ -1591,6 +1604,13 @@ class _SidebarState extends State<Sidebar>
                 selected: widget.pluginsOpen,
                 onTap: plugins,
               ),
+            if (widget.onSchedules case final schedules?)
+              _NavRow(
+                icon: Codicons.clock,
+                label: context.l10n.sidebarSchedules,
+                selected: widget.schedulesOpen,
+                onTap: schedules,
+              ),
             if (widget.onSearch case final search?)
               _NavRow(
                 icon: Codicons.search,
@@ -1630,6 +1650,7 @@ class _SidebarState extends State<Sidebar>
                 ),
               },
             if (widget.onPlugins != null ||
+                widget.onSchedules != null ||
                 widget.onSearch != null ||
                 widget.onCustomize != null ||
                 widget.onStash != null)

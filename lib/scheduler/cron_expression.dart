@@ -337,6 +337,21 @@ class CronExpression {
     return null;
   }
 
+  /// Returns up to [count] upcoming local [DateTime] fire times strictly after
+  /// [after].
+  List<DateTime> nextRunsAfter(DateTime after, {int count = 3}) {
+    if (count <= 0) return const [];
+    final runs = <DateTime>[];
+    var cursor = after;
+    for (var i = 0; i < count; i++) {
+      final next = nextRunAfter(cursor);
+      if (next == null) break;
+      runs.add(next);
+      cursor = next;
+    }
+    return runs;
+  }
+
   static int? _nextInSet(Set<int> values, int current) {
     int? best;
     for (final v in values) {

@@ -16742,4 +16742,353 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get sidebarTagFilterClear => 'Xóa bộ lọc';
+
+  @override
+  String get sidebarSchedules => 'Lịch chạy';
+
+  @override
+  String get schedulesClose => 'Đóng lịch chạy';
+
+  @override
+  String get schedulesFilterAll => 'Tất cả';
+
+  @override
+  String get schedulesFilterEnabled => 'Đang bật';
+
+  @override
+  String get schedulesFilterPaused => 'Tạm dừng';
+
+  @override
+  String get schedulesSearchPlaceholder => 'Lọc lịch chạy…';
+
+  @override
+  String get schedulesNewButton => 'Tạo lịch';
+
+  @override
+  String get schedulesEmptyTitle => 'Chưa có lịch chạy nào';
+
+  @override
+  String get schedulesEmptyBody =>
+      'Tự động gửi lời nhắc vào cuộc trò chuyện theo lịch Cron định kỳ hoặc một lần. Tạo trực tiếp tại đây hoặc yêu cầu agent dùng baocode-schedule.';
+
+  @override
+  String get schedulesNoMatches => 'Không có lịch chạy phù hợp';
+
+  @override
+  String get schedulesClearFilters => 'Xóa bộ lọc';
+
+  @override
+  String get schedulesRunNow => 'Chạy ngay';
+
+  @override
+  String get schedulesEdit => 'Chỉnh sửa';
+
+  @override
+  String get schedulesDelete => 'Xóa';
+
+  @override
+  String schedulesToggleSemantic(String name) {
+    return 'Bật/tắt lịch $name';
+  }
+
+  @override
+  String get schedulesDeleteTitle => 'Xóa lịch chạy';
+
+  @override
+  String schedulesDeleteConfirm(String name) {
+    return 'Xóa \"$name\"? Thao tác này không thể hoàn tác.';
+  }
+
+  @override
+  String get schedulesOpenSession => 'Mở phiên đã liên kết';
+
+  @override
+  String schedulesSessionMissing(String id) {
+    return 'Phiên không khả dụng ($id)';
+  }
+
+  @override
+  String get schedulesTargetNewChat => 'Cuộc trò chuyện mới';
+
+  @override
+  String get schedulesTargetSession => 'Phiên hiện có';
+
+  @override
+  String schedulesNextRun(String time) {
+    return 'Kế tiếp $time';
+  }
+
+  @override
+  String schedulesLastRun(String time) {
+    return 'Lần cuối $time';
+  }
+
+  @override
+  String get schedulesDueSoon => 'Chờ phiên rảnh';
+
+  @override
+  String get schedulesCompleted => 'Đã xong';
+
+  @override
+  String schedulesRunCount(int count) {
+    return 'Đã chạy $count lần';
+  }
+
+  @override
+  String schedulesRunCountCapped(int count, int max) {
+    return '$count/$max lần';
+  }
+
+  @override
+  String schedulesRunDelivered(String name) {
+    return 'Đã gửi \"$name\" vào trò chuyện';
+  }
+
+  @override
+  String get schedulesRunDeferred => 'Phiên đích đang bận; sẽ thử lại khi rảnh';
+
+  @override
+  String schedulesRunFailed(String error) {
+    return 'Chạy thất bại: $error';
+  }
+
+  @override
+  String get schedulesCannotResumeTooltip =>
+      'Đã hoàn thành hoặc quá hạn — hãy chỉnh sửa lịch để bật lại';
+
+  @override
+  String get schedulesDetailPrompt => 'Lời nhắc';
+
+  @override
+  String get schedulesDetailDirectory => 'Thư mục';
+
+  @override
+  String get schedulesDetailId => 'Mã tác vụ';
+
+  @override
+  String get schedulesDetailLastError => 'Lỗi gần nhất';
+
+  @override
+  String get schedulesEditorCreateTitle => 'Tạo lịch chạy';
+
+  @override
+  String get schedulesEditorEditTitle => 'Chỉnh sửa lịch chạy';
+
+  @override
+  String get schedulesEditorSave => 'Lưu';
+
+  @override
+  String get schedulesEditorCreate => 'Tạo';
+
+  @override
+  String get schedulesFieldName => 'Tên';
+
+  @override
+  String get schedulesFieldNamePlaceholder =>
+      'Tùy chọn — mặc định lấy từ lời nhắc';
+
+  @override
+  String get schedulesFieldPrompt => 'Lời nhắc';
+
+  @override
+  String get schedulesFieldPromptPlaceholder =>
+      'Nội dung gửi tới phiên khi kích hoạt…';
+
+  @override
+  String get schedulesFieldKind => 'Lịch trình';
+
+  @override
+  String get schedulesKindCron => 'Định kỳ (Cron)';
+
+  @override
+  String get schedulesKindOnce => 'Một lần';
+
+  @override
+  String get schedulesFieldCron => 'Biểu thức Cron';
+
+  @override
+  String get schedulesFieldCronPlaceholder =>
+      'phút giờ ngày tháng thứ (vd: */15 * * * *)';
+
+  @override
+  String get schedulesNextRunsLabel => 'Sắp chạy';
+
+  @override
+  String get schedulesFieldMaxRuns => 'Số lần tối đa';
+
+  @override
+  String get schedulesFieldMaxRunsPlaceholder => 'Không giới hạn';
+
+  @override
+  String get schedulesFieldRunAt => 'Thời điểm chạy';
+
+  @override
+  String get schedulesFieldRunAtPlaceholder => 'YYYY-MM-DD HH:mm';
+
+  @override
+  String get schedulesFieldRunAtInvalid =>
+      'Nhập thời điểm tương lai (YYYY-MM-DD HH:mm)';
+
+  @override
+  String get schedulesFieldRunAtPast =>
+      'Thời điểm chạy phải sau hiện tại ít nhất 5 giây';
+
+  @override
+  String get schedulesFieldTarget => 'Đích thực thi';
+
+  @override
+  String get schedulesFieldSession => 'Phiên';
+
+  @override
+  String get schedulesFieldDirectory => 'Thư mục làm việc';
+
+  @override
+  String get schedulesFieldDirectoryPlaceholder =>
+      'Đường dẫn thư mục cục bộ (tùy chọn)';
+
+  @override
+  String get schedulesPickDirectory => 'Chọn thư mục';
+
+  @override
+  String get schedulesNoSessions => 'Không có phiên cục bộ khả dụng';
+
+  @override
+  String get schedulesNoProjects => 'Dùng không gian làm việc hiện tại';
+
+  @override
+  String get schedulesRemoteDirUnsupported => 'Không hỗ trợ thư mục SSH từ xa';
+
+  @override
+  String get schedulesPresetEvery15m => 'Mỗi 15 phút';
+
+  @override
+  String get schedulesPresetHourly => 'Mỗi giờ';
+
+  @override
+  String get schedulesPresetDaily9 => 'Hằng ngày 09:00';
+
+  @override
+  String get schedulesPresetWeekdays9 => 'Ngày làm việc 09:00';
+
+  @override
+  String get schedulesPresetMonday9 => 'Thứ 2 09:00';
+
+  @override
+  String get schedulesOnceIn5m => 'Sau 5 phút';
+
+  @override
+  String get schedulesOnceIn15m => 'Sau 15 phút';
+
+  @override
+  String get schedulesOnceIn30m => 'Sau 30 phút';
+
+  @override
+  String get schedulesOnceIn1h => 'Sau 1 giờ';
+
+  @override
+  String get schedulesOnceTomorrow9 => 'Ngày mai 09:00';
+
+  @override
+  String get schedulesHumanEveryMinute => 'Mỗi phút';
+
+  @override
+  String schedulesHumanEveryNMinutes(int count) {
+    return 'Mỗi $count phút';
+  }
+
+  @override
+  String get schedulesHumanHourly => 'Mỗi giờ';
+
+  @override
+  String schedulesHumanHourlyAt(String minute) {
+    return 'Mỗi giờ lúc :$minute';
+  }
+
+  @override
+  String schedulesHumanEveryNHours(int count) {
+    return 'Mỗi $count giờ';
+  }
+
+  @override
+  String schedulesHumanDaily(String time) {
+    return 'Hằng ngày $time';
+  }
+
+  @override
+  String schedulesHumanWeekdays(String time) {
+    return 'Ngày làm việc $time';
+  }
+
+  @override
+  String schedulesHumanWeekends(String time) {
+    return 'Cuối tuần $time';
+  }
+
+  @override
+  String schedulesHumanWeekly(String weekday, String time) {
+    return 'Mỗi $weekday $time';
+  }
+
+  @override
+  String schedulesHumanMonthly(int day, String time) {
+    return 'Ngày $day hằng tháng $time';
+  }
+
+  @override
+  String schedulesHumanOnce(String time) {
+    return 'Một lần · $time';
+  }
+
+  @override
+  String schedulesTimeToday(String time) {
+    return 'Hôm nay $time';
+  }
+
+  @override
+  String schedulesTimeTomorrow(String time) {
+    return 'Ngày mai $time';
+  }
+
+  @override
+  String schedulesTimeInMinutes(int count) {
+    return 'sau $count phút';
+  }
+
+  @override
+  String get schedulesTimeInLessThanMinute => 'dưới 1 phút';
+
+  @override
+  String schedulesTimeMinutesAgo(int count) {
+    return '$count phút trước';
+  }
+
+  @override
+  String get schedulesTimeJustNow => 'vừa xong';
+
+  @override
+  String get schedulesWeekdaySun => 'CN';
+
+  @override
+  String get schedulesWeekdayMon => 'T2';
+
+  @override
+  String get schedulesWeekdayTue => 'T3';
+
+  @override
+  String get schedulesWeekdayWed => 'T4';
+
+  @override
+  String get schedulesWeekdayThu => 'T5';
+
+  @override
+  String get schedulesWeekdayFri => 'T6';
+
+  @override
+  String get schedulesWeekdaySat => 'T7';
+
+  @override
+  String get schedulesCronNoMatch => 'Biểu thức không khớp ngày nào sắp tới';
+
+  @override
+  String get schedulesMaxRunsInvalid => 'Nhập số nguyên dương';
 }
