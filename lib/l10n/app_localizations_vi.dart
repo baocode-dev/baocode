@@ -15072,6 +15072,27 @@ class AppLocalizationsVi extends AppLocalizations {
   String get rewindFilesRemember => 'Hãy nhớ sự lựa chọn của tôi';
 
   @override
+  String get chatRewindToMessage => 'Quay lại đây';
+
+  @override
+  String get rewindHereConfirmTitle => 'Quay lại tin nhắn này?';
+
+  @override
+  String get rewindHereConfirmDetail =>
+      'Tin nhắn này và mọi thứ sau đó sẽ bị hủy bỏ. Tin nhắn được đưa trở lại ô nhập và không được gửi.';
+
+  @override
+  String get rewindHereRevertFiles =>
+      'Các thay đổi tệp sau tin nhắn này sẽ được hoàn tác.';
+
+  @override
+  String get rewindHereKeepFiles =>
+      'Các thay đổi tệp sau tin nhắn này sẽ được giữ lại.';
+
+  @override
+  String get rewindHereFailed => 'Không thể quay lại tin nhắn này.';
+
+  @override
   String get generalSettingsRewindFiles => 'Chỉnh sửa tin nhắn trước';
 
   @override
@@ -16023,6 +16044,31 @@ class AppLocalizationsVi extends AppLocalizations {
   String get pluginsPromptHideSecret => 'Ẩn';
 
   @override
+  String pluginsPromptFormRequired(String field) {
+    return '$field là bắt buộc.';
+  }
+
+  @override
+  String pluginsPromptFormInvalidInteger(String field) {
+    return '$field phải là một số nguyên.';
+  }
+
+  @override
+  String pluginsPromptFormNumberMin(String field, String min) {
+    return '$field phải lớn hơn hoặc bằng $min.';
+  }
+
+  @override
+  String pluginsPromptFormNumberMax(String field, String max) {
+    return '$field phải nhỏ hơn hoặc bằng $max.';
+  }
+
+  @override
+  String pluginsPromptFormNumberRange(String field, String min, String max) {
+    return '$field phải nằm trong khoảng từ $min đến $max.';
+  }
+
+  @override
   String get pluginsStatusHeading => 'Trạng thái';
 
   @override
@@ -16689,4 +16735,11 @@ class AppLocalizationsVi extends AppLocalizations {
   String voiceInputFailed(String error) {
     return 'Nhập giọng nói thất bại: $error';
   }
+
+  @override
+  String get sidebarTagFilterEmpty =>
+      'Không có cuộc trò chuyện nào khớp với thẻ đã chọn';
+
+  @override
+  String get sidebarTagFilterClear => 'Xóa bộ lọc';
 }

@@ -14157,6 +14157,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String get rewindFilesRemember => '记住我的选择';
 
   @override
+  String get chatRewindToMessage => '回退到此处';
+
+  @override
+  String get rewindHereConfirmTitle => '回退到此处？';
+
+  @override
+  String get rewindHereConfirmDetail => '这条消息及之后的对话会被丢弃，消息会回到输入框，不会自动发送。';
+
+  @override
+  String get rewindHereRevertFiles => '这条消息之后的文件改动会一并撤回。';
+
+  @override
+  String get rewindHereKeepFiles => '这条消息之后的文件改动会保留。';
+
+  @override
+  String get rewindHereFailed => '无法回退到这条消息。';
+
+  @override
   String get generalSettingsRewindFiles => '修改历史消息';
 
   @override
@@ -15057,6 +15075,31 @@ class AppLocalizationsZh extends AppLocalizations {
   String get pluginsPromptHideSecret => '隐藏';
 
   @override
+  String pluginsPromptFormRequired(String field) {
+    return '$field 为必填项。';
+  }
+
+  @override
+  String pluginsPromptFormInvalidInteger(String field) {
+    return '$field 必须是整数。';
+  }
+
+  @override
+  String pluginsPromptFormNumberMin(String field, String min) {
+    return '$field 不能小于 $min。';
+  }
+
+  @override
+  String pluginsPromptFormNumberMax(String field, String max) {
+    return '$field 不能大于 $max。';
+  }
+
+  @override
+  String pluginsPromptFormNumberRange(String field, String min, String max) {
+    return '$field 必须在 $min 到 $max 之间。';
+  }
+
+  @override
   String get pluginsStatusHeading => '状态';
 
   @override
@@ -15712,4 +15755,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String voiceInputFailed(String error) {
     return '语音输入失败：$error';
   }
+
+  @override
+  String get sidebarTagFilterEmpty => '没有匹配所选标签的对话';
+
+  @override
+  String get sidebarTagFilterClear => '清除筛选';
 }

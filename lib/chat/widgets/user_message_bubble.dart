@@ -10,7 +10,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
+import '../../ide/ide_menu.dart';
+import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/codicons.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
 import '../chat_find.dart';
@@ -18,8 +21,10 @@ import '../chat_models.dart';
 import '../composer/composer_embeds.dart';
 import '../composer/composer_files.dart'
     show codeAppendix, hasMoreNewlinesThan, splitCodeAppendix;
+import '../side_panel/file_link_menu.dart';
 import '../user_message_style.dart';
 import 'assistant_text.dart';
+import 'code_citation.dart';
 import 'fade_curve.dart';
 import 'image_thumbnails.dart';
 import 'inline_code.dart';
@@ -46,11 +51,16 @@ class UserMessageBubble extends StatefulWidget {
     required this.text,
     this.images = const [],
     this.onEdit,
+    this.onRewind,
   });
 
   final String text;
   final List<ImageAttachment> images;
   final VoidCallback? onEdit;
+
+  /// Goes back to before this message without sending it; no button when
+  /// null (the conversation cannot rewind).
+  final VoidCallback? onRewind;
 
   /// Its corners; what answers it is inset this much at either side.
   static const radius = 8.0;
@@ -235,6 +245,19 @@ TextSpan _messageSpan(
 
 class _UserMessageBubbleState extends State<UserMessageBubble> {
   Offset? _pressedAt;
+  bool _bubbleHover = false;
+  bool _actionHover = false;
+
+  bool get _hovered => _bubbleHover || _actionHover;
+
+  @override
+  void didUpdateWidget(UserMessageBubble oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.onRewind == null && _hovered) {
+      _bubbleHover = false;
+      _actionHover = false;
+    }
+  }
 
   /// The press went to an image or a tag (which opens it whole instead).
   /// It hears the press first, being deeper (see [PreviewPressScope]).
@@ -275,26 +298,141 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
 
   Widget _build(BuildContext context, UserMessageStyle style) {
     final fitted = style == UserMessageStyle.bubble;
-    final message = _buildBubble(context, fitted: fitted);
-    // As tall a tree either way, the bubble moving nowhere as the style
-    // changes. Fitted: at the right, as wide as its text up to most of the
-    // column; the Align takes the column's width, which centers what is
-    // narrower.
-    return Align(
-      alignment: Alignment.centerRight,
-      child: _WidthFactor(
-        maxWidthFactor: fitted ? _fittedWidth : 1,
+    final onRewind = widget.onRewind;
+    final message = _buildBubble(
+      context,
+      fitted: fitted,
+      trailingAction: !fitted && onRewind != null
+          ? _buildStickyRewindSlot(context, onRewind)
+          : null,
+    );
+    if (onRewind == null) {
+      return Align(
+        alignment: Alignment.centerRight,
+        child: _WidthFactor(
+          maxWidthFactor: fitted ? _fittedWidth : 1,
+          child: message,
+        ),
+      );
+    }
+    final bubble = ChatMenuActionsRegion(
+      actions: (c) => [
+        IdeMenuAction(c.l10n.chatRewindToMessage, onSelected: onRewind),
+      ],
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _bubbleHover = true),
+        onExit: (_) => setState(() => _bubbleHover = false),
         child: message,
       ),
     );
+    if (!fitted) {
+      return Align(
+        alignment: Alignment.centerRight,
+        child: _WidthFactor(maxWidthFactor: 1, child: bubble),
+      );
+    }
+    // Place the hover action outside the bubble's leading edge so short
+    // bubbles ("ok") are never covered and the bubble stays fixed on hover.
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        if (_hovered)
+          MouseRegion(
+            onEnter: (_) => setState(() => _actionHover = true),
+            onExit: (_) => setState(() => _actionHover = false),
+            child: Padding(
+              padding: const EdgeInsetsDirectional.only(end: 4),
+              child: CodeBlockIconButton(
+                icon: Codicons.history,
+                tooltip: context.l10n.chatRewindToMessage,
+                onTap: onRewind,
+              ),
+            ),
+          )
+        else
+          const SizedBox(width: 26, height: 22),
+        Flexible(
+          child: _WidthFactor(maxWidthFactor: _fittedWidth, child: bubble),
+        ),
+      ],
+    );
   }
+
+  /// Trailing action lane inside a full-width sticky bubble: reserves the slot
+  /// beside the first line so text never reflows on hover and the rewind icon
+  /// never covers the text.
+  Widget _buildStickyRewindSlot(BuildContext context, VoidCallback onRewind) =>
+      Padding(
+        padding: const EdgeInsetsDirectional.only(start: 6),
+        child: SizedBox(
+          width: 22,
+          // Fits inside a single 13.5px line without expanding 1-line bubbles;
+          // OverflowBox centers the 22x22 icon into the surrounding padding.
+          height: 20,
+          child: _hovered
+              ? OverflowBox(
+                  maxWidth: 22,
+                  maxHeight: 22,
+                  child: Listener(
+                    onPointerDown: (_) => _pressOnImage = true,
+                    child: CodeBlockIconButton(
+                      icon: Codicons.history,
+                      tooltip: context.l10n.chatRewindToMessage,
+                      onTap: onRewind,
+                    ),
+                  ),
+                )
+              : null,
+        ),
+      );
 
   /// The most of the column a [UserMessageStyle.bubble] bubble takes.
   static const _fittedWidth = 0.85;
 
-  Widget _buildBubble(BuildContext context, {required bool fitted}) {
+  Widget _buildBubble(
+    BuildContext context, {
+    required bool fitted,
+    Widget? trailingAction,
+  }) {
     final vocabulary = ComposerVocabulary.of(context);
     final style = ThemeSurfaceStyle.current;
+    Widget body = Builder(
+      builder: (context) {
+        final holdsCurrent = ChatFindRow.holdsCurrent(context);
+        final massive =
+            !holdsCurrent &&
+            _isMassiveBody(splitCodeAppendix(widget.text).body);
+        return _Collapsed(
+          shrinkWrap: fitted,
+          collapsedHeight: _lineHeight * _collapsedLines,
+          // All of it while it holds the find's match at hand, which may
+          // be in the lines it hides.
+          collapseAbove: holdsCurrent
+              ? double.infinity
+              : _lineHeight * (_collapsedLines + 1),
+          child: InlineCodeText(
+            _messageSpan(
+              widget.text,
+              vocabulary,
+              widget.images,
+              maxBodyLines: massive ? 24 : null,
+              maxBodyChars: massive ? 4000 : null,
+            ),
+            maxLines: massive ? _collapsedLines + 2 : null,
+            overflow: massive ? TextOverflow.clip : null,
+          ),
+        );
+      },
+    );
+    if (trailingAction != null) {
+      body = Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: body),
+          trailingAction,
+        ],
+      );
+    }
     return Listener(
       onPointerDown: _handleDown,
       onPointerUp: _handleUp,
@@ -323,34 +461,7 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
                   borderRadius: BorderRadius.circular(UserMessageBubble.radius),
                   border: Border.all(color: AppColors.bubbleBorder()),
                 ),
-          child: Builder(
-            builder: (context) {
-              final holdsCurrent = ChatFindRow.holdsCurrent(context);
-              final massive =
-                  !holdsCurrent &&
-                  _isMassiveBody(splitCodeAppendix(widget.text).body);
-              return _Collapsed(
-                shrinkWrap: fitted,
-                collapsedHeight: _lineHeight * _collapsedLines,
-                // All of it while it holds the find's match at hand, which may
-                // be in the lines it hides.
-                collapseAbove: holdsCurrent
-                    ? double.infinity
-                    : _lineHeight * (_collapsedLines + 1),
-                child: InlineCodeText(
-                  _messageSpan(
-                    widget.text,
-                    vocabulary,
-                    widget.images,
-                    maxBodyLines: massive ? 24 : null,
-                    maxBodyChars: massive ? 4000 : null,
-                  ),
-                  maxLines: massive ? _collapsedLines + 2 : null,
-                  overflow: massive ? TextOverflow.clip : null,
-                ),
-              );
-            },
-          ),
+          child: body,
         ),
       ),
     );

@@ -1246,9 +1246,29 @@ class ClaudeCodeKernel
             'hooks': _editHooks,
         }),
       );
-      if (_mode != _cliMode) {
-        _cliMode = _mode;
-        await control.request('set_permission_mode', {'mode': _mode});
+      String? lastInitMode;
+      while (_mode != _cliMode && _mode != lastInitMode) {
+        final targetMode = _mode;
+        final epoch = _modeEpoch;
+        lastInitMode = targetMode;
+        final previous = _cliMode;
+        _cliMode = targetMode;
+        try {
+          final response = await control.request('set_permission_mode', {
+            'mode': targetMode,
+          });
+          if (!identical(_control, control) || _disposed) return;
+          if (epoch == _modeEpoch) {
+            if (response['mode'] case final String reported) {
+              _reported(reported);
+            }
+          }
+        } on Object {
+          if (identical(_control, control) && _cliMode == targetMode) {
+            _cliMode = previous;
+          }
+          rethrow;
+        }
       }
       // Another model picked or SDK MCP tools changed as it started (back in
       // view, or entering Orchestrator mode during prepare): nothing was said
@@ -1268,6 +1288,11 @@ class ClaudeCodeKernel
         );
       }
       _setHealth(KernelHealth.ready);
+      // Re-sync any mode switch that happened while startup completed.
+      if (_mode != _cliMode) {
+        await _enqueueModeSync();
+        if (!identical(_control, control) || _disposed) return;
+      }
       // Switched since it was started.
       _applySwitches();
       _syncGoal();
@@ -1370,6 +1395,7 @@ class ClaudeCodeKernel
       transport.close();
     }
     _transport = null;
+    _modeSync = null;
     _launchedSdkTools = null;
     _sendsNow = false;
     _interruptSparesBackground = false;
@@ -1390,6 +1416,7 @@ class ClaudeCodeKernel
     _writes = _writes
         .then((_) async {
           if (current()) await _ensureStarted();
+          if (current() && _running) await _enqueueModeSync();
         })
         .then((_) {
           if (!current()) return;
@@ -1698,7 +1725,14 @@ class ClaudeCodeKernel
       }
       return;
     }
-    _submit(turn);
+    try {
+      _submit(turn);
+    } catch (_) {
+      if (_turn != turn.id && !_queued.contains(turn.id)) {
+        _sent.remove(turn.id);
+      }
+      rethrow;
+    }
   }
 
   /// Starts [turn] immediately as the active turn on the current session.
@@ -1718,9 +1752,31 @@ class ClaudeCodeKernel
       );
     }
     _turnKernels.add((promptId: turn.id, kernelId: nextKernel));
-    _beginTurn(turn.id);
-    emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn, queued: false)));
-    _write(turn, ask: ask);
+    var begun = false;
+    try {
+      _beginTurn(turn.id);
+      begun = true;
+      emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn, queued: false)));
+      _write(turn, ask: ask);
+    } catch (_) {
+      if (_turnKernels.isNotEmpty && _turnKernels.last.promptId == turn.id) {
+        _turnKernels.removeLast();
+      }
+      if (begun && _turn == turn.id) {
+        try {
+          _endTurn(interrupted: true);
+        } on Object {
+          _turn = null;
+          _turnUnprompted = false;
+          _turnError = false;
+          _turnContinuesId = null;
+          _pendingTaskNotification = false;
+          _turnStarted = null;
+          _translator.turnId = null;
+        }
+      }
+      rethrow;
+    }
   }
 
   /// Starts a turn with [turn], or queues it behind the one running.
@@ -1912,29 +1968,73 @@ class ClaudeCodeKernel
     bool unprompted = false,
     String? continuesTurnId,
   }) {
-    _turn = id;
-    _turnUnprompted = unprompted;
-    _turnError = false;
-    _turnContinuesId = continuesTurnId;
-    _pendingTaskNotification = false;
-    if (!unprompted) {
-      _lastPromptTurnId = id;
-      _lastPromptWorked = null;
-      _lastPromptUsage = null;
+    final prevTurn = _turn;
+    final prevTurnUnprompted = _turnUnprompted;
+    final prevTurnError = _turnError;
+    final prevTurnContinuesId = _turnContinuesId;
+    final prevPendingTaskNotification = _pendingTaskNotification;
+    final prevLastPromptTurnId = _lastPromptTurnId;
+    final prevLastPromptWorked = _lastPromptWorked;
+    final prevLastPromptUsage = _lastPromptUsage;
+    final prevLimitResetsAt = _limitResetsAt;
+    final prevLimitOn = _limitOn;
+    final prevTurnStarted = _turnStarted;
+    final prevTranslatorTurnId = _translator.turnId;
+
+    void rollbackState() {
+      _turn = prevTurn;
+      _turnUnprompted = prevTurnUnprompted;
+      _turnError = prevTurnError;
+      _turnContinuesId = prevTurnContinuesId;
+      _pendingTaskNotification = prevPendingTaskNotification;
+      _lastPromptTurnId = prevLastPromptTurnId;
+      _lastPromptWorked = prevLastPromptWorked;
+      _lastPromptUsage = prevLastPromptUsage;
+      _limitResetsAt = prevLimitResetsAt;
+      _limitOn = prevLimitOn;
+      _turnStarted = prevTurnStarted;
+      _translator.turnId = prevTranslatorTurnId;
     }
-    _limitHit(null);
-    _turnStarted = DateTime.now();
-    _usage?.requested();
-    _translator.turnId = id;
-    emit(
-      TurnStarted(
-        nextSeq,
-        id,
-        unprompted: unprompted,
-        continuesTurnId: continuesTurnId,
-      ),
-    );
-    _translator.begin();
+
+    var startedEmitted = false;
+    try {
+      _turn = id;
+      _turnUnprompted = unprompted;
+      _turnError = false;
+      _turnContinuesId = continuesTurnId;
+      _pendingTaskNotification = false;
+      if (!unprompted) {
+        _lastPromptTurnId = id;
+        _lastPromptWorked = null;
+        _lastPromptUsage = null;
+      }
+      _limitHit(null);
+      _turnStarted = DateTime.now();
+      _usage?.requested();
+      _translator.turnId = id;
+      emit(
+        TurnStarted(
+          nextSeq,
+          id,
+          unprompted: unprompted,
+          continuesTurnId: continuesTurnId,
+        ),
+      );
+      startedEmitted = true;
+      _translator.begin();
+    } catch (_) {
+      if (startedEmitted && _turn == id) {
+        try {
+          _endTurn(interrupted: true);
+        } on Object {
+          rollbackState();
+        }
+        if (_turn == id) rollbackState();
+      } else if (_turn == id) {
+        rollbackState();
+      }
+      rethrow;
+    }
   }
 
   void _clearLastPrompt() {
@@ -1964,6 +2064,19 @@ class ClaudeCodeKernel
       null => null,
     };
     _translator.settle();
+    // Planning ended without ExitPlanMode (the model edited its plan and
+    // stopped, or its plan was never put): put the draft to the user all
+    // the same, so its card offers to start the plan. Only when the turn
+    // ended itself (not interrupted), nothing is waiting on the user (no
+    // permission request, no open question), and the CLI is still in plan
+    // mode.
+    if (!interrupted &&
+        _work == 'plan' &&
+        _cliMode == 'plan' &&
+        _permissions.isEmpty &&
+        _translator.hasDraftPlan) {
+      _translator.putDraftPlan();
+    }
     // As streamed, where it was: the agent's own requests, timed.
     // Note: ClaudeCodeTranslator.turnUsage.inputTokens already includes cache
     // read/write tokens (per existing TurnUsage contract), so preserve
@@ -1991,7 +2104,9 @@ class ClaudeCodeKernel
         cacheCreationTokens: usage.cacheCreationTokens,
         reasoningTokens: usage.reasoningTokens,
         totalTokens: hasBreakdown ? null : usage.totalTokens,
-        tokensPerSecond: _translator.averageSpeed ?? _translator.estimatedSpeed,
+        tokensPerSecond:
+            _translator.averageSpeedFor(usage.outputTokens) ??
+            _translator.estimatedSpeed,
         costUsd: usage.costUsd,
         model: usage.model,
       );
@@ -6077,22 +6192,62 @@ class ClaudeCodeKernel
   bool get _classifies =>
       !_onPlugin && _custom == null && (_currentModel?.supportsAuto ?? true);
 
+  Future<void>? _modeSync;
+  int _modeEpoch = 0;
+
+  /// Sends `set_permission_mode` serially while [_mode] differs from [_cliMode].
+  /// On error, rolls back [_cliMode] so the next write retries before sending.
+  Future<void> _syncModeNow() async {
+    String? lastAttempted;
+    while (!_disposed && _running) {
+      final control = _control;
+      if (control == null) return;
+      final mode = _mode;
+      if (mode == _cliMode || mode == lastAttempted) return;
+      final previous = _cliMode;
+      final epoch = _modeEpoch;
+      lastAttempted = mode;
+      _cliMode = mode;
+      try {
+        final response = await control.request('set_permission_mode', {
+          'mode': mode,
+        });
+        if (_disposed || !identical(control, _control)) return;
+        if (epoch == _modeEpoch) {
+          if (response['mode'] case final String reported) {
+            _reported(reported);
+          }
+        }
+      } on Object {
+        if (!_disposed && identical(control, _control) && _cliMode == mode) {
+          _cliMode = previous;
+        }
+        return;
+      }
+    }
+  }
+
+  Future<void> _enqueueModeSync() {
+    final previous = _modeSync;
+    final next = previous == null
+        ? _syncModeNow()
+        : previous.then((_) => _syncModeNow());
+    late final Future<void> tracked;
+    tracked = next.catchError((Object _) {}).whenComplete(() {
+      if (identical(_modeSync, tracked)) _modeSync = null;
+    });
+    _modeSync = tracked;
+    return tracked;
+  }
+
   /// Tells a running CLI what is picked now.
   void _applyMode() {
+    _modeEpoch++;
     _applyPlanReview();
     _approveWaiting();
     emitInfoChanged();
-    final mode = _mode;
-    if (!_running || mode == _cliMode) return;
-    _cliMode = mode;
-    unawaited(
-      _control!
-          .request('set_permission_mode', {'mode': mode})
-          .then((response) {
-            if (response['mode'] case final String mode) _reported(mode);
-          })
-          .catchError((_) {}),
-    );
+    if (!_running || _mode == _cliMode) return;
+    unawaited(_enqueueModeSync());
   }
 
   /// The CLI's mode as it reports it. A change it made itself (the model

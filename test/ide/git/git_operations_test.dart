@@ -167,10 +167,20 @@ void main() {
   group('#39 fetch, pull and push', () {
     test('fetch of one remote, and of all of them', () async {
       await service.fetch(remote: 'origin');
-      expect(git.callsTo('fetch').single, ['fetch', 'origin', '--tags']);
+      expect(git.callsTo('fetch').single, [
+        'fetch',
+        '--prune',
+        'origin',
+        '--tags',
+      ]);
 
       await service.fetch();
-      expect(git.callsTo('fetch').last, ['fetch', '--all', '--tags']);
+      expect(git.callsTo('fetch').last, [
+        'fetch',
+        '--prune',
+        '--all',
+        '--tags',
+      ]);
     });
 
     test('the repository fetches, pulls and pushes its upstream', () async {
@@ -182,9 +192,16 @@ void main() {
       await repository.refresh();
 
       await repository.fetch();
-      expect(git.callsTo('fetch').last, ['fetch', '--all', '--tags']);
+      expect(git.callsTo('fetch').last, [
+        'fetch',
+        '--prune',
+        '--all',
+        '--tags',
+      ]);
 
+      final fetchesBeforePull = git.callsTo('fetch').length;
       await repository.pull();
+      expect(git.callsTo('fetch'), hasLength(fetchesBeforePull));
       expect(git.callsTo('pull').single, ['pull', '--tags', 'origin', 'main']);
 
       await repository.push();

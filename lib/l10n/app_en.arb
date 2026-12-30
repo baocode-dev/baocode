@@ -9469,6 +9469,15 @@
   "rewindFilesRevert": "Undo and Send",
   "rewindFilesKeep": "Keep and Send",
   "rewindFilesRemember": "Remember my choice",
+  "chatRewindToMessage": "Rewind to here",
+  "@chatRewindToMessage": {
+    "description": "Action on a sent user message and title of its confirm button: drops that message and everything after it without sending, putting the message back in the input."
+  },
+  "rewindHereConfirmTitle": "Rewind to this message?",
+  "rewindHereConfirmDetail": "This message and everything after it will be discarded. It goes back to the input box and is not sent.",
+  "rewindHereRevertFiles": "The file changes made after this message will be undone.",
+  "rewindHereKeepFiles": "The file changes made after this message will be kept.",
+  "rewindHereFailed": "Couldn't rewind to this message.",
   "generalSettingsRewindFiles": "Edited Messages",
   "generalSettingsRewindFilesDescription": "When you edit an earlier message and send it again, what happens to the files the agent changed after it. Commands' (Bash) changes are not tracked. Claude Code and BaoCode agent only.",
   "generalSettingsRewindAsk": "Ask Each Time",
@@ -9975,6 +9984,58 @@
   "pluginsPromptConfirm": "Confirm",
   "pluginsPromptShowSecret": "Show",
   "pluginsPromptHideSecret": "Hide",
+  "pluginsPromptFormRequired": "{field} is required.",
+  "@pluginsPromptFormRequired": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsPromptFormInvalidInteger": "{field} must be a whole number.",
+  "@pluginsPromptFormInvalidInteger": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsPromptFormNumberMin": "{field} must be at least {min}.",
+  "@pluginsPromptFormNumberMin": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "min": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsPromptFormNumberMax": "{field} must be at most {max}.",
+  "@pluginsPromptFormNumberMax": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "max": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsPromptFormNumberRange": "{field} must be between {min} and {max}.",
+  "@pluginsPromptFormNumberRange": {
+    "placeholders": {
+      "field": {
+        "type": "String"
+      },
+      "min": {
+        "type": "String"
+      },
+      "max": {
+        "type": "String"
+      }
+    }
+  },
   "pluginsStatusHeading": "Status",
   "pluginsStatusLoading": "Loading status…",
   "pluginsStatusEmpty": "No status reported yet.",
@@ -10447,5 +10508,7 @@
         "type": "String"
       }
     }
-  }
+  },
+  "sidebarTagFilterEmpty": "No conversations match the selected tags",
+  "sidebarTagFilterClear": "Clear filter"
 }

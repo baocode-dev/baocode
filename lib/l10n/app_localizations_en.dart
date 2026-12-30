@@ -15020,6 +15020,27 @@ class AppLocalizationsEn extends AppLocalizations {
   String get rewindFilesRemember => 'Remember my choice';
 
   @override
+  String get chatRewindToMessage => 'Rewind to here';
+
+  @override
+  String get rewindHereConfirmTitle => 'Rewind to this message?';
+
+  @override
+  String get rewindHereConfirmDetail =>
+      'This message and everything after it will be discarded. It goes back to the input box and is not sent.';
+
+  @override
+  String get rewindHereRevertFiles =>
+      'The file changes made after this message will be undone.';
+
+  @override
+  String get rewindHereKeepFiles =>
+      'The file changes made after this message will be kept.';
+
+  @override
+  String get rewindHereFailed => 'Couldn\'t rewind to this message.';
+
+  @override
   String get generalSettingsRewindFiles => 'Edited Messages';
 
   @override
@@ -15969,6 +15990,31 @@ class AppLocalizationsEn extends AppLocalizations {
   String get pluginsPromptHideSecret => 'Hide';
 
   @override
+  String pluginsPromptFormRequired(String field) {
+    return '$field is required.';
+  }
+
+  @override
+  String pluginsPromptFormInvalidInteger(String field) {
+    return '$field must be a whole number.';
+  }
+
+  @override
+  String pluginsPromptFormNumberMin(String field, String min) {
+    return '$field must be at least $min.';
+  }
+
+  @override
+  String pluginsPromptFormNumberMax(String field, String max) {
+    return '$field must be at most $max.';
+  }
+
+  @override
+  String pluginsPromptFormNumberRange(String field, String min, String max) {
+    return '$field must be between $min and $max.';
+  }
+
+  @override
   String get pluginsStatusHeading => 'Status';
 
   @override
@@ -16694,4 +16740,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String voiceInputFailed(String error) {
     return 'Voice input failed: $error';
   }
+
+  @override
+  String get sidebarTagFilterEmpty =>
+      'No conversations match the selected tags';
+
+  @override
+  String get sidebarTagFilterClear => 'Clear filter';
 }

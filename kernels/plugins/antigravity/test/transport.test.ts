@@ -5732,4 +5732,78 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
 
     await transport.end();
   });
+
+  test("session/resume omitting currentModeId explicitly sends session/set_mode('default') when resuming in Agent mode", async () => {
+    const storeFile = join(root, "resume-mode-sync.jsonl");
+    const runtime = new FakeRuntime(
+      () =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "session/new") {
+            return { sessionId: "agy-saved-plan", modes: { currentModeId: "default" } };
+          }
+          if (method === "session/resume") {
+            // Intentionally omit modes.currentModeId as older servers do.
+            return { sessionId: String(params.sessionId) };
+          }
+          if (method === "session/set_mode") {
+            return {};
+          }
+          if (method === "session/prompt") {
+            agent.say(String(params.sessionId), {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "ok" },
+            });
+            return { stopReason: "end_turn" };
+          }
+          return defaultAgent("ok")(agent, method, params);
+        }),
+      brainDir,
+    );
+
+    // Turn 1 runs in Plan mode and persists the sync marker.
+    const c1 = createHostAndSessionCtx({
+      root,
+      cwd,
+      sessionId: "res-mode-1",
+      storeFile,
+      permissionMode: "plan",
+    });
+    const t1 = new AgyTransport(c1.ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const k1 = new KernelHarness(t1, c1.stream, c1.onStream);
+    await k1.send("draft plan", { uuid: "u-plan-1" });
+    await t1.end();
+
+    // Persist store chain + sync extras into storeFile so c2 resumes via session/resume.
+    const lines = [
+      ...c1.store.chain.map((e) => JSON.stringify(e)),
+      ...c1.store.extras.map((e) => JSON.stringify(e)),
+    ];
+    writeFileSync(storeFile, `${lines.join("\n")}\n`, "utf8");
+
+    // Turn 2 resumes in Agent mode (bypassPermissions) against a server that omits currentModeId.
+    const c2 = createHostAndSessionCtx({
+      root,
+      cwd,
+      resumeId: "res-mode-1",
+      storeFile,
+      permissionMode: "bypassPermissions",
+      initialChain: [...c1.store.chain],
+    });
+    const t2 = new AgyTransport(c2.ctx, { runtime, brainDir, timings: FAST_TIMINGS });
+    const k2 = new KernelHarness(t2, c2.stream, c2.onStream);
+    await k2.send("implement plan", { uuid: "u-agent-2" });
+
+    const resumedAgent = runtime.started[runtime.started.length - 1]!;
+    expect(resumedAgent.requests.some((r) => r.method === "session/resume")).toBe(true);
+    expect(resumedAgent.requests.some((r) => r.method === "session/new")).toBe(false);
+
+    const setModeIdx = resumedAgent.requests.findIndex(
+      (r) => r.method === "session/set_mode" && r.params.modeId === "default",
+    );
+    const promptIdx = resumedAgent.requests.findIndex((r) => r.method === "session/prompt");
+    expect(setModeIdx).toBeGreaterThanOrEqual(0);
+    expect(setModeIdx).toBeLessThan(promptIdx);
+
+    await t2.end();
+  });
 });

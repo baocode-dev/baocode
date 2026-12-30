@@ -367,6 +367,7 @@ Call it only when the plan is finished, and only for work that will change code,
         byModel: true,
       );
     }
+    session.wasInPlan = false;
     return ToolOutput(
       plan == null
           ? 'Plan mode is over: go ahead.'

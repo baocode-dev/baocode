@@ -17,6 +17,7 @@ import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_haiku.dart'
     show ClaudeHaikuCancelled;
+import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/models/codex/codex_service.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/link/chat_codec.dart';
@@ -59,6 +60,7 @@ void main() {
   final asked = <String?>[];
 
   late Workspace workspace;
+  late ClaudeCodeKernel kernel;
   late FakeCli cli;
   late WorkspaceBridge bridge;
   late LinkPeer phone;
@@ -75,7 +77,7 @@ void main() {
       icon: Icons.auto_awesome_rounded,
       description: '',
       catalog: _KeptCatalog(),
-      create: (context) => ClaudeCodeKernel(
+      create: (context) => kernel = ClaudeCodeKernel(
         descriptor,
         KernelContext(
           cwd: '/p',
@@ -521,6 +523,116 @@ void main() {
   });
 
   group('edit', () {
+    final notFound = throwsA(
+      isA<LinkRemoteException>().having(
+        (e) => e.code,
+        'code',
+        LinkErrors.notFound,
+      ),
+    );
+
+    test(
+      'an image edit follows the same prompt when the desktop prepends history',
+      () async {
+        // The phone sees a5, u6, a6. Its index 1 is the desktop's 4.
+        await open(3);
+        final session = workspace.threads.first.session;
+        expect(session.itemIdAt(4), 'u6');
+        final edit = bridge.handle(LinkMethods.edit, {
+          'session': id,
+          'index': 1,
+          'text': 'u6 edited',
+          'images': [
+            {
+              'type': 'image/png',
+              'data': base64Encode([137, 80, 78, 71]),
+            },
+          ],
+        });
+        // Deliver history synchronously while image preparation is pending.
+        for (final n in [3, 2, 1]) {
+          kernel.emit(
+            HistoryPrepended(kernel.nextSeq, [
+              ('u$n', UserMessageItem(text: 'u$n')),
+              ('a-$n', AssistantTextItem('answer $n')),
+            ]),
+          );
+        }
+        expect(session.itemIdAt(4), 'u3');
+        await edit;
+        await pumpEventQueue();
+        expect(
+          cli.requests('rewind_conversation').single['target_message_uuid'],
+          'u6',
+        );
+        expect(session.itemIdAt(8), 'u5');
+      },
+    );
+
+    test(
+      'an edit cannot replace a different prompt at the old index',
+      () async {
+        await open(3);
+        final edit = bridge.handle(LinkMethods.edit, {
+          'session': id,
+          'index': 1,
+          'text': 'u6 edited',
+        });
+        kernel.emit(Rewound(kernel.nextSeq, itemId: 'u6'));
+        kernel.emit(
+          ItemUpserted(
+            kernel.nextSeq,
+            'other',
+            const UserMessageItem(text: 'other'),
+          ),
+        );
+        expect(workspace.threads.first.session.itemIdAt(4), 'other');
+        await expectLater(edit, notFound);
+        await pumpEventQueue();
+        expect(cli.requests('rewind_conversation'), isEmpty);
+      },
+    );
+
+    for (final method in [LinkMethods.edit, LinkMethods.rewindPlan]) {
+      test(
+        '$method rejects a conversation reloaded during the request',
+        () async {
+          await workspace.refresh();
+          final kept = workspace.threads.firstWhere((t) => t.record?.id == 'k');
+          final keptId = WorkspaceBridge.idOf(kept);
+          await bridge.handle(LinkMethods.open, {'session': keptId});
+          await pumpEventQueue();
+          final before = kept.session;
+          expect(before.itemIdAt(0), 'u4');
+          final pending = bridge.handle(method, {
+            'session': keptId,
+            'index': 0,
+            'text': 'u4 edited',
+          });
+          workspace.reload(kept);
+          expect(kept.session, isNot(same(before)));
+          await expectLater(pending, notFound);
+        },
+      );
+    }
+
+    test(
+      'a missing or negative index cannot select a prompt before the window',
+      () async {
+        await open(3);
+        for (final index in [null, -1]) {
+          await expectLater(
+            bridge.handle(LinkMethods.edit, {
+              'session': id,
+              'index': ?index,
+              'text': 'outside the window',
+            }),
+            notFound,
+          );
+        }
+      },
+    );
+
     test('an answer is not a message to edit', () async {
       await open();
       expect(

@@ -24312,6 +24312,42 @@ abstract class AppLocalizations {
   /// **'Remember my choice'**
   String get rewindFilesRemember;
 
+  /// Action on a sent user message and title of its confirm button: drops that message and everything after it without sending, putting the message back in the input.
+  ///
+  /// In en, this message translates to:
+  /// **'Rewind to here'**
+  String get chatRewindToMessage;
+
+  /// No description provided for @rewindHereConfirmTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Rewind to this message?'**
+  String get rewindHereConfirmTitle;
+
+  /// No description provided for @rewindHereConfirmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'This message and everything after it will be discarded. It goes back to the input box and is not sent.'**
+  String get rewindHereConfirmDetail;
+
+  /// No description provided for @rewindHereRevertFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'The file changes made after this message will be undone.'**
+  String get rewindHereRevertFiles;
+
+  /// No description provided for @rewindHereKeepFiles.
+  ///
+  /// In en, this message translates to:
+  /// **'The file changes made after this message will be kept.'**
+  String get rewindHereKeepFiles;
+
+  /// No description provided for @rewindHereFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t rewind to this message.'**
+  String get rewindHereFailed;
+
   /// No description provided for @generalSettingsRewindFiles.
   ///
   /// In en, this message translates to:
@@ -25902,6 +25938,36 @@ abstract class AppLocalizations {
   /// **'Hide'**
   String get pluginsPromptHideSecret;
 
+  /// No description provided for @pluginsPromptFormRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} is required.'**
+  String pluginsPromptFormRequired(String field);
+
+  /// No description provided for @pluginsPromptFormInvalidInteger.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be a whole number.'**
+  String pluginsPromptFormInvalidInteger(String field);
+
+  /// No description provided for @pluginsPromptFormNumberMin.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be at least {min}.'**
+  String pluginsPromptFormNumberMin(String field, String min);
+
+  /// No description provided for @pluginsPromptFormNumberMax.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be at most {max}.'**
+  String pluginsPromptFormNumberMax(String field, String max);
+
+  /// No description provided for @pluginsPromptFormNumberRange.
+  ///
+  /// In en, this message translates to:
+  /// **'{field} must be between {min} and {max}.'**
+  String pluginsPromptFormNumberRange(String field, String min, String max);
+
   /// No description provided for @pluginsStatusHeading.
   ///
   /// In en, this message translates to:
@@ -27059,6 +27125,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Voice input failed: {error}'**
   String voiceInputFailed(String error);
+
+  /// No description provided for @sidebarTagFilterEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No conversations match the selected tags'**
+  String get sidebarTagFilterEmpty;
+
+  /// No description provided for @sidebarTagFilterClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear filter'**
+  String get sidebarTagFilterClear;
 }
 
 class _AppLocalizationsDelegate
