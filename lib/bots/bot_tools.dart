@@ -16,6 +16,17 @@ import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../link/chat_codec.dart';
 import '../link/workspace_bridge.dart' show WorkspaceBridge;
 import '../models/image_api.dart' show imageMediaType;
+import '../orchestrator/orchestrator_board.dart'
+    show
+        OrchestratorBoardMessage,
+        OrchestratorBoardStore,
+        OrchestratorCoordinatorBlock,
+        OrchestratorLiveStatus,
+        OrchestratorMemberView,
+        OrchestratorSnapshot,
+        foldOrchestratorBoard,
+        formatOrchestratorModelAndEffort;
+import '../orchestrator/orchestrator_runtime.dart' show OrchestratorRuntime;
 import '../workspace/session_tools.dart';
 import '../workspace/workspace.dart';
 import 'bot.dart';
@@ -92,6 +103,7 @@ abstract final class BotTools {
       for (final thread in workspace.threads)
         if (!thread.archived &&
             !bots.isBotThread(thread) &&
+            !workspace.isOrchestratorWorkerThread(thread) &&
             workspace.listsInSidebar(thread))
           thread,
     ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
@@ -343,12 +355,148 @@ abstract final class BotTools {
       ),
       (
         tool(
+          'bot_orchestrator_board',
+          'Read-only view of BaoCode Orchestrator Mode boards. With no chat, '
+              'lists all orchestrator coordinator conversations (board title, '
+              'active/total members, running/waiting/failed counts, stall or '
+              'quota/auth alerts, and latest board post). With a chat id, '
+              "inspects that coordinator's members (status, model, activity, "
+              'errors, worktree) and latest board messages without waking it. '
+              'Hidden workers are never listed separately.',
+          {
+            'chat': {
+              'type': 'string',
+              'description':
+                  'Coordinator conversation id (from session_list or '
+                  'bot_orchestrator_board). Omit to list all orchestrator '
+                  'conversations.',
+            },
+            'status': {
+              'type': 'string',
+              'enum': [
+                'all',
+                'working',
+                'waiting',
+                'stuck',
+                'failed',
+                'done',
+                'killed',
+              ],
+              'description':
+                  'When inspecting one chat, filter members by state '
+                  '("stuck" = waiting on user, failed, paused, or stopped '
+                  'before done). Default: all.',
+            },
+            'messages': {
+              'type': 'integer',
+              'description':
+                  'When inspecting one chat, how many latest board messages '
+                  'to include (0 to 30; default 8).',
+            },
+          },
+          (input, call) async {
+            final rawChat = switch (input['chat']) {
+              final String value when value.trim().isNotEmpty => value.trim(),
+              _ => null,
+            };
+            if (rawChat == null) {
+              final visible = chats();
+              final lines = <String>[];
+              for (final thread in visible) {
+                final resolved = await _resolveOrchestratorBoard(thread);
+                if (resolved == null) continue;
+                lines.add(
+                  orchestratorOverviewLine(
+                    thread,
+                    resolved.snapshot,
+                    enabled: resolved.enabled,
+                  ),
+                );
+              }
+              if (lines.isEmpty) return 'No orchestrator conversations.';
+              const maxListed = 20;
+              if (lines.length <= maxListed) return lines.join('\n');
+              return [
+                ...lines.take(maxListed),
+                '... and ${lines.length - maxListed} more.',
+              ].join('\n');
+            }
+
+            // Reject hidden worker ids with actionable guidance pointing at
+            // their coordinator conversation.
+            final hiddenWorker = _hiddenWorkerMatching(workspace, rawChat);
+            if (hiddenWorker != null ||
+                workspace.orchestratorParentSessionIdOf(rawChat) != null) {
+              final parentId =
+                  (hiddenWorker != null
+                      ? workspace.orchestratorParentSessionIdOfThread(
+                          hiddenWorker,
+                        )
+                      : null) ??
+                  workspace.orchestratorParentSessionIdOf(rawChat);
+              AgentThread? parent;
+              if (parentId != null) {
+                for (final candidate in chats()) {
+                  if (candidate.id == parentId ||
+                      idOf(candidate) == parentId ||
+                      syntheticAliasOf(candidate) == parentId) {
+                    parent = candidate;
+                    break;
+                  }
+                }
+              }
+              if (parent != null) {
+                throw StateError(
+                  'Chat $rawChat is an internal orchestrator worker of '
+                  '"${parent.title}" (${idOf(parent)}). Query coordinator '
+                  '${idOf(parent)} with bot_orchestrator_board instead.',
+                );
+              }
+              throw StateError(
+                'Chat $rawChat is an internal orchestrator worker. Call '
+                'bot_orchestrator_board without chat to list coordinators.',
+              );
+            }
+
+            final thread = chat({'chat': rawChat});
+            final resolved = await _resolveOrchestratorBoard(thread);
+            if (resolved == null) {
+              return '"${thread.title}" (${idOf(thread)}) is not in '
+                  'Orchestrator Mode and has no board history. Use '
+                  'session_read to inspect its messages.';
+            }
+            final statusFilter =
+                (input['status'] as String?)?.trim().toLowerCase() ?? 'all';
+            final messageLimit = ((input['messages'] as num?)?.toInt() ?? 8)
+                .clamp(0, 30);
+            return formatOrchestratorBoard(
+              thread,
+              resolved.snapshot,
+              enabled: resolved.enabled,
+              statusFilter: statusFilter,
+              messageLimit: messageLimit,
+            );
+          },
+          summary: (input, _) => switch (input['chat']) {
+            final String value when value.trim().isNotEmpty => titled(
+              input,
+              null,
+            ),
+            _ => 'overview',
+          },
+        ),
+        _agents,
+      ),
+      (
+        tool(
           'bot_retry_chat',
           'Has an agent that stopped (on an error, say) try again.',
           {'chat': chatId},
           (input, call) async {
             final session = chat(input).session;
-            if (session.isStreaming) return 'It is still working.';
+            if (session.isStreaming || session.hasRunningOrchestratorMembers) {
+              return 'It is still working.';
+            }
             session.send(
               const ComposerMessage(text: 'Try again from where you stopped.'),
             );
@@ -1101,13 +1249,359 @@ abstract final class BotTools {
   /// The largest side of a picture a bot is given as its own.
   static const avatarSide = 512;
 
-  /// [thread] in a word: waiting, running, failed or idle.
-  static String statusOf(AgentThread thread) => switch (thread.status) {
-    ThreadStatus.needsInput => 'waiting',
-    ThreadStatus.running => 'running',
-    _ when _lastIsError(thread) => 'failed',
-    _ => 'idle',
+  /// The live [OrchestratorRuntime] of [thread] when open, or `null`.
+  static OrchestratorRuntime? orchestratorRuntimeOf(AgentThread thread) =>
+      thread.isOpen ? thread.session.orchestratorOrNull : null;
+
+  /// Alive orchestrator worker names currently waiting on the user for input
+  /// or permission under coordinator [thread].
+  static List<String> waitingOrchestratorWorkers(AgentThread thread) {
+    final runtime = orchestratorRuntimeOf(thread);
+    if (runtime == null || (!runtime.isEnabled && !runtime.hasActivity)) {
+      return const [];
+    }
+    return [
+      for (final member in runtime.snapshot.members)
+        if (member.status.isAlive && member.waitingOnUser) member.name,
+    ];
+  }
+
+  /// Active coordinator quota/auth block on [thread], if any.
+  static OrchestratorCoordinatorBlock? coordinatorBlockOf(AgentThread thread) =>
+      orchestratorRuntimeOf(thread)?.coordinatorBlock;
+
+  /// Resolves an orchestrator snapshot for [thread] read-only (live in-memory
+  /// runtime first, falling back to persisted `.board.jsonl` without waking a
+  /// closed session).
+  static Future<({OrchestratorSnapshot snapshot, bool enabled})?>
+  _resolveOrchestratorBoard(AgentThread thread) async {
+    final runtime = orchestratorRuntimeOf(thread);
+    if (runtime != null) {
+      if (runtime.isEnabled || runtime.hasActivity) {
+        return (snapshot: runtime.snapshot, enabled: runtime.isEnabled);
+      }
+      return null;
+    }
+    if (thread.isOpen) return null;
+    final persistedId = thread.id ?? thread.record?.id;
+    if (persistedId == null || persistedId.trim().isEmpty) return null;
+    if (!await OrchestratorBoardStore.instance.exists(persistedId)) {
+      return null;
+    }
+    final events = await OrchestratorBoardStore.instance.readEvents(
+      persistedId,
+    );
+    if (events.isEmpty) return null;
+    return (snapshot: foldOrchestratorBoard(events), enabled: false);
+  }
+
+  static AgentThread? _hiddenWorkerMatching(Workspace workspace, String query) {
+    for (final thread in workspace.threads) {
+      if (!workspace.isOrchestratorWorkerThread(thread)) continue;
+      if (thread.id == query ||
+          idOf(thread) == query ||
+          syntheticAliasOf(thread) == query) {
+        return thread;
+      }
+    }
+    return null;
+  }
+
+  static ({
+    int total,
+    int active,
+    int working,
+    int done,
+    int failed,
+    int waitingOnUser,
+    int killed,
+  })
+  _memberCounts(OrchestratorSnapshot snap) {
+    var active = 0;
+    var working = 0;
+    var done = 0;
+    var failed = 0;
+    var waitingOnUser = 0;
+    var killed = 0;
+    for (final m in snap.members) {
+      if (m.status == OrchestratorLiveStatus.killed) {
+        killed++;
+        continue;
+      }
+      active++;
+      if (m.status == OrchestratorLiveStatus.working && !m.paused) working++;
+      if (m.taskDone) done++;
+      if (m.failure != null && m.failure!.isNotEmpty) failed++;
+      if (m.waitingOnUser) waitingOnUser++;
+    }
+    return (
+      total: snap.members.length,
+      active: active,
+      working: working,
+      done: done,
+      failed: failed,
+      waitingOnUser: waitingOnUser,
+      killed: killed,
+    );
+  }
+
+  static OrchestratorBoardMessage? _latestKeyPost(OrchestratorSnapshot snap) {
+    for (var i = snap.messages.length - 1; i >= 0; i--) {
+      final msg = snap.messages[i];
+      if (!msg.isBrief) return msg;
+    }
+    return snap.messages.lastOrNull;
+  }
+
+  static String _oneLine(String text, int max) =>
+      _clip(text.replaceAll(RegExp(r'\s+'), ' ').trim(), max);
+
+  static String _modeStateLabel(
+    OrchestratorSnapshot snap, {
+    required bool enabled,
+  }) {
+    if (snap.closed) return 'orchestrator(closed)';
+    if (enabled) return 'orchestrator';
+    return 'orchestrator(history)';
+  }
+
+  /// Concise one-line orchestrator summary for [thread] used in watch events
+  /// and `EVENTS.md`; returns `null` if [thread] is not in Orchestrator Mode
+  /// and has no board activity.
+  static String? orchestratorEventSummary(
+    AgentThread thread, {
+    bool includeLatest = false,
+  }) {
+    final runtime = orchestratorRuntimeOf(thread);
+    if (runtime == null || (!runtime.isEnabled && !runtime.hasActivity)) {
+      return null;
+    }
+    final snap = runtime.snapshot;
+    final counts = _memberCounts(snap);
+    final parts = <String>[
+      if (counts.working > 0) '${counts.working} working',
+      if (counts.active > 0) '${counts.done}/${counts.active} done',
+      if (counts.waitingOnUser > 0) '${counts.waitingOnUser} waiting',
+      if (counts.failed > 0) '${counts.failed} failed',
+    ];
+    final boardTitle = snap.title.trim();
+    final header = [
+      'orchestrator',
+      if (boardTitle.isNotEmpty) '"${_oneLine(boardTitle, 48)}"',
+      if (parts.isNotEmpty)
+        '(${parts.join(', ')})'
+      else if (counts.total == 0)
+        '(no workers)'
+      else
+        '(${counts.active}/${counts.total} active)',
+    ].join(' ');
+    if (!includeLatest) return header;
+    final latest = _latestKeyPost(snap);
+    if (latest == null) return header;
+    return '$header; latest #${latest.seq} ${latest.from}: '
+        '${_oneLine(latest.text, 90)}';
+  }
+
+  /// Concise overview row for one orchestrator coordinator in
+  /// `bot_orchestrator_board` (overview mode).
+  static String orchestratorOverviewLine(
+    AgentThread thread,
+    OrchestratorSnapshot snap, {
+    required bool enabled,
+  }) {
+    final counts = _memberCounts(snap);
+    final boardTitle = snap.title.trim();
+    final countParts = <String>[
+      '${counts.working} working',
+      '${counts.active}/${counts.total} active',
+      if (counts.done > 0) '${counts.done} done',
+      if (counts.waitingOnUser > 0) '${counts.waitingOnUser} waiting-on-user',
+      if (counts.failed > 0) '${counts.failed} failed',
+    ];
+    final latest = _latestKeyPost(snap);
+    final block = snap.coordinatorBlock;
+    final stall = snap.stallAlert;
+    return [
+      idOf(thread),
+      thread.project.name,
+      thread.title,
+      _modeStateLabel(snap, enabled: enabled),
+      statusOf(thread),
+      if (boardTitle.isNotEmpty) 'board: "${_oneLine(boardTitle, 60)}"',
+      'members: ${countParts.join(', ')}',
+      if (block != null)
+        'BLOCKED(${block.kind.name}): ${_oneLine(block.reason, 100)}',
+      if (stall != null) 'STALL(#${stall.seq}): ${_oneLine(stall.reason, 100)}',
+      if (latest != null)
+        'latest #${latest.seq} ${latest.from}: ${_oneLine(latest.text, 100)}',
+    ].join(' | ');
+  }
+
+  static bool _matchesMemberFilter(
+    OrchestratorMemberView member,
+    String filter,
+  ) => switch (filter) {
+    'working' =>
+      member.status == OrchestratorLiveStatus.working && !member.paused,
+    'waiting' =>
+      member.waitingOnUser ||
+          (member.status == OrchestratorLiveStatus.waiting && !member.taskDone),
+    'stuck' =>
+      member.status.isAlive &&
+          (member.waitingOnUser ||
+              (member.failure != null && member.failure!.isNotEmpty) ||
+              member.paused ||
+              (member.status == OrchestratorLiveStatus.stopped &&
+                  !member.taskDone)),
+    'failed' => member.failure != null && member.failure!.isNotEmpty,
+    'done' => member.taskDone,
+    'killed' => member.status == OrchestratorLiveStatus.killed,
+    _ => true,
   };
+
+  /// Detailed, bounded read-only report for one orchestrator coordinator in
+  /// `bot_orchestrator_board`.
+  static String formatOrchestratorBoard(
+    AgentThread thread,
+    OrchestratorSnapshot snap, {
+    required bool enabled,
+    String statusFilter = 'all',
+    int messageLimit = 8,
+  }) {
+    final counts = _memberCounts(snap);
+    final boardTitle = snap.title.trim().isEmpty
+        ? '(untitled)'
+        : _oneLine(snap.title, 80);
+    final out = <String>[
+      'Orchestrator: "${thread.title}" (${idOf(thread)}) in '
+          '${thread.project.name} | status: ${statusOf(thread)} | '
+          'mode: ${_modeStateLabel(snap, enabled: enabled)} | '
+          'board: "$boardTitle" | head: #${snap.head} | '
+          'members: ${counts.working} working, ${counts.done} done, '
+          '${counts.waitingOnUser} waiting-on-user, ${counts.failed} failed '
+          '(${counts.active} active / ${counts.total} total)',
+    ];
+    if (snap.coordinatorBlock case final block?) {
+      final resetPart = block.resetsAt == null
+          ? ''
+          : ' | resets: ${botTime(block.resetsAt!.toLocal())}';
+      final modelPart = block.modelId == null || block.modelId!.trim().isEmpty
+          ? ''
+          : ' | model: ${block.modelId}';
+      out.add(
+        'BLOCKED (${block.kind.name}): ${_oneLine(block.reason, 200)}'
+        '$modelPart$resetPart',
+      );
+    }
+    if (snap.stallAlert case final alert?) {
+      final targetPart =
+          alert.targetName == null || alert.targetName!.trim().isEmpty
+          ? ''
+          : ' (target: ${alert.targetName})';
+      out.add(
+        'STALL ALERT (#${alert.seq}): ${_oneLine(alert.reason, 200)}'
+        '$targetPart',
+      );
+    }
+
+    if (snap.members.isEmpty) {
+      out.add('Members: none spawned yet.');
+    } else {
+      final matching = [
+        for (final m in snap.members)
+          if (_matchesMemberFilter(m, statusFilter)) m,
+      ];
+      const maxMembers = 30;
+      if (matching.isEmpty) {
+        out.add('Members (filter: $statusFilter): none.');
+      } else {
+        out.add(
+          'Members'
+          '${statusFilter == 'all' ? '' : ' (filter: $statusFilter)'}:',
+        );
+        for (final m in matching.take(maxMembers)) {
+          final flags = <String>[
+            m.status.name,
+            if (m.paused) 'paused',
+            if (m.waitingOnUser) 'waiting-on-user',
+            if (m.taskDone) 'done',
+            if (m.merged) 'merged',
+            if (m.adopted) 'adopted',
+          ];
+          final modelLabel = formatOrchestratorModelAndEffort(
+            m.model,
+            m.effort,
+          );
+          final modelCol = modelLabel.isEmpty
+              ? m.agent
+              : '${m.agent}/$modelLabel';
+          final parts = <String>[
+            '- ${m.name}',
+            flags.join(','),
+            modelCol,
+            'steps:${m.stepsCount} posts:${m.postsCount}',
+            if (m.worktreeBranch case final wt? when wt.isNotEmpty) 'wt:$wt',
+            if (m.currentActivity.trim().isNotEmpty)
+              'activity: ${_oneLine(m.currentActivity, 100)}',
+            if (m.failure case final err? when err.trim().isNotEmpty)
+              'error: ${_oneLine(err, 140)}',
+          ];
+          out.add(parts.join(' | '));
+        }
+        if (matching.length > maxMembers) {
+          out.add('- ... and ${matching.length - maxMembers} more.');
+        }
+      }
+    }
+
+    if (messageLimit > 0) {
+      if (snap.messages.isEmpty) {
+        out.add('Recent board messages: none.');
+      } else {
+        final shown = snap.messages.length > messageLimit
+            ? snap.messages.sublist(snap.messages.length - messageLimit)
+            : snap.messages;
+        out.add(
+          'Recent board messages (showing ${shown.length} of '
+          '${snap.messages.length}, head #${snap.head}):',
+        );
+        for (final msg in shown) {
+          final local = msg.ts.toLocal();
+          String two(int n) => n.toString().padLeft(2, '0');
+          final time = '${two(local.hour)}:${two(local.minute)}';
+          final target = msg.isAll
+              ? ' -> @all'
+              : msg.mentions.isEmpty
+              ? ''
+              : ' -> ${msg.mentions.map((m) => '@$m').join(',')}';
+          final tags = [
+            if (msg.isDone) '[done]',
+            if (msg.isBrief) '[brief]',
+            if (msg.isClose) '[close]',
+          ].join(' ');
+          final tagPart = tags.isEmpty ? '' : ' $tags';
+          out.add(
+            '- #${msg.seq} $time ${msg.from}$target$tagPart: '
+            '${_oneLine(msg.text, 220)}',
+          );
+        }
+      }
+    }
+    return out.join('\n');
+  }
+
+  /// [thread] in a word: waiting, running, failed or idle.
+  static String statusOf(AgentThread thread) {
+    if (thread.status == ThreadStatus.needsInput ||
+        waitingOrchestratorWorkers(thread).isNotEmpty) {
+      return 'waiting';
+    }
+    if (thread.shownStatus == ThreadStatus.running) return 'running';
+    if (_lastIsError(thread) || coordinatorBlockOf(thread) != null) {
+      return 'failed';
+    }
+    return 'idle';
+  }
 
   static bool _lastIsError(AgentThread thread) {
     if (!thread.isOpen) return false;
@@ -1138,12 +1632,19 @@ abstract final class BotTools {
     return trimmed.length > max ? '${trimmed.substring(0, max)}…' : trimmed;
   }
 
+  static final _agentMessageTag = RegExp(
+    r'^\s*<agent-message\s+[^>]*\bfrom="([^"]+)"[^>]*>([\s\S]*?)</agent-message>\s*$',
+  );
+
   /// [item] in a line or so, for the bot to read; null for what is not
   /// worth it. Messages and replies clipped at [max].
   static String? lineOf(ChatItem item, {int max = 600}) => switch (item) {
     UserMessageItem(:final text, fromAgent: final agent?) =>
       'From "$agent": ${_clip(text, max)}',
-    UserMessageItem(:final text) => 'User: ${_clip(text, max)}',
+    UserMessageItem(:final text) => switch (_agentMessageTag.firstMatch(text)) {
+      final match? => 'From "${match[1]!}": ${_clip(match[2]!, max)}',
+      null => 'User: ${_clip(text, max)}',
+    },
     AssistantTextItem(:final text) when text.trim().isNotEmpty =>
       'Agent: ${_clip(text, max)}',
     ToolCallItem(:final kind, :final target) =>
