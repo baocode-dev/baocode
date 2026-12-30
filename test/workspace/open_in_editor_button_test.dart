@@ -6,6 +6,7 @@ import 'package:baocode/kernel/plugins/plugin_icon_io.dart'
     show isMonochromeSvg;
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/workspace/editor_launcher.dart';
 import 'package:baocode/workspace/open_in_editor_button.dart';
 import 'package:baocode/workspace/workspace.dart';
@@ -111,7 +112,7 @@ void main() {
       }
     });
 
-    test('resolves assets for every Editor across brightness and platform', () {
+    test('resolves assets for every external Editor across brightness and platform', () {
       final all = EditorIcons.allAssets.toSet();
       final used = <String>{EditorIcons.copyPathAsset};
       for (final editor in Editor.values) {
@@ -122,8 +123,13 @@ void main() {
               brightness: brightness,
               isWindows: isWindows,
             );
-            expect(all, contains(asset));
-            used.add(asset);
+            if (editor == Editor.fastIde) {
+              expect(asset, isNull);
+            } else {
+              expect(asset, isNotNull);
+              expect(all, contains(asset));
+              used.add(asset!);
+            }
           }
         }
       }
@@ -217,18 +223,18 @@ void main() {
     }
 
     testWidgets(
-      'renders colorful SVG icons in split button and dropdown on macOS (dark & light)',
+      'keeps codicon for Fast Ide and renders colorful SVGs for other editors on macOS (dark & light)',
       variant: TargetPlatformVariant.only(TargetPlatform.macOS),
       (tester) async {
+        final svgEditorCount = Editor.availableEditors
+            .where((e) => e != Editor.fastIde)
+            .length;
         for (final brightness in Brightness.values) {
           final workspace = await pumpButton(tester, brightness: brightness);
 
-          // Split button displays EditorIcon for Fast Ide by default.
-          final buttonIcons = tester
-              .widgetList<EditorIcon>(find.byType(EditorIcon))
-              .toList();
-          expect(buttonIcons, hasLength(1));
-          expect(buttonIcons.single.editor, Editor.fastIde);
+          // Split button keeps the original Codicons.window icon for Fast Ide.
+          expect(find.byIcon(Codicons.window), findsOneWidget);
+          expect(find.byType(EditorIcon), findsNothing);
 
           // Open dropdown menu.
           await tester.tap(
@@ -238,17 +244,12 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // 1 in split button + all 8 macOS editors in menu = 9 EditorIcons,
-          // plus 1 CopyPathIcon.
-          expect(
-            find.byType(EditorIcon),
-            findsNWidgets(1 + Editor.availableEditors.length),
-          );
+          // Fast Ide uses Codicons.window in both split button and menu; all
+          // other macOS editors + Copy path render full-color SVGs.
+          expect(find.byIcon(Codicons.window), findsNWidgets(2));
+          expect(find.byType(EditorIcon), findsNWidgets(svgEditorCount));
           expect(find.byType(CopyPathIcon), findsOneWidget);
-          expect(
-            find.byType(SvgPicture),
-            findsNWidgets(2 + Editor.availableEditors.length),
-          );
+          expect(find.byType(SvgPicture), findsNWidgets(svgEditorCount + 1));
           expect(tester.takeException(), isNull);
 
           // Selecting Cursor updates the split button icon to Editor.cursor.
@@ -274,11 +275,12 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        final svgEditorCount = Editor.availableEditors
+            .where((e) => e != Editor.fastIde)
+            .length;
         expect(Editor.availableEditors, isNot(contains(Editor.xcode)));
-        expect(
-          find.byType(EditorIcon),
-          findsNWidgets(1 + Editor.availableEditors.length),
-        );
+        expect(find.byIcon(Codicons.window), findsNWidgets(2));
+        expect(find.byType(EditorIcon), findsNWidgets(svgEditorCount));
         expect(find.byType(CopyPathIcon), findsOneWidget);
 
         // Verify resolved Windows SVG asset paths in rendered SvgPicture widgets.
