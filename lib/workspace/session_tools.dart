@@ -537,9 +537,15 @@ abstract final class SessionTools {
     _bots = null;
     _sent.clear();
     _worktrees.clear();
-    _spawnCleanups.clear();
     _startLimiter.dispose();
     _startLimiter = SessionStartLimiter();
+    for (final plan in List.of(_spawnCleanups.keys)) {
+      try {
+        releaseSpawnCleanup(plan, run: true);
+      } on Object {
+        // Keep draining remaining spawn cleanups during teardown.
+      }
+    }
   }
 
   /// A project's agent's with the setting on (or while in Orchestrator Mode);
@@ -2575,20 +2581,25 @@ class SessionStartLimiter {
   SessionStartLimiter({
     this.maxConcurrent = defaultMaxConcurrent,
     this.staggerDelay = defaultStaggerDelay,
-    DateTime Function()? clock,
+    Duration Function()? monotonicNow,
   }) : assert(maxConcurrent > 0),
-       _clock = clock ?? DateTime.now;
+       _monotonicNow = monotonicNow ?? _defaultMonotonicClock();
+
+  static Duration Function() _defaultMonotonicClock() {
+    final watch = Stopwatch()..start();
+    return () => watch.elapsed;
+  }
 
   static const defaultMaxConcurrent = 3;
   static const defaultStaggerDelay = Duration(milliseconds: 100);
 
   final int maxConcurrent;
   final Duration staggerDelay;
-  final DateTime Function() _clock;
+  final Duration Function() _monotonicNow;
 
   int _active = 0;
   bool _disposed = false;
-  DateTime? _lastGrantAt;
+  Duration? _lastGrantAt;
   Timer? _staggerTimer;
   final List<Completer<void>> _queue = [];
 
@@ -2626,11 +2637,11 @@ class SessionStartLimiter {
   void _pump() {
     if (_disposed || _queue.isEmpty || _active >= maxConcurrent) return;
     if (_staggerTimer != null) return;
-    final now = _clock();
+    final now = _monotonicNow();
     final last = _lastGrantAt;
     if (last != null && staggerDelay > Duration.zero) {
-      final elapsed = now.difference(last);
-      if (elapsed < staggerDelay) {
+      final elapsed = now - last;
+      if (!elapsed.isNegative && elapsed < staggerDelay) {
         _staggerTimer = Timer(staggerDelay - elapsed, () {
           _staggerTimer = null;
           _pump();

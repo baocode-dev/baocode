@@ -7,6 +7,7 @@ import 'package:bao_remote/local.dart'
     show
         IsolateProcess,
         isolateProcessJobTerminator,
+        killProcessIsolateForTesting,
         runCommandOnProcessIsolate,
         startDetachedOnProcessIsolate,
         stopProcessTree;
@@ -65,6 +66,31 @@ void main() {
         throwsA(isA<ProcessException>()),
       );
     });
+
+    test(
+      'returns after post-exit drain grace when a grandchild keeps stdio open',
+      () async {
+        int? grandchildPid;
+        addTearDown(() {
+          if (grandchildPid case final pid?) {
+            Process.killPid(pid, ProcessSignal.sigkill);
+          }
+        });
+        final watch = Stopwatch()..start();
+        final result = await runCommandOnProcessIsolate('/bin/sh', [
+          '-c',
+          'sleep 15 & echo \$!; echo parent-done',
+        ], timeout: const Duration(seconds: 10));
+        watch.stop();
+
+        final lines = '${result.stdout}'.trim().split('\n');
+        grandchildPid = int.tryParse(lines.first.trim());
+        expect(result.exitCode, 0);
+        expect(lines, contains('parent-done'));
+        expect(watch.elapsed, lessThan(const Duration(seconds: 8)));
+      },
+      skip: Platform.isWindows ? 'POSIX background grandchild fixture' : null,
+    );
   });
 
   group('IsolateProcess', () {
@@ -253,6 +279,8 @@ void main() {
                 attachChildJob: false,
               );
         final iso = process as IsolateProcess;
+        expect(iso.hasChildJob, isFalse);
+        expect(iso.trackedManagedProcessForTesting, isFalse);
         unawaited(process.stdin.close().catchError((Object _) {}));
         unawaited(process.stderr.drain<void>());
         final out = await process.stdout.transform(utf8.decoder).join();
@@ -261,5 +289,151 @@ void main() {
         await _waitUntil(() => iso.isFinalizedForTesting);
       },
     );
+
+    test('detachedWithStdio and attachChildJob:false never bind a child job or '
+        'tracked managed process', () async {
+      // Even with default attachChildJob: true, detachedWithStdio must never
+      // bind KILL_ON_JOB_CLOSE or trackManagedChildProcess.
+      final detached = Platform.isWindows
+          ? await IsolateProcess.start('cmd', [
+              '/c',
+              'echo detached-default',
+            ], mode: ProcessStartMode.detachedWithStdio)
+          : await IsolateProcess.start('/bin/sh', [
+              '-c',
+              'echo detached-default',
+            ], mode: ProcessStartMode.detachedWithStdio);
+      final detachedIso = detached as IsolateProcess;
+      expect(detachedIso.hasChildJob, isFalse);
+      expect(detachedIso.trackedManagedProcessForTesting, isFalse);
+      unawaited(detached.stdin.close().catchError((Object _) {}));
+      unawaited(detached.stderr.drain<void>());
+      await detached.stdout.drain<void>();
+      await _waitUntil(() => detachedIso.isFinalizedForTesting);
+
+      // Normal mode with attachChildJob: false also opts out of both.
+      final untracked = Platform.isWindows
+          ? await IsolateProcess.start('cmd', [
+              '/c',
+              'echo untracked',
+            ], attachChildJob: false)
+          : await IsolateProcess.start('/bin/sh', [
+              '-c',
+              'echo untracked',
+            ], attachChildJob: false);
+      final untrackedIso = untracked as IsolateProcess;
+      expect(untrackedIso.hasChildJob, isFalse);
+      expect(untrackedIso.trackedManagedProcessForTesting, isFalse);
+      unawaited(untracked.stdout.drain<void>());
+      unawaited(untracked.stderr.drain<void>());
+      expect(await untracked.exitCode, 0);
+      await _waitUntil(() => untrackedIso.isFinalizedForTesting);
+    });
+
+    test('early-exit EPIPE on stdin.close() causes zero uncaught async errors '
+        'when callers only catch stdin.close()', () async {
+      final uncaught = <Object>[];
+      await runZonedGuarded(
+        () async {
+          final payload = Uint8List(256 * 1024)..fillRange(0, 256 * 1024, 65);
+          for (var round = 0; round < 2; round++) {
+            final process = Platform.isWindows
+                ? await IsolateProcess.start('cmd', ['/c', 'exit', '0'])
+                : await IsolateProcess.start('/bin/sh', ['-c', 'exit 0']);
+            final iso = process as IsolateProcess;
+            if (round == 0) {
+              expect(await process.exitCode, 0);
+            }
+            process.stdin.add(payload);
+            // Intentionally do NOT attach an error handler to stdin.done:
+            // matches existing callers that only catch stdin.close().
+            unawaited(process.stdin.close().catchError((Object _) {}));
+            unawaited(process.stdout.drain<void>());
+            unawaited(process.stderr.drain<void>());
+            expect(await process.exitCode, 0);
+            await _waitUntil(() => iso.isFinalizedForTesting);
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        },
+        (error, stack) {
+          uncaught.add(error);
+        },
+      );
+      expect(uncaught, isEmpty);
+    });
+
+    test('normal exit drains high-water output on an unlistened stream without '
+        're-pausing and finalizes ports cleanly', () async {
+      // Write > 1 MiB (exceeds _highWaterBytes) with a small tail that fits
+      // in the OS pipe buffer so the child exits while _bpPaused is active
+      // and no UI listener is attached.
+      final process = await IsolateProcess.start('/bin/sh', [
+        '-c',
+        'awk "BEGIN { s = sprintf(\\"%01024d\\", 0); '
+            'for (i = 0; i < 1028; i++) printf \\"%s\\", s }"',
+      ]);
+      final iso = process as IsolateProcess;
+      expect(await process.exitCode, 0);
+      await _waitUntil(() => iso.isFinalizedForTesting);
+      expect(iso.isFinalizedForTesting, isTrue);
+    }, skip: Platform.isWindows ? 'POSIX awk fixture' : null);
+
+    test('recovers cleanly when the background processes isolate dies unexpectedly '
+        'and respawns for subsequent processes', () async {
+      final process = Platform.isWindows
+          ? await IsolateProcess.start('cmd', [
+              '/c',
+              'ping -n 20 127.0.0.1 >nul',
+            ])
+          : await IsolateProcess.start('/bin/sh', ['-c', 'sleep 20']);
+      final iso = process as IsolateProcess;
+      addTearDown(() async {
+        await stopProcessTree(process.pid, force: true);
+      });
+
+      final stdoutDone = Completer<void>();
+      final stderrDone = Completer<void>();
+      final outSub = process.stdout.listen(
+        (_) {},
+        onDone: () {
+          if (!stdoutDone.isCompleted) stdoutDone.complete();
+        },
+      );
+      final errSub = process.stderr.listen(
+        (_) {},
+        onDone: () {
+          if (!stderrDone.isCompleted) stderrDone.complete();
+        },
+      );
+      addTearDown(() async {
+        await outSub.cancel();
+        await errSub.cancel();
+      });
+
+      await killProcessIsolateForTesting();
+
+      expect(await process.exitCode.timeout(const Duration(seconds: 5)), -1);
+      await stdoutDone.future.timeout(const Duration(seconds: 5));
+      await stderrDone.future.timeout(const Duration(seconds: 5));
+      await process.stdin.done.timeout(const Duration(seconds: 5));
+      await process.stdin.flush().timeout(const Duration(seconds: 5));
+      await process.stdin.close().timeout(const Duration(seconds: 5));
+      expect(
+        await iso.terminateChildJob().timeout(const Duration(seconds: 5)),
+        isFalse,
+      );
+      expect(iso.isFinalizedForTesting, isTrue);
+
+      // Next process start automatically respawns a fresh processes isolate.
+      final respawned = Platform.isWindows
+          ? await IsolateProcess.start('cmd', ['/c', 'echo respawned'])
+          : await IsolateProcess.start('/bin/sh', ['-c', 'echo respawned']);
+      final respawnedIso = respawned as IsolateProcess;
+      final out = await respawned.stdout.transform(utf8.decoder).join();
+      unawaited(respawned.stderr.drain<void>());
+      expect(await respawned.exitCode, 0);
+      expect(out.trim(), 'respawned');
+      await _waitUntil(() => respawnedIso.isFinalizedForTesting);
+    });
   });
 }

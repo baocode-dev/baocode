@@ -6,6 +6,7 @@ import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
+import 'package:baocode/workspace/orchestrator_session_bridge.dart';
 import 'package:baocode/workspace/session_tools.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
@@ -122,6 +123,30 @@ void main() {
         await active2;
       },
     );
+
+    test(
+      'does not freeze when injected monotonic clock steps backwards',
+      () async {
+        var now = const Duration(seconds: 100);
+        final limiter = SessionStartLimiter(
+          maxConcurrent: 3,
+          staggerDelay: const Duration(seconds: 30),
+          monotonicNow: () => now,
+        );
+        addTearDown(limiter.dispose);
+
+        await limiter.run(() async {});
+        // Simulate clock step backwards: negative elapsed must not schedule a
+        // huge timer (`staggerDelay - elapsed`).
+        now = const Duration(seconds: 50);
+        final watch = Stopwatch()..start();
+        await limiter
+            .run(() async => 'ok')
+            .timeout(const Duration(milliseconds: 500));
+        watch.stop();
+        expect(watch.elapsed, lessThan(const Duration(milliseconds: 300)));
+      },
+    );
   });
 
   group('SessionTools session_new cold-start limiter', () {
@@ -198,7 +223,155 @@ void main() {
         expect(tracking.queuedCount, 0);
       },
     );
+
+    test('SessionTools.unregister() invokes registered spawn cleanups exactly '
+        'once for queued orchestrator session_new calls', () async {
+      final cleaned = <String>[];
+      final firstEntered = Completer<void>();
+      final firstGate = Completer<void>();
+      final bridge = _SpawnCleanupBridge(
+        activeCwd: app,
+        onRegisterCleanup: (name) => cleaned.add(name),
+      );
+      SessionTools.orchestratorBridge = bridge;
+      addTearDown(() => SessionTools.orchestratorBridge = null);
+
+      final limiter = _FirstBlockingLimiter(
+        maxConcurrent: 1,
+        staggerDelay: Duration.zero,
+        firstEntered: firstEntered,
+        firstGate: firstGate,
+      );
+      SessionTools.setStartLimiterForTesting(limiter);
+
+      Future<Map<String, Object?>> callRaw(String name) =>
+          ClaudeSdkTools.handle({
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/call',
+            'params': {
+              'name': 'session_new',
+              'arguments': {'text': 'task $name', 'name': name},
+            },
+          }, ClaudeSdkCall(cwd: app, sessionId: 'coord-1'));
+
+      final worker1 = callRaw('Worker-1');
+      await firstEntered.future;
+
+      final worker2 = callRaw('Worker-2');
+      final worker3 = callRaw('Worker-3');
+      for (var i = 0; i < 50 && limiter.queuedCount < 2; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(limiter.queuedCount, 2);
+
+      // Unregistering while Worker-2 and Worker-3 are queued must fail them
+      // promptly and run every registered spawn cleanup exactly once.
+      SessionTools.unregister();
+      firstGate.complete();
+
+      final answers = await Future.wait([worker1, worker2, worker3])
+          .timeout(const Duration(seconds: 5));
+
+      expect(((answers[1]['result'] as Map)['isError']), isTrue);
+      expect(((answers[2]['result'] as Map)['isError']), isTrue);
+      expect(cleaned, containsAll(['Worker-1', 'Worker-2', 'Worker-3']));
+      expect(cleaned.toSet().length, cleaned.length);
+    });
   });
+}
+
+class _FirstBlockingLimiter extends SessionStartLimiter {
+  _FirstBlockingLimiter({
+    required super.maxConcurrent,
+    required super.staggerDelay,
+    required this.firstEntered,
+    required this.firstGate,
+  });
+
+  final Completer<void> firstEntered;
+  final Completer<void> firstGate;
+  var _seenFirst = false;
+
+  @override
+  Future<T> run<T>(Future<T> Function() action) => super.run(() async {
+    if (!_seenFirst) {
+      _seenFirst = true;
+      firstEntered.complete();
+      await firstGate.future;
+    }
+    return action();
+  });
+}
+
+class _SpawnCleanupBridge extends OrchestratorSessionBridge {
+  _SpawnCleanupBridge({
+    required this.activeCwd,
+    required this.onRegisterCleanup,
+  });
+
+  final String activeCwd;
+  final void Function(String assignedName) onRegisterCleanup;
+
+  @override
+  bool isOrchestratorActiveInCwd(String cwd) => cwd == activeCwd;
+
+  @override
+  bool isOrchestratorCoordinator(String? sessionId) => sessionId == 'coord-1';
+
+  @override
+  bool isOrchestratorMember(String? sessionId) => sessionId == 'coord-1';
+
+  @override
+  bool isSameOrchestration(String? sessionA, String? sessionB) => false;
+
+  @override
+  String? resolveMemberSessionId(String? callerSessionId, String query) => null;
+
+  @override
+  String? displayNameForSession(
+    String? callerSessionId,
+    String targetSessionId,
+  ) => null;
+
+  @override
+  Future<OrchestratorSpawnPlan?> prepareSpawn({
+    required String callerSessionId,
+    required String callerCwd,
+    String? requestedName,
+    String? brief,
+    List<String> filesOwned = const [],
+    String? requestedAgent,
+    String? requestedModel,
+    String? requestedEffort,
+    String? requestedWorktree,
+    bool fork = false,
+  }) async {
+    final name = requestedName ?? 'worker';
+    final plan = OrchestratorSpawnPlan(
+      assignedName: name,
+      agentId: 'claude-code',
+      parentSessionId: callerSessionId,
+      brief: brief ?? '',
+    );
+    SessionTools.registerSpawnCleanup(plan, () => onRegisterCleanup(name));
+    return plan;
+  }
+
+  @override
+  Future<void> onWorkerSpawned({
+    required String callerSessionId,
+    required OrchestratorSpawnPlan plan,
+    required AgentThread thread,
+    String? worktreePath,
+  }) async {}
+
+  @override
+  Future<void> onWorkerMerged({
+    required String callerSessionId,
+    required String targetSessionId,
+    String? branch,
+  }) async {}
 }
 
 class _ObservingLimiter extends SessionStartLimiter {

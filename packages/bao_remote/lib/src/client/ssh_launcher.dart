@@ -1498,6 +1498,7 @@ class SshLauncher {
           process.pid,
           exited: process.exitCode.then<void>((_) {}),
           timeout: const Duration(seconds: 2),
+          terminateJob: isolateProcessJobTerminator(process),
         ),
       );
       return;

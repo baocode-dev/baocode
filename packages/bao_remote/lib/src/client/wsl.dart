@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import '../platform/process_isolate.dart' show IsolateProcess;
+import '../platform/process_isolate.dart'
+    show IsolateProcess, isolateProcessJobTerminator;
 import '../platform/process_tree.dart';
 import 'ssh_launcher.dart';
 
@@ -29,11 +30,21 @@ Future<List<String>> wslHosts({String wsl = 'wsl.exe'}) async {
     final code = await process.exitCode.timeout(
       const Duration(seconds: 5),
       onTimeout: () {
-        killProcessTree(process.pid, ProcessSignal.sigkill);
+        unawaited(
+          stopProcessTree(
+            process.pid,
+            exited: process.exitCode.then<void>((_) {}),
+            force: true,
+            terminateJob: isolateProcessJobTerminator(process),
+          ),
+        );
         return -1;
       },
     );
-    if (code != 0) return const [];
+    if (code != 0) {
+      unawaited(output.catchError((Object _) => const <int>[]));
+      return const [];
+    }
     return [
       for (final distro in wslDistributions(await output))
         SshTarget.wslHost(distro),

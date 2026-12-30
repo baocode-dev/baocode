@@ -37,7 +37,6 @@ const _cmdFlush = 2;
 const _cmdCloseStdin = 3;
 const _cmdKill = 4;
 const _cmdTerminateJob = 5;
-const _cmdCloseJob = 6;
 const _cmdPauseStdout = 7;
 const _cmdResumeStdout = 8;
 const _cmdCancelStdout = 9;
@@ -61,7 +60,8 @@ class IsolateProcess implements Process {
     this._commands,
     this._events,
     this._unregisterOnIsolateExit,
-    this._isDetached, {
+    this._isDetached,
+    this._trackedManagedProcess, {
     required this.pid,
     required this.hasChildJob,
   }) {
@@ -166,7 +166,10 @@ class IsolateProcess implements Process {
     required bool simulateChildJob,
   }) async {
     if (!await ensureProcessIsolateStarted()) {
-      final fallback = await Process.start(
+      // Fall back to direct Process.start without creating an unowned
+      // WindowsChildJob handle or tracking detached/untracked processes; normal
+      // callers own fallback job/tracking on `process is! IsolateProcess`.
+      return Process.start(
         executable,
         arguments,
         workingDirectory: workingDirectory,
@@ -175,14 +178,6 @@ class IsolateProcess implements Process {
         runInShell: runInShell,
         mode: mode,
       );
-      if (attachChildJob) {
-        if (WindowsChildJob.attach(fallback.pid) == null) {
-          trackManagedChildProcess(fallback.pid);
-        }
-      } else {
-        trackManagedChildProcess(fallback.pid);
-      }
-      return fallback;
     }
 
     final events = RawReceivePort();
@@ -199,7 +194,13 @@ class IsolateProcess implements Process {
     final modeCode = _encodeStartMode(mode);
     final eventSendPort = events.sendPort;
 
-    final ({int pid, bool hasChildJob, SendPort commands}) started;
+    final ({
+      int pid,
+      bool hasChildJob,
+      bool trackedManagedProcess,
+      SendPort commands,
+    })
+    started;
     try {
       started = await onProcessIsolate(
         () => _spawnManagedProcess(
@@ -229,6 +230,7 @@ class IsolateProcess implements Process {
       events,
       unregister,
       mode == ProcessStartMode.detachedWithStdio,
+      started.trackedManagedProcess,
       pid: started.pid,
       hasChildJob: started.hasChildJob,
     );
@@ -245,6 +247,13 @@ class IsolateProcess implements Process {
   /// Whether the background isolate attached a dedicated [WindowsChildJob] for
   /// this process.
   final bool hasChildJob;
+
+  /// Whether the background isolate enrolled this process in the fallback
+  /// global `trackManagedChildProcess` job (for tests).
+  @visibleForTesting
+  bool get trackedManagedProcessForTesting => _trackedManagedProcess;
+
+  final bool _trackedManagedProcess;
 
   /// Test counters incremented when the simulated background [WindowsChildJob]
   /// terminates or closes.
@@ -308,14 +317,6 @@ class IsolateProcess implements Process {
     final completer = _pendingBool[reqId] = Completer<bool>();
     _send((_cmdTerminateJob, reqId));
     return completer.future;
-  }
-
-  /// Closes the background-owned [WindowsChildJob] handle without explicitly
-  /// issuing `TerminateJobObject` first (idempotent; also invoked automatically
-  /// on exit).
-  void closeChildJob() {
-    if (!hasChildJob || _finalized) return;
-    _send((_cmdCloseJob,));
   }
 
   void _send(Object message) {
@@ -518,7 +519,6 @@ final class _IsolateStdinSink implements IOSink {
 
   bool _closed = false;
   bool _addingStream = false;
-  Future<void>? _closeFuture;
 
   @override
   Future<void> get done => _done.future;
@@ -612,7 +612,7 @@ final class _IsolateStdinSink implements IOSink {
     if (_addingStream) {
       return Future<void>.error(StateError('StreamSink is bound to a stream'));
     }
-    if (_closed) return _closeFuture ?? _done.future;
+    if (_closed) return _done.future;
     return _owner._requestFlush();
   }
 
@@ -621,8 +621,11 @@ final class _IsolateStdinSink implements IOSink {
     if (_addingStream) {
       return Future<void>.error(StateError('StreamSink is bound to a stream'));
     }
-    _closed = true;
-    return _closeFuture ??= _doClose();
+    if (!_closed) {
+      _closed = true;
+      unawaited(_doClose());
+    }
+    return _done.future;
   }
 
   Future<void> _doClose() async {
@@ -631,7 +634,6 @@ final class _IsolateStdinSink implements IOSink {
       if (!_done.isCompleted) _done.complete();
     } on Object catch (error, stack) {
       if (!_done.isCompleted) _done.completeError(error, stack);
-      rethrow;
     }
   }
 
@@ -679,7 +681,10 @@ ProcessSignal _signalFromNumber(int number) {
   return ProcessSignal.sigterm;
 }
 
-Future<({int pid, bool hasChildJob, SendPort commands})> _spawnManagedProcess(
+Future<
+  ({int pid, bool hasChildJob, bool trackedManagedProcess, SendPort commands})
+>
+_spawnManagedProcess(
   SendPort events,
   String executable,
   List<String> arguments, {
@@ -701,8 +706,10 @@ Future<({int pid, bool hasChildJob, SendPort commands})> _spawnManagedProcess(
     mode: _decodeStartMode(modeCode),
   );
 
+  final isDetached = modeCode == 2;
+  final shouldBindJob = attachChildJob && !isDetached;
   WindowsChildJob? childJob;
-  if (attachChildJob) {
+  if (shouldBindJob) {
     if (simulateChildJob) {
       childJob = WindowsChildJob.forTest(
         rootPid: process.pid,
@@ -718,11 +725,12 @@ Future<({int pid, bool hasChildJob, SendPort commands})> _spawnManagedProcess(
       childJob = WindowsChildJob.attach(process.pid);
     }
   }
-  if (childJob == null) {
+  var trackedManagedProcess = false;
+  if (shouldBindJob && childJob == null) {
     trackManagedChildProcess(process.pid);
+    trackedManagedProcess = true;
   }
 
-  final isDetached = modeCode == 2;
   final entry = _BgProcessEntry(
     process,
     events,
@@ -732,6 +740,7 @@ Future<({int pid, bool hasChildJob, SendPort commands})> _spawnManagedProcess(
   return (
     pid: process.pid,
     hasChildJob: childJob != null,
+    trackedManagedProcess: trackedManagedProcess,
     commands: entry.commands.sendPort,
   );
 }
@@ -883,10 +892,6 @@ final class _BgProcessEntry {
         _childJob = null;
         final ok = job?.terminateAndClose() ?? false;
         _events.send((_evJobTerminateReply, reqId, ok));
-      case (_cmdCloseJob,):
-        final job = _childJob;
-        _childJob = null;
-        job?.close();
       case (_cmdPauseStdout,):
         _stdoutPump.pauseFromUi();
       case (_cmdResumeStdout,):
@@ -913,6 +918,12 @@ final class _BgProcessEntry {
     final job = _childJob;
     _childJob = null;
     job?.close();
+    if (!_stdinClosed) {
+      _stdinClosed = true;
+      unawaited(
+        _stdinOps.then((_) => _process.stdin.close()).catchError((Object _) {}),
+      );
+    }
     commands.close();
     _events.send((_evFinalized,));
   }
@@ -946,6 +957,7 @@ final class _BgStreamPump {
   int _inFlightChunks = 0;
   bool _bpPaused = false;
   bool _uiPaused = false;
+  bool _drainingAfterExit = false;
   bool _done = false;
   bool _cancelled = false;
 
@@ -961,11 +973,12 @@ final class _BgStreamPump {
     ));
     _inFlightBytes += bytes.length;
     _inFlightChunks++;
-    if (!_bpPaused &&
+    if (!_drainingAfterExit &&
+        !_bpPaused &&
         (_inFlightBytes >= _highWaterBytes ||
             _inFlightChunks >= _highWaterChunks)) {
       _bpPaused = true;
-      _sub?.pause();
+      if (!_uiPaused) _sub?.pause();
     }
   }
 
@@ -987,11 +1000,10 @@ final class _BgStreamPump {
     _inFlightBytes = (_inFlightBytes - bytes).clamp(0, 1 << 30);
     _inFlightChunks = (_inFlightChunks - chunks).clamp(0, 1 << 30);
     if (_bpPaused &&
-        !_uiPaused &&
         _inFlightBytes <= _lowWaterBytes &&
         _inFlightChunks <= _lowWaterChunks) {
       _bpPaused = false;
-      _sub?.resume();
+      if (!_uiPaused) _sub?.resume();
     }
   }
 
@@ -1021,11 +1033,13 @@ final class _BgStreamPump {
 
   void onProcessExited() {
     // Once the child process has exited, any remaining OS pipe buffer is
-    // bounded; resume if backpressure-paused without explicit UI pause so EOF
-    // arrives and ports close cleanly even if no listener attached.
-    if (!_done && !_cancelled && _bpPaused && !_uiPaused) {
+    // bounded; enter drain mode so backpressure never re-pauses mid-drain and
+    // ports finalize deterministically even if no UI listener ever attached.
+    if (_done || _cancelled) return;
+    _drainingAfterExit = true;
+    if (_bpPaused) {
       _bpPaused = false;
-      _sub?.resume();
+      if (!_uiPaused) _sub?.resume();
     }
   }
 }

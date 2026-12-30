@@ -6,6 +6,7 @@ import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart'
     show WindowsChildJob, killTree, trackManagedChildProcess;
+import 'package:meta/meta.dart' show visibleForTesting;
 
 export 'isolate_process.dart' show IsolateProcess, isolateProcessJobTerminator;
 
@@ -18,6 +19,11 @@ Future<bool> ensureProcessIsolateStarted() async =>
 /// isolate exits unexpectedly. Returns an unregister callback.
 void Function()? registerProcessIsolateExitListener(void Function() listener) =>
     _Starter.registerExitListener(listener);
+
+/// Kills the shared background `processes` isolate to test crash recovery and
+/// automatic respawning.
+@visibleForTesting
+Future<void> killProcessIsolateForTesting() => _Starter.killForTesting();
 
 /// Runs [body], which starts processes, on an isolate of its own, for what
 /// it returns or throws (both sent back, so to be sent). A process is
@@ -133,6 +139,11 @@ Future<ProcessResult> runCommandOnProcessIsolate(
   );
 }
 
+/// Grace window to drain remaining buffered stdio after the child process has
+/// exited; prevents detached grandchildren inheriting stdio handles from
+/// hanging [runCommandOnProcessIsolate] forever.
+const _postExitDrainGrace = Duration(seconds: 2);
+
 Future<ProcessResult> _runCommand(
   String executable,
   List<String> arguments, {
@@ -156,8 +167,34 @@ Future<ProcessResult> _runCommand(
     trackManagedChildProcess(process.pid);
   }
   final decoder = Utf8Decoder(allowMalformed: allowMalformedUtf8);
-  final stdoutFuture = process.stdout.transform(decoder).join();
-  final stderrFuture = process.stderr.transform(decoder).join();
+  final stdoutBuf = StringBuffer();
+  final stderrBuf = StringBuffer();
+  final stdoutDone = Completer<void>();
+  final stderrDone = Completer<void>();
+  final stdoutSub = process.stdout
+      .transform(decoder)
+      .listen(
+        stdoutBuf.write,
+        onError: (Object error, StackTrace stack) {
+          if (!stdoutDone.isCompleted) stdoutDone.completeError(error, stack);
+        },
+        onDone: () {
+          if (!stdoutDone.isCompleted) stdoutDone.complete();
+        },
+        cancelOnError: true,
+      );
+  final stderrSub = process.stderr
+      .transform(decoder)
+      .listen(
+        stderrBuf.write,
+        onError: (Object error, StackTrace stack) {
+          if (!stderrDone.isCompleted) stderrDone.completeError(error, stack);
+        },
+        onDone: () {
+          if (!stderrDone.isCompleted) stderrDone.complete();
+        },
+        cancelOnError: true,
+      );
   unawaited(process.stdin.close().catchError((Object _) {}));
   final int exitCode;
   try {
@@ -168,15 +205,30 @@ Future<ProcessResult> _runCommand(
         if (!(childJob?.terminateAndClose() ?? false)) {
           unawaited(killTree(process.pid, force: true));
         }
-        unawaited(stdoutFuture.catchError((Object _) => ''));
-        unawaited(stderrFuture.catchError((Object _) => ''));
+        unawaited(stdoutDone.future.catchError((Object _) {}));
+        unawaited(stderrDone.future.catchError((Object _) {}));
+        unawaited(stdoutSub.cancel());
+        unawaited(stderrSub.cancel());
         rethrow;
       }
     } else {
       exitCode = await process.exitCode;
     }
-    final results = await Future.wait<String>([stdoutFuture, stderrFuture]);
-    return ProcessResult(process.pid, exitCode, results[0], results[1]);
+    try {
+      await Future.wait<void>([stdoutDone.future, stderrDone.future])
+          .timeout(_postExitDrainGrace);
+    } on TimeoutException {
+      unawaited(stdoutDone.future.catchError((Object _) {}));
+      unawaited(stderrDone.future.catchError((Object _) {}));
+      unawaited(stdoutSub.cancel());
+      unawaited(stderrSub.cancel());
+    }
+    return ProcessResult(
+      process.pid,
+      exitCode,
+      stdoutBuf.toString(),
+      stderrBuf.toString(),
+    );
   } finally {
     childJob?.close();
   }
@@ -257,7 +309,26 @@ final class _Starter {
   final _replies = RawReceivePort();
   final _requests = Completer<SendPort>();
   final _pending = <int, Completer<Object?>>{};
+  Isolate? _isolate;
+  bool _exited = false;
   int _next = 0;
+
+  static Future<void> killForTesting() async {
+    final future = _starting;
+    if (future == null) return;
+    final starter = await future;
+    if (starter == null || starter._exited) return;
+    final isolate = starter._isolate;
+    if (isolate == null) return;
+    final exited = Completer<void>();
+    late final void Function() unregister;
+    unregister = registerExitListener(() {
+      unregister();
+      if (!exited.isCompleted) exited.complete();
+    });
+    isolate.kill(priority: Isolate.immediate);
+    await exited.future;
+  }
 
   static Future<_Starter?> _spawn() async {
     final starter = _Starter._();
@@ -271,6 +342,7 @@ final class _Starter {
         debugName: 'processes',
         errorsAreFatal: false,
       );
+      starter._isolate = isolate;
       isolate.addOnExitListener(starter._replies.sendPort);
     } on Object {
       starter._replies.close();
@@ -281,11 +353,12 @@ final class _Starter {
 
   Future<Object?> run(Future<Object?> Function() body) async {
     final id = _next++;
-    final done = _pending[id] = Completer();
     // Waited for, a process keeps this isolate (a command line's) on.
     _replies.keepIsolateAlive = true;
     try {
-      (await _requests.future).send((id, body));
+      final requests = await _requests.future;
+      final done = _pending[id] = Completer<Object?>();
+      requests.send((id, body));
       return await done.future;
     } finally {
       _pending.remove(id);
@@ -303,12 +376,15 @@ final class _Starter {
         _pending.remove(id)?.completeError(error, StackTrace.fromString(stack));
       case null:
         // Gone (it should not be): the next run from another.
+        _exited = true;
+        _isolate = null;
         _starting = null;
         _replies.close();
         const gone = ProcessException('', [], 'Not started');
         for (final done in _pending.values) {
           done.completeError(gone);
         }
+        _pending.clear();
         if (!_requests.isCompleted) _requests.completeError(gone);
         for (final listener in List.of(_exitListeners)) {
           listener();
