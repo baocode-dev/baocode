@@ -437,10 +437,18 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
     }
     switch (_selection) {
       case _CatalogSelection(:final id):
-        if (manager.installed.any((record) => record.id == id)) {
-          _selection = _InstalledSelection(id);
-          changed = true;
-        } else if (_findCatalogEntry(manager, id) == null) {
+        final installedRecord = manager.installed
+            .where((record) => record.id == id)
+            .firstOrNull;
+        final catalogEntry = _findCatalogEntry(manager, id);
+        if (installedRecord != null) {
+          final isCommunityEntry = catalogEntry?.isCommunity ?? false;
+          if (!isCommunityEntry ||
+              _communityEntryForInstalled(manager, installedRecord) != null) {
+            _selection = _InstalledSelection(id);
+            changed = true;
+          }
+        } else if (catalogEntry == null) {
           _selection = null;
           changed = true;
         }
@@ -681,7 +689,10 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
     final query = widget.query.trim().toLowerCase();
     final searching = query.isNotEmpty;
     final installedAll = manager?.installed ?? const <InstalledPluginRecord>[];
-    final installedIds = {for (final record in installedAll) record.id};
+    final installedById = {
+      for (final record in installedAll) record.id: record,
+    };
+    final installedIds = installedById.keys.toSet();
     final installed = [
       for (final record in installedAll)
         if (!searching ||
@@ -720,24 +731,23 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
           entry,
     ];
     final currentOs = _currentOperatingSystem();
-    final communityUninstalled = [
+    final communityAllMatching = [
       for (final entry in manager?.communityCatalog ?? const <CatalogEntry>[])
-        if (!installedIds.contains(entry.id) &&
-            (currentOs == null || entry.supportsPlatform(currentOs)))
+        if ((currentOs == null || entry.supportsPlatform(currentOs)) &&
+            (!searching ||
+                entry.id.toLowerCase().contains(query) ||
+                entry.label.toLowerCase().contains(query) ||
+                entry.labelFor(locale).toLowerCase().contains(query) ||
+                entry.description.toLowerCase().contains(query) ||
+                entry.descriptionFor(locale).toLowerCase().contains(query) ||
+                (entry.author ?? '').toLowerCase().contains(query) ||
+                (entry.repository ?? '').toLowerCase().contains(query) ||
+                entry.tags.any((tag) => tag.toLowerCase().contains(query))))
           entry,
     ];
-    final communityAvailable = [
-      for (final entry in communityUninstalled)
-        if (!searching ||
-            entry.id.toLowerCase().contains(query) ||
-            entry.label.toLowerCase().contains(query) ||
-            entry.labelFor(locale).toLowerCase().contains(query) ||
-            entry.description.toLowerCase().contains(query) ||
-            entry.descriptionFor(locale).toLowerCase().contains(query) ||
-            (entry.author ?? '').toLowerCase().contains(query) ||
-            (entry.repository ?? '').toLowerCase().contains(query) ||
-            entry.tags.any((tag) => tag.toLowerCase().contains(query)))
-          entry,
+    final communityUninstalledMatching = [
+      for (final entry in communityAllMatching)
+        if (!installedById.containsKey(entry.id)) entry,
     ];
 
     final header = widget.browseHeaderBuilder?.call(context);
@@ -892,25 +902,44 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
               Widget catalogCard(CatalogEntry entry) {
                 final label = entry.labelFor(locale);
                 final description = entry.descriptionFor(locale);
+                final installedRecord = installedById[entry.id];
                 final installing = manager?.catalogInstallOf(entry.id);
                 return PluginGridCard(
                   key: ValueKey('catalog-row:${entry.id}'),
                   title: label,
                   description: description,
                   iconBuilder: manager?.catalogIconOf(entry),
-                  onTap: () => _select(_CatalogSelection(entry.id)),
-                  trailing: _CatalogAddControl(
-                    label: label,
-                    installingStage: installing == null
-                        ? null
-                        : _localizeStage(
-                            l10n,
-                            installing.stage,
-                            fallback: l10n.pluginsInstalling,
-                          ),
-                    onInstall: () =>
-                        unawaited(_installCatalogEntry(manager!, entry)),
-                  ),
+                  onTap: () {
+                    if (installedRecord != null &&
+                        entry.isCommunity &&
+                        _communityEntryForInstalled(
+                              manager!,
+                              installedRecord,
+                            ) !=
+                            null) {
+                      _select(_InstalledSelection(entry.id));
+                    } else {
+                      _select(_CatalogSelection(entry.id));
+                    }
+                  },
+                  trailing: installedRecord == null
+                      ? _CatalogAddControl(
+                          label: label,
+                          installingStage: installing == null
+                              ? null
+                              : _localizeStage(
+                                  l10n,
+                                  installing.stage,
+                                  fallback: l10n.pluginsInstalling,
+                                ),
+                          onInstall: () =>
+                              unawaited(_installCatalogEntry(manager!, entry)),
+                        )
+                      : Icon(
+                          Codicons.chevronRight,
+                          size: 14,
+                          color: SettingsColors.textTertiary,
+                        ),
                 );
               }
 
@@ -967,7 +996,7 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                     installed.isNotEmpty ||
                     extensions.isNotEmpty ||
                     available.isNotEmpty ||
-                    communityAvailable.isNotEmpty;
+                    communityAllMatching.isNotEmpty;
                 if (!hasHit) {
                   slivers.add(
                     SliverFillRemaining(
@@ -1003,13 +1032,13 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                       cards: [for (final e in available) catalogCard(e)],
                     );
                   }
-                  if (communityAvailable.isNotEmpty) {
+                  if (communityAllMatching.isNotEmpty) {
                     addSection(
                       title: l10n.pluginsSectionCommunity,
-                      count: communityAvailable.length,
+                      count: communityAllMatching.length,
                       headingTrailing: submitPluginLink(),
                       cards: [
-                        for (final e in communityAvailable) catalogCard(e),
+                        for (final e in communityAllMatching) catalogCard(e),
                       ],
                     );
                   }
@@ -1021,7 +1050,7 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                         manager.initialized &&
                         installedAll.isEmpty &&
                         available.isEmpty &&
-                        communityAvailable.isEmpty &&
+                        communityAllMatching.isEmpty &&
                         extensions.isEmpty;
                     if (completelyEmpty) {
                       slivers.add(
@@ -1096,13 +1125,14 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                           ),
                         );
                       }
-                      if (communityAvailable.isNotEmpty) {
+                      if (communityAllMatching.isNotEmpty) {
                         addSection(
                           title: l10n.pluginsSectionCommunity,
-                          count: communityAvailable.length,
+                          count: communityAllMatching.length,
                           headingTrailing: submitPluginLink(),
                           cards: [
-                            for (final e in communityAvailable) catalogCard(e),
+                            for (final e in communityAllMatching)
+                              catalogCard(e),
                           ],
                         );
                       }
@@ -1146,9 +1176,9 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                   case PluginFilterTab.available:
                     final showCommunityLoading =
                         manager.communityCatalogLoading &&
-                        communityAvailable.isEmpty;
+                        communityUninstalledMatching.isEmpty;
                     if (available.isEmpty &&
-                        communityAvailable.isEmpty &&
+                        communityUninstalledMatching.isEmpty &&
                         !showCommunityLoading) {
                       slivers.add(
                         SliverFillRemaining(
@@ -1163,7 +1193,7 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                     } else {
                       if (available.isNotEmpty ||
                           (!manager.initialized &&
-                              communityAvailable.isEmpty)) {
+                              communityUninstalledMatching.isEmpty)) {
                         addSection(
                           title: l10n.pluginsSectionAvailable,
                           count: available.length,
@@ -1178,14 +1208,15 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                               : null,
                         );
                       }
-                      if (communityAvailable.isNotEmpty ||
+                      if (communityUninstalledMatching.isNotEmpty ||
                           showCommunityLoading) {
                         addSection(
                           title: l10n.pluginsSectionCommunity,
-                          count: communityAvailable.length,
+                          count: communityUninstalledMatching.length,
                           headingTrailing: submitPluginLink(),
                           cards: [
-                            for (final e in communityAvailable) catalogCard(e),
+                            for (final e in communityUninstalledMatching)
+                              catalogCard(e),
                           ],
                           empty: showCommunityLoading
                               ? Text(

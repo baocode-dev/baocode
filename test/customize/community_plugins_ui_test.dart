@@ -61,12 +61,14 @@ InstalledPluginRecord _installedRecord({
   String description = 'Community ACP helper',
   String version = '1.0.0',
   String source = 'github:alice/acme-agent#$_pinnedSha',
+  String? linkedPath,
   bool enabled = true,
 }) => InstalledPluginRecord(
   id: id,
   name: 'baocode-plugin-$id',
   version: version,
   source: source,
+  linkedPath: linkedPath,
   enabled: enabled,
   installedAt: DateTime.utc(2026, 1, 1),
   manifest: KernelPluginManifest(
@@ -1159,6 +1161,210 @@ void main() {
       expect(find.text('Comments & Feedback (2)'), findsOneWidget);
       expect(find.text('Second comment', findRichText: true), findsOneWidget);
       expect(service.postedBodies, ['First comment', 'Second comment']);
+    },
+  );
+
+  testWidgets(
+    'Community section stays visible when local file plugin shares the same id, opens catalog detail without getting kicked back, and hides duplicate in Available tab',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final issue = const PluginFeedbackRef(
+        owner: 'baocode-dev',
+        repo: 'baocode',
+        number: 2006,
+      );
+      final service = _FakeCommentsService(
+        initial: [
+          PluginComment(
+            id: 20061,
+            author: 'alice',
+            body: 'Community thread reply',
+            createdAt: DateTime.now(),
+            isPluginAuthor: true,
+          ),
+        ],
+      );
+      final manager = _FakeCommunityManager(
+        installed: [
+          _installedRecord(
+            id: 'workbuddy',
+            label: 'WorkBuddy Local',
+            source: 'file:/Users/leokun/baocode-plugins/workbuddy',
+            linkedPath: '/Users/leokun/baocode-plugins/workbuddy',
+          ),
+        ],
+        communityCatalog: [
+          _communityEntry(
+            id: 'workbuddy',
+            label: 'WorkBuddy',
+            author: 'alice',
+            feedbackIssue: issue,
+          ),
+        ],
+        readmeById: {'workbuddy': '# WorkBuddy Community Guide'},
+      );
+
+      await tester.pumpWidget(
+        _app(
+          AgentPluginsPane(
+            manager: manager,
+            commentsService: service,
+            forgeAccounts: _makeAccounts(signedIn: false),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Community section & Submit plugin remain visible in All tab.
+      expect(find.text('Community'), findsOneWidget);
+      expect(find.text('Submit plugin'), findsOneWidget);
+
+      final catalogCard = find.byKey(const ValueKey('catalog-row:workbuddy'));
+      expect(catalogCard, findsOneWidget);
+      expect(
+        find.descendant(
+          of: catalogCard,
+          matching: find.byIcon(Codicons.chevronRight),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: catalogCard, matching: find.byIcon(Codicons.add)),
+        findsNothing,
+      );
+
+      // Tapping opens community catalog detail with README and GitHub comments.
+      await tester.tap(catalogCard);
+      await tester.pumpAndSettle();
+      // '@alice' appears in both community metadata row and the author's comment.
+      expect(find.text('@alice'), findsNWidgets(2));
+      expect(
+        find.text('WorkBuddy Community Guide', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('Comments & Feedback (1)'), findsOneWidget);
+
+      // Manager refresh notification must NOT kick user back to local detail.
+      manager.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(find.text('@alice'), findsNWidgets(2));
+      expect(find.text('Comments & Feedback (1)'), findsOneWidget);
+      expect(find.text('WorkBuddy Local'), findsNothing);
+
+      // Return to browse and verify Available tab does not list it as uninstalled.
+      await tester.tap(find.text('Plugins'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        _app(
+          AgentPluginsPane(
+            manager: manager,
+            filter: PluginFilterTab.available,
+            commentsService: service,
+            forgeAccounts: _makeAccounts(signedIn: false),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('catalog-row:workbuddy')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'Community card for matching installed community plugin opens installed detail with README and comments and hides duplicate in Available tab',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final issue = const PluginFeedbackRef(
+        owner: 'baocode-dev',
+        repo: 'baocode',
+        number: 2006,
+      );
+      final service = _FakeCommentsService(
+        initial: [
+          PluginComment(
+            id: 20062,
+            author: 'alice',
+            body: 'Hello from issue',
+            createdAt: DateTime.now(),
+            isPluginAuthor: true,
+          ),
+        ],
+      );
+      final manager = _FakeCommunityManager(
+        installed: [
+          _installedRecord(
+            id: 'workbuddy',
+            label: 'WorkBuddy Installed',
+            source: 'github:alice/workbuddy#$_pinnedSha',
+          ),
+        ],
+        communityCatalog: [
+          _communityEntry(
+            id: 'workbuddy',
+            label: 'WorkBuddy',
+            author: 'alice',
+            feedbackIssue: issue,
+          ),
+        ],
+        readmeById: {'workbuddy': '# WorkBuddy Installed Fallback Guide'},
+      );
+
+      await tester.pumpWidget(
+        _app(
+          AgentPluginsPane(
+            manager: manager,
+            commentsService: service,
+            forgeAccounts: _makeAccounts(signedIn: false),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Community section still shows the entry with chevron and no add button.
+      final catalogCard = find.byKey(const ValueKey('catalog-row:workbuddy'));
+      expect(find.text('Community'), findsOneWidget);
+      expect(catalogCard, findsOneWidget);
+      expect(
+        find.descendant(
+          of: catalogCard,
+          matching: find.byIcon(Codicons.chevronRight),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: catalogCard, matching: find.byIcon(Codicons.add)),
+        findsNothing,
+      );
+
+      // Tapping community card navigates directly to installed detail
+      // (which includes the installed label, fallback README, and comments).
+      await tester.tap(catalogCard);
+      await tester.pumpAndSettle();
+      expect(find.text('WorkBuddy Installed'), findsWidgets);
+      expect(
+        find.text('WorkBuddy Installed Fallback Guide', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('Comments & Feedback (1)'), findsOneWidget);
+
+      // Available tab does not list already-installed community plugin.
+      await tester.pumpWidget(
+        _app(
+          AgentPluginsPane(
+            manager: manager,
+            filter: PluginFilterTab.available,
+            commentsService: service,
+            forgeAccounts: _makeAccounts(signedIn: false),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('catalog-row:workbuddy')), findsNothing);
     },
   );
 }
