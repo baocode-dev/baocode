@@ -940,6 +940,7 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                           size: 14,
                           color: SettingsColors.textTertiary,
                         ),
+                  absorbTrailingTap: installedRecord == null,
                 );
               }
 
@@ -1467,6 +1468,7 @@ class PluginGridCard extends StatefulWidget {
     this.iconBuilder,
     this.fallbackIcon = Codicons.package,
     this.trailing,
+    this.absorbTrailingTap = true,
     required this.onTap,
   });
 
@@ -1477,6 +1479,11 @@ class PluginGridCard extends StatefulWidget {
   final Widget Function(double size, Color color)? iconBuilder;
   final IconData fallbackIcon;
   final Widget? trailing;
+
+  /// When true, absorbs taps on [trailing] so interactive controls (switches,
+  /// '+' install buttons) never trigger [onTap]. Set false for passive
+  /// affordances such as a chevron.
+  final bool absorbTrailingTap;
   final VoidCallback onTap;
 
   @override
@@ -1576,13 +1583,16 @@ class _PluginGridCardState extends State<PluginGridCard> {
                 ),
                 if (widget.trailing case final trailing?) ...[
                   const SizedBox(width: 10),
-                  // Absorb tap gestures so toggling a switch or clicking '+'
-                  // never opens the detail view underneath.
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {},
-                    child: trailing,
-                  ),
+                  if (widget.absorbTrailingTap)
+                    // Absorb tap gestures so toggling a switch or clicking '+'
+                    // never opens the detail view underneath.
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {},
+                      child: trailing,
+                    )
+                  else
+                    trailing,
                 ],
               ],
             ),

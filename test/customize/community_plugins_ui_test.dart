@@ -1236,8 +1236,13 @@ void main() {
         findsNothing,
       );
 
-      // Tapping opens community catalog detail with README and GitHub comments.
-      await tester.tap(catalogCard);
+      // Tapping directly on the chevron icon must open detail (not swallow tap).
+      await tester.tap(
+        find.descendant(
+          of: catalogCard,
+          matching: find.byIcon(Codicons.chevronRight),
+        ),
+      );
       await tester.pumpAndSettle();
       // '@alice' appears in both community metadata row and the author's comment.
       expect(find.text('@alice'), findsNWidgets(2));
