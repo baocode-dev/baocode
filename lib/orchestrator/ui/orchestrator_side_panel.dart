@@ -17,10 +17,10 @@ import '../../chat/widgets/agent_message_block.dart'
     show ChatKernelAvatar, extractMessagePreview;
 import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/pixel_loader.dart';
+import '../../chat/widgets/scroll_edge_fade.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/theme_optical_widgets.dart';
-import '../../theme/theme_surface_style.dart';
 import '../orchestrator_runtime.dart';
 import 'orchestrator_board_feed.dart';
 import 'orchestrator_graph_view.dart';
@@ -711,18 +711,46 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
       _lastCoordinatorStreaming = false;
     }
 
-    final dividerColor =
-        ThemeSurfaceStyle.current?.cardHeaderDividerColor ??
-        AppColors.partBorder.withValues(alpha: 0.45);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final shadowBase = isDark ? Colors.black : AppColors.text;
 
     return Column(
       key: const ValueKey('orchestrator-side-panel'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildHeader(context, snapshot: _snapshot, summary: _headerSummary),
-        Divider(height: 0.5, thickness: 0.5, color: dividerColor),
         if (_controlError != null) _buildControlErrorStrip(),
-        Expanded(child: _buildActiveTabBody(context, _snapshot)),
+        Expanded(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              _buildActiveTabBody(context, _snapshot),
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: 16,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    key: const ValueKey('orchestrator-header-mask-shadow'),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          shadowBase.withValues(alpha: isDark ? 0.28 : 0.08),
+                          shadowBase.withValues(alpha: isDark ? 0.10 : 0.025),
+                          shadowBase.withValues(alpha: 0),
+                        ],
+                        stops: const [0.0, 0.45, 1.0],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -1038,7 +1066,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
             ? constraints.maxWidth
             : 540.0;
         final shrinkWrap = !constraints.maxHeight.isFinite;
-        return CustomScrollView(
+        final scrollView = CustomScrollView(
           key: const ValueKey('orchestrator-overview-scroll'),
           shrinkWrap: shrinkWrap,
           scrollCacheExtent: const ScrollCacheExtent.pixels(
@@ -1104,6 +1132,8 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
             const SliverToBoxAdapter(child: SizedBox(height: 8)),
           ],
         );
+        if (shrinkWrap) return scrollView;
+        return ScrollEdgeFade(fadeLength: 20, child: scrollView);
       },
     );
   }

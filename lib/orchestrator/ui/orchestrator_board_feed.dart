@@ -13,6 +13,7 @@ import 'package:super_sliver_list/super_sliver_list.dart';
 
 import '../../chat/widgets/agent_message_block.dart' show ChatKernelAvatar;
 import '../../chat/widgets/hover_builder.dart';
+import '../../chat/widgets/scroll_edge_fade.dart';
 import '../../kernel/plugins/plugin_model_ref.dart' show parsePluginModelRef;
 import '../../models/model_provider.dart' show parseModelRef;
 import '../../theme/app_theme.dart';
@@ -658,23 +659,26 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
 
         final listStack = Stack(
           children: [
-            SuperListView.builder(
-              key: const ValueKey('orchestrator-board-scroll'),
-              controller: _scrollController,
-              listController: _listController,
-              shrinkWrap: shrinkWrap,
-              cacheExtent: _feedCacheExtent,
-              addAutomaticKeepAlives: false,
-              addRepaintBoundaries: true,
-              extentEstimation: _estimateRowExtent,
-              findChildIndexCallback: (key) => _filteredKeyToIndex[key],
-              padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
-              itemCount: filtered.length,
-              itemBuilder: (context, index) => _buildMessageRow(
-                context,
-                filtered[index],
-                _existingSeqs,
-                brightness,
+            ScrollEdgeFade(
+              fadeLength: 20,
+              child: SuperListView.builder(
+                key: const ValueKey('orchestrator-board-scroll'),
+                controller: _scrollController,
+                listController: _listController,
+                shrinkWrap: shrinkWrap,
+                cacheExtent: _feedCacheExtent,
+                addAutomaticKeepAlives: false,
+                addRepaintBoundaries: true,
+                extentEstimation: _estimateRowExtent,
+                findChildIndexCallback: (key) => _filteredKeyToIndex[key],
+                padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
+                itemCount: filtered.length,
+                itemBuilder: (context, index) => _buildMessageRow(
+                  context,
+                  filtered[index],
+                  _existingSeqs,
+                  brightness,
+                ),
               ),
             ),
             ValueListenableBuilder<({bool show, int unseen})>(

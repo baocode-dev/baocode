@@ -1428,9 +1428,9 @@ void main() {
     );
   });
 
-  group('OrchestratorSidePanel Graph tab & Replay scrubber', () {
+  group('OrchestratorSidePanel Graph tab & header mask shadow', () {
     testWidgets(
-      'renders nodes/edges, opens member on node tap, and replay scrubber steps cleanly without overflow',
+      'renders header mask shadow without divider, graph nodes/edges, opens member on tap, and omits replay scrubber chrome',
       (tester) async {
         final host = _TestHostDelegate(
           coordinatorDefaultsValue: (
@@ -1587,43 +1587,25 @@ void main() {
         // Coordinator sent 1 @all broadcast.
         expect(find.text('@all 1'), findsOneWidget);
 
+        // Header uses soft mask shadow instead of a hard Divider border.
+        expect(
+          find.byKey(const ValueKey('orchestrator-header-mask-shadow')),
+          findsOneWidget,
+        );
+        expect(find.byType(Divider), findsNothing);
+
         // Tapping a worker node opens its conversation.
         await tester.tap(dockNode);
         expect(opened.map((m) => m.name), ['dock-ui']);
 
-        // Live counter shows 6/6.
-        expect(find.text('6/6'), findsOneWidget);
-
-        // Jump to start -> 0/6.
-        await tester.tap(find.byKey(const ValueKey('graph-replay-start')));
-        await tester.pump();
-        expect(find.text('0/6'), findsOneWidget);
-        expect(find.textContaining('起始状态'), findsOneWidget);
-
-        // Step forward twice -> 2/6 (#2).
-        await tester.tap(find.byKey(const ValueKey('graph-replay-next')));
-        await tester.pump();
-        expect(find.text('1/6'), findsOneWidget);
-        expect(find.textContaining('#1'), findsOneWidget);
-
-        await tester.tap(find.byKey(const ValueKey('graph-replay-next')));
-        await tester.pump();
-        expect(find.text('2/6'), findsOneWidget);
-        expect(find.textContaining('#2'), findsOneWidget);
-
-        // Step back -> 1/6.
-        await tester.tap(find.byKey(const ValueKey('graph-replay-prev')));
-        await tester.pump();
-        expect(find.text('1/6'), findsOneWidget);
-
-        // Play advances timer and stops cleanly when Live is tapped.
-        await tester.tap(find.byKey(const ValueKey('graph-replay-play')));
-        await tester.pump(const Duration(milliseconds: 950));
-        expect(find.text('2/6'), findsOneWidget);
-
-        await tester.tap(find.byKey(const ValueKey('graph-replay-live')));
-        await tester.pumpAndSettle();
-        expect(find.text('6/6'), findsOneWidget);
+        // Bottom timeline replay caption & playback scrubber are removed.
+        expect(
+          find.byKey(const ValueKey('graph-replay-caption')),
+          findsNothing,
+        );
+        expect(find.byKey(const ValueKey('graph-replay-slider')), findsNothing);
+        expect(find.byKey(const ValueKey('graph-replay-live')), findsNothing);
+        expect(find.byKey(const ValueKey('graph-replay-play')), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );
@@ -2331,7 +2313,7 @@ void main() {
 
   group('State preservation across tab switches', () {
     testWidgets(
-      'full-height side panel expands graph canvas beyond 208px and keeps Live active when clicking scrubber right edge',
+      'full-height side panel expands graph canvas beyond 208px without bottom replay bar',
       (tester) async {
         final host = _TestHostDelegate(
           probes: {
@@ -2374,46 +2356,14 @@ void main() {
         );
         await _settleDock(tester);
 
-        // Switch to 关系图 -> InteractiveViewer utilizes full side panel height (> 400px).
+        // Switch to 关系图 -> InteractiveViewer utilizes full side panel height (600 - 36px header = 564px).
         await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
         await _settleDock(tester);
 
         final viewerSize = tester.getSize(find.byType(InteractiveViewer));
-        expect(viewerSize.height, greaterThan(400));
-
-        // Tapping rightmost end of scrubber while in Live mode keeps Live active.
-        final scrubberFinder = find.byKey(
-          const ValueKey('graph-replay-slider'),
-        );
-        final livePillFinder = find.byKey(const ValueKey('graph-replay-live'));
-        BoxDecoration liveDecoration() =>
-            tester
-                    .widget<Container>(
-                      find
-                          .descendant(
-                            of: livePillFinder,
-                            matching: find.byType(Container),
-                          )
-                          .first,
-                    )
-                    .decoration!
-                as BoxDecoration;
-        expect(liveDecoration().color, isNot(Colors.transparent));
-
-        final scrubberRect = tester.getRect(scrubberFinder);
-        await tester.tapAt(
-          Offset(scrubberRect.right - 2, scrubberRect.center.dy),
-        );
-        await tester.pump();
-        expect(liveDecoration().color, isNot(Colors.transparent));
-
-        // Tapping left side enters replay mode cleanly and turns off Live.
-        await tester.tapAt(
-          Offset(scrubberRect.left + 2, scrubberRect.center.dy),
-        );
-        await tester.pump();
-        expect(find.text('0/4'), findsOneWidget);
-        expect(liveDecoration().color, Colors.transparent);
+        expect(viewerSize.height, greaterThan(550));
+        expect(find.byKey(const ValueKey('graph-replay-slider')), findsNothing);
+        expect(find.byKey(const ValueKey('graph-replay-live')), findsNothing);
       },
     );
   });
@@ -2770,10 +2720,13 @@ void main() {
       'OrchestratorGraphView painter shouldRepaint compares edges and rects by value',
       (tester) async {
         final ts = DateTime.utc(2026, 12, 25, 11, 0, 0);
-        OrchestratorSnapshot makeSnap({required String activity}) {
+        OrchestratorSnapshot makeSnap({
+          required String activity,
+          int replyCount = 1,
+        }) {
           return OrchestratorSnapshot(
             title: 'Graph perf',
-            head: 2,
+            head: 1 + replyCount,
             members: [
               OrchestratorMemberView(
                 name: 'w1',
@@ -2792,16 +2745,17 @@ void main() {
                 mentions: const ['w1'],
                 isBrief: true,
               ),
-              OrchestratorBoardMessage(
-                seq: 2,
-                ts: ts.add(const Duration(seconds: 5)),
-                from: 'w1',
-                text: '@指挥官 progress',
-                mentions: const [orchestratorCoordinatorName],
-              ),
+              for (var i = 0; i < replyCount; i++)
+                OrchestratorBoardMessage(
+                  seq: 2 + i,
+                  ts: ts.add(Duration(seconds: 5 + i)),
+                  from: 'w1',
+                  text: '@指挥官 progress ${i + 1}',
+                  mentions: const [orchestratorCoordinatorName],
+                ),
             ],
-            edges: const [
-              OrchestratorEdge(
+            edges: [
+              const OrchestratorEdge(
                 from: orchestratorCoordinatorName,
                 to: 'w1',
                 directCount: 1,
@@ -2809,7 +2763,7 @@ void main() {
               OrchestratorEdge(
                 from: 'w1',
                 to: orchestratorCoordinatorName,
-                directCount: 1,
+                directCount: replyCount,
               ),
             ],
           );
@@ -2860,10 +2814,21 @@ void main() {
 
         expect(painter2.shouldRepaint(painter1), isFalse);
 
-        // Switching to replay step 1 changes active edges -> shouldRepaint must be true.
-        await tester.tap(find.byKey(const ValueKey('graph-replay-start')));
-        await tester.pump();
-        await tester.tap(find.byKey(const ValueKey('graph-replay-next')));
+        // Updating edge counts changes painted edges -> shouldRepaint must be true.
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: SizedBox(
+                width: 480,
+                height: 280,
+                child: OrchestratorGraphView(
+                  snapshot: makeSnap(activity: 'step 2', replyCount: 2),
+                ),
+              ),
+            ),
+          ),
+        );
         await tester.pump();
         final painter3 = tester
             .widget<CustomPaint>(
