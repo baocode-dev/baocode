@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show ChangeNotifier, debugPrint;
 
+import '../remote/remote_location.dart';
 import 'cron_expression.dart';
 import 'scheduled_task.dart';
 
@@ -76,6 +77,8 @@ class TaskSchedulerService extends ChangeNotifier {
 
   final Map<String, ScheduledTask> _tasks = {};
   final Map<String, DateTime> _deferredRetryAt = {};
+  final Map<String, DateTime> _pendingManualRuns = {};
+  final Map<String, int> _taskRevisions = {};
   final Set<String> _inFlight = {};
   final math.Random _random = math.Random.secure();
 
@@ -117,6 +120,8 @@ class TaskSchedulerService extends ChangeNotifier {
     var mutated = false;
     _tasks.clear();
     _deferredRetryAt.clear();
+    _pendingManualRuns.clear();
+    _taskRevisions.clear();
 
     for (final raw in loadedTasks) {
       if (_tasks.containsKey(raw.id)) continue;
@@ -205,6 +210,14 @@ class TaskSchedulerService extends ChangeNotifier {
       );
     }
 
+    final trimmedCwd = cwd.trim();
+    if (trimmedCwd.isNotEmpty && RemoteLocation.isRemote(trimmedCwd)) {
+      throw ScheduleException(
+        'Remote working directory "$trimmedCwd" is not supported for local '
+        'scheduled tasks. Use a local path instead.',
+      );
+    }
+
     final hasCron = cron != null && cron.trim().isNotEmpty;
     final hasDelay = delay != null && delay.trim().isNotEmpty;
     final hasRunAt = runAt != null && runAt.trim().isNotEmpty;
@@ -258,7 +271,7 @@ class TaskSchedulerService extends ChangeNotifier {
       id: _generateId(),
       name: cleanName,
       prompt: trimmedPrompt,
-      cwd: cwd.trim(),
+      cwd: trimmedCwd,
       sessionId: cleanSessionId,
       newChat: newChat,
       spec: spec,
@@ -274,6 +287,279 @@ class TaskSchedulerService extends ChangeNotifier {
     _arm();
     _notify();
     return task;
+  }
+
+  /// Updates an existing scheduled task in place, preserving its [id],
+  /// [ScheduledTask.createdAt], and [ScheduledTask.lastRunAt].
+  Future<ScheduledTask> updateTask(
+    String id, {
+    String? cron,
+    String? delay,
+    String? runAt,
+    required String prompt,
+    String? name,
+    int? maxRuns,
+    required bool newChat,
+    String cwd = '',
+    String? sessionId,
+    bool? enabled,
+  }) async {
+    if (_disposed) {
+      throw const ScheduleException(
+        'Scheduler is shutting down and cannot update tasks.',
+        statusCode: 503,
+      );
+    }
+    final existing = _requireTask(id);
+
+    final trimmedPrompt = prompt.trim();
+    if (trimmedPrompt.isEmpty) {
+      throw const ScheduleException(
+        'Missing required --prompt text. Pass a non-empty prompt to deliver '
+        'when the schedule fires.',
+      );
+    }
+    if (trimmedPrompt.length > ScheduledTask.maxPromptLength) {
+      throw ScheduleException(
+        'Prompt is too long (${trimmedPrompt.length} chars; maximum is '
+        '${ScheduledTask.maxPromptLength}). Shorten --prompt and try again.',
+      );
+    }
+    if (maxRuns != null && maxRuns < 1) {
+      throw ScheduleException(
+        'Invalid --max-runs value "$maxRuns": must be a positive integer >= 1.',
+      );
+    }
+
+    final trimmedCwd = cwd.trim();
+    if (trimmedCwd.isNotEmpty && RemoteLocation.isRemote(trimmedCwd)) {
+      throw ScheduleException(
+        'Remote working directory "$trimmedCwd" is not supported for local '
+        'scheduled tasks. Use a local path instead.',
+      );
+    }
+
+    final hasCron = cron != null && cron.trim().isNotEmpty;
+    final hasDelay = delay != null && delay.trim().isNotEmpty;
+    final hasRunAt = runAt != null && runAt.trim().isNotEmpty;
+    final triggerCount =
+        (hasCron ? 1 : 0) + (hasDelay ? 1 : 0) + (hasRunAt ? 1 : 0);
+    if (triggerCount != 1) {
+      throw const ScheduleException(
+        'Specify exactly one trigger: --cron "<5-field>", --in <duration>, '
+        'or --at <ISO8601>.',
+      );
+    }
+
+    final nextEnabled = enabled ?? existing.enabled;
+    final now = _localNow();
+    final ScheduleSpec spec;
+    DateTime? nextRunAt;
+    try {
+      if (hasCron) {
+        spec = ScheduleSpec.cron(cron);
+        final computed = spec.computeNextRun(now);
+        if (computed == null) {
+          throw ScheduleException(
+            'Cron expression "${spec.cron}" never matches a valid calendar '
+            'date (e.g. February 30). Fix the date fields and retry.',
+          );
+        }
+        nextRunAt = nextEnabled ? computed : null;
+      } else if (hasDelay) {
+        final duration = ScheduleTimeParser.parseRelativeDelay(delay);
+        final target = now.add(duration);
+        spec = ScheduleSpec.once(target);
+        nextRunAt = nextEnabled ? target : null;
+      } else {
+        final parsedRaw = DateTime.tryParse(runAt!.trim())?.toLocal();
+        final unchangedOnce =
+            existing.kind == ScheduleKind.once &&
+            parsedRaw != null &&
+            existing.runAt != null &&
+            parsedRaw.toUtc() == existing.runAt!.toUtc();
+        if (unchangedOnce) {
+          spec = existing.spec;
+          nextRunAt = nextEnabled
+              ? (existing.runAt!.isAfter(now) ? existing.runAt! : now)
+              : null;
+        } else {
+          final target = ScheduleTimeParser.parseAbsoluteTime(runAt, now: now);
+          spec = ScheduleSpec.once(target);
+          nextRunAt = nextEnabled ? target : null;
+        }
+      }
+    } on FormatException catch (error) {
+      throw ScheduleException(error.message);
+    }
+
+    final cleanName = _sanitizeName(name, trimmedPrompt);
+    final cleanSessionId = newChat ? null : _nonEmptyTrimmed(sessionId);
+    if (!newChat && cleanSessionId == null) {
+      throw const ScheduleException(
+        'Could not determine the target BaoCode session ID. Pass '
+        '--session <id> (or set BAOCODE_SESSION_ID), or pass --new-chat to '
+        'start a fresh chat when the schedule fires.',
+      );
+    }
+
+    // Rescheduling a one-shot task to a fresh target resets its run counter so
+    // it can actually fire at the new time.
+    final resetRunCount =
+        spec.kind == ScheduleKind.once && spec != existing.spec;
+    final nextRunCount = resetRunCount ? 0 : existing.runCount;
+    final effectiveCap = spec.kind == ScheduleKind.once
+        ? (maxRuns ?? 1)
+        : maxRuns;
+    if (nextEnabled && effectiveCap != null && nextRunCount >= effectiveCap) {
+      throw ScheduleException(
+        'Task has already run $nextRunCount time(s); raise max runs above '
+        '$nextRunCount or leave it unlimited to keep the task active.',
+      );
+    }
+
+    final updated = existing.copyWith(
+      name: cleanName,
+      prompt: trimmedPrompt,
+      cwd: trimmedCwd,
+      sessionId: cleanSessionId,
+      newChat: newChat,
+      spec: spec,
+      enabled: nextEnabled,
+      maxRuns: maxRuns,
+      runCount: nextRunCount,
+      nextRunAt: nextRunAt,
+      lastError: null,
+    );
+
+    _tasks[updated.id] = updated;
+    _bumpRevision(updated.id);
+    _deferredRetryAt.remove(updated.id);
+    _pendingManualRuns.remove(updated.id);
+    await _persist();
+    _arm();
+    _notify();
+    return updated;
+  }
+
+  /// Dispatches an existing task immediately without waiting for [nextRunAt].
+  ///
+  /// Preserves paused state if the task is currently paused and preserves any
+  /// future [ScheduledTask.nextRunAt] for recurring schedules. If the target
+  /// session is busy (`deferredBusy`), queues a one-off manual retry that fires
+  /// automatically when [wakeSoon] signals session idle (or after
+  /// [busyRetryDelay]).
+  Future<ScheduleDispatchResult> runTaskNow(String id) async {
+    if (_disposed) {
+      return const (
+        outcome: ScheduleDispatchOutcome.failed,
+        error: 'Scheduler is shutting down.',
+      );
+    }
+    final task = _requireTask(id);
+    final dispatcher = _dispatcher;
+    if (dispatcher == null) {
+      return const (
+        outcome: ScheduleDispatchOutcome.failed,
+        error: 'Scheduler dispatcher is not ready.',
+      );
+    }
+    if (_inFlight.contains(task.id)) {
+      return const (outcome: ScheduleDispatchOutcome.deferredBusy, error: null);
+    }
+
+    final dispatchRevision = _revisionOf(task.id);
+    _inFlight.add(task.id);
+    ScheduleDispatchResult result;
+    try {
+      result = await dispatcher(task, formatDispatchPrompt(task));
+    } on Object catch (error) {
+      result = (outcome: ScheduleDispatchOutcome.failed, error: '$error');
+    } finally {
+      _inFlight.remove(task.id);
+    }
+    if (_disposed) return result;
+
+    final latest = _tasks[task.id];
+    if (latest == null || _revisionOf(latest.id) != dispatchRevision) {
+      // Re-arm in case an update/reschedule happened while this task was in
+      // _inFlight and _arm() skipped it.
+      _arm();
+      return result;
+    }
+
+    final finishedAt = _localNow();
+    final changed = _applyManualDispatchOutcome(latest, result, finishedAt);
+    if (changed && !_disposed) {
+      await _persist();
+      _arm();
+      _notify();
+    } else if (!_disposed) {
+      _arm();
+    }
+    return result;
+  }
+
+  bool _applyManualDispatchOutcome(
+    ScheduledTask latest,
+    ScheduleDispatchResult result,
+    DateTime finishedAt,
+  ) {
+    switch (result.outcome) {
+      case ScheduleDispatchOutcome.delivered:
+        _pendingManualRuns.remove(latest.id);
+        final nextCount = latest.runCount + 1;
+        final cap = latest.effectiveMaxRuns;
+        final reachedCap = cap != null && nextCount >= cap;
+        var stillEnabled = latest.enabled && !reachedCap;
+        DateTime? nextRun;
+        String? nextError;
+        if (stillEnabled) {
+          if (latest.kind == ScheduleKind.cron) {
+            if (latest.nextRunAt != null &&
+                latest.nextRunAt!.isAfter(finishedAt)) {
+              // Preserve the upcoming scheduled cadence when a manual run
+              // fires ahead of schedule.
+              nextRun = latest.nextRunAt;
+            } else {
+              // Overdue scheduled task was manually fulfilled: advance to the
+              // next future occurrence and clear any stale retry marker.
+              _deferredRetryAt.remove(latest.id);
+              nextRun = latest.spec.computeNextRun(finishedAt);
+              if (nextRun == null) {
+                stillEnabled = false;
+                nextError =
+                    'Cron expression "${latest.cron}" has no upcoming match.';
+              }
+            }
+          } else {
+            _deferredRetryAt.remove(latest.id);
+            stillEnabled = false;
+            nextRun = null;
+          }
+        } else {
+          _deferredRetryAt.remove(latest.id);
+        }
+        _tasks[latest.id] = latest.copyWith(
+          runCount: nextCount,
+          lastRunAt: finishedAt,
+          nextRunAt: nextRun,
+          enabled: stillEnabled,
+          lastError: nextError,
+        );
+        return true;
+
+      case ScheduleDispatchOutcome.deferredBusy:
+        _pendingManualRuns[latest.id] = finishedAt.add(busyRetryDelay);
+        return false;
+
+      case ScheduleDispatchOutcome.failed:
+        _pendingManualRuns.remove(latest.id);
+        final message =
+            _nonEmptyTrimmed(result.error) ?? 'Failed to deliver task.';
+        _tasks[latest.id] = latest.copyWith(lastError: message);
+        return true;
+    }
   }
 
   /// Lists tasks, optionally filtered to [sessionId] unless [includeAll] is
@@ -297,7 +583,9 @@ class TaskSchedulerService extends ChangeNotifier {
     if (!task.enabled && task.nextRunAt == null) return task;
     final updated = task.copyWith(enabled: false, nextRunAt: null);
     _tasks[task.id] = updated;
+    _bumpRevision(task.id);
     _deferredRetryAt.remove(task.id);
+    _pendingManualRuns.remove(task.id);
     await _persist();
     _arm();
     _notify();
@@ -342,6 +630,7 @@ class TaskSchedulerService extends ChangeNotifier {
       lastError: null,
     );
     _tasks[task.id] = updated;
+    _bumpRevision(task.id);
     _deferredRetryAt.remove(task.id);
     await _persist();
     _arm();
@@ -354,6 +643,8 @@ class TaskSchedulerService extends ChangeNotifier {
     final task = _requireTask(id);
     _tasks.remove(task.id);
     _deferredRetryAt.remove(task.id);
+    _pendingManualRuns.remove(task.id);
+    _taskRevisions.remove(task.id);
     await _persist();
     _arm();
     _notify();
@@ -372,6 +663,9 @@ class TaskSchedulerService extends ChangeNotifier {
     for (final id in List.of(_deferredRetryAt.keys)) {
       _deferredRetryAt[id] = now;
     }
+    for (final id in List.of(_pendingManualRuns.keys)) {
+      _pendingManualRuns[id] = now;
+    }
     if (_tickRunning) {
       _recheckRequested = true;
       return;
@@ -379,7 +673,8 @@ class TaskSchedulerService extends ChangeNotifier {
     _arm(immediate: true);
   }
 
-  /// Checks all enabled tasks and dispatches any that are due by now.
+  /// Checks all enabled tasks and pending manual retries and dispatches any
+  /// that are due by now.
   ///
   /// Exposed for deterministic clock-driven testing in addition to internal
   /// timer triggers.
@@ -399,8 +694,26 @@ class TaskSchedulerService extends ChangeNotifier {
     var changed = false;
     try {
       final now = _localNow();
-      final due = <ScheduledTask>[];
+      final due = <({String id, DateTime dueAt, bool isManual})>[];
+      final queuedIds = <String>{};
+
+      for (final MapEntry(key: id, value: retryAt) in List.of(
+        _pendingManualRuns.entries,
+      )) {
+        final task = _tasks[id];
+        if (task == null) {
+          _pendingManualRuns.remove(id);
+          continue;
+        }
+        if (_inFlight.contains(id)) continue;
+        if (!retryAt.isAfter(now)) {
+          due.add((id: id, dueAt: retryAt, isManual: true));
+          queuedIds.add(id);
+        }
+      }
+
       for (final task in _tasks.values) {
+        if (queuedIds.contains(task.id)) continue;
         if (!task.enabled || task.nextRunAt == null) continue;
         if (_inFlight.contains(task.id)) continue;
         final retryAt = _deferredRetryAt[task.id];
@@ -408,15 +721,25 @@ class TaskSchedulerService extends ChangeNotifier {
             ? retryAt
             : task.nextRunAt!;
         if (!effectiveDue.isAfter(now)) {
-          due.add(task);
+          due.add((id: task.id, dueAt: effectiveDue, isManual: false));
         }
       }
-      due.sort((a, b) => a.nextRunAt!.compareTo(b.nextRunAt!));
+      due.sort((a, b) => a.dueAt.compareTo(b.dueAt));
 
-      for (final snapshot in due) {
+      for (final entry in due) {
         if (_disposed) break;
-        final current = _tasks[snapshot.id];
-        if (current == null || !current.enabled) continue;
+        final current = _tasks[entry.id];
+        if (current == null) continue;
+        if (entry.isManual) {
+          if (!_pendingManualRuns.containsKey(current.id)) continue;
+        } else if (!current.enabled) {
+          continue;
+        }
+        // Guard against concurrent runTaskNow() launching while an earlier
+        // entry in this batch was awaiting its dispatcher.
+        if (_inFlight.contains(current.id)) continue;
+
+        final dispatchRevision = _revisionOf(current.id);
         _inFlight.add(current.id);
         ScheduleDispatchResult result;
         try {
@@ -428,11 +751,23 @@ class TaskSchedulerService extends ChangeNotifier {
         }
         if (_disposed) break;
 
-        // Re-read in case the task was paused/deleted/edited while dispatching.
-        final latest = _tasks[snapshot.id];
-        if (latest == null || !latest.enabled) continue;
+        // Re-read in case the task was deleted, paused, or rescheduled while
+        // dispatching so stale outcomes never overwrite or disable a new spec.
+        final latest = _tasks[entry.id];
+        if (latest == null || _revisionOf(latest.id) != dispatchRevision) {
+          continue;
+        }
 
         final finishedAt = _localNow();
+        if (entry.isManual) {
+          if (_applyManualDispatchOutcome(latest, result, finishedAt)) {
+            changed = true;
+          }
+          continue;
+        }
+
+        if (!latest.enabled) continue;
+
         switch (result.outcome) {
           case ScheduleDispatchOutcome.delivered:
             _deferredRetryAt.remove(latest.id);
@@ -555,6 +890,12 @@ class TaskSchedulerService extends ChangeNotifier {
     return trimmed == null || trimmed.isEmpty ? null : trimmed;
   }
 
+  int _revisionOf(String id) => _taskRevisions[id] ?? 0;
+
+  void _bumpRevision(String id) {
+    _taskRevisions[id] = _revisionOf(id) + 1;
+  }
+
   DateTime _localNow() {
     final now = _clock();
     return now.isUtc ? now.toLocal() : now;
@@ -571,8 +912,16 @@ class TaskSchedulerService extends ChangeNotifier {
     }
 
     DateTime? earliest;
+    for (final MapEntry(key: id, value: retryAt)
+        in _pendingManualRuns.entries) {
+      if (!_tasks.containsKey(id) || _inFlight.contains(id)) continue;
+      if (earliest == null || retryAt.isBefore(earliest)) {
+        earliest = retryAt;
+      }
+    }
     for (final task in _tasks.values) {
       if (!task.enabled || task.nextRunAt == null) continue;
+      if (_inFlight.contains(task.id)) continue;
       final retryAt = _deferredRetryAt[task.id];
       final effective = retryAt != null && retryAt.isAfter(task.nextRunAt!)
           ? retryAt

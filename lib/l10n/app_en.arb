@@ -10509,5 +10509,267 @@
     }
   },
   "sidebarTagFilterEmpty": "No conversations match the selected tags",
-  "sidebarTagFilterClear": "Clear filter"
+  "sidebarTagFilterClear": "Clear filter",
+  "sidebarSchedules": "Schedules",
+  "schedulesClose": "Close schedules",
+  "schedulesFilterAll": "All",
+  "schedulesFilterEnabled": "Active",
+  "schedulesFilterPaused": "Paused",
+  "schedulesSearchPlaceholder": "Filter schedules…",
+  "schedulesNewButton": "New Schedule",
+  "schedulesEmptyTitle": "No scheduled tasks",
+  "schedulesEmptyBody": "Automatically send prompts to a chat on a recurring cron or one-time schedule. Create one here or ask an agent to use baocode-schedule.",
+  "schedulesNoMatches": "No matching schedules",
+  "schedulesClearFilters": "Clear filters",
+  "schedulesRunNow": "Run now",
+  "schedulesEdit": "Edit",
+  "schedulesDelete": "Delete",
+  "schedulesToggleSemantic": "Toggle schedule {name}",
+  "@schedulesToggleSemantic": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesDeleteTitle": "Delete schedule",
+  "schedulesDeleteConfirm": "Delete \"{name}\"? This cannot be undone.",
+  "@schedulesDeleteConfirm": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesOpenSession": "Open bound session",
+  "schedulesSessionMissing": "Session unavailable ({id})",
+  "@schedulesSessionMissing": {
+    "placeholders": {
+      "id": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesTargetNewChat": "New chat",
+  "schedulesTargetSession": "Bound session",
+  "schedulesNextRun": "Next {time}",
+  "@schedulesNextRun": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesLastRun": "Last {time}",
+  "@schedulesLastRun": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesDueSoon": "Pending idle",
+  "schedulesCompleted": "Completed",
+  "schedulesRunCount": "{count} runs",
+  "@schedulesRunCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesRunCountCapped": "{count}/{max} runs",
+  "@schedulesRunCountCapped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesRunDelivered": "Sent \"{name}\" to chat",
+  "@schedulesRunDelivered": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesRunDeferred": "Target session is busy; will retry when idle",
+  "schedulesRunFailed": "Failed to run: {error}",
+  "@schedulesRunFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesCannotResumeTooltip": "Completed or past due — edit schedule to run again",
+  "schedulesDetailPrompt": "Prompt",
+  "schedulesDetailDirectory": "Directory",
+  "schedulesDetailId": "Task ID",
+  "schedulesDetailLastError": "Last error",
+  "schedulesEditorCreateTitle": "New Schedule",
+  "schedulesEditorEditTitle": "Edit Schedule",
+  "schedulesEditorSave": "Save",
+  "schedulesEditorCreate": "Create",
+  "schedulesFieldName": "Name",
+  "schedulesFieldNamePlaceholder": "Optional — defaults to prompt summary",
+  "schedulesFieldPrompt": "Prompt",
+  "schedulesFieldPromptPlaceholder": "Message sent to the session when triggered…",
+  "schedulesFieldKind": "Schedule",
+  "schedulesKindCron": "Recurring (Cron)",
+  "schedulesKindOnce": "One-time",
+  "schedulesFieldCron": "Cron expression",
+  "schedulesFieldCronPlaceholder": "min hour dom month dow (e.g. */15 * * * *)",
+  "schedulesNextRunsLabel": "Upcoming",
+  "schedulesFieldMaxRuns": "Max runs",
+  "schedulesFieldMaxRunsPlaceholder": "Unlimited",
+  "schedulesFieldRunAt": "Run at",
+  "schedulesFieldRunAtPlaceholder": "YYYY-MM-DD HH:mm",
+  "schedulesFieldRunAtInvalid": "Use YYYY-MM-DD HH:mm in the future",
+  "schedulesFieldRunAtPast": "Must be at least 5 seconds in the future",
+  "schedulesFieldTarget": "Delivery target",
+  "schedulesFieldSession": "Session",
+  "schedulesFieldDirectory": "Working directory",
+  "schedulesFieldDirectoryPlaceholder": "Local project path (optional)",
+  "schedulesPickDirectory": "Browse folder",
+  "schedulesNoSessions": "No local sessions available",
+  "schedulesNoProjects": "Use current workspace",
+  "schedulesRemoteDirUnsupported": "Remote SSH directories are not supported",
+  "schedulesPresetEvery15m": "Every 15m",
+  "schedulesPresetHourly": "Hourly",
+  "schedulesPresetDaily9": "Daily 09:00",
+  "schedulesPresetWeekdays9": "Weekdays 09:00",
+  "schedulesPresetMonday9": "Mon 09:00",
+  "schedulesOnceIn5m": "In 5m",
+  "schedulesOnceIn15m": "In 15m",
+  "schedulesOnceIn30m": "In 30m",
+  "schedulesOnceIn1h": "In 1h",
+  "schedulesOnceTomorrow9": "Tomorrow 09:00",
+  "schedulesHumanEveryMinute": "Every minute",
+  "schedulesHumanEveryNMinutes": "Every {count} min",
+  "@schedulesHumanEveryNMinutes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesHumanHourly": "Hourly",
+  "schedulesHumanHourlyAt": "Hourly at :{minute}",
+  "@schedulesHumanHourlyAt": {
+    "placeholders": {
+      "minute": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanEveryNHours": "Every {count} hr",
+  "@schedulesHumanEveryNHours": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesHumanDaily": "Daily {time}",
+  "@schedulesHumanDaily": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanWeekdays": "Weekdays {time}",
+  "@schedulesHumanWeekdays": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanWeekends": "Weekends {time}",
+  "@schedulesHumanWeekends": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanWeekly": "Every {weekday} {time}",
+  "@schedulesHumanWeekly": {
+    "placeholders": {
+      "weekday": {
+        "type": "String"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanMonthly": "Monthly day {day} {time}",
+  "@schedulesHumanMonthly": {
+    "placeholders": {
+      "day": {
+        "type": "int"
+      },
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesHumanOnce": "Once · {time}",
+  "@schedulesHumanOnce": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesTimeToday": "Today {time}",
+  "@schedulesTimeToday": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesTimeTomorrow": "Tomorrow {time}",
+  "@schedulesTimeTomorrow": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "schedulesTimeInMinutes": "in {count}m",
+  "@schedulesTimeInMinutes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesTimeInLessThanMinute": "in <1m",
+  "schedulesTimeMinutesAgo": "{count}m ago",
+  "@schedulesTimeMinutesAgo": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "schedulesTimeJustNow": "just now",
+  "schedulesWeekdaySun": "Sun",
+  "schedulesWeekdayMon": "Mon",
+  "schedulesWeekdayTue": "Tue",
+  "schedulesWeekdayWed": "Wed",
+  "schedulesWeekdayThu": "Thu",
+  "schedulesWeekdayFri": "Fri",
+  "schedulesWeekdaySat": "Sat",
+  "schedulesCronNoMatch": "Expression has no upcoming calendar date",
+  "schedulesMaxRunsInvalid": "Enter a positive integer"
 }
