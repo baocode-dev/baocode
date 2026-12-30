@@ -17,6 +17,7 @@ import 'browser/browser_tools.dart';
 import 'browser/browser_welcome.dart';
 import 'images/image_tools.dart';
 import 'kernel/plugins/plugin_tools.dart';
+import 'orchestrator/orchestrator_board.dart' show OrchestratorMemberView;
 import 'orchestrator/orchestrator_tools.dart';
 import 'usage/usage_tools.dart';
 import 'channel/channel_setup.dart';
@@ -426,10 +427,119 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     onDelete: _deleteThread,
   );
 
+  /// Worker conversation currently inspected as a second-level layer inside
+  /// its coordinator's main conversation card, keyed by the coordinator thread
+  /// so switching workers from the Orchestrator side panel never reloads the
+  /// side panel or unmounts the coordinator chat underneath.
+  final Map<AgentThread, AgentThread> _inspectedOrchestratorChild = {};
+
+  /// Most recently rendered secondary child for a coordinator, checked on exit
+  /// frames so deleted, disposed, or grid-promoted children unmount immediately
+  /// instead of staying alive during the slide-out animation.
+  final Expando<AgentThread> _lastInspectedOrchestratorChild = Expando();
+
+  bool _clearInspectedFor(AgentThread thread) {
+    var changed = _inspectedOrchestratorChild.remove(thread) != null;
+    final before = _inspectedOrchestratorChild.length;
+    _inspectedOrchestratorChild.removeWhere(
+      (_, child) => identical(child, thread),
+    );
+    if (_inspectedOrchestratorChild.length != before) changed = true;
+    return changed;
+  }
+
+  /// Opens [member] from [coordinator]'s Orchestrator side panel inside
+  /// [coordinator]'s main conversation as a second-level view so the right
+  /// side panel, sidebar selection, and outer card chrome stay intact.
+  void _openOrchestratorMember(
+    AgentThread coordinator,
+    OrchestratorMemberView member,
+  ) {
+    final sid = member.sessionId?.trim();
+    final targetId = (sid != null && sid.isNotEmpty) ? sid : member.name;
+    final scopeId = coordinator.id ?? SessionTools.idOf(coordinator);
+    final worker =
+        _sessionLinks.resolveOrEnsureThread(
+          targetId,
+          scopeSessionId: scopeId,
+        ) ??
+        (targetId != member.name
+            ? _sessionLinks.resolveOrEnsureThread(
+                member.name,
+                scopeSessionId: scopeId,
+              )
+            : null);
+    if (worker == null) return;
+    if (identical(worker, coordinator)) {
+      _closeInspectedOrchestratorChild(coordinator);
+      return;
+    }
+    if (worker.isOpen && worker.session.isDisposed) return;
+    if (_workspace.grid.contains(worker)) {
+      _openAgent(worker);
+      return;
+    }
+    _openInspectedOrchestratorChild(coordinator, worker);
+  }
+
+  void _openInspectedOrchestratorChild(
+    AgentThread coordinator,
+    AgentThread worker,
+  ) {
+    if (identical(coordinator, worker)) {
+      _closeInspectedOrchestratorChild(coordinator);
+      return;
+    }
+    if (worker.isOpen && worker.session.isDisposed) return;
+    if (_workspace.grid.contains(worker)) {
+      _openAgent(worker);
+      return;
+    }
+    // Ensure a worker is never mounted under two coordinators simultaneously.
+    var changed = false;
+    final before = _inspectedOrchestratorChild.length;
+    _inspectedOrchestratorChild.removeWhere(
+      (owner, child) =>
+          !identical(owner, coordinator) && identical(child, worker),
+    );
+    if (_inspectedOrchestratorChild.length != before) changed = true;
+    if (!identical(_inspectedOrchestratorChild[coordinator], worker)) {
+      _inspectedOrchestratorChild[coordinator] = worker;
+      changed = true;
+    }
+    // Lazily open/hydrate the worker session before rendering its chat view.
+    _chatSessions[worker] = worker.session;
+    if (changed && mounted) setState(() {});
+    _focusChat(worker);
+  }
+
+  void _closeInspectedOrchestratorChild(AgentThread coordinator) {
+    if (_inspectedOrchestratorChild.remove(coordinator) == null) return;
+    if (mounted) setState(() {});
+    _focusChat(coordinator);
+  }
+
   /// A conversation named in another's steps or cards, opened as the
-  /// sidebar would: in this window.
-  void _openLinkedAgent(AgentThread thread) =>
-      _agentWindow ? _showInWindow(thread) : _openAgent(thread);
+  /// sidebar would: in this window, or inline as a second-level conversation
+  /// when opening a hidden orchestrator worker whose coordinator is visible.
+  void _openLinkedAgent(AgentThread thread) {
+    if (_agentWindow) {
+      _showInWindow(thread);
+      return;
+    }
+    if (_workspace.layout != WorkspaceLayout.ide &&
+        !_workspace.grid.contains(thread) &&
+        _workspace.isOrchestratorWorkerThread(thread)) {
+      final coordinator = resolveOrchestratorParentThread(_workspace, thread);
+      if (coordinator != null &&
+          (_workspace.grid.contains(coordinator) ||
+              identical(_workspace.current, coordinator))) {
+        _openInspectedOrchestratorChild(coordinator, thread);
+        return;
+      }
+    }
+    _openAgent(thread);
+  }
 
   /// The IDE's workspaces by folder, each kept once shown; [_noFolder]'s is
   /// its empty window.
@@ -1070,6 +1180,18 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       }
     }
 
+    if (_inspectedOrchestratorChild.isNotEmpty) {
+      final before = _inspectedOrchestratorChild.length;
+      _inspectedOrchestratorChild.removeWhere(
+        (coordinator, child) =>
+            !liveThreads.contains(coordinator) ||
+            !liveThreads.contains(child) ||
+            _workspace.grid.contains(child) ||
+            (child.isOpen && child.session.isDisposed),
+      );
+      if (_inspectedOrchestratorChild.length != before) dirty = true;
+    }
+
     if (invalidatedIdeFolders.isNotEmpty) {
       for (final folder in invalidatedIdeFolders) {
         _hiddenIdes.remove(folder);
@@ -1654,7 +1776,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// The focused agent's input, once its chat is built.
   void _focusCurrentChat() {
     if (_agentThread ?? _workspace.current case final thread?) {
-      _focusChat(thread);
+      _focusChat(_inspectedOrchestratorChild[thread] ?? thread);
     }
   }
 
@@ -1778,7 +1900,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   void _openAgent(AgentThread thread) {
     _closeDrawer();
     _closeCustomize();
-    if (!identical(thread, _workspace.current)) _workspace.select(thread);
+    final cleared = _clearInspectedFor(thread);
+    if (!identical(thread, _workspace.current)) {
+      _workspace.select(thread);
+    } else if (cleared && mounted) {
+      setState(() {});
+    }
     _focusChat(thread);
   }
 
@@ -3228,6 +3355,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// Deletes [thread]'s conversation at once, a moment left to undo it,
   /// as the sidebar's Delete does.
   void _deleteThread(AgentThread thread) {
+    if (_clearInspectedFor(thread) && mounted) setState(() {});
     final l10n = context.l10n;
     showUndoToast(
       context,
@@ -3639,7 +3767,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           // do not go back first).
           MouseNavigation(
             onBack: () {
-              if (!_replacingChat) return _workspace.navigate(back: true);
+              if (!_replacingChat) {
+                final current = _agentThread ?? _workspace.current;
+                if (current != null &&
+                    _inspectedOrchestratorChild.containsKey(current)) {
+                  _closeInspectedOrchestratorChild(current);
+                  return true;
+                }
+                return _workspace.navigate(back: true);
+              }
               _closeCustomize();
               return true;
             },
@@ -4848,10 +4984,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   void _addSidePanelSelectionToChat() {
     final thread = _agentThread ?? _workspace.current;
     if (thread == null) return;
-    thread.session.draft.insertCode(
+    final target = _inspectedOrchestratorChild[thread] ?? thread;
+    target.session.draft.insertCode(
       FilePreview.selectedAt(FocusManager.instance.primaryFocus?.context),
     );
-    _focusChat(thread);
+    _focusChat(target);
   }
 
   /// Close Tab, from the side panel; the focus stays there, for the next.
@@ -5065,6 +5202,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       onRemoveFolder: multi == null
           ? null
           : (folder) => _workspace.removeFolder(location, folder),
+      onOpenOrchestratorMember: (member) =>
+          _openOrchestratorMember(thread, member),
+      onOpenOrchestratorCoordinator: () =>
+          _closeInspectedOrchestratorChild(thread),
       titleBarInset: titleBarInset,
       leading: leading,
       windowTitleBar: windowTitleBar,
@@ -5303,8 +5444,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     return store.commandFile(name, project: RemoteLocation.pathOf(location));
   }
 
-  FileLinkTarget _fileLinks(AgentThread thread, {required bool embedded}) {
+  FileLinkTarget _fileLinks(
+    AgentThread thread, {
+    required bool embedded,
+    AgentThread? panelHost,
+  }) {
     final (:files, :paths) = _projectFiles(thread);
+    final panelThread = panelHost ?? thread;
     return FileLinkTarget(
       open: embedded
           ? (request) => _openRequestInIde(thread, request)
@@ -5312,9 +5458,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           // way while the panel is not shown for this conversation; once
           // shown, the list stays as the user has it.
           : (request) => _sidePanel.open(
-              thread.session,
+              panelThread.session,
               _agentChangeIn(thread.session, request),
-              listAway: !_sidePanelShownFor(thread),
+              listAway: !_sidePanelShownFor(panelThread),
             ),
       inPanel: !embedded,
       openInIde: embedded
@@ -5322,7 +5468,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           : (request) => _openRequestInIde(thread, request),
       openFolder: embedded
           ? null
-          : (path) => _sidePanel.openFolder(thread.session, path),
+          : (path) => _sidePanel.openFolder(panelThread.session, path),
       exists: _projectFileChecks[thread.project.path] ??= fileExistsIn(
         files,
         paths: paths,
@@ -5932,6 +6078,39 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ],
     ];
     final draggable = !embedded && !place.alone && _agentThread == null;
+    AgentThread? inspected;
+    if (!embedded && layered) {
+      final candidate = _inspectedOrchestratorChild[thread];
+      if (candidate != null) {
+        final valid =
+            !identical(candidate, thread) &&
+            _workspace.threads.contains(candidate) &&
+            !_workspace.grid.contains(candidate) &&
+            !(candidate.isOpen && candidate.session.isDisposed);
+        if (valid) {
+          inspected = candidate;
+        } else {
+          _inspectedOrchestratorChild.remove(thread);
+        }
+      }
+    }
+    var animateSecondaryExit = true;
+    if (!embedded && layered) {
+      if (inspected != null) {
+        _lastInspectedOrchestratorChild[thread] = inspected;
+      } else if (_lastInspectedOrchestratorChild[thread] case final previous?) {
+        final safeToSlideOut =
+            _workspace.threads.contains(previous) &&
+            !_workspace.grid.contains(previous) &&
+            !(previous.isOpen && previous.session.isDisposed) &&
+            (!previous.isOpen ||
+                identical(_chatSessions[previous], previous.session));
+        if (!safeToSlideOut) {
+          animateSecondaryExit = false;
+          _lastInspectedOrchestratorChild[thread] = null;
+        }
+      }
+    }
     // The session as built with, for the reload to tell a swap from (see
     // [_reloadedElsewhere]).
     _chatSessions[thread] = thread.session;
@@ -6076,6 +6255,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             null => null,
           },
         },
+        secondaryConversation: inspected == null
+            ? null
+            : _buildSecondaryOrchestratorChat(thread, inspected),
+        secondaryConversationKey: inspected == null
+            ? null
+            : ObjectKey(inspected),
+        animateSecondaryExit: animateSecondaryExit,
       ),
     );
     if (!layered) return chat;
@@ -6094,6 +6280,68 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     );
     if (place.alone || embedded) return shown;
     return _paneSidePanel(thread, shown);
+  }
+
+  /// Builds [worker]'s conversation hosted as a second-level layer inside
+  /// [coordinator]'s card: shares the outer card chrome and side panel while
+  /// providing a native [SubagentHeader] back button, Esc, and mouse-back.
+  Widget _buildSecondaryOrchestratorChat(
+    AgentThread coordinator,
+    AgentThread worker,
+  ) {
+    final l10n = context.l10n;
+    _chatSessions[worker] = worker.session;
+    return ChatKeyScope(
+      lookup: _chatKeyContext,
+      child: ChatScreen(
+        key: _chatKey(worker),
+        embedded: false,
+        session: worker.session,
+        title: worker.localizedTitle(l10n),
+        rowOverCard: false,
+        footOnCard: false,
+        windowTitleBar: false,
+        titleBar: false,
+        focused: identical(coordinator, _workspace.current),
+        island: null,
+        onOpenChange: (change, original) =>
+            _openChange(worker, change, original),
+        onOpenCode: (path, start, end) => _openCode(worker, path, start, end),
+        fileLinks: _fileLinks(worker, embedded: false, panelHost: coordinator),
+        followPlan: () => _windowInFront,
+        onOpenTerminalTask: (task) =>
+            _sidePanel.openTerminal(coordinator.session, task.id),
+        onOpenOrchestrator: () =>
+            _openOrchestratorPanel(coordinator, fromIde: false),
+        colorizeCode: _colorizeCode,
+        colorizeCodeBlock: _colorizeCodeBlock,
+        codeSyntax: _codeSyntax,
+        below: null,
+        sessions: () => _mentionable(worker),
+        fileMentions: _fileMentionsOf(worker.project),
+        commandFile: widget.customizations == null
+            ? null
+            : (name) => _commandFileOf(worker, name),
+        openEditor: () => _sidePanelEditor(coordinator),
+        onSideQuestion: (question) => _askBeside(worker, question),
+        onFork: (message) =>
+            unawaited(_forkFromComposer(worker, message, embedded: false)),
+        onForkBefore: (before) => unawaited(
+          _forkFromComposer(
+            worker,
+            const ComposerMessage(text: ''),
+            embedded: false,
+            before: before,
+          ),
+        ),
+        asideAt: _asideCards(worker, embedded: false),
+        back: (
+          label: coordinator.localizedTitle(l10n),
+          onBack: () => _closeInspectedOrchestratorChild(coordinator),
+        ),
+        backTitle: worker.localizedTitle(l10n),
+      ),
+    );
   }
 
   /// Whether [thread]'s kept session was talked in elsewhere since it was
@@ -7009,13 +7257,23 @@ AgentThread? resolveOrchestratorParentThread(
       bridge?.parentSessionIdOf(sid) ??
       bridge?.parentSessionIdOf(thread.id) ??
       workspace.orchestratorParentSessionIdOfThread(thread);
-  if (parentId == null || parentId.trim().isEmpty) return null;
-  final trimmed = parentId.trim();
-  for (final candidate in workspace.threads) {
-    if (identical(candidate, thread)) continue;
-    if (candidate.id == trimmed ||
-        SessionTools.idOf(candidate) == trimmed ||
-        (candidate.isOpen && candidate.session.sessionId == trimmed)) {
+  if (parentId != null && parentId.trim().isNotEmpty) {
+    final trimmed = parentId.trim();
+    for (final candidate in workspace.threads) {
+      if (identical(candidate, thread)) continue;
+      if (candidate.id == trimmed ||
+          SessionTools.idOf(candidate) == trimmed ||
+          (candidate.isOpen && candidate.session.sessionId == trimmed)) {
+        return candidate;
+      }
+    }
+  }
+  for (final candidate in workspace.grid.panes) {
+    if (identical(candidate, thread) || !candidate.isOpen) continue;
+    final snap = candidate.session.orchestratorOrNull?.snapshot;
+    if (snap == null) continue;
+    if (snap.memberByNameOrSession(sid) != null ||
+        (thread.id != null && snap.memberByNameOrSession(thread.id!) != null)) {
       return candidate;
     }
   }

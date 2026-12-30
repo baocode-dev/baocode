@@ -61,6 +61,7 @@ import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../usage/ui/conversation_usage_view.dart';
 import '../../usage/usage_ledger.dart';
+import '../../orchestrator/orchestrator_board.dart' show OrchestratorMemberView;
 import '../../orchestrator/ui/orchestrator_side_panel.dart';
 import '../chat_session.dart';
 import '../widgets/code_citation.dart' show CodeColorizer;
@@ -560,6 +561,8 @@ class AgentSidePanelView extends StatelessWidget {
     this.worktreesOf,
     this.onAddFolder,
     this.onRemoveFolder,
+    this.onOpenOrchestratorMember,
+    this.onOpenOrchestratorCoordinator,
     this.titleBarInset = 0,
     this.leading,
     this.windowTitleBar = true,
@@ -603,6 +606,15 @@ class AgentSidePanelView extends StatelessWidget {
   /// IDE's explorer has them.
   final VoidCallback? onAddFolder;
   final ValueChanged<String>? onRemoveFolder;
+
+  /// Opens an orchestrator worker conversation (for example as a second-level
+  /// conversation inside the coordinator pane without switching or refreshing
+  /// the side panel). Falls back to [SessionLinks] when omitted.
+  final ValueChanged<OrchestratorMemberView>? onOpenOrchestratorMember;
+
+  /// Returns to the coordinator conversation when the coordinator itself is
+  /// clicked in the Orchestrator board or graph.
+  final VoidCallback? onOpenOrchestratorCoordinator;
 
   bool get _isWorkspace => workspaceName != null;
 
@@ -735,6 +747,8 @@ class AgentSidePanelView extends StatelessWidget {
             key: ValueKey(('page', SidePanelSection.orchestrator, session)),
             runtime: session.orchestratorOrNull,
             stateKey: session,
+            onOpenMember: onOpenOrchestratorMember,
+            onOpenCoordinator: onOpenOrchestratorCoordinator,
           ),
           SidePanelSection.plan => _planPage(context, tabs.plan!),
           SidePanelSection.ports => switch (_portsHost(session)) {
