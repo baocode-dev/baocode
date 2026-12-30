@@ -176,7 +176,6 @@ class PluginsViewState extends State<PluginsView> {
   Object? _error;
   int _generation = 0;
   String? _remoteSelectedId;
-  bool _remoteScrolled = false;
   final Set<String> _togglingExtensions = {};
 
   bool get _isRemote => widget.host != null;
@@ -199,7 +198,6 @@ class PluginsViewState extends State<PluginsView> {
         if (mounted) setState(() {});
       },
     );
-    _remoteScroll.addListener(_onRemoteScroll);
     HardwareKeyboard.instance.addHandler(_handleKey);
     KernelPluginManager.currentChanges.addListener(_onManagerChanged);
     unawaited(_load());
@@ -236,20 +234,11 @@ class PluginsViewState extends State<PluginsView> {
   void dispose() {
     HardwareKeyboard.instance.removeHandler(_handleKey);
     KernelPluginManager.currentChanges.removeListener(_onManagerChanged);
-    _remoteScroll
-      ..removeListener(_onRemoteScroll)
-      ..dispose();
+    _remoteScroll.dispose();
     _search.dispose();
     _searchFocus.dispose();
     _query.dispose();
     super.dispose();
-  }
-
-  void _onRemoteScroll() {
-    final next = _remoteScroll.hasClients && _remoteScroll.offset > 8;
-    if (next != _remoteScrolled && mounted) {
-      setState(() => _remoteScrolled = next);
-    }
   }
 
   bool _handleKey(KeyEvent event) {
@@ -491,7 +480,6 @@ class PluginsViewState extends State<PluginsView> {
 
   Widget _buildBrowseHeader(
     BuildContext context, {
-    required bool scrolled,
     required bool showFiltersAndActions,
   }) {
     final l10n = context.l10n;
@@ -624,20 +612,12 @@ class PluginsViewState extends State<PluginsView> {
           );
         }
 
-        return AnimatedContainer(
-          duration: const Duration(milliseconds: 140),
+        return Padding(
           padding: EdgeInsets.fromLTRB(
             side,
             compact ? 16 : 20,
             side,
             compact ? 12 : 14,
-          ),
-          decoration: BoxDecoration(
-            border: Border(
-              bottom: BorderSide(
-                color: scrolled ? SettingsColors.divider : Colors.transparent,
-              ),
-            ),
           ),
           child: inner,
         );
@@ -656,11 +636,8 @@ class PluginsViewState extends State<PluginsView> {
     selectedPluginId: _selectedPluginId,
     selectionToken: _selectionNonce,
     onCreateWithChat: widget.onCreateWithChat,
-    browseHeaderBuilder: (context, {required scrolled}) => _buildBrowseHeader(
-      context,
-      scrolled: scrolled,
-      showFiltersAndActions: true,
-    ),
+    browseHeaderBuilder: (context) =>
+        _buildBrowseHeader(context, showFiltersAndActions: true),
     extensionRowBuilder:
         (context, item, {required selected, required onSelect}) =>
             _ExtensionCard(
@@ -808,11 +785,7 @@ class PluginsViewState extends State<PluginsView> {
               ? () => setState(() => _showLocalPlugins = true)
               : null,
         ),
-        _buildBrowseHeader(
-          context,
-          scrolled: _remoteScrolled,
-          showFiltersAndActions: false,
-        ),
+        _buildBrowseHeader(context, showFiltersAndActions: false),
         Expanded(
           child: WorkspaceWidthBuilder(
             builder: (context, side, _) => ScrollEdgeFade(

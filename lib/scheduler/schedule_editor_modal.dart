@@ -104,7 +104,6 @@ class _ScheduleEditorPageState extends State<ScheduleEditorPage> {
   String? _selectedModel;
   String? _selectedEffort;
   int? _selectedOncePreset;
-  bool _scrolled = false;
   bool _submitting = false;
   String? _submitError;
 
@@ -204,7 +203,6 @@ class _ScheduleEditorPageState extends State<ScheduleEditorPage> {
       _cwd = TextEditingController(text: defaultCwd);
     }
 
-    _scroll.addListener(_onScroll);
     widget.scheduler.addListener(_onExternalChanged);
     widget.workspace.addListener(_onExternalChanged);
     for (final ctrl in [_name, _prompt, _cron, _maxRuns, _runAt, _cwd]) {
@@ -229,9 +227,7 @@ class _ScheduleEditorPageState extends State<ScheduleEditorPage> {
   void dispose() {
     widget.scheduler.removeListener(_onExternalChanged);
     widget.workspace.removeListener(_onExternalChanged);
-    _scroll
-      ..removeListener(_onScroll)
-      ..dispose();
+    _scroll.dispose();
     _modelPickerFocus.dispose();
     for (final ctrl in [_name, _prompt, _cron, _maxRuns, _runAt, _cwd]) {
       ctrl
@@ -239,13 +235,6 @@ class _ScheduleEditorPageState extends State<ScheduleEditorPage> {
         ..dispose();
     }
     super.dispose();
-  }
-
-  void _onScroll() {
-    final next = _scroll.hasClients && _scroll.offset > 6;
-    if (next != _scrolled && mounted) {
-      setState(() => _scrolled = next);
-    }
   }
 
   void _onExternalChanged() {
@@ -506,16 +495,8 @@ class _ScheduleEditorPageState extends State<ScheduleEditorPage> {
     required ScheduledTask? liveTask,
   }) {
     final leftInset = (side - 10).clamp(0.0, double.infinity);
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 140),
+    return SizedBox(
       height: 52,
-      decoration: BoxDecoration(
-        border: Border(
-          bottom: BorderSide(
-            color: _scrolled ? SettingsColors.divider : Colors.transparent,
-          ),
-        ),
-      ),
       child: Padding(
         padding: EdgeInsets.fromLTRB(leftInset, 0, side, 0),
         child: Row(

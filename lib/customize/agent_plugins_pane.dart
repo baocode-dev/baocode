@@ -79,10 +79,7 @@ SliverGridDelegateWithMaxCrossAxisExtent pluginGridDelegate() =>
 enum PluginFilterTab { all, enabled, available }
 
 /// Builds the pinned browse header rendered above the plugins grid.
-typedef PluginBrowseHeaderBuilder = Widget Function(
-  BuildContext context, {
-  required bool scrolled,
-});
+typedef PluginBrowseHeaderBuilder = Widget Function(BuildContext context);
 
 /// Builds a grid card for an existing Claude Code extension inside
 /// [AgentPluginsPane].
@@ -234,7 +231,6 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
   KernelPluginManager? _attachedManager;
   bool _wasInitialized = false;
   bool _installModalOpen = false;
-  bool _browseScrolled = false;
   _PluginSelection? _selection;
   String? _pendingPluginId;
 
@@ -259,7 +255,6 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
   @override
   void initState() {
     super.initState();
-    _browseScroll.addListener(_onBrowseScroll);
     KernelPluginManager.currentChanges.addListener(_onCurrentManagerChanged);
     _syncManager();
     if (widget.selectedPluginId case final id? when id.isNotEmpty) {
@@ -297,19 +292,10 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
   @override
   void dispose() {
     _toastTimer?.cancel();
-    _browseScroll
-      ..removeListener(_onBrowseScroll)
-      ..dispose();
+    _browseScroll.dispose();
     KernelPluginManager.currentChanges.removeListener(_onCurrentManagerChanged);
     _attachedManager?.removeListener(_onManagerChanged);
     super.dispose();
-  }
-
-  void _onBrowseScroll() {
-    final next = _browseScroll.hasClients && _browseScroll.offset > 8;
-    if (next != _browseScrolled && mounted) {
-      setState(() => _browseScrolled = next);
-    }
   }
 
   void _onCurrentManagerChanged() {
@@ -670,10 +656,7 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
           entry,
     ];
 
-    final header = widget.browseHeaderBuilder?.call(
-      context,
-      scrolled: _browseScrolled,
-    );
+    final header = widget.browseHeaderBuilder?.call(context);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1703,7 +1686,6 @@ class PluginDetailFrame extends StatefulWidget {
     this.body,
     this.backLabel,
     this.showMiniIcon = true,
-    this.scrolled = false,
     this.showMini = false,
     this.iconBuilder,
     this.fallbackIcon = Codicons.package,
@@ -1716,8 +1698,7 @@ class PluginDetailFrame extends StatefulWidget {
   final String? backLabel;
   final bool showMiniIcon;
 
-  /// External scroll state when [body] owns its own scrollable widget.
-  final bool scrolled;
+  /// External mini-title state when [body] owns its own scrollable widget.
   final bool showMini;
 
   final Widget Function(double size, Color color)? iconBuilder;
@@ -1741,7 +1722,6 @@ class PluginDetailFrame extends StatefulWidget {
 
 class _PluginDetailFrameState extends State<PluginDetailFrame> {
   final _scroll = SmoothScrollController();
-  bool _scrolled = false;
   bool _showMini = false;
 
   @override
@@ -1762,14 +1742,9 @@ class _PluginDetailFrameState extends State<PluginDetailFrame> {
 
   void _onScroll() {
     if (!_scroll.hasClients) return;
-    final y = _scroll.offset;
-    final scrolled = y > 8;
-    final showMini = y > 76;
-    if ((scrolled != _scrolled || showMini != _showMini) && mounted) {
-      setState(() {
-        _scrolled = scrolled;
-        _showMini = showMini;
-      });
+    final showMini = _scroll.offset > 76;
+    if (showMini != _showMini && mounted) {
+      setState(() => _showMini = showMini);
     }
   }
 
@@ -1792,133 +1767,124 @@ class _PluginDetailFrameState extends State<PluginDetailFrame> {
     final l10n = context.l10n;
     return WorkspaceWidthBuilder(
       builder: (context, side, _) {
-        final isScrolled = widget.body != null ? widget.scrolled : _scrolled;
         final isShowMini = widget.body != null ? widget.showMini : _showMini;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 140),
+            SizedBox(
               height: 52,
-              padding: EdgeInsets.symmetric(horizontal: side),
-              decoration: BoxDecoration(
-                border: Border(
-                  bottom: BorderSide(
-                    color: isScrolled
-                        ? SettingsColors.divider
-                        : Colors.transparent,
-                  ),
-                ),
-              ),
-              child: Row(
-                children: [
-                  Transform.translate(
-                    offset: const Offset(-6, 0),
-                    child: Semantics(
-                      container: true,
-                      button: true,
-                      label: l10n.customizeBack,
-                      excludeSemantics: true,
-                      child: HoverBuilder(
-                        cursor: SystemMouseCursors.click,
-                        builder: (context, hovered) => GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: widget.onBack,
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 120),
-                            height: 28,
-                            padding: const EdgeInsets.fromLTRB(4, 0, 10, 0),
-                            decoration: BoxDecoration(
-                              color: hovered
-                                  ? SettingsColors.hover
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Codicons.chevronLeft,
-                                  size: 15,
-                                  color: hovered
-                                      ? SettingsColors.textPrimary
-                                      : SettingsColors.textSecondary,
-                                ),
-                                const SizedBox(width: 3),
-                                Text(
-                                  widget.backLabel ?? l10n.sidebarPlugins,
-                                  style: SettingsText.label.copyWith(
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: side),
+                child: Row(
+                  children: [
+                    Transform.translate(
+                      offset: const Offset(-6, 0),
+                      child: Semantics(
+                        container: true,
+                        button: true,
+                        label: l10n.customizeBack,
+                        excludeSemantics: true,
+                        child: HoverBuilder(
+                          cursor: SystemMouseCursors.click,
+                          builder: (context, hovered) => GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: widget.onBack,
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 120),
+                              height: 28,
+                              padding: const EdgeInsets.fromLTRB(4, 0, 10, 0),
+                              decoration: BoxDecoration(
+                                color: hovered
+                                    ? SettingsColors.hover
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Codicons.chevronLeft,
+                                    size: 15,
                                     color: hovered
                                         ? SettingsColors.textPrimary
                                         : SettingsColors.textSecondary,
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    widget.backLabel ?? l10n.sidebarPlugins,
+                                    style: SettingsText.label.copyWith(
+                                      color: hovered
+                                          ? SettingsColors.textPrimary
+                                          : SettingsColors.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  if (widget.trailing == null || isShowMini)
-                    Expanded(
-                      child: Align(
-                        alignment: AlignmentDirectional.centerStart,
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 140),
-                          child: isShowMini
-                              ? Row(
-                                  key: const ValueKey('detail-mini-title'),
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (widget.showMiniIcon) ...[
-                                      PluginBareIcon(
-                                        builder: widget.iconBuilder,
-                                        size: 18,
-                                        fallbackIcon: widget.fallbackIcon,
-                                        fallbackSize: 14,
-                                      ),
-                                      const SizedBox(width: 8),
-                                    ],
-                                    Flexible(
-                                      child: Text(
-                                        widget.title,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: SettingsText.label.copyWith(
-                                          fontWeight: FontWeight.w500,
+                    const SizedBox(width: 6),
+                    if (widget.trailing == null || isShowMini)
+                      Expanded(
+                        child: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 140),
+                            child: isShowMini
+                                ? Row(
+                                    key: const ValueKey('detail-mini-title'),
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (widget.showMiniIcon) ...[
+                                        PluginBareIcon(
+                                          builder: widget.iconBuilder,
+                                          size: 18,
+                                          fallbackIcon: widget.fallbackIcon,
+                                          fallbackSize: 14,
+                                        ),
+                                        const SizedBox(width: 8),
+                                      ],
+                                      Flexible(
+                                        child: Text(
+                                          widget.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: SettingsText.label.copyWith(
+                                            fontWeight: FontWeight.w500,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                  ],
-                                )
-                              : const SizedBox.shrink(),
+                                    ],
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
                         ),
                       ),
-                    ),
-                  if (widget.trailing case final trailing?)
-                    Expanded(
-                      flex: isShowMini ? 2 : 1,
-                      child: Align(
-                        alignment: AlignmentDirectional.centerEnd,
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: trailing,
+                    if (widget.trailing case final trailing?)
+                      Expanded(
+                        flex: isShowMini ? 2 : 1,
+                        child: Align(
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: trailing,
+                          ),
                         ),
+                      )
+                    else if (widget.miniTrailing case final trailing?)
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 140),
+                        child: isShowMini
+                            ? KeyedSubtree(
+                                key: const ValueKey('detail-mini-trailing'),
+                                child: trailing,
+                              )
+                            : const SizedBox.shrink(),
                       ),
-                    )
-                  else if (widget.miniTrailing case final trailing?)
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 140),
-                      child: isShowMini
-                          ? KeyedSubtree(
-                              key: const ValueKey('detail-mini-trailing'),
-                              child: trailing,
-                            )
-                          : const SizedBox.shrink(),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
             Expanded(
