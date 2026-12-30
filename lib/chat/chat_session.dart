@@ -2079,8 +2079,17 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     final countsAsUserSend = fromUser && !isAgentMessage;
     if (countsAsUserSend) _userSendSeq++;
     if (!wasBusy) _lastTurnUserStopped = false;
+    final prevUserStoppedTurnId = _userStoppedTurnId;
     if (wasBusy && now) _userStoppedTurnId = _transcript.activeTurn;
-    _kernel.send(turn);
+    try {
+      _kernel.send(turn);
+    } catch (_) {
+      _pendingQueuedIds.remove(turn.id);
+      _queuedMeta.remove(turn.id);
+      _queueOrder.remove(turn.id);
+      _userStoppedTurnId = prevUserStoppedTurnId;
+      rethrow;
+    }
     if (wasBusy && kernelIndex != null) {
       if (_kernel case final QueuesMessages kernel) {
         kernel.moveQueued(turn.id, kernelIndex);

@@ -1725,7 +1725,14 @@ class ClaudeCodeKernel
       }
       return;
     }
-    _submit(turn);
+    try {
+      _submit(turn);
+    } catch (_) {
+      if (_turn != turn.id && !_queued.contains(turn.id)) {
+        _sent.remove(turn.id);
+      }
+      rethrow;
+    }
   }
 
   /// Starts [turn] immediately as the active turn on the current session.
@@ -1745,9 +1752,31 @@ class ClaudeCodeKernel
       );
     }
     _turnKernels.add((promptId: turn.id, kernelId: nextKernel));
-    _beginTurn(turn.id);
-    emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn, queued: false)));
-    _write(turn, ask: ask);
+    var begun = false;
+    try {
+      _beginTurn(turn.id);
+      begun = true;
+      emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn, queued: false)));
+      _write(turn, ask: ask);
+    } catch (_) {
+      if (_turnKernels.isNotEmpty && _turnKernels.last.promptId == turn.id) {
+        _turnKernels.removeLast();
+      }
+      if (begun && _turn == turn.id) {
+        try {
+          _endTurn(interrupted: true);
+        } on Object {
+          _turn = null;
+          _turnUnprompted = false;
+          _turnError = false;
+          _turnContinuesId = null;
+          _pendingTaskNotification = false;
+          _turnStarted = null;
+          _translator.turnId = null;
+        }
+      }
+      rethrow;
+    }
   }
 
   /// Starts a turn with [turn], or queues it behind the one running.
@@ -1939,29 +1968,73 @@ class ClaudeCodeKernel
     bool unprompted = false,
     String? continuesTurnId,
   }) {
-    _turn = id;
-    _turnUnprompted = unprompted;
-    _turnError = false;
-    _turnContinuesId = continuesTurnId;
-    _pendingTaskNotification = false;
-    if (!unprompted) {
-      _lastPromptTurnId = id;
-      _lastPromptWorked = null;
-      _lastPromptUsage = null;
+    final prevTurn = _turn;
+    final prevTurnUnprompted = _turnUnprompted;
+    final prevTurnError = _turnError;
+    final prevTurnContinuesId = _turnContinuesId;
+    final prevPendingTaskNotification = _pendingTaskNotification;
+    final prevLastPromptTurnId = _lastPromptTurnId;
+    final prevLastPromptWorked = _lastPromptWorked;
+    final prevLastPromptUsage = _lastPromptUsage;
+    final prevLimitResetsAt = _limitResetsAt;
+    final prevLimitOn = _limitOn;
+    final prevTurnStarted = _turnStarted;
+    final prevTranslatorTurnId = _translator.turnId;
+
+    void rollbackState() {
+      _turn = prevTurn;
+      _turnUnprompted = prevTurnUnprompted;
+      _turnError = prevTurnError;
+      _turnContinuesId = prevTurnContinuesId;
+      _pendingTaskNotification = prevPendingTaskNotification;
+      _lastPromptTurnId = prevLastPromptTurnId;
+      _lastPromptWorked = prevLastPromptWorked;
+      _lastPromptUsage = prevLastPromptUsage;
+      _limitResetsAt = prevLimitResetsAt;
+      _limitOn = prevLimitOn;
+      _turnStarted = prevTurnStarted;
+      _translator.turnId = prevTranslatorTurnId;
     }
-    _limitHit(null);
-    _turnStarted = DateTime.now();
-    _usage?.requested();
-    _translator.turnId = id;
-    emit(
-      TurnStarted(
-        nextSeq,
-        id,
-        unprompted: unprompted,
-        continuesTurnId: continuesTurnId,
-      ),
-    );
-    _translator.begin();
+
+    var startedEmitted = false;
+    try {
+      _turn = id;
+      _turnUnprompted = unprompted;
+      _turnError = false;
+      _turnContinuesId = continuesTurnId;
+      _pendingTaskNotification = false;
+      if (!unprompted) {
+        _lastPromptTurnId = id;
+        _lastPromptWorked = null;
+        _lastPromptUsage = null;
+      }
+      _limitHit(null);
+      _turnStarted = DateTime.now();
+      _usage?.requested();
+      _translator.turnId = id;
+      emit(
+        TurnStarted(
+          nextSeq,
+          id,
+          unprompted: unprompted,
+          continuesTurnId: continuesTurnId,
+        ),
+      );
+      startedEmitted = true;
+      _translator.begin();
+    } catch (_) {
+      if (startedEmitted && _turn == id) {
+        try {
+          _endTurn(interrupted: true);
+        } on Object {
+          rollbackState();
+        }
+        if (_turn == id) rollbackState();
+      } else if (_turn == id) {
+        rollbackState();
+      }
+      rethrow;
+    }
   }
 
   void _clearLastPrompt() {
