@@ -4925,74 +4925,50 @@ class _ThreadRow extends StatelessWidget {
     return Rect.zero;
   }
 
-  SidebarMenuItem _tagMenuItem(
+  List<SidebarMenuItem> _tagMenuItems(
     BuildContext context,
     AppLocalizations l10n,
     List<AgentThread> targets,
   ) {
     if (allTags.isEmpty) {
-      return SidebarMenuItem(
-        l10n.sidebarAddTag,
-        icon: Icons.label_outline_rounded,
-        onSelected: () =>
-            onOpenTagPicker(targets, _anchorOf(context), closeOnCreate: true),
-      );
-    }
-    return SidebarMenuItem(
-      l10n.sidebarTags,
-      icon: Icons.label_outline_rounded,
-      submenuWidth: 196,
-      submenu: () => [
-        for (final tag in allTags)
-          SidebarMenuItem(
-            threadTagDisplayLabel(tag, l10n),
-            checked: targets.every((t) => hasTag(t, tag.id)),
-            title: tag.hasLabel
-                ? Align(
-                    alignment: Alignment.centerLeft,
-                    child: ThreadTagChip(tag: tag, maxLabelWidth: 132),
-                  )
-                : Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ThreadTagChip(tag: tag),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          threadTagColorName(tag.color, l10n),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: AppColors.textMuted,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-            onSelected: () {
-              final allHave = targets.every((t) => hasTag(t, tag.id));
-              onToggleTagAll(targets, tag.id, !allHave);
-            },
-          ),
-        const SidebarMenuItem.divider(),
+      return [
         SidebarMenuItem(
-          l10n.sidebarNewTag,
-          icon: Icons.add_rounded,
+          l10n.sidebarAddTag,
+          icon: Icons.label_outline_rounded,
           onSelected: () =>
               onOpenTagPicker(targets, _anchorOf(context), closeOnCreate: true),
         ),
-        SidebarMenuItem(
-          l10n.sidebarEditTags,
-          icon: Icons.edit_outlined,
-          onSelected: () => onOpenTagPicker(
-            targets,
-            _anchorOf(context),
-            closeOnCreate: false,
-          ),
+      ];
+    }
+    return [
+      const SidebarMenuItem.divider(),
+      SidebarMenuItem.custom(
+        builder: (menuContext, close) => ThreadTagMenuSection(
+          tags: allTags,
+          isSelected: (tag) => targets.every((t) => hasTag(t, tag.id)),
+          isPartial: (tag) =>
+              targets.length > 1 &&
+              targets.any((t) => hasTag(t, tag.id)) &&
+              !targets.every((t) => hasTag(t, tag.id)),
+          onToggle: (tag) {
+            final allHave = targets.every((t) => hasTag(t, tag.id));
+            close();
+            onToggleTagAll(targets, tag.id, !allHave);
+          },
+          onCreate: () {
+            final anchor = _anchorOf(context);
+            close();
+            onOpenTagPicker(targets, anchor, closeOnCreate: true);
+          },
+          onEdit: () {
+            final anchor = _anchorOf(context);
+            close();
+            onOpenTagPicker(targets, anchor, closeOnCreate: false);
+          },
         ),
-      ],
-    );
+      ),
+      const SidebarMenuItem.divider(),
+    ];
   }
 
   List<SidebarMenuItem> _items(BuildContext context, AppLocalizations l10n) {
@@ -5018,7 +4994,7 @@ class _ThreadRow extends StatelessWidget {
           icon: Icons.inventory_2_outlined,
           onSelected: () => onArchiveAll(targets, !archived),
         ),
-        _tagMenuItem(context, l10n, targets),
+        ..._tagMenuItems(context, l10n, targets),
         SidebarMenuItem(
           l10n.sidebarDeleteCount(count),
           icon: Icons.delete_outline_rounded,
@@ -5058,7 +5034,7 @@ class _ThreadRow extends StatelessWidget {
         icon: Icons.inventory_2_outlined,
         onSelected: onArchive,
       ),
-      _tagMenuItem(context, l10n, [thread]),
+      ..._tagMenuItems(context, l10n, [thread]),
       if (onDetach case final detach?)
         SidebarMenuItem(
           l10n.sidebarDetachAside,
@@ -5094,6 +5070,7 @@ class _ThreadRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final isAside = asideLine != null;
     final row = SidebarMenu(
+      width: allTags.isEmpty ? 184 : 216,
       items: () => _items(context, context.l10n),
       placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
       builder: (context, menu) {
@@ -5254,7 +5231,7 @@ class _ThreadRow extends StatelessWidget {
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
           if (tags.isNotEmpty) ...[
-            const SizedBox(height: 4),
+            const SizedBox(height: 5),
             Wrap(
               spacing: 4,
               runSpacing: 4,
@@ -5264,8 +5241,9 @@ class _ThreadRow extends StatelessWidget {
                   ThreadTagChip(tag: tag, maxLabelWidth: 160),
               ],
             ),
-          ],
-          const SizedBox(height: 2),
+            const SizedBox(height: 4),
+          ] else
+            const SizedBox(height: 2),
           Text(thread.project.path, style: faint),
           if (model() case final model?)
             Text(
