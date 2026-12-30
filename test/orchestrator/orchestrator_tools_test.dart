@@ -2,11 +2,17 @@ import 'dart:convert';
 
 import 'package:baocode/chat/chat_models.dart' show ToolKind;
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
+import 'package:baocode/kernel/kernel_types.dart'
+    show KernelOption, KernelOptionGroup;
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:baocode/orchestrator/orchestrator_skill.dart';
 import 'package:baocode/orchestrator/orchestrator_tools.dart';
 import 'package:baocode/workspace/orchestrator_session_bridge.dart'
-    show OrchestratorAgentModels, OrchestratorModelEntry;
+    show
+        OrchestratorAgentModels,
+        OrchestratorModelEntry,
+        OrchestratorSessionBridge;
+import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
 
 class _StubHost extends NoopOrchestratorHostDelegate {
@@ -868,14 +874,172 @@ void main() {
     },
   );
 
-  test('after exit, adopted session cannot call orchestrator_control, board_post, or board_read, and orchestrator_control enforces positive coordinator check', () async {
+  test(
+    'after exit, adopted session cannot call orchestrator_control, board_post, '
+    'or board_read, and orchestrator_control enforces positive coordinator check',
+    () async {
+      final runtime = OrchestratorRuntime(
+        host: _StubHost(),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: 'coord-adopt-sec',
+        cwd: '/repo-sec',
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      runtime.enter();
+      await runtime.recordSpawn(
+        name: 'User-Chat',
+        sessionId: 'new-adopted-sec',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'Adopted ordinary chat',
+        adopted: true,
+      );
+      runtime.updateMemberSessionId('User-Chat', 'uuid-adopted-sec');
+      await runtime.flushPendingWrites();
+
+      final tools = {
+        for (final t in OrchestratorTools.buildTools(
+          runtimeResolver: (_) => runtime,
+        ))
+          t.name: t,
+      };
+      const coordCall = ClaudeSdkCall(
+        cwd: '/repo-sec',
+        sessionId: 'coord-adopt-sec',
+      );
+      const adoptedCall = ClaudeSdkCall(
+        cwd: '/repo-sec',
+        sessionId: 'uuid-adopted-sec',
+      );
+      const adoptedSyntheticCall = ClaudeSdkCall(
+        cwd: '/repo-sec',
+        sessionId: 'new-adopted-sec',
+      );
+      const unknownCall = ClaudeSdkCall(
+        cwd: '/repo-sec',
+        sessionId: 'unrelated-sid',
+      );
+      const emptyCall = ClaudeSdkCall(cwd: '/repo-sec');
+
+      // While active, mismatched/missing sessionId cannot call orchestrator_control.
+      for (final badCall in [adoptedCall, unknownCall, emptyCall]) {
+        await expectLater(
+          () => tools['orchestrator_control']!.run({
+            'action': 'title',
+            'title': 'Hijack',
+          }, badCall),
+          throwsA(
+            isA<OrchestratorGateException>().having(
+              (e) => e.code,
+              'code',
+              'coordinator_only',
+            ),
+          ),
+        );
+      }
+
+      // Exit orchestrator mode.
+      runtime.exit();
+      expect(runtime.isScopeActive, isFalse);
+
+      // Coordinator itself is also blocked from orchestrator_control once inactive.
+      await expectLater(
+        () => tools['orchestrator_control']!.run({
+          'action': 'title',
+          'title': 'After Exit',
+        }, coordCall),
+        throwsA(
+          isA<OrchestratorGateException>().having(
+            (e) => e.code,
+            'code',
+            'coordinator_only',
+          ),
+        ),
+      );
+
+      // Former adopted session (both upgraded UUID and historical synthetic ID)
+      // MUST be blocked from orchestrator_control, board_post, and board_read.
+      for (final call in [adoptedCall, adoptedSyntheticCall]) {
+        await expectLater(
+          () => tools['orchestrator_control']!.run({
+            'action': 'title',
+            'title': 'Adopted Hijack',
+          }, call),
+          throwsA(
+            isA<OrchestratorGateException>().having(
+              (e) => e.code,
+              'code',
+              'coordinator_only',
+            ),
+          ),
+        );
+        await expectLater(
+          () => tools['board_post']!.run({'text': 'leak post'}, call),
+          throwsA(
+            isA<OrchestratorGateException>().having(
+              (e) => e.code,
+              'code',
+              'no_orchestrator_runtime',
+            ),
+          ),
+        );
+        await expectLater(
+          () => tools['board_read']!.run({}, call),
+          throwsA(
+            isA<OrchestratorGateException>().having(
+              (e) => e.code,
+              'code',
+              'no_orchestrator_runtime',
+            ),
+          ),
+        );
+      }
+
+      // Coordinator may still read board history after exit.
+      final coordRead = await tools['board_read']!.run({}, coordCall) as String;
+      expect(coordRead, isNotEmpty);
+    },
+  );
+
+  test('RuntimeOrchestratorSessionBridge exposes validateOwnershipClaim and '
+      'rateLimitSuggestionFor reusing orchestrator logic', () async {
+    final host = _StubHost(
+      models: const [
+        OrchestratorAgentModels(
+          agentId: 'claude-code',
+          agentLabel: 'Claude Code',
+          models: [
+            OrchestratorModelEntry(
+              id: '@provider-a/claude-sonnet',
+              label: 'Claude Sonnet',
+            ),
+          ],
+        ),
+        OrchestratorAgentModels(
+          agentId: 'codex',
+          agentLabel: 'Codex',
+          source: 'plugin',
+          models: [
+            OrchestratorModelEntry(
+              id: '@plugin:codex/gpt-5.4-codex',
+              label: 'GPT-5.4 Codex',
+            ),
+          ],
+        ),
+      ],
+    );
     final runtime = OrchestratorRuntime(
-      host: _StubHost(),
+      host: host,
       boardStore: OrchestratorBoardStore(
         storage: MemoryOrchestratorBoardStorage(),
       ),
-      sessionId: 'coord-adopt-sec',
-      cwd: '/repo-sec',
+      sessionId: 'coord-foundation',
+      cwd: '/repo-foundation',
     );
     addTearDown(() {
       runtime.dispose();
@@ -883,118 +1047,181 @@ void main() {
     });
     runtime.enter();
     await runtime.recordSpawn(
-      name: 'User-Chat',
-      sessionId: 'new-adopted-sec',
+      name: '后端',
+      sessionId: 'w-foundation-be',
       agent: 'claude-code',
-      model: 'claude-sonnet-4-6',
-      brief: 'Adopted ordinary chat',
-      adopted: true,
+      model: '@provider-a/claude-sonnet',
+      filesOwned: const ['lib/server/'],
+      brief: 'API slice',
     );
-    runtime.updateMemberSessionId('User-Chat', 'uuid-adopted-sec');
-    await runtime.flushPendingWrites();
+    final bridge = RuntimeOrchestratorSessionBridge();
 
-    final tools = {
-      for (final t in OrchestratorTools.buildTools(
-        runtimeResolver: (_) => runtime,
-      ))
-        t.name: t,
-    };
-    const coordCall = ClaudeSdkCall(
-      cwd: '/repo-sec',
-      sessionId: 'coord-adopt-sec',
-    );
-    const adoptedCall = ClaudeSdkCall(
-      cwd: '/repo-sec',
-      sessionId: 'uuid-adopted-sec',
-    );
-    const adoptedSyntheticCall = ClaudeSdkCall(
-      cwd: '/repo-sec',
-      sessionId: 'new-adopted-sec',
-    );
-    const unknownCall = ClaudeSdkCall(
-      cwd: '/repo-sec',
-      sessionId: 'unrelated-sid',
-    );
-    const emptyCall = ClaudeSdkCall(cwd: '/repo-sec');
-
-    // While active, mismatched/missing sessionId cannot call orchestrator_control.
-    for (final badCall in [adoptedCall, unknownCall, emptyCall]) {
-      await expectLater(
-        () => tools['orchestrator_control']!.run({
-          'action': 'title',
-          'title': 'Hijack',
-        }, badCall),
-        throwsA(
-          isA<OrchestratorGateException>().having(
-            (e) => e.code,
-            'code',
-            'coordinator_only',
-          ),
-        ),
-      );
-    }
-
-    // Exit orchestrator mode.
-    runtime.exit();
-    expect(runtime.isScopeActive, isFalse);
-
-    // Coordinator itself is also blocked from orchestrator_control once inactive.
-    await expectLater(
-      () => tools['orchestrator_control']!.run({
-        'action': 'title',
-        'title': 'After Exit',
-      }, coordCall),
-      throwsA(
-        isA<OrchestratorGateException>().having(
-          (e) => e.code,
-          'code',
-          'coordinator_only',
-        ),
+    // Overlapping claim/edit in the same repo is blocked.
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/repo-foundation',
+        filesOwned: const ['lib/server/routes.dart'],
       ),
+      allOf(contains('后端'), contains('lib/server/')),
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/repo-foundation',
+        filesOwned: const ['/repo-foundation/lib/server/routes.dart'],
+        isEditCheck: true,
+      ),
+      allOf(contains('Blocked edit'), contains('后端')),
+    );
+    // Cross-dir and subdir absolute path edits MUST NOT bypass orchestrator lock.
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/other-repo',
+        filesOwned: const ['/repo-foundation/lib/server/routes.dart'],
+        isEditCheck: true,
+      ),
+      allOf(contains('Blocked edit'), contains('后端')),
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/repo-foundation/packages/app',
+        filesOwned: const ['/repo-foundation/lib/server/routes.dart'],
+        isEditCheck: true,
+      ),
+      allOf(contains('Blocked edit'), contains('后端')),
+    );
+    // Relative path from inside locked subdir resolves against member root.
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/repo-foundation/lib/server',
+        filesOwned: const ['routes.dart'],
+        isEditCheck: true,
+      ),
+      allOf(contains('Blocked edit'), contains('后端')),
+    );
+    // Disjoint path or different repo/worktree is allowed.
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/repo-foundation',
+        filesOwned: const ['lib/ui/button.dart'],
+      ),
+      isNull,
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/other-repo',
+        filesOwned: const ['lib/server/routes.dart'],
+      ),
+      isNull,
     );
 
-    // Former adopted session (both upgraded UUID and historical synthetic ID)
-    // MUST be blocked from orchestrator_control, board_post, and board_read.
-    for (final call in [adoptedCall, adoptedSyntheticCall]) {
-      await expectLater(
-        () => tools['orchestrator_control']!.run({
-          'action': 'title',
-          'title': 'Adopted Hijack',
-        }, call),
-        throwsA(
-          isA<OrchestratorGateException>().having(
-            (e) => e.code,
-            'code',
-            'coordinator_only',
-          ),
-        ),
-      );
-      await expectLater(
-        () => tools['board_post']!.run({'text': 'leak post'}, call),
-        throwsA(
-          isA<OrchestratorGateException>().having(
-            (e) => e.code,
-            'code',
-            'no_orchestrator_runtime',
-          ),
-        ),
-      );
-      await expectLater(
-        () => tools['board_read']!.run({}, call),
-        throwsA(
-          isA<OrchestratorGateException>().having(
-            (e) => e.code,
-            'code',
-            'no_orchestrator_runtime',
-          ),
-        ),
-      );
-    }
+    // Rate-limit suggestion picks a distinct upstream in directly callable format.
+    expect(
+      bridge.rateLimitSuggestionFor(
+        'HTTP 429 rate limit exceeded',
+        failedAgentId: 'claude-code',
+        failedModel: '@provider-a/claude-sonnet',
+        callerSessionId: 'coord-foundation',
+      ),
+      'agent: "codex", model: "gpt-5.4-codex" (via session_send or session_new)',
+    );
+    // Plugin model failure does not recommend the same failed plugin model back.
+    expect(
+      bridge.rateLimitSuggestionFor(
+        'HTTP 429 rate limit exceeded',
+        failedAgentId: 'claude-code',
+        failedModel: '@plugin:codex/gpt-5.4-codex',
+        callerSessionId: 'coord-foundation',
+      ),
+      'agent: "claude-code", model: "@provider-a/claude-sonnet" (via session_new)',
+    );
+    expect(
+      bridge.rateLimitSuggestionFor(
+        'syntax error on line 429',
+        failedAgentId: 'claude-code',
+        failedModel: '@provider-a/claude-sonnet',
+        callerSessionId: 'coord-foundation',
+      ),
+      isNull,
+    );
 
-    // Coordinator may still read board history after exit.
-    final coordRead = await tools['board_read']!.run({}, coordCall) as String;
-    expect(coordRead, isNotEmpty);
+    // Out-of-root absolute files_owned is intercepted in both
+    // OrchestratorRuntime.validateFileEdit and validateOwnershipClaim.
+    await runtime.recordSpawn(
+      name: '外域',
+      sessionId: 'w-foundation-ext',
+      agent: 'claude-code',
+      model: '@provider-a/claude-sonnet',
+      filesOwned: const ['/shared-outside/secret/**'],
+      brief: 'outside slice',
+    );
+    expect(
+      runtime.validateFileEdit(
+        workerSessionId: 'w-foundation-be',
+        filePath: '/shared-outside/secret/config.yaml',
+      ),
+      allOf(contains('Blocked edit'), contains('外域')),
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/another-repo',
+        filesOwned: const ['/shared-outside/secret/config.yaml'],
+        isEditCheck: true,
+      ),
+      allOf(contains('Blocked edit'), contains('外域')),
+    );
+
+    // Base OrchestratorSessionBridge.resolveModelOption honors
+    // parsePluginGroupId and falls back to pluginDefaultModelId.
+    final baseBridge = _BaseBridgeForTest();
+    const codexGroup = KernelOptionGroup('plugin:codex', 'Codex');
+    final options = [
+      const KernelOption(
+        '@plugin:codex/default',
+        'Codex Default',
+        Icons.code,
+        '',
+        group: codexGroup,
+      ),
+      const KernelOption(
+        '@plugin:codex/gpt-5.4-codex',
+        'GPT-5.4 Codex',
+        Icons.code,
+        '',
+        group: codexGroup,
+      ),
+    ];
+    expect(
+      baseBridge
+          .resolveModelOption(options, agentId: 'codex', modelId: null)
+          ?.id,
+      '@plugin:codex/default',
+    );
+    expect(
+      baseBridge
+          .resolveModelOption(
+            options,
+            agentId: 'codex',
+            modelId: 'nonexistent-model',
+          )
+          ?.id,
+      '@plugin:codex/default',
+    );
+    expect(
+      baseBridge
+          .resolveModelOption(
+            options,
+            agentId: 'codex',
+            modelId: 'gpt-5.4-codex',
+          )
+          ?.id,
+      '@plugin:codex/gpt-5.4-codex',
+    );
   });
+}
+
+class _BaseBridgeForTest extends OrchestratorSessionBridge {
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _MutableProbeHost extends NoopOrchestratorHostDelegate {

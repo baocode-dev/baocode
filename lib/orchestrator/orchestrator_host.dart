@@ -412,14 +412,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
 
   /// Pattern matching rate-limit / quota / capacity error notices emitted by
   /// Claude Code, Codex, Antigravity, or custom providers.
-  static final RegExp rateLimitPattern = RegExp(
-    r'(?:429|rate[\s_-]?limit|quota|usage\s+limit|'
-    r'hit\s+your\s+[\w\s-]{0,30}limit|'
-    r'(?:session|weekly|5-hour|five[- ]hour|daily|monthly|hourly)\s+limit|'
-    r'limit\s+(?:reached|exceeded)|'
-    r'too\s+many\s+requests|overloaded|capacity|insufficient_quota|限流)',
-    caseSensitive: false,
-  );
+  static final RegExp rateLimitPattern = orchestratorRateLimitPattern;
 
   /// Pattern matching authentication / login / credential failure notices
   /// emitted by Claude Code, Codex, Antigravity, or custom providers.

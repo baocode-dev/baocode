@@ -1,6 +1,16 @@
 import 'package:flutter/foundation.dart' show immutable, listEquals;
 
 import '../chat/chat_session.dart';
+import '../kernel/kernel_types.dart' show KernelOption;
+import '../kernel/plugins/plugin_model_ref.dart'
+    show
+        parsePluginGroupId,
+        parsePluginModelRef,
+        pluginDefaultModelId,
+        pluginModelRef;
+import '../models/model_provider.dart' show parseModelRef;
+import '../orchestrator/orchestrator_board.dart'
+    show canonicalOrchestratorAgentId, formatOrchestratorShortModel;
 import 'workspace.dart';
 
 /// One selectable model entry returned by [OrchestratorSessionBridge.discoverModels].
@@ -164,6 +174,11 @@ abstract class OrchestratorSessionBridge {
   /// Whether [sessionId] is the coordinator of an orchestration.
   bool isOrchestratorCoordinator(String? sessionId);
 
+  /// Whether [sessionId] is the coordinator of a plain-mode session whose
+  /// shared board was activated implicitly by `session_new` (keeping mode as
+  /// non-orchestrator and retaining access to sidebar conversations).
+  bool isImplicitCoordinator(String? sessionId) => false;
+
   /// Whether [sessionA] and [sessionB] belong to the same orchestration.
   bool isSameOrchestration(String? sessionA, String? sessionB);
 
@@ -190,6 +205,7 @@ abstract class OrchestratorSessionBridge {
     String? requestedEffort,
     String? requestedWorktree,
     bool fork = false,
+    bool activateImplicit = false,
   });
 
   /// Called immediately after `session_new` starts the worker [thread] for
@@ -220,6 +236,17 @@ abstract class OrchestratorSessionBridge {
   String? validateFileEdit({
     required String workerSessionId,
     required String filePath,
+  }) => null;
+
+  /// Checks whether claiming or editing [filesOwned] under [cwd] conflicts
+  /// with any active orchestrator worker's `files_owned` lock.
+  ///
+  /// Returns an actionable conflict message when blocked, or `null` when
+  /// permitted. Never exposes worker transcripts or private orchestration data.
+  String? validateOwnershipClaim({
+    required String cwd,
+    required List<String> filesOwned,
+    bool isEditCheck = false,
   }) => null;
 
   /// Called after `session_merge` successfully merges [targetSessionId]'s
@@ -279,6 +306,189 @@ abstract class OrchestratorSessionBridge {
     String? callerSessionId,
     String? callerCwd,
   }) => const [];
+
+  /// Infers the canonical agent/kernel id owning [rawModel] from [catalog],
+  /// preferring [preferredAgentId] when it owns a matching option and checking
+  /// exact id matches before loose short-id/label matches.
+  String inferAgentIdForModel(
+    String rawModel, {
+    required List<OrchestratorAgentModels> catalog,
+    String? preferredAgentId,
+  }) => resolveAgentIdForModel(
+    rawModel,
+    catalog: catalog,
+    preferredAgentId: preferredAgentId,
+  );
+
+  /// Shared pure helper behind [inferAgentIdForModel].
+  static String resolveAgentIdForModel(
+    String rawModel, {
+    required List<OrchestratorAgentModels> catalog,
+    String? preferredAgentId,
+  }) {
+    final lower = rawModel.trim().toLowerCase();
+    final preferred =
+        (preferredAgentId != null && preferredAgentId.trim().isNotEmpty)
+        ? canonicalOrchestratorAgentId(preferredAgentId)
+        : 'claude-code';
+
+    bool ownsExact(OrchestratorAgentModels agent) =>
+        agent.models.any((m) => m.id.toLowerCase() == lower);
+
+    bool ownsLoose(OrchestratorAgentModels agent) => agent.models.any((m) {
+      final idLower = m.id.toLowerCase();
+      final shortLower = formatOrchestratorShortModel(m.id).toLowerCase();
+      final labelLower = m.label.toLowerCase();
+      final providerModelLower = parseModelRef(m.id)?.model.toLowerCase();
+      return idLower == lower ||
+          shortLower == lower ||
+          labelLower == lower ||
+          providerModelLower == lower;
+    });
+
+    final preferredAgent = catalog
+        .where(
+          (a) =>
+              a.available &&
+              canonicalOrchestratorAgentId(a.agentId) == preferred,
+        )
+        .firstOrNull;
+    if (preferredAgent != null &&
+        (ownsExact(preferredAgent) || ownsLoose(preferredAgent))) {
+      return canonicalOrchestratorAgentId(preferredAgent.agentId);
+    }
+
+    // Prefer exact model id matches across the catalog before loose matches.
+    for (final agent in catalog) {
+      if (!agent.available) continue;
+      if (ownsExact(agent)) {
+        return canonicalOrchestratorAgentId(agent.agentId);
+      }
+    }
+    for (final agent in catalog) {
+      if (!agent.available) continue;
+      if (ownsLoose(agent)) {
+        return canonicalOrchestratorAgentId(agent.agentId);
+      }
+    }
+
+    // Explicit `@provider/<model>` refs (excluding `@plugin:`) belong to claude-code.
+    final trimmed = rawModel.trim();
+    if (parsePluginModelRef(trimmed) case final pluginRef?) {
+      return canonicalOrchestratorAgentId(pluginRef.pluginId);
+    }
+    if (parseModelRef(trimmed) != null) {
+      return 'claude-code';
+    }
+    return preferred;
+  }
+
+  /// Resolves the exact [KernelOption] that [selectModelForAgent] will choose,
+  /// reusing the orchestrator's plugin-scoped matcher (preserving
+  /// `parsePluginGroupId` and `pluginDefaultModelId` precedence).
+  KernelOption? resolveModelOption(
+    List<KernelOption> options, {
+    required String agentId,
+    String? modelId,
+    String? sessionKernelId,
+  }) {
+    if (options.isEmpty) return null;
+    final rawModel = modelId?.trim() ?? '';
+    final explicitPlugin = parsePluginModelRef(rawModel);
+    final canonicalAgent = explicitPlugin != null
+        ? canonicalOrchestratorAgentId(explicitPlugin.pluginId)
+        : (agentId.trim().isNotEmpty
+              ? canonicalOrchestratorAgentId(agentId)
+              : '');
+    final effectiveModel = explicitPlugin?.modelId.trim() ?? rawModel;
+    final wanted = effectiveModel.toLowerCase();
+    final kernelId = (sessionKernelId == null || sessionKernelId.trim().isEmpty)
+        ? ''
+        : canonicalOrchestratorAgentId(sessionKernelId);
+
+    if (canonicalAgent.isNotEmpty && canonicalAgent != 'claude-code') {
+      final pluginOpts = [
+        for (final o in options)
+          if (parsePluginModelRef(o.id)?.pluginId.toLowerCase() ==
+                  canonicalAgent ||
+              parsePluginGroupId(o.group?.id)?.toLowerCase() == canonicalAgent)
+            o,
+      ];
+      if (pluginOpts.isNotEmpty) {
+        if (wanted.isNotEmpty) {
+          final exactRef = pluginModelRef(
+            canonicalAgent,
+            effectiveModel,
+          ).toLowerCase();
+          final direct =
+              pluginOpts
+                  .where((o) => o.id.toLowerCase() == exactRef)
+                  .firstOrNull ??
+              pluginOpts
+                  .where(
+                    (o) =>
+                        parsePluginModelRef(o.id)?.modelId.toLowerCase() ==
+                        wanted,
+                  )
+                  .firstOrNull ??
+              pluginOpts
+                  .where((o) => o.id.toLowerCase() == wanted)
+                  .firstOrNull ??
+              pluginOpts
+                  .where((o) => o.label.toLowerCase() == wanted)
+                  .firstOrNull;
+          if (direct != null) return direct;
+        }
+        final defaultRef = pluginModelRef(canonicalAgent).toLowerCase();
+        return pluginOpts
+                .where((o) => o.id.toLowerCase() == defaultRef)
+                .firstOrNull ??
+            pluginOpts
+                .where(
+                  (o) =>
+                      parsePluginModelRef(o.id)?.modelId.toLowerCase() ==
+                      pluginDefaultModelId,
+                )
+                .firstOrNull ??
+            pluginOpts.first;
+      }
+
+      if (wanted.isNotEmpty &&
+          (kernelId == canonicalAgent ||
+              !options.any((o) => parsePluginModelRef(o.id) != null))) {
+        return options.where((o) => o.id.toLowerCase() == wanted).firstOrNull ??
+            options.where((o) => o.label.toLowerCase() == wanted).firstOrNull;
+      }
+      return null;
+    }
+
+    if (wanted.isEmpty) return null;
+    final pool = canonicalAgent == 'claude-code'
+        ? [
+            for (final o in options)
+              if (parsePluginModelRef(o.id) == null) o,
+          ]
+        : options;
+    final rawLower = rawModel.toLowerCase();
+    return pool.where((o) => o.id.toLowerCase() == rawLower).firstOrNull ??
+        pool.where((o) => o.id.toLowerCase() == wanted).firstOrNull ??
+        pool.where((o) => o.label.toLowerCase() == wanted).firstOrNull ??
+        pool
+            .where((o) => parseModelRef(o.id)?.model.toLowerCase() == wanted)
+            .firstOrNull;
+  }
+
+  /// Suggests a distinct fallback model/agent when [errorText] looks like a
+  /// rate-limit or quota failure (reusing orchestrator catalog logic).
+  /// Returns `null` when [errorText] is not a rate-limit error or no
+  /// alternative is available.
+  String? rateLimitSuggestionFor(
+    String errorText, {
+    String? failedAgentId,
+    String? failedModel,
+    String? callerSessionId,
+    String? callerCwd,
+  }) => null;
 
   /// Selects [agentId] + [modelId] (+ optional [effort]) on [session], strictly
   /// preferring `@plugin:<agentId>/<modelId>` when [agentId] targets a plugin

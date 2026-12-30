@@ -1048,7 +1048,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     if (_disposed) return;
     final persistedMode = await store.readSessionMode(targetSessionId);
     if (_disposed) return;
-    if (existing.isEmpty && persistedMode == null) return;
+    final isImplicit = await store.readImplicitBoard(targetSessionId);
+    if (_disposed) return;
+    if (existing.isEmpty && persistedMode == null && !isImplicit) return;
     if (_orchestrator != null && _orchestrator!.hasActivity) return;
 
     final runtime = orchestrator;
@@ -1065,6 +1067,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       _pendingModeToApply = null;
       _ensureAgentKernelMode();
     } else if (!_modePickedThisRun &&
+        !runtime.isImplicitBoardActive &&
         runtime.restoredSessionMode != null &&
         runtime.restoredSessionMode != orchestratorModeId) {
       _preferredSessionMode = runtime.restoredSessionMode;

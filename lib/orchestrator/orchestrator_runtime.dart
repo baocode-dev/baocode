@@ -497,7 +497,10 @@ abstract final class OrchestratorRuntimeRegistry {
     if (sessionId != null && sessionId.isNotEmpty) {
       _byCoordinatorSession[sessionId] = runtime;
     }
-    if (cwd != null && cwd.trim().isNotEmpty) {
+    // Implicit boards (activated transparently by plain-mode `session_new`)
+    // bind strictly by coordinator/worker session id so sibling plain chats
+    // in the same folder never inherit or hijack another chat's board.
+    if (runtime.isExplicitCwdScoped && cwd != null && cwd.trim().isNotEmpty) {
       final norm = _normDir(cwd);
       final existing = _byCwd[norm];
       if (existing == null ||
@@ -515,8 +518,10 @@ abstract final class OrchestratorRuntimeRegistry {
     if (runtime.sessionId case final sid? when sid.isNotEmpty) {
       _byCoordinatorSession[sid] = runtime;
     }
-    if (runtime.cwd case final dir? when dir.trim().isNotEmpty) {
-      _byCwd[_normDir(dir)] = runtime;
+    if (runtime.isExplicitCwdScoped) {
+      if (runtime.cwd case final dir? when dir.trim().isNotEmpty) {
+        _byCwd[_normDir(dir)] = runtime;
+      }
     }
   }
 
@@ -539,7 +544,9 @@ abstract final class OrchestratorRuntimeRegistry {
         adopted: adopted,
       );
     }
-    if (worktreePath != null && worktreePath.trim().isNotEmpty) {
+    if (runtime.isExplicitCwdScoped &&
+        worktreePath != null &&
+        worktreePath.trim().isNotEmpty) {
       _byCwd[_normDir(worktreePath)] = runtime;
     }
   }
@@ -567,25 +574,30 @@ abstract final class OrchestratorRuntimeRegistry {
     if (cwd == null || cwd.trim().isEmpty) return null;
     final norm = _normDir(cwd);
     final mapped = _byCwd[norm];
-    if (mapped != null && _isActive(mapped)) return mapped;
+    if (mapped != null && mapped.isExplicitCwdScoped && _isActive(mapped)) {
+      return mapped;
+    }
     for (var i = _all.length - 1; i >= 0; i--) {
       final candidate = _all[i];
-      if (candidate.cwd != null &&
+      if (candidate.isExplicitCwdScoped &&
+          candidate.cwd != null &&
           _normDir(candidate.cwd!) == norm &&
           _isActive(candidate)) {
         return candidate;
       }
     }
-    return mapped;
+    return (mapped != null && mapped.isExplicitCwdScoped) ? mapped : null;
   }
 
   static bool hasActiveInCwd(String cwd) {
     final norm = _normDir(cwd);
     if (norm.isEmpty) return false;
     final mapped = _byCwd[norm];
-    if (mapped != null && _isActive(mapped)) return true;
+    if (mapped != null && mapped.isExplicitCwdScoped && _isActive(mapped)) {
+      return true;
+    }
     for (final rt in _all) {
-      if (!_isActive(rt)) continue;
+      if (!rt.isExplicitCwdScoped || !_isActive(rt)) continue;
       if (rt.cwd != null && _normDir(rt.cwd!) == norm) return true;
       for (final m in rt.snapshot.members) {
         if (m.status == OrchestratorLiveStatus.killed) continue;
@@ -673,6 +685,9 @@ class OrchestratorRuntime extends ChangeNotifier {
   OrchestratorSnapshot? _cachedSnapshot;
   int _structureRevision = 0;
   String _lastLiveStructuralSignature = '';
+  bool _implicitBoardActive = false;
+  bool _everEnabled = false;
+  bool _restoredExplicitExit = false;
   bool _pendingExitNote = false;
   bool _disposed = false;
 
@@ -681,6 +696,24 @@ class OrchestratorRuntime extends ChangeNotifier {
   String get boardKey => _boardKey;
   String? get boardPath => boardStore.boardPathFor(_boardKey);
   bool get isEnabled => _enabled;
+
+  /// Whether this runtime explicitly owns cwd scoping (either currently in
+  /// Orchestrator Mode, or exited while an explicit worker is still streaming).
+  /// Implicit plain-mode boards NEVER claim cwd scoping.
+  bool get isExplicitCwdScoped =>
+      _enabled || (_everEnabled && runningMemberCount > 0);
+
+  /// Whether the user explicitly exited Orchestrator Mode on this session.
+  /// Prevents `session_new` from silently re-activating an implicit board.
+  bool get isExplicitlyExited =>
+      !_enabled &&
+      !_implicitBoardActive &&
+      (_everEnabled || _modeExplicitlySet || _restoredExplicitExit);
+
+  /// Whether a plain-mode conversation has implicitly activated the shared
+  /// board engine via `session_new` without flipping [isEnabled] or switching
+  /// the session's mode selector to Orchestrator Mode.
+  bool get isImplicitBoardActive => _implicitBoardActive;
 
   /// The last non-orchestrator mode id loaded from `<sessionId>.board.mode.json`
   /// (e.g. `agent`, `ask`, `plan`), or [orchestratorModeId] when enabled.
@@ -717,33 +750,95 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// currently streaming — used for UI live state indicators.
   bool get hasRunningMembers => snapshot.runningCount > 0;
 
-  /// Whether this session has any recorded board events or live running members.
-  bool get hasActivity => _events.isNotEmpty || snapshot.runningCount > 0;
+  /// Whether this session has any recorded board events, live running
+  /// members, or an implicitly activated board.
+  bool get hasActivity =>
+      _events.isNotEmpty || snapshot.runningCount > 0 || _implicitBoardActive;
 
   /// Whether the board has been explicitly closed (e.g. coordinator posted
   /// `[done]` without `@mentions`).
   bool get isClosed => snapshot.closed;
 
   /// Whether this orchestration currently isolates its coordinator session and
-  /// directory from ordinary conversations. Releases immediately once the user
-  /// turns Orchestrator Mode off with no running workers, while board history
-  /// remains readable via [hasActivity].
+  /// members from ordinary conversations. Releases immediately once the user
+  /// turns Orchestrator Mode off with no non-adopted running workers, while
+  /// board history remains readable via [hasActivity]. Implicit boards scope
+  /// only by session id.
   bool get isScopeActive =>
       _enabled ||
+      _implicitBoardActive ||
       snapshot.members.any(
         (m) => !m.adopted && m.status == OrchestratorLiveStatus.working,
       );
+
+  /// Activates the shared board engine implicitly for a plain-mode
+  /// conversation that dispatches delegated work via `session_new`.
+  ///
+  /// Keeps [_enabled] `false`, NEVER writes `.board.mode.json`, and stores
+  /// the implicit flag in `<sessionId>.board.implicit.json` so user mode
+  /// preferences (`plan`, `ask`, `agent`) are preserved untouched on restart.
+  void activateImplicitBoard() {
+    if (_disposed) return;
+    if (_enabled) return;
+    final wasActive = _implicitBoardActive;
+    _implicitBoardActive = true;
+    _schedulePersistImplicit(true);
+    OrchestratorRuntimeRegistry.register(
+      this,
+      sessionId: _sessionId,
+      cwd: _cwd,
+    );
+    OrchestratorRuntimeRegistry.promote(this);
+    if (!wasActive) {
+      _bumpStructure();
+      _notify();
+    }
+  }
+
+  /// Rolls back an implicit board activation if its triggering `session_new`
+  /// fails before appending any board events.
+  void deactivateEmptyImplicitBoard() {
+    if (_disposed || _enabled || !_implicitBoardActive || _events.isNotEmpty) {
+      return;
+    }
+    _implicitBoardActive = false;
+    _schedulePersistImplicit(false);
+    OrchestratorRuntimeRegistry.unregister(this);
+    _bumpStructure();
+    _notify();
+  }
+
+  void _schedulePersistImplicit(bool implicit) {
+    final key = _sessionId?.trim() ?? '';
+    if (_disposed || key.isEmpty) return;
+    final write = boardStore.writeImplicitBoard(key, implicit);
+    _pendingBackgroundWrites.add(write);
+    unawaited(write.whenComplete(() => _pendingBackgroundWrites.remove(write)));
+  }
+
+  /// Snapshot of in-flight spawn reservations (assigned name and owned files)
+  /// used by cross-boundary write-lock conflict checks.
+  Iterable<({String assignedName, List<String> filesOwned})>
+  get pendingSpawnLocks => [
+    for (final p in _pendingSpawns.values)
+      if (p.filesOwned.isNotEmpty)
+        (assignedName: p.assignedName, filesOwned: p.filesOwned),
+  ];
 
   /// Enables Orchestrator Mode on this conversation (zero confirmation gate).
   void enter() {
     if (_disposed) return;
     _enabled = true;
+    _everEnabled = true;
+    _restoredExplicitExit = false;
+    _implicitBoardActive = false;
     _modeExplicitlySet = true;
     _restoredModeHint = true;
     _persistedSessionMode = orchestratorModeId;
     _restoredSessionMode = orchestratorModeId;
     _pendingExitNote = false;
     _schedulePersistMode(orchestratorModeId);
+    _schedulePersistImplicit(false);
     _bumpStructure();
     OrchestratorRuntimeRegistry.register(
       this,
@@ -905,7 +1000,9 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (_disposed) return false;
     final persistedMode = await boardStore.readSessionMode(cleanSid);
     if (_disposed) return false;
-    if (loaded.isEmpty && persistedMode == null) return false;
+    final isImplicit = await boardStore.readImplicitBoard(cleanSid);
+    if (_disposed) return false;
+    if (loaded.isEmpty && persistedMode == null && !isImplicit) return false;
 
     if (loaded.isEmpty) {
       _sessionId = cleanSid;
@@ -914,6 +1011,9 @@ class OrchestratorRuntime extends ChangeNotifier {
         _restoredSessionMode = persistedMode;
         _enabled = persistedMode == orchestratorModeId;
         _restoredModeHint = _enabled;
+        if (!_enabled && !isImplicit) {
+          _restoredExplicitExit = true;
+        }
       }
       _bumpStructure();
       OrchestratorRuntimeRegistry.register(
@@ -962,10 +1062,23 @@ class OrchestratorRuntime extends ChangeNotifier {
         _restoredSessionMode = persistedMode;
         _enabled = persistedMode == orchestratorModeId;
         _restoredModeHint = _enabled;
+        if (!_enabled && !isImplicit) {
+          _restoredExplicitExit = true;
+        }
       } else if (_restoredModeHint != null) {
         _enabled = _restoredModeHint!;
+      } else if (isImplicit) {
+        _enabled = false;
       } else if (!snap.closed) {
         _enabled = true;
+      }
+      if (_enabled) {
+        _everEnabled = true;
+        _implicitBoardActive = false;
+      } else if (isImplicit && loaded.isNotEmpty && !snap.closed) {
+        // Only boards explicitly marked implicit (never closed boards or
+        // explicitly exited explicit boards) restore as active implicit boards.
+        _implicitBoardActive = true;
       }
     }
 
@@ -2417,25 +2530,48 @@ class OrchestratorRuntime extends ChangeNotifier {
         ? snap.memberByNameOrSession(editorName)
         : snap.memberByNameOrSession(workerSessionId);
 
-    final relPath = _relativizePath(
-      trimmedPath,
-      roots: [?editor?.worktreePath, ?_cwd],
-    );
-    if (relPath.isEmpty) return null;
+    final editorRoot = editor?.worktreePath ?? _cwd;
+    final relPath = (editorRoot != null && editorRoot.trim().isNotEmpty)
+        ? resolveScopePathAgainstRoot(
+            trimmedPath,
+            rootPath: editorRoot,
+            cwd: editorRoot,
+          )
+        : normalizeOrchestratorScopePath(trimmedPath);
 
     for (final other in snap.members) {
       if (!other.holdsWriteLock) continue;
       if (editor != null && other.name == editor.name) continue;
+      final ownedRoot = other.worktreePath ?? _cwd ?? '';
       for (final owned in other.filesOwned) {
-        final normOwned = _relativizePath(
-          owned,
-          roots: [?other.worktreePath, ?_cwd],
-        );
-        if (orchestratorPathsOverlap(relPath, normOwned)) {
-          return 'Blocked edit to "$relPath": locked by active worker '
-              '"${other.name}" (files_owned: "$owned"). Coordinate via '
-              'board_post("@${other.name} ...") or wait until "${other.name}" '
-              'posts [done].';
+        final bool overlaps;
+        final String displayPath;
+        if (isAbsoluteScopePath(owned)) {
+          overlaps = scopeEditOverlapsOwned(
+            trimmedPath,
+            owned,
+            ownedRoot: ownedRoot,
+            editCwd: editorRoot,
+          );
+          displayPath = normalizeOrchestratorScopePath(trimmedPath);
+        } else {
+          if (relPath == null || relPath.isEmpty) continue;
+          final normOwned = ownedRoot.trim().isNotEmpty
+              ? (resolveScopePathAgainstRoot(
+                      owned,
+                      rootPath: ownedRoot,
+                      cwd: ownedRoot,
+                    ) ??
+                    normalizeOrchestratorScopePath(owned))
+              : normalizeOrchestratorScopePath(owned);
+          overlaps = orchestratorPathsOverlap(relPath, normOwned);
+          displayPath = relPath;
+        }
+        if (overlaps) {
+          return 'Blocked edit to "$displayPath" (Claude Code edit hook): locked '
+              'by active worker "${other.name}" (files_owned: "$owned"). '
+              'Coordinate via board_post("@${other.name} ...") or wait until '
+              '"${other.name}" posts [done].';
         }
       }
     }
@@ -2908,23 +3044,6 @@ class OrchestratorRuntime extends ChangeNotifier {
     }
     final member = snapshot.memberByNameOrSession(trimmed);
     return member?.name ?? trimmed;
-  }
-
-  static String _relativizePath(String rawPath, {required List<String> roots}) {
-    var normalized = rawPath.trim().replaceAll('\\', '/');
-    for (final root in roots) {
-      var cleanRoot = root.trim().replaceAll('\\', '/');
-      while (cleanRoot.endsWith('/') && cleanRoot.length > 1) {
-        cleanRoot = cleanRoot.substring(0, cleanRoot.length - 1);
-      }
-      if (cleanRoot.isEmpty) continue;
-      if (normalized == cleanRoot) return '.';
-      if (normalized.startsWith('$cleanRoot/')) {
-        normalized = normalized.substring(cleanRoot.length + 1);
-        break;
-      }
-    }
-    return normalizeOrchestratorScopePath(normalized);
   }
 
   static String? _nonEmpty(String? raw) {

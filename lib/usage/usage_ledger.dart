@@ -1046,23 +1046,34 @@ class UsageLedger extends ChangeNotifier {
   Future<List<UsageCall>> ofSession(
     String session, {
     Set<String>? childSessionIds,
+  }) => _ofSession(
+    session,
+    childSessionIds: childSessionIds,
+    visited: <String>{},
+  );
+
+  Future<List<UsageCall>> _ofSession(
+    String session, {
+    Set<String>? childSessionIds,
+    required Set<String> visited,
   }) async {
+    if (!visited.add(session)) return const [];
     final combinedChildren = <String>{
       ...resolveChildSessions(session),
       if (childSessionIds != null)
         for (final id in childSessionIds)
           if (id.trim().isNotEmpty && id != session) id.trim(),
-    };
+    }..removeAll(visited);
     final extra = combinedChildren.isEmpty ? null : combinedChildren;
     final List<UsageCall> primary;
     if (storage case final SessionUsageStorage sharded) {
       if (_sessionCalls[session] case final cached?) {
         _touch(_sessionCalls, session, cached, _maxCachedSessionCalls);
-        primary = List<UsageCall>.of(cached);
+        primary = List.of(cached);
       } else {
         final existing = _readingSessionCalls[session];
         if (existing != null) {
-          primary = List<UsageCall>.of(await existing);
+          primary = List.of(await existing);
         } else {
           final future = _loadSessionShard(sharded, session, costOnly: false)
               .whenComplete(() {
@@ -1072,7 +1083,7 @@ class UsageLedger extends ChangeNotifier {
                 }
               });
           _readingSessionCalls[session] = future;
-          primary = List<UsageCall>.of(await future);
+          primary = List.of(await future);
         }
       }
     } else {
@@ -1103,7 +1114,8 @@ class UsageLedger extends ChangeNotifier {
     if (extra == null || extra.isEmpty) return primary;
     final merged = List<UsageCall>.of(primary);
     for (final child in extra) {
-      final childCalls = await ofSession(child);
+      if (visited.contains(child)) continue;
+      final childCalls = await _ofSession(child, visited: visited);
       for (final c in childCalls) {
         if (c.parentSessionId != session && c.session == child) {
           merged.add(
@@ -1125,25 +1137,36 @@ class UsageLedger extends ChangeNotifier {
   Future<List<UsageCall>> ofSessionCosts(
     String session, {
     Set<String>? childSessionIds,
+  }) => _ofSessionCosts(
+    session,
+    childSessionIds: childSessionIds,
+    visited: <String>{},
+  );
+
+  Future<List<UsageCall>> _ofSessionCosts(
+    String session, {
+    Set<String>? childSessionIds,
+    required Set<String> visited,
   }) async {
+    if (!visited.add(session)) return const [];
     final combinedChildren = <String>{
       ...resolveChildSessions(session),
       if (childSessionIds != null)
         for (final id in childSessionIds)
           if (id.trim().isNotEmpty && id != session) id.trim(),
-    };
+    }..removeAll(visited);
     final extra = combinedChildren.isEmpty ? null : combinedChildren;
     final List<UsageCall> primary;
     if (_sessionCalls[session] case final cached?) {
       _touch(_sessionCalls, session, cached, _maxCachedSessionCalls);
-      primary = List<UsageCall>.of(cached);
+      primary = List.of(cached);
     } else if (_sessionCosts[session] case final cached?) {
       _touch(_sessionCosts, session, cached, _maxCachedSessionCosts);
-      primary = List<UsageCall>.of(cached);
+      primary = List.of(cached);
     } else if (storage case final SessionUsageStorage sharded) {
       final existing = _readingSessionCosts[session];
       if (existing != null) {
-        primary = List<UsageCall>.of(await existing);
+        primary = List.of(await existing);
       } else {
         final future = _loadSessionShard(sharded, session, costOnly: true)
             .whenComplete(() {
@@ -1153,15 +1176,20 @@ class UsageLedger extends ChangeNotifier {
               }
             });
         _readingSessionCosts[session] = future;
-        primary = List<UsageCall>.of(await future);
+        primary = List.of(await future);
       }
     } else {
-      return ofSession(session, childSessionIds: extra);
+      return _ofSession(
+        session,
+        childSessionIds: extra,
+        visited: Set.of(visited)..remove(session),
+      );
     }
     if (extra == null || extra.isEmpty) return primary;
     final merged = List<UsageCall>.of(primary);
     for (final child in extra) {
-      final childCalls = await ofSessionCosts(child);
+      if (visited.contains(child)) continue;
+      final childCalls = await _ofSessionCosts(child, visited: visited);
       for (final c in childCalls) {
         if (c.parentSessionId != session && c.session == child) {
           merged.add(

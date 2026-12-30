@@ -586,9 +586,17 @@ void main() {
     final kept = await _showKept(tester, workspace);
     final other = workspace.projectAt('/tmp/mobile');
 
-    final child1 = workspace.startAgent(other);
+    final child1 = workspace.startAgent(
+      other,
+      resume: SessionRecord(
+        id: 'side-child-1',
+        title: 'Mobile worker',
+        updatedAt: DateTime(2026, 9, 28, 12),
+        cwd: other.path,
+      ),
+    );
     workspace.rename(child1, 'Mobile worker');
-    workspace.attachChild(child1, kept);
+    workspace.attachSideForTesting(child1, kept, at: 'item-1');
     child1.session.send(const ComposerMessage(text: 'check mobile'));
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump();
@@ -605,10 +613,7 @@ void main() {
     final childRow = tester.getTopLeft(childFinder);
     expect(childRow.dy, greaterThan(parentRow.dy));
     expect(childRow.dx, greaterThan(parentRow.dx));
-    expect(
-      _inSidebar(find.textContaining('mobile')),
-      findsAtLeastNWidgets(1),
-    );
+    expect(_inSidebar(find.textContaining('mobile')), findsAtLeastNWidgets(1));
 
     // Child row is draggable (can be dragged out onto chat panes to split).
     final dragSource = tester.widget<ChatDragSource>(
@@ -623,9 +628,17 @@ void main() {
     expect(workspace.grid.contains(child1), isTrue);
 
     // Selecting a second sibling replaces the sibling pane, keeping parent open.
-    final child2 = workspace.startAgent(kept.project);
+    final child2 = workspace.startAgent(
+      kept.project,
+      resume: SessionRecord(
+        id: 'side-child-2',
+        title: 'Second worker',
+        updatedAt: DateTime(2026, 9, 28, 12, 1),
+        cwd: kept.project.path,
+      ),
+    );
     workspace.rename(child2, 'Second worker');
-    workspace.attachChild(child2, kept);
+    workspace.attachSideForTesting(child2, kept, at: 'item-2');
     child2.session.send(const ComposerMessage(text: 'check docs'));
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     workspace.select(child2);
@@ -633,6 +646,16 @@ void main() {
     expect(workspace.grid.contains(kept), isTrue);
     expect(workspace.grid.contains(child2), isTrue);
     expect(workspace.grid.contains(child1), isFalse);
+
+    // AI-delegated attachChild (`at == null`) stays hidden from the sidebar.
+    final delegated = workspace.startAgent(kept.project);
+    workspace.rename(delegated, 'Delegated temp');
+    delegated.session.send(const ComposerMessage(text: 'temp work'));
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    workspace.attachChild(delegated, kept);
+    await tester.pump();
+    expect(workspace.listsInSidebar(delegated), isFalse);
+    expect(_inSidebar(find.textContaining('Delegated temp')), findsNothing);
 
     await _stopAll(tester, workspace);
   });

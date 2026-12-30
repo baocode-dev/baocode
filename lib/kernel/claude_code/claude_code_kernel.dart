@@ -3511,9 +3511,10 @@ class ClaudeCodeKernel
         path is String &&
         path.isNotEmpty &&
         !ClaudeTranslator.isPlanPath(path)) {
-      final conflict = SessionTools.orchestratorBridge?.validateFileEdit(
-        workerSessionId: _sessionId ?? '',
+      final conflict = SessionTools.validateFileEdit(
+        sessionId: _sessionId ?? '',
         filePath: path,
+        cwd: _cwd,
       );
       if (conflict != null && conflict.trim().isNotEmpty) {
         _control?.respond(id, {

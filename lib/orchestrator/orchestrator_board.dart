@@ -102,17 +102,203 @@ String formatOrchestratorModelAndEffort(String rawModel, String rawEffort) {
   return '$model · $effort';
 }
 
-/// Normalizes a repo-relative path, directory, or glob scope for `files_owned`
-/// comparisons.
-String normalizeOrchestratorScopePath(String raw) {
+final _windowsDriveAbsPattern = RegExp(r'^[A-Za-z]:/');
+
+/// Whether [raw] is a POSIX (`/`) or Windows drive (`C:/`) absolute path.
+bool isAbsoluteScopePath(String raw) {
+  final s = raw.trim().replaceAll('\\', '/');
+  return s.startsWith('/') || _windowsDriveAbsPattern.hasMatch(s);
+}
+
+/// Folds `.`, `..`, and duplicate `/` segments lexically while preserving
+/// glob characters (`*`, `?`) and Windows drive prefixes.
+String _foldScopeSegments(String raw) {
   var s = raw.trim().replaceAll('\\', '/');
-  while (s.startsWith('./')) {
-    s = s.substring(2);
+  if (s.isEmpty) return '';
+  var prefix = '';
+  if (_windowsDriveAbsPattern.hasMatch(s)) {
+    prefix = s.substring(0, 3);
+    s = s.substring(3);
+  } else if (s.startsWith('/')) {
+    prefix = '/';
+    s = s.substring(1);
   }
-  while (s.endsWith('/') && s.length > 1) {
+  final stack = <String>[];
+  for (final part in s.split('/')) {
+    if (part.isEmpty || part == '.') continue;
+    if (part == '..') {
+      if (stack.isNotEmpty && stack.last != '..') {
+        stack.removeLast();
+      } else if (prefix.isEmpty) {
+        stack.add('..');
+      }
+      continue;
+    }
+    stack.add(part);
+  }
+  final body = stack.join('/');
+  if (prefix.isNotEmpty) {
+    return body.isEmpty ? prefix : '$prefix$body';
+  }
+  return body.isEmpty ? '.' : body;
+}
+
+/// Canonicalizes a repository or worktree root directory (folding `.`/`..`/`//`
+/// and resolving symlinks such as `/tmp` -> `/private/tmp`).
+String canonicalizeScopeRoot(String raw) {
+  final folded = _foldScopeSegments(raw);
+  if (folded.isEmpty) return '';
+  var resolved = storage_impl.resolveRealPathSync(folded).replaceAll('\\', '/');
+  resolved = _foldScopeSegments(resolved);
+  while (resolved.endsWith('/') &&
+      resolved.length > 1 &&
+      !RegExp(r'^[A-Za-z]:/$').hasMatch(resolved)) {
+    resolved = resolved.substring(0, resolved.length - 1);
+  }
+  return resolved;
+}
+
+/// Normalizes a repo-relative path, directory, or glob scope for `files_owned`
+/// comparisons, folding `.`, `..`, and duplicate slashes.
+String normalizeOrchestratorScopePath(String raw) {
+  final folded = _foldScopeSegments(raw);
+  if (folded.isEmpty) return '';
+  var s = folded;
+  while (s.endsWith('/') &&
+      s.length > 1 &&
+      !RegExp(r'^[A-Za-z]:/$').hasMatch(s)) {
     s = s.substring(0, s.length - 1);
   }
   return s;
+}
+
+String _resolveWithGlobPrefix(String foldedPath) {
+  final starIdx = foldedPath.indexOf('*');
+  final qIdx = foldedPath.indexOf('?');
+  final firstWild = switch ((starIdx, qIdx)) {
+    (-1, -1) => -1,
+    (-1, final q) => q,
+    (final s, -1) => s,
+    (final s, final q) => math.min(s, q),
+  };
+  if (firstWild < 0) {
+    return _foldScopeSegments(storage_impl.resolveRealPathSync(foldedPath));
+  }
+  final slashBefore = foldedPath.lastIndexOf('/', firstWild);
+  if (slashBefore < 0) {
+    return foldedPath;
+  }
+  final staticPrefix = slashBefore == 0
+      ? '/'
+      : foldedPath.substring(0, slashBefore);
+  final suffix = foldedPath.substring(slashBefore + 1);
+  final resolvedPrefix = _foldScopeSegments(
+    storage_impl.resolveRealPathSync(staticPrefix),
+  );
+  if (resolvedPrefix.isEmpty) return foldedPath;
+  final sep = resolvedPrefix.endsWith('/') ? '' : '/';
+  return _foldScopeSegments('$resolvedPrefix$sep$suffix');
+}
+
+/// Resolves [rawFilePath] (relative to [cwd] when not absolute) against
+/// [rootPath], folding `.`/`..`/`//` and resolving symlinks (including static
+/// directory prefixes of glob patterns).
+///
+/// Returns:
+/// - `'.'` when the canonical target equals [rootPath]
+/// - a normalized repo-relative path when inside [rootPath]
+/// - `null` when outside [rootPath] or when [rawFilePath] is relative with an
+///   empty [cwd] (preventing cross-root false matches).
+String? resolveScopePathAgainstRoot(
+  String rawFilePath, {
+  required String rootPath,
+  String? cwd,
+}) {
+  final trimmed = rawFilePath.trim().replaceAll('\\', '/');
+  if (trimmed.isEmpty) return null;
+  final canonRoot = canonicalizeScopeRoot(rootPath);
+  if (canonRoot.isEmpty) return null;
+
+  final String candidate;
+  if (isAbsoluteScopePath(trimmed)) {
+    candidate = trimmed;
+  } else {
+    final cleanCwd = cwd?.trim().replaceAll('\\', '/') ?? '';
+    if (cleanCwd.isEmpty) return null;
+    candidate = '$cleanCwd/$trimmed';
+  }
+  final foldedCandidate = _foldScopeSegments(candidate);
+  if (foldedCandidate.isEmpty) return null;
+
+  final resolvedCandidate = _resolveWithGlobPrefix(foldedCandidate);
+  final cleanCandidate =
+      resolvedCandidate.endsWith('/') &&
+          resolvedCandidate.length > 1 &&
+          !RegExp(r'^[A-Za-z]:/$').hasMatch(resolvedCandidate)
+      ? resolvedCandidate.substring(0, resolvedCandidate.length - 1)
+      : resolvedCandidate;
+
+  if (cleanCandidate == canonRoot) return '.';
+  if (cleanCandidate.startsWith('$canonRoot/')) {
+    return normalizeOrchestratorScopePath(
+      cleanCandidate.substring(canonRoot.length + 1),
+    );
+  }
+  return null;
+}
+
+/// Checks whether editing [filePath] (relative to [editCwd] when not absolute)
+/// overlaps an exclusive [owned] path/glob registered under [ownedRoot].
+///
+/// Handles both repo-relative and out-of-root absolute [owned] entries,
+/// folding `.`/`..`/`//` and resolving symlinks (including static prefixes of
+/// glob patterns and dangling symlink ancestors).
+bool scopeEditOverlapsOwned(
+  String filePath,
+  String owned, {
+  required String ownedRoot,
+  String? editCwd,
+}) {
+  final trimmedFile = filePath.trim();
+  final trimmedOwned = owned.trim();
+  if (trimmedFile.isEmpty || trimmedOwned.isEmpty) return false;
+
+  if (isAbsoluteScopePath(trimmedOwned)) {
+    final cleanOwned = _resolveWithGlobPrefix(_foldScopeSegments(trimmedOwned));
+    final String absEdit;
+    if (isAbsoluteScopePath(trimmedFile)) {
+      absEdit = _resolveWithGlobPrefix(_foldScopeSegments(trimmedFile));
+    } else {
+      final cleanCwd = editCwd?.trim() ?? '';
+      if (cleanCwd.isEmpty) return false;
+      absEdit = _resolveWithGlobPrefix(
+        _foldScopeSegments('$cleanCwd/$trimmedFile'),
+      );
+    }
+    if (absEdit.isEmpty || cleanOwned.isEmpty) return false;
+    return orchestratorPathsOverlap(absEdit, cleanOwned);
+  }
+
+  final normRoot = ownedRoot.trim();
+  final relFile = normRoot.isNotEmpty
+      ? resolveScopePathAgainstRoot(
+          trimmedFile,
+          rootPath: normRoot,
+          cwd: editCwd,
+        )
+      : normalizeOrchestratorScopePath(trimmedFile);
+  if (relFile == null || relFile.isEmpty) return false;
+
+  final normOwned = normRoot.isNotEmpty
+      ? (resolveScopePathAgainstRoot(
+              trimmedOwned,
+              rootPath: normRoot,
+              cwd: normRoot,
+            ) ??
+            normalizeOrchestratorScopePath(trimmedOwned))
+      : normalizeOrchestratorScopePath(trimmedOwned);
+  if (normOwned.isEmpty) return false;
+  return orchestratorPathsOverlap(relFile, normOwned);
 }
 
 /// Checks whether two normalized repo-relative paths, directories, or glob
@@ -137,6 +323,45 @@ bool orchestratorPathsOverlap(String rawA, String rawB) {
       aPrefix.startsWith('$bPrefix/') ||
       bPrefix.startsWith('$aPrefix/');
 }
+
+/// Converts [rawPath] to a normalized repo-relative scope path against the
+/// first matching directory in [roots] (folding `.`/`..`/`//` and resolving
+/// symlinks).
+String relativizeOrchestratorScopePath(
+  String rawPath, {
+  required List<String> roots,
+}) {
+  final trimmed = rawPath.trim().replaceAll('\\', '/');
+  if (trimmed.isEmpty) return '';
+  if (isAbsoluteScopePath(trimmed)) {
+    for (final root in roots) {
+      if (root.trim().isEmpty) continue;
+      final rel = resolveScopePathAgainstRoot(trimmed, rootPath: root);
+      if (rel != null) return rel;
+    }
+    return normalizeOrchestratorScopePath(
+      storage_impl.resolveRealPathSync(_foldScopeSegments(trimmed)),
+    );
+  }
+  return normalizeOrchestratorScopePath(trimmed);
+}
+
+/// Shared pattern matching rate-limit / quota / capacity error notices emitted
+/// by Claude Code, Codex, Antigravity, or custom providers.
+final RegExp orchestratorRateLimitPattern = RegExp(
+  r'(?:(?:http|status|code|error)[:\s]+429\b|\b429\s+(?:too\s+many|rate|quota|limit|error)|^\s*429\b|'
+  r'rate[\s_-]?limit|'
+  r'quota\s+(?:exceeded|reached|limit|exhausted|error)|'
+  r'exceeded\s+(?:your\s+)?quota|(?:out\s+of|no)\s+quota|quota_exceeded|'
+  r'usage\s+limit|'
+  r'hit\s+your\s+[\w\s-]{0,30}limit|'
+  r'(?:session|weekly|5-hour|five[- ]hour|daily|monthly|hourly)\s+limit|'
+  r'limit\s+(?:reached|exceeded)|'
+  r'too\s+many\s+requests|overloaded|'
+  r'(?:at|over|out\s+of)\s+capacity|capacity\s+(?:limit|exceeded|reached|error)|'
+  r'no\s+capacity|server\s+capacity|insufficient_quota|限流)',
+  caseSensitive: false,
+);
 
 bool _globMatches(String pattern, String candidate) {
   final buf = StringBuffer('^');
@@ -2361,6 +2586,39 @@ class OrchestratorBoardStore {
   }
 
   static String _modeFile(String key) => '$key.board.mode.json';
+  static String _implicitFile(String key) => '$key.board.implicit.json';
+
+  /// Reads whether [key]'s board was activated implicitly by plain-mode
+  /// `session_new` (separate from `.board.mode.json` so user mode preferences
+  /// like `plan`/`ask`/`agent` are never overwritten).
+  Future<bool> readImplicitBoard(String key) {
+    final trimmed = key.trim();
+    if (trimmed.isEmpty) return Future<bool>.value(false);
+    final fileName = _implicitFile(trimmed);
+    return _serialize(fileName, () async {
+      final raw = await _storage.readRaw(fileName);
+      if (raw == null || raw.trim().isEmpty) return false;
+      try {
+        final decoded = jsonDecode(raw);
+        return decoded is Map && decoded['implicit'] == true;
+      } on Object {
+        return false;
+      }
+    });
+  }
+
+  /// Persists whether [key]'s board was activated implicitly.
+  Future<void> writeImplicitBoard(String key, bool implicit) {
+    final trimmed = key.trim();
+    if (trimmed.isEmpty) return Future<void>.value();
+    final fileName = _implicitFile(trimmed);
+    return _serialize(fileName, () async {
+      await _storage.writeRaw(
+        fileName,
+        jsonEncode({'version': 1, 'implicit': implicit}),
+      );
+    });
+  }
 
   /// Loads the persisted unified session mode (`agent`, `ask`, `plan`, or
   /// [orchestratorModeId]) for [key], or `null` when no explicit choice has
