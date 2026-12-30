@@ -828,8 +828,6 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       OpenRequests.listen((paths) => unawaited(_openPaths(paths)));
       _workspace.addListener(_syncRecentMenu);
       _syncRecentMenu();
-      _workspace.addListener(_consumeOrchestratorPanelRequest);
-      _consumeOrchestratorPanelRequest();
       _lifecycle = AppLifecycleListener(
         onResume: () => unawaited(_workspace.refresh()),
       );
@@ -858,6 +856,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _restoreSidePanel();
     _syncSidePanelState();
     _workspace.addListener(_syncSidePanelState);
+    if (_main) {
+      _workspace.addListener(_consumeOrchestratorPanelRequest);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _consumeOrchestratorPanelRequest();
+      });
+    }
     _workspace.addListener(_syncWorkspaceFolders);
     _workspace.addListener(_reloadedElsewhere);
     _workspace.addListener(_syncChatNavigation);
@@ -4761,6 +4765,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   void _consumeOrchestratorPanelRequest() {
     final thread = _workspace.takeOrchestratorPanelRequest();
     if (thread == null || !mounted) return;
+    if (!_workspace.threads.contains(thread) ||
+        (thread.isOpen && thread.session.isDisposed) ||
+        !isOrchestratorSectionOffered(thread.session)) {
+      return;
+    }
     _closeCustomize();
     if (!identical(thread, _workspace.current)) _workspace.select(thread);
     _sidePanel.showSection(thread.session, SidePanelSection.orchestrator);

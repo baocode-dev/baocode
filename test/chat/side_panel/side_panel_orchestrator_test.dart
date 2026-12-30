@@ -158,6 +158,7 @@ ChatSession _makeSession({required String id, _MutableProbeHost? host}) {
 
 void main() {
   tearDown(() {
+    OrchestratorRuntime.defaultHostBuilder = null;
     OrchestratorRuntimeRegistry.clear();
   });
 
@@ -914,6 +915,99 @@ void main() {
         await tester.pump(const Duration(milliseconds: 60));
       }
       expect(panel.isShown, isFalse);
+    },
+  );
+
+  test('Workspace orchestrator panel request ignores deleted threads and clears on delete or dispose', () {
+    final workspace = Workspace.mock();
+    final target = workspace.current!;
+    final other = workspace.threads.firstWhere((t) => !identical(t, target));
+
+    // Pending request is cleared when the thread is deleted before consumption.
+    workspace.requestOrchestratorPanel(target);
+    workspace.delete(target);
+    expect(workspace.threads.contains(target), isFalse);
+    expect(workspace.takeOrchestratorPanelRequest(), isNull);
+
+    // Requesting on an already-deleted thread is ignored without reviving or throwing.
+    workspace.requestOrchestratorPanel(target);
+    expect(workspace.threads.contains(target), isFalse);
+    expect(identical(workspace.current, target), isFalse);
+    expect(workspace.takeOrchestratorPanelRequest(), isNull);
+
+    // Pending request on a live thread is cleared on Workspace.dispose(), and
+    // post-dispose requests are ignored.
+    workspace.requestOrchestratorPanel(other);
+    workspace.dispose();
+    expect(workspace.takeOrchestratorPanelRequest(), isNull);
+    workspace.requestOrchestratorPanel(other);
+    expect(workspace.takeOrchestratorPanelRequest(), isNull);
+  });
+
+  testWidgets(
+    'pre-mount orchestrator panel request preserves persisted side panel width/layout and opens OrchestratorSidePanel after first frame',
+    (tester) async {
+      tester.view.physicalSize = const Size(1600, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final workspace = Workspace.mock();
+      addTearDown(workspace.dispose);
+      final orchThread = workspace.current!;
+      final plainThread = workspace.threads.firstWhere(
+        (t) => !identical(t, orchThread),
+      );
+
+      // Persist custom width & left-docked layout before mounting main Workbench.
+      workspace.keepSidePanelView({
+        'shown': false,
+        'width': 780.0,
+        'layout': ChatLayout.sidebarPanelChat.name,
+      });
+
+      // Queue an orchestrator panel request BEFORE the main Workbench mounts.
+      orchThread.session.enterOrchestratorMode();
+      workspace.select(plainThread);
+      workspace.requestOrchestratorPanel(orchThread);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Workbench(workspace: workspace),
+        ),
+      );
+      // Let post-frame callback consume the queued request cleanly.
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+
+      expect(tester.takeException(), isNull);
+      expect(identical(workspace.current, orchThread), isTrue);
+      expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+
+      // Verify persisted width and layout were NOT clobbered by early consumption.
+      final area = tester.widget<AgentSidePanelArea>(
+        find.byType(AgentSidePanelArea),
+      );
+      expect(area.panel.width, 780.0);
+      expect(area.panel.layout, ChatLayout.sidebarPanelChat);
+      expect(area.panel.atLeft, isTrue);
+
+      // Requesting on a non-orchestrator thread is ignored by main window (does
+      // not open an empty orchestrator page).
+      area.panel.hideFor(orchThread.session);
+      await tester.pump();
+      expect(find.byType(OrchestratorSidePanel), findsNothing);
+
+      workspace.requestOrchestratorPanel(plainThread);
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(find.byType(OrchestratorSidePanel), findsNothing);
+      expect(area.panel.isShown, isFalse);
     },
   );
 }
