@@ -4,15 +4,15 @@
 
 Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-dev/baocode) are scored by **Value × Taste × Craftsmanship** — never by LOC or raw PR count. See [`docs/contributor-scoring.md`](docs/contributor-scoring.md) for the full rubric and anti-gaming rules.
 
-> **Snapshot (2026-12-29)**: **100** community contributors · **173** credited PRs · **174** accepted issues (**49** root-cause) · **12786.1** total points · Tiers: S=10, A=13, B=20, C=57
+> **Snapshot (2026-12-30)**: **100** community contributors · **184** credited PRs · **175** accepted issues (**49** root-cause) · **13507.2** total points · Tiers: S=10, A=13, B=21, C=56
 
 ## Community Leaderboard
 
 | Rank | Contributor | Tier | Points | PRs | Issues | Avg Q | Avg Design | Clean | Specialties | Top Highlight |
 | ---: | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- | :--- |
-| 1 | [@bestK](https://github.com/bestK) | **A** | **4047.5** | 58 | 1 | 77.5 | 15.7 | 53% | `l10n`, `editor`, `remote` | [#1656](https://github.com/baocode-dev/baocode/pull/1656) feat(browser): identify profiles with zero perm… |
-| 2 | [@zkldwxz](https://github.com/zkldwxz) | **S** | **723.3** | 11 | 4 | 80.7 | 16.2 | 64% | `l10n`, `chat`, `workbench` | [#1790](https://github.com/baocode-dev/baocode/pull/1790) feat(models): support session Fast toggle for M… |
-| 3 | [@timerring](https://github.com/timerring) | **S** | **706.9** | 9 | 5 | 78.4 | 16.1 | 67% | `l10n`, `remote`, `stash` | [#1799](https://github.com/baocode-dev/baocode/pull/1799) fix(ide): preserve local files when SSH downloa… |
+| 1 | [@bestK](https://github.com/bestK) | **A** | **4088.5** | 59 | 1 | 77.3 | 15.7 | 53% | `l10n`, `editor`, `remote` | [#1656](https://github.com/baocode-dev/baocode/pull/1656) feat(browser): identify profiles with zero perm… |
+| 2 | [@zkldwxz](https://github.com/zkldwxz) | **S** | **1138.2** | 17 | 4 | 82.8 | 16.6 | 53% | `chat`, `l10n`, `kernels` | [#1790](https://github.com/baocode-dev/baocode/pull/1790) feat(models): support session Fast toggle for M… |
+| 3 | [@timerring](https://github.com/timerring) | **S** | **876** | 11 | 6 | 79.8 | 16.4 | 64% | `l10n`, `remote`, `workbench` | [#1799](https://github.com/baocode-dev/baocode/pull/1799) fix(ide): preserve local files when SSH downloa… |
 | 4 | [@calonye](https://github.com/calonye) | **A** | **690** | 8 | 2 | 73.8 | 14.6 | 50% | `chat`, `editor`, `l10n` | [#1476](https://github.com/baocode-dev/baocode/pull/1476) fix(usage): disambiguate duplicate row keys tha… |
 | 5 | [@Hr-byte-art](https://github.com/Hr-byte-art) | **S** | **606** | 7 | 3 | 81.7 | 16.4 | 43% | `l10n`, `workbench`, `settings` | [#441](https://github.com/baocode-dev/baocode/pull/441) fix(models): A provider's key read once, a fail… |
 | 6 | [@miyling](https://github.com/miyling) | **S** | **505.2** | 5 | 1 | 80.4 | 16.2 | 80% | `kernels`, `remote` | [#1700](https://github.com/baocode-dev/baocode/pull/1700) fix(antigravity): fix hydrateStore failure latc… |
@@ -23,12 +23,12 @@ Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-de
 | 11 | [@ShutUpAI](https://github.com/ShutUpAI) | **S** | **323.8** | 4 | 1 | 86 | 17.5 | 25% | `editor`, `l10n`, `platform` | [#1346](https://github.com/baocode-dev/baocode/pull/1346) fix(terminal): use installed UTF-8 locales on m… |
 | 12 | [@cniu6](https://github.com/cniu6) | **B** | **221.7** | 6 | 0 | 56.3 | 12.7 | 50% | `settings`, `docs`, `l10n` | [#21](https://github.com/baocode-dev/baocode/pull/21) feat(models): native streaming tests with compa… |
 | 13 | [@hatricks-s](https://github.com/hatricks-s) | **S** | **194.9** | 3 | 1 | 79 | 16.3 | 33% | `browser`, `l10n`, `platform` | [#1440](https://github.com/baocode-dev/baocode/pull/1440) fix(proxy): give a reply whose upstream repeats… |
-| 14 | [@APLaS-Plus](https://github.com/APLaS-Plus) | **B** | **170.4** | 4 | 1 | 69 | 13.8 | 0% | `remote`, `chat`, `ci-tooling` | [#835](https://github.com/baocode-dev/baocode/pull/835) feat(remote): support Linux on RISC-V for SSH r… |
-| 15 | [@zmaker127](https://github.com/zmaker127) | **A** | **169.2** | 2 | 4 | 81.5 | 16.5 | 50% | `kernels` | [#1199](https://github.com/baocode-dev/baocode/pull/1199) fix(models): honor custom subagent models acros… |
-| 16 | [@XUN1973](https://github.com/XUN1973) | **A** | **168** | 2 | 1 | 82 | 17 | 50% | `remote` | [#1713](https://github.com/baocode-dev/baocode/pull/1713) fix(link): look names up through the system on … |
-| 17 | [@ikushare](https://github.com/ikushare) | **A** | **161.6** | 2 | 0 | 80.5 | 15.5 | 50% | `kernels`, `settings` | [#1615](https://github.com/baocode-dev/baocode/pull/1615) fix(mcp): restore tool discovery behind Streama… |
-| 18 | [@steven123397](https://github.com/steven123397) | **A** | **161.4** | 2 | 2 | 88 | 17.5 | 50% | `kernels` | [#906](https://github.com/baocode-dev/baocode/pull/906) fix(usage): align the context meter with final … |
-| 19 | [@yexua](https://github.com/yexua) | **A** | **150.4** | 3 | 0 | 74.7 | 15.7 | 0% | `editor`, `remote`, `chat` | [#1725](https://github.com/baocode-dev/baocode/pull/1725) fix(terminal,remote): resolve remote terminal f… |
+| 14 | [@yexua](https://github.com/yexua) | **A** | **193.1** | 4 | 0 | 75.8 | 15.5 | 0% | `editor`, `remote`, `chat` | [#1725](https://github.com/baocode-dev/baocode/pull/1725) fix(terminal,remote): resolve remote terminal f… |
+| 15 | [@APLaS-Plus](https://github.com/APLaS-Plus) | **B** | **170.4** | 4 | 1 | 69 | 13.8 | 0% | `remote`, `chat`, `ci-tooling` | [#835](https://github.com/baocode-dev/baocode/pull/835) feat(remote): support Linux on RISC-V for SSH r… |
+| 16 | [@zmaker127](https://github.com/zmaker127) | **A** | **169.2** | 2 | 4 | 81.5 | 16.5 | 50% | `kernels` | [#1199](https://github.com/baocode-dev/baocode/pull/1199) fix(models): honor custom subagent models acros… |
+| 17 | [@XUN1973](https://github.com/XUN1973) | **A** | **168** | 2 | 1 | 82 | 17 | 50% | `remote` | [#1713](https://github.com/baocode-dev/baocode/pull/1713) fix(link): look names up through the system on … |
+| 18 | [@ikushare](https://github.com/ikushare) | **A** | **161.6** | 2 | 0 | 80.5 | 15.5 | 50% | `kernels`, `settings` | [#1615](https://github.com/baocode-dev/baocode/pull/1615) fix(mcp): restore tool discovery behind Streama… |
+| 19 | [@steven123397](https://github.com/steven123397) | **A** | **161.4** | 2 | 2 | 88 | 17.5 | 50% | `kernels` | [#906](https://github.com/baocode-dev/baocode/pull/906) fix(usage): align the context meter with final … |
 | 20 | [@wsolarq11](https://github.com/wsolarq11) | **A** | **133.7** | 2 | 1 | 83 | 16.5 | 0% | `editor`, `remote`, `l10n` | [#1581](https://github.com/baocode-dev/baocode/pull/1581) fix(scm): Git 拒绝读取的仓库显示原因，并可就地标记为安全 |
 | 21 | [@ATCG0and1](https://github.com/ATCG0and1) | **A** | **133.5** | 1 | 1 | 90 | 18 | 0% | `kernels` | [#1727](https://github.com/baocode-dev/baocode/pull/1727) fix(plugins): prevent ENOENT saving Antigravity… |
 | 22 | [@Michael-py001](https://github.com/Michael-py001) | **B** | **125.6** | 2 | 6 | 69 | 13 | 0% | `editor`, `l10n`, `settings` | [#1310](https://github.com/baocode-dev/baocode/pull/1310) feat(git): auto-fetch on an interval so behind … |
@@ -42,41 +42,41 @@ Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-de
 | 30 | [@wangbingnan136](https://github.com/wangbingnan136) | **B** | **71.2** | 1 | 0 | 73 | 14 | 0% | `kernels` | [#1680](https://github.com/baocode-dev/baocode/pull/1680) fix(codex): restore native history and rewind p… |
 | 31 | [@lkfd246](https://github.com/lkfd246) | **B** | **69.8** | 1 | 1 | 72 | 14 | 0% | `l10n`, `workbench` | [#1703](https://github.com/baocode-dev/baocode/pull/1703) feat(sidebar): add an optional folder tree for … |
 | 32 | [@VietHann](https://github.com/VietHann) | **B** | **60.4** | 1 | 2 | 56 | 13 | 0% | — | [#1239](https://github.com/baocode-dev/baocode/pull/1239) feat(l10n): add complete Vietnamese localization |
-| 33 | [@AllinProgram](https://github.com/AllinProgram) | **B** | **54.8** | 2 | 0 | 66.5 | 13.5 | 50% | `kernels`, `ci-tooling` | [#1335](https://github.com/baocode-dev/baocode/pull/1335) fix(models): update catalog, prices, bundled sk… |
-| 34 | [@larry-zy](https://github.com/larry-zy) | **B** | **51** | 1 | 0 | 85 | 17 | 100% | `kernels` | [#1840](https://github.com/baocode-dev/baocode/pull/1840) fix(codex): sync collaboration mode on the firs… |
-| 35 | [@Thebearcoding](https://github.com/Thebearcoding) | **B** | **48.6** | 1 | 0 | 81 | 17 | 100% | — | [#437](https://github.com/baocode-dev/baocode/pull/437) fix(chat): Send now, pressed while the process … |
-| 36 | [@wll8](https://github.com/wll8) | **B** | **47.5** | 1 | 0 | 73 | 13 | 0% | `chat` | [#1363](https://github.com/baocode-dev/baocode/pull/1363) feat(chat): toggle word wrap for code blocks an… |
-| 37 | [@LeonX86](https://github.com/LeonX86) | **B** | **45.5** | 1 | 1 | 75 | 16 | 0% | `chat` | [#995](https://github.com/baocode-dev/baocode/pull/995) fix(chat): open the MCP servers panel with /mcp |
-| 38 | [@xusonfan](https://github.com/xusonfan) | **B** | **45** | 0 | 9 | — | — | — | — | 9 accepted issues |
-| 39 | [@cxw745](https://github.com/cxw745) | **B** | **39.5** | 1 | 1 | 53 | 9 | 0% | `chat`, `l10n`, `workbench` | [#1710](https://github.com/baocode-dev/baocode/pull/1710) feat(chat): mark user messages for review from … |
-| 40 | [@zzw-up](https://github.com/zzw-up) | **B** | **38.8** | 1 | 1 | 52 | 9 | 0% | `settings`, `chat` | [#1367](https://github.com/baocode-dev/baocode/pull/1367) feat(composer): support declarative abovePrompt… |
-| 41 | [@leiddev](https://github.com/leiddev) | **B** | **36** | 0 | 3 | — | — | — | — | 3 accepted issues (3 root-cause) |
-| 42 | [@zisen123](https://github.com/zisen123) | **B** | **35** | 0 | 7 | — | — | — | — | 7 accepted issues |
-| 43 | [@HelloDevin](https://github.com/HelloDevin) | **B** | **29** | 0 | 3 | — | — | — | — | 3 accepted issues (2 root-cause) |
-| 44 | [@philau2512](https://github.com/philau2512) | **C** | **24.2** | 1 | 0 | 62 | 12 | 0% | `chat`, `kernels` | [#733](https://github.com/baocode-dev/baocode/pull/733) fix(chat): display short file names for tool ca… |
-| 45 | [@0x4c43-hub](https://github.com/0x4c43-hub) | **C** | **24** | 0 | 2 | — | — | — | — | 2 accepted issues (2 root-cause) |
-| 46 | [@ouli-1242](https://github.com/ouli-1242) | **C** | **17** | 0 | 2 | — | — | — | — | 2 accepted issues (1 root-cause) |
-| 47 | [@yonlea42](https://github.com/yonlea42) | **C** | **17** | 0 | 2 | — | — | — | — | 2 accepted issues (1 root-cause) |
-| 48 | [@Apcan](https://github.com/Apcan) | **C** | **15** | 0 | 3 | — | — | — | — | 3 accepted issues |
-| 49 | [@226961](https://github.com/226961) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 50 | [@AndisWarm](https://github.com/AndisWarm) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 51 | [@bakaninja9527](https://github.com/bakaninja9527) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 52 | [@Frosty-Lunar](https://github.com/Frosty-Lunar) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 53 | [@hcwhan](https://github.com/hcwhan) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 54 | [@jiankekejian](https://github.com/jiankekejian) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 55 | [@ldy779](https://github.com/ldy779) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 56 | [@lutfi238](https://github.com/lutfi238) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 57 | [@spacexun2](https://github.com/spacexun2) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 58 | [@szluyu99](https://github.com/szluyu99) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 59 | [@zurdoh](https://github.com/zurdoh) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
-| 60 | [@iFanze](https://github.com/iFanze) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
-| 61 | [@X-SCI-TECH](https://github.com/X-SCI-TECH) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
-| 62 | [@xbchub](https://github.com/xbchub) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
-| 63 | [@zmor-Yihang](https://github.com/zmor-Yihang) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
-| 64 | [@1316168367](https://github.com/1316168367) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 65 | [@7DX0](https://github.com/7DX0) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 66 | [@AbyssRei](https://github.com/AbyssRei) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
-| 67 | [@Acteryth](https://github.com/Acteryth) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 33 | [@Acteryth](https://github.com/Acteryth) | **B** | **58.4** | 1 | 1 | 89 | 19 | 100% | — | [#1938](https://github.com/baocode-dev/baocode/pull/1938) fix(codex): use exhausted windows for the quota… |
+| 34 | [@AllinProgram](https://github.com/AllinProgram) | **B** | **54.8** | 2 | 0 | 66.5 | 13.5 | 50% | `kernels`, `ci-tooling` | [#1335](https://github.com/baocode-dev/baocode/pull/1335) fix(models): update catalog, prices, bundled sk… |
+| 35 | [@larry-zy](https://github.com/larry-zy) | **B** | **51** | 1 | 0 | 85 | 17 | 100% | `kernels` | [#1840](https://github.com/baocode-dev/baocode/pull/1840) fix(codex): sync collaboration mode on the firs… |
+| 36 | [@Thebearcoding](https://github.com/Thebearcoding) | **B** | **48.6** | 1 | 0 | 81 | 17 | 100% | — | [#437](https://github.com/baocode-dev/baocode/pull/437) fix(chat): Send now, pressed while the process … |
+| 37 | [@wll8](https://github.com/wll8) | **B** | **47.5** | 1 | 0 | 73 | 13 | 0% | `chat` | [#1363](https://github.com/baocode-dev/baocode/pull/1363) feat(chat): toggle word wrap for code blocks an… |
+| 38 | [@LeonX86](https://github.com/LeonX86) | **B** | **45.5** | 1 | 1 | 75 | 16 | 0% | `chat` | [#995](https://github.com/baocode-dev/baocode/pull/995) fix(chat): open the MCP servers panel with /mcp |
+| 39 | [@xusonfan](https://github.com/xusonfan) | **B** | **45** | 0 | 9 | — | — | — | — | 9 accepted issues |
+| 40 | [@cxw745](https://github.com/cxw745) | **B** | **39.5** | 1 | 1 | 53 | 9 | 0% | `chat`, `l10n`, `workbench` | [#1710](https://github.com/baocode-dev/baocode/pull/1710) feat(chat): mark user messages for review from … |
+| 41 | [@zzw-up](https://github.com/zzw-up) | **B** | **38.8** | 1 | 1 | 52 | 9 | 0% | `settings`, `chat` | [#1367](https://github.com/baocode-dev/baocode/pull/1367) feat(composer): support declarative abovePrompt… |
+| 42 | [@leiddev](https://github.com/leiddev) | **B** | **36** | 0 | 3 | — | — | — | — | 3 accepted issues (3 root-cause) |
+| 43 | [@zisen123](https://github.com/zisen123) | **B** | **35** | 0 | 7 | — | — | — | — | 7 accepted issues |
+| 44 | [@HelloDevin](https://github.com/HelloDevin) | **B** | **29** | 0 | 3 | — | — | — | — | 3 accepted issues (2 root-cause) |
+| 45 | [@philau2512](https://github.com/philau2512) | **C** | **24.2** | 1 | 0 | 62 | 12 | 0% | `chat`, `kernels` | [#733](https://github.com/baocode-dev/baocode/pull/733) fix(chat): display short file names for tool ca… |
+| 46 | [@0x4c43-hub](https://github.com/0x4c43-hub) | **C** | **24** | 0 | 2 | — | — | — | — | 2 accepted issues (2 root-cause) |
+| 47 | [@ouli-1242](https://github.com/ouli-1242) | **C** | **17** | 0 | 2 | — | — | — | — | 2 accepted issues (1 root-cause) |
+| 48 | [@yonlea42](https://github.com/yonlea42) | **C** | **17** | 0 | 2 | — | — | — | — | 2 accepted issues (1 root-cause) |
+| 49 | [@Apcan](https://github.com/Apcan) | **C** | **15** | 0 | 3 | — | — | — | — | 3 accepted issues |
+| 50 | [@226961](https://github.com/226961) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 51 | [@AndisWarm](https://github.com/AndisWarm) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 52 | [@bakaninja9527](https://github.com/bakaninja9527) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 53 | [@Frosty-Lunar](https://github.com/Frosty-Lunar) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 54 | [@hcwhan](https://github.com/hcwhan) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 55 | [@jiankekejian](https://github.com/jiankekejian) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 56 | [@ldy779](https://github.com/ldy779) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 57 | [@lutfi238](https://github.com/lutfi238) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 58 | [@spacexun2](https://github.com/spacexun2) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 59 | [@szluyu99](https://github.com/szluyu99) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 60 | [@zurdoh](https://github.com/zurdoh) | **C** | **12** | 0 | 1 | — | — | — | — | 1 accepted issue (1 root-cause) |
+| 61 | [@iFanze](https://github.com/iFanze) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
+| 62 | [@X-SCI-TECH](https://github.com/X-SCI-TECH) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
+| 63 | [@xbchub](https://github.com/xbchub) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
+| 64 | [@zmor-Yihang](https://github.com/zmor-Yihang) | **C** | **10** | 0 | 2 | — | — | — | — | 2 accepted issues |
+| 65 | [@1316168367](https://github.com/1316168367) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 66 | [@7DX0](https://github.com/7DX0) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
+| 67 | [@AbyssRei](https://github.com/AbyssRei) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
 | 68 | [@balanceM](https://github.com/balanceM) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
 | 69 | [@boxiaolanya2008](https://github.com/boxiaolanya2008) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
 | 70 | [@caowenjun0301](https://github.com/caowenjun0301) | **C** | **5** | 0 | 1 | — | — | — | — | 1 accepted issue |
