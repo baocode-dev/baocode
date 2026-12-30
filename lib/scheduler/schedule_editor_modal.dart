@@ -6,6 +6,7 @@ import 'package:flutter/material.dart' show Colors, Icons, SelectableText;
 import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
 
+import '../base/give_way_row.dart';
 import '../base/smooth_scroll.dart';
 import '../chat/chat_session.dart';
 import '../chat/composer/session_model_picker.dart';
@@ -33,12 +34,14 @@ import '../settings/pages/settings_widgets.dart'
         SettingsRow,
         SettingsSegmented,
         SettingsText;
+import '../sidebar/thread_tag_view.dart' show ThreadTagStrip;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/theme_optical_widgets.dart';
 import '../theme/theme_surface_style.dart'
     show SpecularScale, ThemeSurfaceStyle;
 import '../theme/workbench_theme.dart' show themeColors;
+import '../workspace/thread_tag.dart';
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
 import '../workspace/workspace_page_header.dart' show WorkspaceWidthBuilder;
@@ -1631,8 +1634,13 @@ class _ScheduleSessionPickerState extends State<ScheduleSessionPicker> {
       }
       final matched = <AgentThread>[];
       for (final thread in threads) {
+        final tagLabels = widget.workspace
+            .tagsOf(thread)
+            .map((tag) => tag.label.toLowerCase())
+            .where((label) => label.isNotEmpty)
+            .join(' ');
         final combined =
-            '${thread.localizedTitle(l10n).toLowerCase()} $projectLower';
+            '${thread.localizedTitle(l10n).toLowerCase()} $projectLower $tagLabels';
         if (terms.every(combined.contains)) {
           matched.add(thread);
         }
@@ -1773,7 +1781,7 @@ class _ScheduleSessionPickerState extends State<ScheduleSessionPicker> {
             child: ConstrainedBox(
               constraints: BoxConstraints(maxHeight: panelMaxHeight),
               child: ListenableBuilder(
-                listenable: _search,
+                listenable: Listenable.merge([_search, widget.workspace]),
                 builder: (context, _) {
                   final groups = _buildGroups(l10n);
                   return Column(
@@ -1969,6 +1977,7 @@ class _ScheduleSessionPickerState extends State<ScheduleSessionPicker> {
               padding: const EdgeInsets.symmetric(horizontal: 4),
               child: _SessionOptionRow(
                 label: thread.localizedTitle(l10n),
+                tags: widget.workspace.tagsOf(thread),
                 selected: selected,
                 highlighted: _highlightedIndex == currentFlat,
                 onHover: () {
@@ -2103,12 +2112,14 @@ class _SessionOptionRow extends StatelessWidget {
     required this.highlighted,
     required this.onHover,
     required this.onTap,
+    this.tags = const [],
     this.muted = false,
     this.indent = 22,
     this.leading,
   });
 
   final String label;
+  final List<ThreadTag> tags;
   final bool selected;
   final bool highlighted;
   final bool muted;
@@ -2126,6 +2137,15 @@ class _SessionOptionRow extends StatelessWidget {
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) {
         final active = hovered || highlighted;
+        final fg = muted
+            ? SettingsColors.textQuaternary
+            : active
+            ? IdeMenuColors.selectionForeground
+            : selected
+            ? AppColors.textPrimary
+            : IdeMenuColors.foreground;
+        final onSolidSelection =
+            active && !themeColors.dark && fg.computeLuminance() > 0.5;
         return MouseRegion(
           onEnter: (_) => onHover(),
           child: GestureDetector(
@@ -2146,43 +2166,60 @@ class _SessionOptionRow extends StatelessWidget {
                     : Colors.transparent,
                 borderRadius: BorderRadius.circular(6),
               ),
-              child: Row(
+              child: GiveWayRow(
                 children: [
-                  if (leading case final icon?) ...[
-                    icon,
-                    const SizedBox(width: 6),
-                  ],
-                  Expanded(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        height: 1.25,
-                        fontWeight: selected
-                            ? FontWeight.w500
-                            : FontWeight.normal,
-                        color: muted
-                            ? SettingsColors.textQuaternary
-                            : active
-                            ? IdeMenuColors.selectionForeground
-                            : selected
-                            ? AppColors.textPrimary
-                            : IdeMenuColors.foreground,
+                  if (leading case final icon?)
+                    GiveWay(
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: icon,
+                      ),
+                    ),
+                  if (tags.isNotEmpty)
+                    GiveWay(
+                      priority: 5,
+                      compact: ThreadTagStrip(
+                        tags: tags,
+                        compact: true,
+                        onSolidSelection: onSolidSelection,
+                      ),
+                      ThreadTagStrip(
+                        tags: tags,
+                        onSolidSelection: onSolidSelection,
+                      ),
+                    ),
+                  GiveWay.fill(
+                    minWidth: 72,
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.25,
+                          fontWeight: selected
+                              ? FontWeight.w500
+                              : FontWeight.normal,
+                          color: fg,
+                        ),
                       ),
                     ),
                   ),
-                  if (selected) ...[
-                    const SizedBox(width: 8),
-                    Icon(
-                      Icons.check_rounded,
-                      size: 14,
-                      color: active
-                          ? IdeMenuColors.selectionForeground
-                          : AppColors.accent,
+                  if (selected)
+                    GiveWay(
+                      Padding(
+                        padding: const EdgeInsets.only(left: 8),
+                        child: Icon(
+                          Icons.check_rounded,
+                          size: 14,
+                          color: active
+                              ? IdeMenuColors.selectionForeground
+                              : AppColors.accent,
+                        ),
+                      ),
                     ),
-                  ],
                 ],
               ),
             ),
