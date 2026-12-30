@@ -822,7 +822,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     );
 
     Widget buildCoordButton({required bool compact}) => Padding(
-      padding: const EdgeInsets.only(right: 4),
+      padding: const EdgeInsets.only(left: 4),
       child: _CompactActionButton(
         key: ValueKey(
           snapshot.coordinatorPaused
@@ -845,7 +845,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     );
 
     Widget buildWorkersButton({required bool compact}) => Padding(
-      padding: const EdgeInsets.only(right: 4),
+      padding: const EdgeInsets.only(left: 4),
       child: hasRunningWorkers
           ? _CompactActionButton(
               key: const ValueKey('orchestrator-dock-pause-all'),
@@ -870,14 +870,10 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     return SizedBox(
       height: _headerHeight,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 11),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
         child: GiveWayRow(
           children: [
-            GiveWay(
-              buildTitleChip(156),
-              priority: 3,
-              compact: buildTitleChip(68),
-            ),
+            GiveWay(buildTitleChip(156), priority: 3),
             GiveWay(
               Padding(
                 padding: const EdgeInsets.only(right: 2),
@@ -917,7 +913,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
             if (summary.warning != null)
               GiveWay(
                 Padding(
-                  padding: const EdgeInsets.only(right: 6),
+                  padding: const EdgeInsets.only(left: 4),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     key: const ValueKey('orchestrator-panel-warning'),
@@ -940,6 +936,19 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
                     ],
                   ),
                 ),
+                priority: 4,
+                compact: Tooltip(
+                  message: summary.warning!,
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Icon(
+                      Codicons.warning,
+                      key: const ValueKey('orchestrator-panel-warning'),
+                      size: 12,
+                      color: AppColors.caution,
+                    ),
+                  ),
+                ),
               ),
             if (showCoordControl)
               GiveWay(
@@ -951,21 +960,24 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
                 (hasRunningWorkers || hasPausedWorkers))
               GiveWay(
                 buildWorkersButton(compact: false),
-                priority: 2,
+                priority: 1,
                 compact: buildWorkersButton(compact: true),
               ),
             if (summary.counts.isNotEmpty)
               GiveWay(
-                Text(
-                  summary.counts,
-                  key: const ValueKey('orchestrator-panel-counts'),
-                  style: TextStyle(
-                    color: AppColors.textFaint,
-                    fontSize: 11,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                Padding(
+                  padding: const EdgeInsets.only(left: 6),
+                  child: Text(
+                    summary.counts,
+                    key: const ValueKey('orchestrator-panel-counts'),
+                    style: TextStyle(
+                      color: AppColors.textFaint,
+                      fontSize: 11,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
                 ),
-                priority: 1,
+                priority: 2,
               ),
           ],
         ),

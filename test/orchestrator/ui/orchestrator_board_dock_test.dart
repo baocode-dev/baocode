@@ -9,6 +9,7 @@ import 'package:baocode/icons/brand_logos.dart' show BrandLogo, ClaudeColorLogo;
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_board_feed.dart';
@@ -16,6 +17,7 @@ import 'package:baocode/orchestrator/ui/orchestrator_graph_view.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_running_bar.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_side_panel.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/theme_optical_widgets.dart'
     show OpticalControlSurface, OpticalRunningBorder;
 import 'package:baocode/theme/workbench_theme.dart'
@@ -185,6 +187,48 @@ class _TestHostDelegate extends NoopOrchestratorHostDelegate {
     }
     _runtime?.notifyLiveChanged();
   }
+}
+
+class _StubPluginManager extends KernelPluginManager {
+  _StubPluginManager({
+    this.installedPlugins = const [],
+    this.customEndpoints = const {},
+  });
+
+  final List<InstalledPluginRecord> installedPlugins;
+  final Map<
+    String,
+    ({String label, Widget Function(double size, Color color)? iconBuilder})
+  >
+  customEndpoints;
+
+  @override
+  List<InstalledPluginRecord> get installed => installedPlugins;
+
+  @override
+  ({String label, Widget Function(double size, Color color)? iconBuilder})?
+  endpointOf(String id) => customEndpoints[id] ?? super.endpointOf(id);
+
+  @override
+  List<CatalogEntry> get catalog => const [];
+
+  @override
+  Map<String, PluginCliProbe> get cliProbes => const {};
+
+  @override
+  bool get initialized => true;
+
+  @override
+  BunRuntime get bun => BunRuntime.instance;
+
+  @override
+  String? installDirOf(String id) => null;
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }
 
 class _MinimalKernel implements AgentKernel {
@@ -661,6 +705,7 @@ void main() {
           );
         }
 
+        OrchestratorRunningBar.debugBuildCount = 0;
         await tester.pumpWidget(
           _wrapBar(
             locale: const Locale('zh'),
@@ -683,7 +728,10 @@ void main() {
         expect(find.text('+100'), findsOneWidget);
         expect(find.text('104 个在运行'), findsOneWidget);
 
-        // Pure live activity-text / step-count ticks must not alter or error.
+        // Pure live activity-text / step-count ticks MUST trigger ZERO
+        // rebuilds of OrchestratorRunningBar.
+        final buildsBefore = OrchestratorRunningBar.debugBuildCount;
+        expect(buildsBefore, greaterThan(0));
         for (var tick = 2; tick <= 10; tick++) {
           host.setProbe(
             'w-1',
@@ -697,9 +745,241 @@ void main() {
           runtime.notifyLiveChanged(structural: false);
         }
         await tester.pump();
+        expect(OrchestratorRunningBar.debugBuildCount, buildsBefore);
         expect(find.text('+100'), findsOneWidget);
         expect(find.text('104 个在运行'), findsOneWidget);
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'non-interactive bar (onTap == null) omits chevron, tooltip, button semantics, and hover highlight',
+      (tester) async {
+        final host = _TestHostDelegate(
+          probes: {
+            'solo': const OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: true,
+              currentActivity: 'running',
+            ),
+          },
+        );
+        final runtime = _makeRuntime(host: host, sessionId: 'bar-non-tap');
+        addTearDown(runtime.dispose);
+        await runtime.recordSpawn(
+          name: 'solo',
+          sessionId: 'sid-solo',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'work',
+        );
+
+        await tester.pumpWidget(
+          _wrapBar(
+            locale: const Locale('zh'),
+            child: OrchestratorRunningBar(runtime: runtime, onTap: null),
+          ),
+        );
+        await _settleDock(tester);
+
+        final bar = find.byKey(const ValueKey('orchestrator-running-bar'));
+        expect(bar, findsOneWidget);
+        expect(find.byIcon(Codicons.chevronRight), findsNothing);
+        expect(
+          find.byWidgetPredicate((w) => w is Tooltip && w.message == '打开编排面板'),
+          findsNothing,
+        );
+        expect(
+          find.byWidgetPredicate(
+            (w) => w is Semantics && w.properties.button == true,
+          ),
+          findsNothing,
+        );
+
+        // Hovering does not trigger hover highlight or crash.
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(mouse.removePointer);
+        await mouse.addPointer(location: Offset.zero);
+        await tester.pump();
+        await mouse.moveTo(tester.getCenter(bar));
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'resolves plugin icons via KernelPluginManager and falls back cleanly for plugins without icons',
+      (tester) async {
+        final prevManager = KernelPluginManager.current;
+        final stubManager = _StubPluginManager(
+          installedPlugins: [
+            InstalledPluginRecord(
+              id: 'workbuddy',
+              name: '@baocode/kernel-workbuddy',
+              version: '1.0.0',
+              source: 'local:workbuddy',
+              enabled: true,
+              installedAt: DateTime(2026),
+              manifest: const KernelPluginManifest(
+                id: 'workbuddy',
+                name: '@baocode/kernel-workbuddy',
+                version: '1.0.0',
+                label: 'WorkBuddy',
+                description: 'WorkBuddy kernel',
+                entry: 'index.ts',
+                icon: BrandPluginIcon('vercel'),
+              ),
+            ),
+            InstalledPluginRecord(
+              id: 'no-icon-acp',
+              name: '@baocode/kernel-no-icon',
+              version: '1.0.0',
+              source: 'local:no-icon',
+              enabled: true,
+              installedAt: DateTime(2026),
+              manifest: const KernelPluginManifest(
+                id: 'no-icon-acp',
+                name: '@baocode/kernel-no-icon',
+                version: '1.0.0',
+                label: 'NoIcon',
+                description: 'Plugin without custom icon',
+                entry: 'index.ts',
+              ),
+            ),
+          ],
+          customEndpoints: {
+            'custom-ep': (
+              label: 'CustomEP',
+              iconBuilder: (size, _) => Icon(
+                Icons.bolt_rounded,
+                key: const ValueKey('custom-endpoint-icon'),
+                size: size,
+              ),
+            ),
+          },
+        );
+        KernelPluginManager.current = stubManager;
+        addTearDown(() {
+          KernelPluginManager.current = prevManager;
+          stubManager.dispose();
+        });
+
+        final host = _TestHostDelegate(
+          probes: {
+            'wb': const OrchestratorLiveProbe(isOpen: true, isStreaming: true),
+            'ep': const OrchestratorLiveProbe(isOpen: true, isStreaming: true),
+            'plain': const OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: true,
+            ),
+          },
+        );
+        final runtime = _makeRuntime(host: host, sessionId: 'bar-plugins');
+        addTearDown(runtime.dispose);
+
+        await runtime.recordSpawn(
+          name: 'wb',
+          sessionId: 'sid-wb',
+          agent: 'workbuddy',
+          model: 'deepseek-r1',
+          brief: 'workbuddy slice',
+        );
+        await runtime.recordSpawn(
+          name: 'ep',
+          sessionId: 'sid-ep',
+          agent: 'custom-ep',
+          model: 'gemini-3-pro',
+          brief: 'endpoint slice',
+        );
+        await runtime.recordSpawn(
+          name: 'plain',
+          sessionId: 'sid-plain',
+          agent: 'no-icon-acp',
+          model: 'qwen-max',
+          brief: 'no icon slice',
+        );
+
+        await tester.pumpWidget(
+          _wrapBar(
+            locale: const Locale('zh'),
+            child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+          ),
+        );
+        await _settleDock(tester);
+
+        // Installed manifest icon (BrandPluginIcon('vercel')) rendered, NOT DeepSeek!
+        expect(
+          find.byWidgetPredicate((w) => w is BrandLogo && w.name == 'vercel'),
+          findsOneWidget,
+        );
+        expect(
+          find.byWidgetPredicate((w) => w is BrandLogo && w.name == 'deepseek'),
+          findsNothing,
+        );
+        // Custom endpoint iconBuilder rendered.
+        expect(
+          find.byKey(const ValueKey('custom-endpoint-icon')),
+          findsOneWidget,
+        );
+        // Missing plugin icon falls back cleanly to generic hub icon (NOT Qwen!).
+        expect(find.byIcon(Icons.hub_outlined), findsOneWidget);
+        expect(
+          find.byWidgetPredicate((w) => w is BrandLogo && w.name == 'qwen'),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'renders running icons together with warning indicator cleanly at normal and narrow widths',
+      (tester) async {
+        final host = _TestHostDelegate(
+          probes: {
+            'ok': const OrchestratorLiveProbe(isOpen: true, isStreaming: true),
+            'err': const OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: false,
+              failure: 'tool crashed',
+            ),
+          },
+        );
+        final runtime = _makeRuntime(host: host, sessionId: 'bar-warn');
+        addTearDown(runtime.dispose);
+        await runtime.setTitle('运行中带告警看板');
+        await runtime.recordSpawn(
+          name: 'ok',
+          sessionId: 'sid-ok',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'ok',
+        );
+        await runtime.recordSpawn(
+          name: 'err',
+          sessionId: 'sid-err',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          brief: 'err',
+        );
+
+        for (final width in const [560.0, 280.0, 220.0, 160.0]) {
+          await tester.pumpWidget(
+            _wrapBar(
+              width: width,
+              locale: const Locale('zh'),
+              child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+            ),
+          );
+          await _settleDock(tester);
+          expect(tester.takeException(), isNull);
+          expect(find.text('1 个在运行'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('orchestrator-running-warning')),
+            findsOneWidget,
+          );
+          if (width >= 280.0) {
+            expect(find.text('1 异常'), findsOneWidget);
+          }
+        }
       },
     );
   });
@@ -994,7 +1274,7 @@ void main() {
     );
   });
 
-  group('OrchestratorBoardDock Board tab', () {
+  group('OrchestratorSidePanel Board tab', () {
     testWidgets(
       'filters by poster, highlights @mentions, and clicking #seq citation scrolls & highlights target post',
       (tester) async {
@@ -1148,7 +1428,7 @@ void main() {
     );
   });
 
-  group('OrchestratorBoardDock Graph tab & Replay scrubber', () {
+  group('OrchestratorSidePanel Graph tab & Replay scrubber', () {
     testWidgets(
       'renders nodes/edges, opens member on node tap, and replay scrubber steps cleanly without overflow',
       (tester) async {
@@ -1591,7 +1871,92 @@ void main() {
     );
   });
 
-  group('OrchestratorBoardDock Pause & Resume controls', () {
+  group('OrchestratorSidePanel Pause & Resume controls', () {
+    testWidgets(
+      'at 280px minimum side panel width, all 3 tabs and pause controls fit within 280px and remain tappable',
+      (tester) async {
+        final host = _TestHostDelegate(
+          probes: {
+            'w1': const OrchestratorLiveProbe(
+              isOpen: true,
+              isStreaming: true,
+              currentActivity: '构建中',
+            ),
+            'w2': const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+          },
+        );
+        final runtime = _makeRuntime(host: host, sessionId: 'narrow-280');
+        addTearDown(runtime.dispose);
+        await runtime.setTitle('超长编排任务标题测试最小侧栏宽度');
+        await runtime.recordSpawn(
+          name: 'w1',
+          sessionId: 'sid-w1',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          brief: 'task 1',
+        );
+        await runtime.recordSpawn(
+          name: 'w2',
+          sessionId: 'sid-w2',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'task 2',
+        );
+        await runtime.postMessage(from: 'w1', text: '@w2 同步接口');
+        runtime.recordStallAlert(
+          OrchestratorStallAlert(
+            seq: 3,
+            reason: '短暂停滞',
+            createdAt: DateTime.utc(2026, 12, 30, 10, 0),
+          ),
+        );
+
+        await tester.pumpWidget(
+          _wrapPanel(
+            width: 280,
+            height: 500,
+            child: OrchestratorSidePanel(runtime: runtime),
+          ),
+        );
+        await _settleDock(tester);
+        expect(tester.takeException(), isNull);
+
+        for (final key in const [
+          'orchestrator-tab-overview',
+          'orchestrator-tab-board',
+          'orchestrator-tab-graph',
+          'orchestrator-coordinator-pause',
+          'orchestrator-dock-pause-all',
+        ]) {
+          final finder = find.byKey(ValueKey(key));
+          expect(finder, findsOneWidget, reason: 'missing $key at 280px');
+          final rect = tester.getRect(finder);
+          expect(
+            rect.left,
+            greaterThanOrEqualTo(0.0),
+            reason: '$key clipped on left',
+          );
+          expect(
+            rect.right,
+            lessThanOrEqualTo(280.0 + 0.01),
+            reason: '$key overflows 280px (right=${rect.right})',
+          );
+        }
+
+        // Verify buttons are genuinely hittable at 280px.
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-dock-pause-all')),
+        );
+        await _settleDock(tester);
+        expect(host.pausedMembers, ['w1', 'w2']);
+
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-coordinator-pause')),
+        );
+        await _settleDock(tester);
+        expect(host.pauseCoordinatorCalls, 1);
+      },
+    );
     testWidgets(
       'per-member inline pause/resume updates 已暂停 status without opening member conversation',
       (tester) async {
@@ -2506,6 +2871,40 @@ void main() {
             )
             .painter!;
         expect(painter3.shouldRepaint(painter2), isTrue);
+      },
+    );
+
+    testWidgets(
+      'OrchestratorBoardFeed(fillHeight: true) degrades safely under unbounded vertical constraints',
+      (tester) async {
+        final ts = DateTime.utc(2026, 12, 28, 10, 0);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: OrchestratorBoardFeed(
+                  fillHeight: true,
+                  messages: [
+                    OrchestratorBoardMessage(
+                      seq: 1,
+                      ts: ts,
+                      from: 'alice',
+                      text: 'Unbounded scroll safety test',
+                    ),
+                  ],
+                  members: const [],
+                ),
+              ),
+            ),
+          ),
+        );
+        await _settleDock(tester);
+        expect(tester.takeException(), isNull);
+        expect(
+          find.textContaining('Unbounded scroll safety test'),
+          findsOneWidget,
+        );
       },
     );
 

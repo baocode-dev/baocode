@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
 import 'package:flutter/material.dart';
 
 import '../../base/give_way_row.dart';
@@ -273,12 +273,19 @@ class OrchestratorRunningBar extends StatefulWidget {
   /// Maximum overlapping circular kernel icons rendered before overflowing.
   static const int maxVisibleIcons = 4;
 
+  /// Incremented on every [_OrchestratorRunningBarState.build] call; exposed
+  /// for rebuild-gating regression tests.
+  @visibleForTesting
+  static int debugBuildCount = 0;
+
   @override
   State<OrchestratorRunningBar> createState() => _OrchestratorRunningBarState();
 }
 
 class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
   _RunningBarSummary _summary = _RunningBarSummary.hidden;
+  OrchestratorSnapshot? _lastSnapshot;
+  bool _lastEnabled = false;
 
   @override
   void initState() {
@@ -286,24 +293,41 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
     _attachRuntime(widget.runtime);
   }
 
+  void _syncSummaryFrom(OrchestratorRuntime? runtime) {
+    if (runtime == null) {
+      _lastSnapshot = null;
+      _lastEnabled = false;
+      _summary = _RunningBarSummary.hidden;
+      return;
+    }
+    final snapshot = runtime.snapshot;
+    final enabled = runtime.isEnabled;
+    if (identical(snapshot, _lastSnapshot) && enabled == _lastEnabled) {
+      return;
+    }
+    _lastSnapshot = snapshot;
+    _lastEnabled = enabled;
+    _summary = _computeRunningBarSummary(snapshot, enabled: enabled);
+  }
+
   void _attachRuntime(OrchestratorRuntime? runtime) {
     runtime?.addListener(_onRuntimeChanged);
-    _summary = runtime == null
-        ? _RunningBarSummary.hidden
-        : _computeRunningBarSummary(
-            runtime.snapshot,
-            enabled: runtime.isEnabled,
-          );
+    _lastSnapshot = null;
+    _syncSummaryFrom(runtime);
   }
 
   void _onRuntimeChanged() {
     if (!mounted) return;
     final runtime = widget.runtime;
     if (runtime == null) return;
-    final next = _computeRunningBarSummary(
-      runtime.snapshot,
-      enabled: runtime.isEnabled,
-    );
+    final snapshot = runtime.snapshot;
+    final enabled = runtime.isEnabled;
+    if (identical(snapshot, _lastSnapshot) && enabled == _lastEnabled) {
+      return;
+    }
+    _lastSnapshot = snapshot;
+    _lastEnabled = enabled;
+    final next = _computeRunningBarSummary(snapshot, enabled: enabled);
     if (next == _summary) return;
     setState(() => _summary = next);
   }
@@ -314,6 +338,8 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
     if (!identical(oldWidget.runtime, widget.runtime)) {
       oldWidget.runtime?.removeListener(_onRuntimeChanged);
       _attachRuntime(widget.runtime);
+    } else {
+      _syncSummaryFrom(widget.runtime);
     }
   }
 
@@ -354,13 +380,7 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
 
   @override
   Widget build(BuildContext context) {
-    final runtime = widget.runtime;
-    _summary = runtime == null
-        ? _RunningBarSummary.hidden
-        : _computeRunningBarSummary(
-            runtime.snapshot,
-            enabled: runtime.isEnabled,
-          );
+    OrchestratorRunningBar.debugBuildCount++;
 
     if (!_summary.visible) {
       return const SizedBox(
@@ -373,63 +393,74 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
     final l10n = context.l10n;
     final radius = BorderRadius.circular(DockRadius.pill);
     final warningText = _alertText(l10n, summary);
+    final interactive = widget.onTap != null;
+
+    Widget buildBar({required bool hovered}) {
+      final effectiveHover = interactive && hovered;
+      final cutoutColor = _cutoutRingColor(hovered: effectiveHover);
+      final pill = OpticalHoverRim.card(
+        borderRadius: radius,
+        margin: const EdgeInsets.symmetric(horizontal: 10),
+        showInnerTopHighlight: true,
+        enabled: interactive,
+        hovered: effectiveHover,
+        clipBehavior: Clip.antiAlias,
+        fallbackDecoration: BoxDecoration(
+          color: effectiveHover ? AppColors.bubbleHover : AppColors.bubbleFill,
+          borderRadius: radius,
+          border: Border.all(color: AppColors.bubbleBorder()),
+        ),
+        child: SizedBox(
+          height: DockBar.innerHeight,
+          child: Padding(
+            padding: EdgeInsets.only(
+              left: summary.runningCount > 0 ? 7 : 11,
+              right: 10,
+            ),
+            child: _buildRow(
+              context,
+              l10n: l10n,
+              summary: summary,
+              warningText: warningText,
+              cutoutColor: cutoutColor,
+              hovered: effectiveHover,
+              interactive: interactive,
+            ),
+          ),
+        ),
+      );
+
+      if (!interactive) {
+        return KeyedSubtree(
+          key: const ValueKey('orchestrator-running-bar'),
+          child: pill,
+        );
+      }
+      return Tooltip(
+        message: l10n.orchestratorOpenSidePanel,
+        waitDuration: const Duration(milliseconds: 500),
+        child: Semantics(
+          button: true,
+          label: l10n.orchestratorOpenSidePanel,
+          child: GestureDetector(
+            key: const ValueKey('orchestrator-running-bar'),
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onTap,
+            child: pill,
+          ),
+        ),
+      );
+    }
 
     return Padding(
       key: const ValueKey('orchestrator-running-bar-slot'),
       padding: const EdgeInsets.only(bottom: 8),
-      child: HoverBuilder(
-        cursor: widget.onTap != null
-            ? SystemMouseCursors.click
-            : SystemMouseCursors.basic,
-        builder: (context, hovered) {
-          final cutoutColor = _cutoutRingColor(hovered: hovered);
-          final pill = OpticalHoverRim.card(
-            borderRadius: radius,
-            margin: const EdgeInsets.symmetric(horizontal: 10),
-            showInnerTopHighlight: true,
-            enabled: true,
-            hovered: hovered,
-            clipBehavior: Clip.antiAlias,
-            fallbackDecoration: BoxDecoration(
-              color: hovered ? AppColors.bubbleHover : AppColors.bubbleFill,
-              borderRadius: radius,
-              border: Border.all(color: AppColors.bubbleBorder()),
-            ),
-            child: SizedBox(
-              height: DockBar.innerHeight,
-              child: Padding(
-                padding: EdgeInsets.only(
-                  left: summary.runningCount > 0 ? 7 : 11,
-                  right: 10,
-                ),
-                child: _buildRow(
-                  context,
-                  l10n: l10n,
-                  summary: summary,
-                  warningText: warningText,
-                  cutoutColor: cutoutColor,
-                  hovered: hovered,
-                ),
-              ),
-            ),
-          );
-
-          return Tooltip(
-            message: l10n.orchestratorOpenSidePanel,
-            waitDuration: const Duration(milliseconds: 500),
-            child: Semantics(
-              button: widget.onTap != null,
-              label: l10n.orchestratorOpenSidePanel,
-              child: GestureDetector(
-                key: const ValueKey('orchestrator-running-bar'),
-                behavior: HitTestBehavior.opaque,
-                onTap: widget.onTap,
-                child: pill,
-              ),
-            ),
-          );
-        },
-      ),
+      child: interactive
+          ? HoverBuilder(
+              cursor: SystemMouseCursors.click,
+              builder: (context, hovered) => buildBar(hovered: hovered),
+            )
+          : buildBar(hovered: false),
     );
   }
 
@@ -440,6 +471,7 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
     required String? warningText,
     required Color cutoutColor,
     required bool hovered,
+    required bool interactive,
   }) {
     final hasRunning = summary.runningCount > 0;
     final overflow = summary.overflow;
@@ -585,17 +617,18 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
               ),
             ),
           ),
-        GiveWay(
-          Padding(
-            padding: const EdgeInsetsDirectional.only(start: 6),
-            child: Icon(
-              Codicons.chevronRight,
-              size: 13.5,
-              color: hovered ? AppColors.textMuted : AppColors.textFaint,
+        if (interactive)
+          GiveWay(
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 6),
+              child: Icon(
+                Codicons.chevronRight,
+                size: 13.5,
+                color: hovered ? AppColors.textMuted : AppColors.textFaint,
+              ),
             ),
+            priority: 0,
           ),
-          priority: 0,
-        ),
       ],
     );
   }
@@ -693,7 +726,9 @@ class _AnimatedKernelBadge extends StatefulWidget {
 class _AnimatedKernelBadgeState extends State<_AnimatedKernelBadge>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
-  late final Animation<double> _progress;
+  late final CurvedAnimation _progress;
+  late final Animation<Offset> _slideAnimation;
+  late final Animation<double> _scaleAnimation;
   bool _started = false;
 
   @override
@@ -710,6 +745,11 @@ class _AnimatedKernelBadgeState extends State<_AnimatedKernelBadge>
       parent: _controller,
       curve: Interval(delayMs / totalMs, 1.0, curve: Curves.easeOutCubic),
     );
+    _slideAnimation = Tween<Offset>(
+      begin: const Offset(-0.22, 0),
+      end: Offset.zero,
+    ).animate(_progress);
+    _scaleAnimation = Tween<double>(begin: 0.65, end: 1.0).animate(_progress);
   }
 
   @override
@@ -732,6 +772,7 @@ class _AnimatedKernelBadgeState extends State<_AnimatedKernelBadge>
 
   @override
   void dispose() {
+    _progress.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -747,12 +788,9 @@ class _AnimatedKernelBadgeState extends State<_AnimatedKernelBadge>
     return FadeTransition(
       opacity: _progress,
       child: SlideTransition(
-        position: Tween<Offset>(
-          begin: const Offset(-0.22, 0),
-          end: Offset.zero,
-        ).animate(_progress),
+        position: _slideAnimation,
         child: ScaleTransition(
-          scale: Tween<double>(begin: 0.65, end: 1.0).animate(_progress),
+          scale: _scaleAnimation,
           child: Container(
             width: _KernelBadgeStack.badgeSize,
             height: _KernelBadgeStack.badgeSize,

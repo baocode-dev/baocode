@@ -3,10 +3,12 @@ import 'dart:async';
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/session_links.dart';
+import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/side_panel/side_panel_controller.dart';
 import 'package:baocode/chat/side_panel/side_panel_view.dart';
 import 'package:baocode/ide/file_service.dart';
 import 'package:baocode/ide/ide_notifications.dart';
+import 'package:baocode/ide/tab_strip_scroll.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
@@ -16,9 +18,16 @@ import 'package:baocode/orchestrator/ui/orchestrator_running_bar.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_side_panel.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/usage/usage_ledger.dart';
+import 'package:baocode/usage/usage_record.dart';
+import 'package:baocode/workbench.dart';
+import 'package:baocode/workspace/chat_grid.dart' show PaneSide;
+import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../ide/git/fake_git.dart';
 
 class _NoopFiles implements IdeFileService {
   @override
@@ -315,6 +324,332 @@ void main() {
         find.byKey(const ValueKey(('page', SidePanelSection.changes))),
         findsOneWidget,
       );
+      expect(panel.tabsOf(orchSession).section, SidePanelSection.changes);
+    },
+  );
+
+  test('effectiveSection & closeCurrent normalize unavailable orchestrator section to changes and close active diff without hiding panel', () {
+    final panel = AgentSidePanel();
+    addTearDown(panel.dispose);
+    final chat = Object();
+
+    // Open a diff tab on Changes, then move to orchestrator section.
+    panel.open(
+      chat,
+      const FileOpenRequest('/workspace/orch-test/a.dart', diff: true),
+    );
+    panel.showSection(chat, SidePanelSection.orchestrator);
+    expect(panel.isShown, isTrue);
+    expect(panel.tabsOf(chat).section, SidePanelSection.orchestrator);
+    expect(panel.tabsOf(chat).activeDiff?.path, '/workspace/orch-test/a.dart');
+
+    // Orchestrator becomes unavailable -> closeCurrent acts on Changes and
+    // closes only the diff tab while keeping the side panel open.
+    panel.closeCurrent(chat, orchestratorAvailable: false);
+    expect(panel.tabsOf(chat).section, SidePanelSection.changes);
+    expect(panel.tabsOf(chat).activeDiff, isNull);
+    expect(panel.isShown, isTrue);
+
+    // A second closeCurrent with no remaining tab hides the panel.
+    panel.closeCurrent(chat, orchestratorAvailable: false);
+    expect(panel.isShown, isFalse);
+  });
+
+  test('AgentSidePanel.toggleSection handles hidden, already-shown, gaveWay, and multi-pane isolation', () {
+    final panel = AgentSidePanel();
+    addTearDown(panel.dispose);
+    final sessionA = Object();
+    final sessionB = Object();
+
+    // Single-pane hidden -> opens orchestrator section.
+    panel.toggleSection(
+      sessionA,
+      SidePanelSection.orchestrator,
+      currentlyShown: false,
+    );
+    expect(panel.isShown, isTrue);
+    expect(panel.tabsOf(sessionA).section, SidePanelSection.orchestrator);
+
+    // Narrow-window gaveWay (panel.isShown is true, currentlyShown is false)
+    // -> asks again (bumps asks) instead of hiding!
+    final asksBefore = panel.asks;
+    panel.setGaveWay(null, true);
+    panel.toggleSection(
+      sessionA,
+      SidePanelSection.orchestrator,
+      currentlyShown: false,
+    );
+    expect(panel.isShown, isTrue);
+    expect(panel.asks, greaterThan(asksBefore));
+
+    // Visible on orchestrator -> hides.
+    panel.toggleSection(
+      sessionA,
+      SidePanelSection.orchestrator,
+      currentlyShown: true,
+    );
+    expect(panel.isShown, isFalse);
+
+    // Multi-pane isolation: toggling sessionA leaves sessionB untouched.
+    Object? activePane = sessionA;
+    panel.pane = () => activePane;
+    panel.singlePane = () => false;
+
+    panel.toggleSection(
+      sessionA,
+      SidePanelSection.orchestrator,
+      currentlyShown: false,
+    );
+    expect(panel.shownIn(sessionA), isTrue);
+    expect(panel.shownIn(sessionB), isFalse);
+
+    panel.toggleSection(
+      sessionA,
+      SidePanelSection.orchestrator,
+      currentlyShown: true,
+    );
+    expect(panel.shownIn(sessionA), isFalse);
+    expect(panel.shownIn(sessionB), isFalse);
+  });
+
+  testWidgets(
+    '_SectionBar at 280px minWidth with files/changes/terminal/usage/orchestrator/plan and multiple badges has zero RenderFlex overflow',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final beforeLedger = UsageLedger.current;
+      final ledger = UsageLedger.current = UsageLedger(MemoryUsageStorage());
+      addTearDown(() {
+        ledger.dispose();
+        UsageLedger.current = beforeLedger;
+      });
+
+      final host = _MutableProbeHost();
+      final session = _makeSession(id: 'narrow-bar-1', host: host);
+      final panel = AgentSidePanel();
+      final notifications = IdeNotifications();
+      final fakeGit = FakeGit('/workspace/orch-test')
+        ..status =
+            '## main...origin/main\x00'
+            '${[for (var i = 0; i < 20; i++) ' M lib/f$i.dart\x00'].join()}';
+      final git = fakeGit.repository();
+      await git.refresh(force: true);
+      addTearDown(() {
+        session.dispose();
+        panel.dispose();
+        notifications.dispose();
+        git.dispose();
+      });
+
+      // Enable usage tab, orchestrator tab with 5 running workers, and plan tab.
+      ledger.record(
+        UsageCall(
+          at: DateTime.now(),
+          duration: const Duration(seconds: 1),
+          status: 200,
+          provider: 'gw',
+          providerName: 'GW',
+          model: 'gpt-5',
+          session: session.sessionId,
+          requestClass: UsageClass.main,
+        ),
+      );
+      ledger.flush();
+
+      session.enterOrchestratorMode();
+      for (var i = 1; i <= 5; i++) {
+        host.setProbe(
+          'w$i',
+          const OrchestratorLiveProbe(isOpen: true, isStreaming: true),
+        );
+        await session.orchestrator.recordSpawn(
+          name: 'w$i',
+          sessionId: 'sid-w$i',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          brief: 'task $i',
+        );
+      }
+      panel.open(
+        session,
+        const FileOpenRequest('/workspace/orch-test/plan.md', plan: true),
+      );
+      panel.showSection(session, SidePanelSection.orchestrator);
+
+      for (final withChrome in const [false, true]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SizedBox(
+                width: AgentSidePanel.minWidth,
+                height: 600,
+                child: AgentSidePanelView(
+                  panel: panel,
+                  session: session,
+                  files: _NoopFiles(),
+                  git: git,
+                  notifications: notifications,
+                  titleBarInset: withChrome ? 68 : 0,
+                  leading: withChrome
+                      ? const SizedBox(width: 22, height: 22)
+                      : null,
+                ),
+              ),
+            ),
+          ),
+        );
+        for (var i = 0; i < 4; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'overflow at 280px (withChrome=$withChrome)',
+        );
+        expect(find.byType(TabStripScroll), findsOneWidget);
+        expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+      }
+    },
+  );
+
+  testWidgets(
+    'Workbench _openOrchestratorPanel handles normal toggle, narrow gaveWay overlay, multi-pane split, and IDE embedded handoff back to chat',
+    (tester) async {
+      tester.view.physicalSize = const Size(1600, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final workspace = Workspace.mock();
+      addTearDown(workspace.dispose);
+      final thread = workspace.current!;
+      final project = thread.project;
+      final session = thread.session;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Workbench(workspace: workspace),
+        ),
+      );
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+
+      // Enable orchestrator mode and raise an immediate stall alert so the
+      // minimalist running bar is visible in the live Workbench tree.
+      session.enterOrchestratorMode();
+      session.orchestrator.recordStallAlert(
+        OrchestratorStallAlert(
+          seq: 1,
+          reason: '等待确认',
+          createdAt: DateTime.utc(2026, 12, 30, 12, 0),
+        ),
+      );
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+
+      // 1. Normal chat view: tap running bar opens OrchestratorSidePanel; tap again hides it.
+      expect(find.byType(OrchestratorSidePanel), findsNothing);
+      final bar = find.byKey(const ValueKey('orchestrator-running-bar'));
+      expect(bar, findsOneWidget);
+      await tester.tap(bar);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+
+      await tester.tap(bar);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(find.byType(OrchestratorSidePanel), findsNothing);
+
+      // 2. Narrow window where side panel gaveWay: tapping bar opens overlay!
+      await tester.tap(bar);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+
+      // Shrink window below minChat + minWidth so side panel gives way.
+      tester.view.physicalSize = const Size(520, 900);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 320));
+      await tester.pump();
+      expect(find.byType(OrchestratorSidePanel), findsNothing);
+
+      // Tapping running bar while gaveWay asks again -> opens overlay!
+      await tester.tap(bar);
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+
+      // Restore wide window and close panel.
+      tester.view.physicalSize = const Size(1600, 900);
+      await tester.pump();
+      await tester.tap(bar);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(find.byType(OrchestratorSidePanel), findsNothing);
+
+      // 3. Multi-pane split: tapping the orchestrator pane's running bar
+      //    focuses that pane and opens its own OrchestratorSidePanel.
+      final secondThread = workspace.threads.firstWhere(
+        (t) => !identical(t, thread),
+      );
+      workspace.openBeside(secondThread, thread, PaneSide.right);
+      workspace.select(secondThread);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(workspace.grid.length, 2);
+      expect(identical(workspace.current, secondThread), isTrue);
+
+      await tester.tap(bar);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(identical(workspace.current, thread), isTrue);
+      expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+
+      // Close split pane so we return to single-pane before IDE handoff check.
+      workspace.closePane(secondThread);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+
+      // 4. Embedded IDE mode: running bar stays interactive, exits IDE back
+      //    to chat layout, and opens OrchestratorSidePanel!
+      workspace.openIdeFolder(project.path);
+      workspace.openIdeChat(project.path, thread);
+      workspace.layout = WorkspaceLayout.ide;
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(workspace.layout, WorkspaceLayout.ide);
+      final ideBar = find.byKey(const ValueKey('orchestrator-running-bar'));
+      expect(ideBar, findsOneWidget);
+      expect(find.byIcon(Codicons.chevronRight), findsWidgets);
+
+      await tester.tap(ideBar);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(workspace.layout, WorkspaceLayout.chat);
+      expect(find.byType(OrchestratorSidePanel), findsOneWidget);
     },
   );
 
