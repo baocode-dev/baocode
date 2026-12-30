@@ -361,16 +361,27 @@ void main() {
         expect(mountedRows, greaterThan(2));
         expect(mountedRows, lessThan(30));
 
-        // Horizontal poster filter strip also mounts only visible chips, NOT
-        // all 251 posters!
-        final mountedChips = _countKeyPrefix(tester, 'board-filter-');
-        expect(mountedChips, greaterThan(2));
-        expect(mountedChips, lessThan(25));
+        // Poster filter strip is removed.
+        expect(_countKeyPrefix(tester, 'board-filter-'), 0);
+
+        bool isJumpVisible() =>
+            tester
+                    .widget<AnimatedOpacity>(
+                      find.byKey(const ValueKey('board-jump-latest-opacity')),
+                    )
+                    .opacity ==
+                1.0 &&
+            !tester
+                .widget<IgnorePointer>(
+                  find.byKey(const ValueKey('board-jump-latest-ignore')),
+                )
+                .ignoring;
 
         // Auto-scrolled to the latest message (#3000); earliest (#2) is NOT
-        // mounted.
+        // mounted and scroll-to-bottom button is hidden.
         expect(find.byKey(const ValueKey('board-msg-3000')), findsOneWidget);
         expect(find.byKey(const ValueKey('board-msg-2')), findsNothing);
+        expect(isJumpVisible(), isFalse);
 
         // Appending a new message while at bottom auto-follows to #3001.
         await runtime.postMessage(
@@ -380,7 +391,7 @@ void main() {
         await _pumpFrames(tester);
         expect(find.byKey(const ValueKey('board-msg-3001')), findsOneWidget);
 
-        // Scroll up to top -> #2 mounts, #3001 unmounts, jump-latest appears.
+        // Scroll up to top -> #2 mounts, #3001 unmounts, jump-to-bottom appears.
         final boardScroll = find.byKey(
           const ValueKey('orchestrator-board-scroll'),
         );
@@ -390,18 +401,18 @@ void main() {
 
         expect(find.byKey(const ValueKey('board-msg-2')), findsOneWidget);
         expect(find.byKey(const ValueKey('board-msg-3001')), findsNothing);
-        expect(find.byKey(const ValueKey('board-jump-latest')), findsOneWidget);
+        expect(isJumpVisible(), isTrue);
 
-        // Appending #3002 while scrolled up shows `最新 (+1)`.
+        // Appending #3002 while scrolled up keeps button visible without yanking.
         await runtime.postMessage(from: 'w-002', text: '@w-001 验证未读计数与引用跳转 #2');
         await _pumpFrames(tester);
-        expect(find.text('最新 (+1)'), findsOneWidget);
+        expect(isJumpVisible(), isTrue);
 
-        // Tapping `最新 (+1)` jumps straight back to #3002 cleanly.
+        // Tapping circular jump-to-bottom jumps straight back to #3002 cleanly.
         await tester.tap(find.byKey(const ValueKey('board-jump-latest')));
         await _pumpFrames(tester);
         expect(find.byKey(const ValueKey('board-msg-3002')), findsOneWidget);
-        expect(find.byKey(const ValueKey('board-jump-latest')), findsNothing);
+        expect(isJumpVisible(), isFalse);
 
         // Clicking `#2` citation inside `#3002` jumps directly to `#2` and
         // highlights it without mounting all 3000 rows!
@@ -424,16 +435,6 @@ void main() {
             .evaluate()
             .length;
         expect(mountedAfterJump, lessThan(30));
-
-        // Poster filter narrows messages and resets cleanly to `全部`.
-        // Note: `w-103` is the first worker poster in chronological order
-        // (while `w-001` is far right and lazily culled until scrolled).
-        expect(find.byKey(const ValueKey('board-filter-w-001')), findsNothing);
-        await tester.tap(find.byKey(const ValueKey('board-filter-w-103')));
-        await _pumpFrames(tester);
-        expect(find.byKey(const ValueKey('board-msg-3002')), findsNothing);
-        await tester.tap(find.byKey(const ValueKey('board-filter-all')));
-        await _pumpFrames(tester);
         expect(tester.takeException(), isNull);
       },
     );
@@ -996,15 +997,9 @@ void main() {
         expect(find.textContaining('Board A 原始消息 2'), findsOneWidget);
 
         // Replace with Board B (same seq 1,2 + extra seq 3) -> MUST rebuild
-        // cleanly with zero Board A posters or text remaining.
+        // cleanly with zero Board A text remaining.
         await tester.pumpWidget(wrapFeed(boardBMessages));
         await _pumpFrames(tester);
-        expect(find.byKey(const ValueKey('board-filter-alpha')), findsNothing);
-        expect(find.byKey(const ValueKey('board-filter-beta')), findsOneWidget);
-        expect(
-          find.byKey(const ValueKey('board-filter-gamma')),
-          findsOneWidget,
-        );
         expect(find.textContaining('Board A'), findsNothing);
         expect(find.textContaining('Board B 全新消息 3'), findsOneWidget);
 
