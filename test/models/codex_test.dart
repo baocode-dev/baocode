@@ -251,6 +251,23 @@ void main() {
       expect(usage.usedUp(now), isTrue);
     });
 
+    test('a server limit uses the reset of the exhausted windows', () {
+      final short = now.add(const Duration(minutes: 10));
+      final week = now.add(const Duration(days: 2));
+      CodexUsage usage(double hoursUsed, double weekUsed) => CodexUsage(
+        at: now,
+        limitReached: true,
+        primary: CodexWindow(usedPercent: hoursUsed, resetsAt: short),
+        secondary: CodexWindow(usedPercent: weekUsed, resetsAt: week),
+      );
+
+      expect(usage(100, 40).limitedUntil, short);
+      expect(usage(40, 100).limitedUntil, week);
+      expect(usage(100, 100).limitedUntil, week);
+      // No window explains the rejection: keep the conservative deadline.
+      expect(usage(99, 40).limitedUntil, week);
+    });
+
     test('extra credits relax a full five-hour window only when opted in', () {
       CodexUsage fiveHoursFull({
         bool allowed = true,
@@ -317,12 +334,12 @@ void main() {
       expect(
         fiveHoursFull(allowed: false)
             .limitedUntilWhen(useCreditsAfterFiveHours: true),
-        isNotNull,
+        now.add(const Duration(minutes: 10)),
       );
       expect(
         fiveHoursFull(limitReached: true)
             .limitedUntilWhen(useCreditsAfterFiveHours: true),
-        isNotNull,
+        now.add(const Duration(minutes: 10)),
       );
       expect(
         fiveHoursFull(secondaryUsed: 100)
