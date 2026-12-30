@@ -910,6 +910,7 @@ class TextMateDocument extends ChangeNotifier {
   }
 
   void _completeTokenizedIfReady() {
+    if (_tokenized == null && _heuristic == null) return;
     if (!isTokenized) return;
     _heuristic = null;
     final waiting = _tokenized;
