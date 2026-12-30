@@ -828,6 +828,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       OpenRequests.listen((paths) => unawaited(_openPaths(paths)));
       _workspace.addListener(_syncRecentMenu);
       _syncRecentMenu();
+      _workspace.addListener(_consumeOrchestratorPanelRequest);
+      _consumeOrchestratorPanelRequest();
       _lifecycle = AppLifecycleListener(
         onResume: () => unawaited(_workspace.refresh()),
       );
@@ -1430,6 +1432,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (_main) {
       OpenRequests.stop();
       _workspace.removeListener(_syncRecentMenu);
+      _workspace.removeListener(_consumeOrchestratorPanelRequest);
     }
     widget.settings?.files?.changes.removeListener(_settingsFilesChanged);
     _notifications.dispose();
@@ -4755,18 +4758,25 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (thread != null) _sidePanel.showSection(thread.session, section);
   }
 
+  void _consumeOrchestratorPanelRequest() {
+    final thread = _workspace.takeOrchestratorPanelRequest();
+    if (thread == null || !mounted) return;
+    _closeCustomize();
+    if (!identical(thread, _workspace.current)) _workspace.select(thread);
+    _sidePanel.showSection(thread.session, SidePanelSection.orchestrator);
+  }
+
   /// Opens the right side panel directly onto [SidePanelSection.orchestrator]
   /// for [thread], or hides it if that section is already visible.
   ///
   /// When invoked from an IDE-embedded chat ([fromIde]), exits the IDE overlay
-  /// back to the chat view first and forces the Orchestrator side panel open.
+  /// back to the chat view first (or dispatches to the main chat window when
+  /// running inside a detached IDE window) and forces the Orchestrator side
+  /// panel open.
   void _openOrchestratorPanel(AgentThread thread, {bool fromIde = false}) {
     if (fromIde) {
       if (_ideWindow) {
-        if (!identical(thread, _workspace.current)) {
-          _workspace.select(thread);
-        }
-        _sidePanel.showSection(thread.session, SidePanelSection.orchestrator);
+        _workspace.requestOrchestratorPanel(thread);
         _windows?.showChat();
         return;
       }

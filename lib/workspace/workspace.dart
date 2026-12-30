@@ -1433,6 +1433,24 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// BaoCode; see AppWindows.openAgent): what [isShown] counts too.
   Set<AgentThread> _windowAgents = const {};
 
+  AgentThread? _pendingOrchestratorPanelThread;
+
+  /// Requests the main chat window to select [thread] and open its right side
+  /// panel onto `SidePanelSection.orchestrator` (used by detached IDE windows
+  /// whose own side panel is not mounted).
+  void requestOrchestratorPanel(AgentThread thread) {
+    _pendingOrchestratorPanelThread = thread;
+    if (!identical(thread, current)) select(thread);
+    if (_pendingOrchestratorPanelThread != null) notifyListeners();
+  }
+
+  /// Consumes any one-shot [requestOrchestratorPanel] request.
+  AgentThread? takeOrchestratorPanelRequest() {
+    final thread = _pendingOrchestratorPanelThread;
+    _pendingOrchestratorPanelThread = null;
+    return thread;
+  }
+
   void showAgentWindows(Iterable<AgentThread> threads) {
     _windowAgents = threads.toSet();
     if (_markShownSeen()) notifyListeners();
@@ -6531,6 +6549,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   @override
   void dispose() {
     _disposed = true;
+    _pendingOrchestratorPanelThread = null;
     // Not done, then: nothing of them changed (see [_later]).
     for (final timer in _waiting) {
       timer.cancel();

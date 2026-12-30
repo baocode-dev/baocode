@@ -20,14 +20,18 @@ import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/usage/usage_record.dart';
+import 'package:baocode/window/app_windows.dart';
+import 'package:baocode/window/window_settings.dart';
 import 'package:baocode/workbench.dart';
 import 'package:baocode/workspace/chat_grid.dart' show PaneSide;
+import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../ide/git/fake_git.dart';
+import '../../window/fake_window_host.dart';
 
 class _NoopFiles implements IdeFileService {
   @override
@@ -650,6 +654,130 @@ void main() {
       }
       expect(workspace.layout, WorkspaceLayout.chat);
       expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'detached IDE window (_ideWindow == true) dispatches OrchestratorRunningBar tap to main chat window and opens its OrchestratorSidePanel',
+    (tester) async {
+      tester.view.physicalSize = const Size(2400, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final workspace = Workspace.mock();
+      addTearDown(workspace.dispose);
+      final orchThread = workspace.current!;
+      final otherThread = workspace.threads.firstWhere(
+        (t) => !identical(t, orchThread),
+      );
+      final host = FakeWindowHost(tester.view);
+      final windows = AppWindows(
+        host: host,
+        workspace: workspace,
+        l10n: () => englishLocalizations,
+        store: MemoryPreferenceStore(),
+        settings: () => const WindowSettings(ideWindows: IdeWindows.separate),
+        isDirectory: (_) async => true,
+        nextFrame: () async {},
+      );
+      addTearDown(windows.dispose);
+      await windows.start();
+      final ideWindow = (await windows.showFolder(orchThread.project.path))!;
+
+      // Main chat window currently shows a different conversation with side panel closed.
+      workspace.select(otherThread);
+      workspace.openIdeChat(orchThread.project.path, orchThread);
+
+      const mainKey = ValueKey('main-chat-window');
+      const ideKey = ValueKey('detached-ide-window');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Row(
+            children: [
+              Expanded(
+                child: KeyedSubtree(
+                  key: mainKey,
+                  child: Workbench(
+                    workspace: workspace,
+                    windows: windows,
+                    window: windows.chat,
+                  ),
+                ),
+              ),
+              Expanded(
+                child: KeyedSubtree(
+                  key: ideKey,
+                  child: Workbench(
+                    workspace: workspace,
+                    windows: windows,
+                    window: ideWindow,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+
+      // Trigger orchestrator bar inside the detached IDE window's embedded chat.
+      orchThread.session.enterOrchestratorMode();
+      orchThread.session.orchestrator.recordStallAlert(
+        OrchestratorStallAlert(
+          seq: 1,
+          reason: '等待确认',
+          createdAt: DateTime.utc(2026, 12, 30, 12, 0),
+        ),
+      );
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+
+      final ideBar = find.descendant(
+        of: find.byKey(ideKey),
+        matching: find.byKey(const ValueKey('orchestrator-running-bar')),
+      );
+      expect(ideBar, findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(mainKey),
+          matching: find.byType(OrchestratorSidePanel),
+        ),
+        findsNothing,
+      );
+
+      host.log.clear();
+      await tester.tap(ideBar);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+
+      // Detached IDE window focused main chat window, switched it to orchThread,
+      // and opened the main chat window's real OrchestratorSidePanel.
+      expect(host.log, contains('focus ${windows.chat.viewId}'));
+      expect(identical(workspace.current, orchThread), isTrue);
+      expect(
+        find.descendant(
+          of: find.byKey(mainKey),
+          matching: find.byType(OrchestratorSidePanel),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(ideKey),
+          matching: find.byType(OrchestratorSidePanel),
+        ),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
     },
   );
 
