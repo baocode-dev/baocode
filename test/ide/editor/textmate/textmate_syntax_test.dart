@@ -664,4 +664,41 @@ class A {
     expect(await isolated.colorize('typescript', 'let x;'), isNotNull);
     expect(TextMateWorker.debugCreated, created);
   });
+
+  test('waitUntilTokenized resolves after all lines tokenize, on missing grammar, and on dispose', () async {
+    final dartId = (await syntax.languageIdForPath('/w/sample.dart'))!;
+    final doc = syntax.open(
+      dartId,
+      DocumentSnapshot("const x = 1;\n// comment\n\nfinal s = 'hi';"),
+    )!;
+    addTearDown(doc.dispose);
+    expect(doc.isTokenized, isFalse);
+    await doc.waitUntilTokenized().timeout(const Duration(seconds: 5));
+    expect(doc.isTokenized, isTrue);
+    for (var line = 1; line <= 4; line++) {
+      expect(doc.lineTokens(line), isNotNull);
+    }
+
+    // Empty document (e.g. original side of a newly created file) still settles.
+    final emptyDoc = syntax.open(dartId, DocumentSnapshot(''))!;
+    addTearDown(emptyDoc.dispose);
+    await emptyDoc.waitUntilTokenized().timeout(const Duration(seconds: 5));
+    expect(emptyDoc.isTokenized, isTrue);
+
+    // Unknown grammar id resolves via TextMateNoGrammar instead of hanging.
+    final missing = syntax.open(
+      'no-such-grammar-id',
+      DocumentSnapshot('plain text'),
+    )!;
+    addTearDown(missing.dispose);
+    await missing.waitUntilTokenized().timeout(const Duration(seconds: 5));
+    expect(missing.isTokenized, isTrue);
+
+    // Disposing mid-flight unblocks any waiter immediately.
+    final shortLived = syntax.open(dartId, DocumentSnapshot('final y = 2;'))!;
+    final waiter = shortLived.waitUntilTokenized();
+    shortLived.dispose();
+    await waiter.timeout(const Duration(seconds: 1));
+    expect(shortLived.isTokenized, isTrue);
+  });
 }

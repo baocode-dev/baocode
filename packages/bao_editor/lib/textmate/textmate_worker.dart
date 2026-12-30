@@ -180,6 +180,14 @@ class TextMateColorized extends TextMateResponse {
   final List<Uint32List>? lines;
 }
 
+/// No grammar could be loaded for [documentId] at [versionId].
+class TextMateNoGrammar extends TextMateResponse {
+  const TextMateNoGrammar(this.documentId, this.versionId);
+
+  final int documentId;
+  final int versionId;
+}
+
 /// Something went wrong in the worker (upstream logs these).
 class TextMateWorkerError extends TextMateResponse {
   const TextMateWorkerError(this.message);
@@ -446,6 +454,10 @@ class _Document implements TextMateModelTokenizerHost {
   }) => _worker._send(
     TextMateTokens(documentId, versionId, tokens, heuristic: heuristic),
   );
+
+  @override
+  void onNoGrammar(int versionId) =>
+      _worker._send(TextMateNoGrammar(documentId, versionId));
 }
 
 /// Where the UI isolate talks to a worker.

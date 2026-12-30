@@ -12,6 +12,7 @@ import 'package:image/image.dart' as img;
 import '../../icons/brand_logos.dart';
 import '../../icons/icon_library.dart';
 import '../../icons/site_icons.dart';
+import '../../ide/ide_code_diff.dart' show IdeCodeDiffState;
 import '../../images/image_steps.dart' show imageSourceOf;
 import '../../l10n/l10n.dart';
 import '../../models/model_icons.dart'
@@ -97,8 +98,8 @@ const _maxReplyHeight = 32768;
 const _maxImagePixels = 32 * 1024 * 1024;
 const _windowsMaxImagePixels = 16 * 1024 * 1024;
 
-/// Upper bound on waiting for async markdown children (syntax highlighting,
-/// Mermaid diagrams, SVG icons) before snapshotting.
+/// Upper bound on waiting for async snapshot children (syntax highlighting,
+/// diff tokenization, Mermaid diagrams, SVG icons, images) before snapshotting.
 const _settleTimeout = Duration(seconds: 3);
 
 /// Cheap pre-flight volume ceilings enforced before prewarming images or
@@ -853,8 +854,9 @@ Future<ImageAttachment?> renderSelectionBlocksImage(
   }
 
   /// Inspects the mounted offscreen element tree for any async SVG, raster
-  /// image, file-image read, or file-existence probe that has not painted yet,
-  /// and tracks its completion handle deterministically.
+  /// image, file-image read, file-existence probe, or diff syntax highlighting
+  /// that has not painted yet, and tracks its completion handle
+  /// deterministically.
   ///
   /// Returns true if an already-byte-loaded SVG has not yet built its rendered
   /// picture (e.g. an SVG with an embedded raster `<image>` still decoding).
@@ -922,6 +924,12 @@ Future<ImageAttachment?> renderSelectionBlocksImage(
         ).take(widget.max)) {
           trackPendingFileRead(fileScope, path);
         }
+      } else if (element is StatefulElement &&
+          element.state is IdeCodeDiffState) {
+        final diffState = element.state as IdeCodeDiffState;
+        if (diffState.pendingSnapshotReady() case final pending?) {
+          if (awaitedFutures.add(pending)) trackAsset(pending);
+        }
       }
       element.visitChildren(visit);
     }
@@ -949,12 +957,13 @@ Future<ImageAttachment?> renderSelectionBlocksImage(
     await _drainMicrotasks();
     if (dirty) pump();
 
-    // Wait deterministically for async syntax highlighting, Mermaid layout
-    // queue, mounted SVGs, raster ImageStreams, file reads, and file-existence
-    // probes without blocking the UI thread or hanging indefinitely.
+    // Wait deterministically for async syntax highlighting (code blocks and
+    // diffs), Mermaid layout queue, mounted SVGs, raster ImageStreams, file
+    // reads, and file-existence probes without blocking the UI thread or
+    // hanging indefinitely.
     final deadline = DateTime.now().add(_settleTimeout);
     var passes = 0;
-    while (passes < 64 && DateTime.now().isBefore(deadline)) {
+    while (passes < 256 && DateTime.now().isBefore(deadline)) {
       passes++;
       if (dirty) {
         pump();

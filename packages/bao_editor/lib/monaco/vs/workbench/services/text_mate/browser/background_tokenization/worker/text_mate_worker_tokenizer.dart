@@ -38,6 +38,10 @@ abstract interface class TextMateModelTokenizerHost {
     List<(int lineNumber, Uint32List tokens)> tokens, {
     bool heuristic = false,
   });
+
+  /// Called when no grammar could be loaded for the document at [versionId],
+  /// so waiting callers know tokenization will not produce tokens.
+  void onNoGrammar(int versionId);
 }
 
 class TextMateWorkerTokenizer implements ITokenizedLines {
@@ -155,27 +159,29 @@ class TextMateWorkerTokenizer implements ITokenizedLines {
 
     if (_isDisposed ||
         languageId != _languageId ||
-        encodedLanguageId != _encodedLanguageId ||
-        r == null) {
+        encodedLanguageId != _encodedLanguageId) {
       return;
     }
 
-    final grammar = r.grammar;
+    final grammar = r?.grammar;
     if (grammar != null) {
       final tokenizationSupport = TokenizationSupportWithLineLimit(
         _encodedLanguageId,
-        TextMateTokenizationSupport(grammar, r.initialState, false),
+        TextMateTokenizationSupport(grammar, r!.initialState, false),
         _maxTokenizationLineLength,
       );
       _tokenizerWithStateStore = TokenizerWithStateStore(
         _lines.length,
         tokenizationSupport,
       );
+      if (_viewport case (final start, final end)?) {
+        tokenizeViewport(start, end);
+      }
+      _tokenize();
     } else {
       _tokenizerWithStateStore = null;
+      _host.onNoGrammar(_versionId);
     }
-    if (_viewport case (final start, final end)?) tokenizeViewport(start, end);
-    _tokenize();
   }
 
   void _tokenize() {

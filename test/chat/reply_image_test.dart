@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:bao_editor/textmate/textmate_syntax.dart';
 import 'package:baocode/chat/chat_feed.dart';
 import 'package:baocode/chat/chat_history_view.dart';
 import 'package:baocode/chat/chat_models.dart';
@@ -21,7 +22,8 @@ import 'package:baocode/platform/app_platform.dart';
 import 'package:baocode/settings/pages/appearance_page.dart';
 import 'package:baocode/settings/user_settings.dart';
 import 'package:baocode/theme/app_theme.dart';
-import 'package:baocode/theme/workbench_theme.dart' show themeColors;
+import 'package:baocode/theme/workbench_theme.dart'
+    show WorkbenchThemeService, themeColors;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -596,6 +598,140 @@ Updated `lib/main.dart` and attached [shot](chip.png):
           isTrue,
           reason:
               'MarkdownImage ContentImage must paint image instead of shimmer',
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'renders real TextMate syntax token colors for MarkdownCodeBlock and CodeCitationCard',
+      (tester) async {
+        const snippet = '''
+// Compute Fibonacci sum
+const label = 'reply_snapshot';
+final total = 42;
+Future<int> run() async => total;''';
+        const markdown =
+            '''
+Fenced block:
+
+```dart
+$snippet
+```
+
+Cited file:
+
+```10:13:lib/example.dart
+$snippet
+```
+''';
+
+        late TextMateSyntax syntax;
+        late BuildContext highlightedCtx;
+        late BuildContext plainCtx;
+        await _pump(
+          tester,
+          Column(
+            children: [
+              CodeCitationScope(
+                syntax: () => syntax,
+                colorize: (p, c) => syntax.colorizeForPath(p, c),
+                colorizeBlock: (l, c) => syntax.colorize(l, c, snippet: true),
+                child: Builder(
+                  builder: (context) {
+                    highlightedCtx = context;
+                    return const SizedBox.shrink();
+                  },
+                ),
+              ),
+              Builder(
+                builder: (context) {
+                  plainCtx = context;
+                  return const SizedBox.shrink();
+                },
+              ),
+            ],
+          ),
+        );
+        await tester.pump();
+
+        final result = await tester.runAsync(() async {
+          syntax = TextMateSyntax(themes: WorkbenchThemeService.instance);
+          try {
+            final spans = await syntax.colorize('dart', snippet, snippet: true);
+            expect(spans, isNotNull);
+            final plainFg = themeColors['editor.foreground'].toARGB32();
+            final bg = themeColors['editor.background'].toARGB32();
+            final targets = <Color>[];
+            final seen = <int>{};
+            for (final line in spans!) {
+              for (final span in line) {
+                if ((span.text ?? '').trim().isEmpty) continue;
+                final color = span.style?.color;
+                if (color == null) continue;
+                final argb = color.toARGB32();
+                if (argb == plainFg || argb == bg) continue;
+                if (seen.add(argb)) targets.add(color);
+              }
+            }
+            expect(targets.length, greaterThanOrEqualTo(3));
+
+            final highlighted = await renderMarkdownReplyImage(
+              highlightedCtx,
+              markdown,
+              contentWidth: 680,
+              branding: false,
+            );
+            final plain = await renderMarkdownReplyImage(
+              plainCtx,
+              markdown,
+              contentWidth: 680,
+              branding: false,
+            );
+            expect(highlighted, isNotNull);
+            expect(plain, isNotNull);
+
+            Future<Set<int>> matched(ImageAttachment pic) async {
+              final found = <int>{};
+              final codec = await ui.instantiateImageCodec(pic.bytes);
+              final frame = await codec.getNextFrame();
+              final decoded = frame.image;
+              try {
+                final pixels = (await decoded.toByteData())!;
+                for (var i = 0; i < pixels.lengthInBytes; i += 4) {
+                  final r = pixels.getUint8(i);
+                  final g = pixels.getUint8(i + 1);
+                  final b = pixels.getUint8(i + 2);
+                  for (final t in targets) {
+                    final argb = t.toARGB32();
+                    if (found.contains(argb)) continue;
+                    if ((r - (t.r * 255).round()).abs() <= 16 &&
+                        (g - (t.g * 255).round()).abs() <= 16 &&
+                        (b - (t.b * 255).round()).abs() <= 16) {
+                      found.add(argb);
+                    }
+                  }
+                }
+              } finally {
+                decoded.dispose();
+                codec.dispose();
+              }
+              return found;
+            }
+
+            return (
+              highlighted: await matched(highlighted!),
+              plain: await matched(plain!),
+            );
+          } finally {
+            syntax.dispose();
+          }
+        });
+
+        expect(
+          result!.highlighted.difference(result.plain).length,
+          greaterThanOrEqualTo(3),
+          reason: 'Markdown code blocks and code citations must paint real TextMate syntax token colors',
         );
         expect(tester.takeException(), isNull);
       },

@@ -283,6 +283,8 @@ class _Runtime {
         );
       case TextMateTokens():
         documents[response.documentId]?._acceptTokens(response);
+      case TextMateNoGrammar(:final documentId, :final versionId):
+        documents[documentId]?._acceptNoGrammar(versionId);
       case TextMateColorized(:final requestId, :final lines):
         colorizing.remove(requestId)?.complete(lines);
       case TextMateWorkerError(:final message):
@@ -874,11 +876,44 @@ class TextMateDocument extends ChangeNotifier {
   Map<int, List<TextSpan>>? _styledLines;
   (int, int)? _viewport;
   Timer? _viewportTimer;
+  Completer<void>? _tokenized;
+  bool _noGrammar = false;
   bool _disposed = false;
 
   DocumentSnapshot get snapshot => _snapshot;
 
   TextMateEditorTheme get theme => _runtime.theme;
+
+  /// Whether every line of the current [snapshot] has tokens from the worker
+  /// (or this document is disposed or has no loadable grammar).
+  bool get isTokenized {
+    if (_disposed || _noGrammar) return true;
+    if (_pendingChanges.isNotEmpty) return false;
+    for (var i = 0; i < _snapshot.lineCount; i++) {
+      if (!_tokens.hasLineTokens(i)) return false;
+    }
+    return true;
+  }
+
+  /// Completes once every line of the current [snapshot] has been tokenized
+  /// (or when this document is disposed or its grammar cannot be loaded).
+  Future<void> waitUntilTokenized() {
+    if (isTokenized) return SynchronousFuture<void>(null);
+    return (_tokenized ??= Completer<void>()).future;
+  }
+
+  void _completeTokenizedIfReady() {
+    final waiting = _tokenized;
+    if (waiting == null || !isTokenized) return;
+    _tokenized = null;
+    if (!waiting.isCompleted) waiting.complete();
+  }
+
+  void _acceptNoGrammar(int versionId) {
+    if (_disposed || versionId != _versionId) return;
+    _noGrammar = true;
+    _completeTokenizedIfReady();
+  }
 
   /// The spans of the lines with tokens, by one-based line number, built as
   /// they are read; a new map whenever they change.
@@ -908,6 +943,7 @@ class TextMateDocument extends ChangeNotifier {
   }
 
   void _open() {
+    _noGrammar = false;
     _runtime.documents[_id] = this;
     _runtime.channel.send(
       TextMateOpen(
@@ -939,6 +975,7 @@ class TextMateDocument extends ChangeNotifier {
       return;
     }
     _kept = null;
+    _noGrammar = false;
     // The edit as one replacement, as a model content change describes it.
     final a = old.text;
     final b = next.text;
@@ -1067,6 +1104,9 @@ class TextMateDocument extends ChangeNotifier {
       _kept = null;
       notifyListeners();
     }
+    if (!message.heuristic && _pendingChanges.isEmpty) {
+      _completeTokenizedIfReady();
+    }
   }
 
   List<TextSpan>? _spansOf(int index) {
@@ -1143,6 +1183,7 @@ class TextMateDocument extends ChangeNotifier {
   void _detach() {
     _disposed = true;
     _viewportTimer?.cancel();
+    _completeTokenizedIfReady();
   }
 
   /// Closed in the worker, which others still use.
