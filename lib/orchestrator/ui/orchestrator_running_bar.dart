@@ -181,14 +181,6 @@ class _RunningBarSummary {
   final _RunningAlertKind alertKind;
   final int failedActiveCount;
 
-  int get overflow {
-    var visibleRunning = 0;
-    for (final w in visibleWorkers) {
-      if (w.isRunning) visibleRunning++;
-    }
-    return math.max(0, runningCount - visibleRunning);
-  }
-
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -300,13 +292,70 @@ _RunningBarSummary _computeRunningBarSummary(
   );
 }
 
+/// Computes how many overlapping kernel badges fit comfortably inside the
+/// running bar's inner row of width [availableWidth].
+///
+/// The cap stays within `[1, OrchestratorRunningBar.maxVisibleIcons]` when
+/// [candidateCount] > 0 (or `0` when [candidateCount] <= 0), balancing:
+/// - a restrained visual share (~31% of inner width, reaching all 10 icons at
+///   standard wide chat viewports >= ~550px), and
+/// - horizontal breathing room for the running-count label, optional title,
+///   warning banner, trailing chevron, and the `+N · ` overflow indicator
+///   whenever `cap < runningCount`.
+@visibleForTesting
+int computeOrchestratorVisibleIconCap({
+  required double availableWidth,
+  required int candidateCount,
+  required int runningCount,
+  required bool hasTitle,
+  required bool hasWarning,
+  required bool interactive,
+}) {
+  if (candidateCount <= 0) return 0;
+  final maxCap = math.min(
+    candidateCount,
+    OrchestratorRunningBar.maxVisibleIcons,
+  );
+  if (!availableWidth.isFinite) return maxCap;
+  if (availableWidth <= 0) return 1;
+
+  const badgeSize = _KernelBadgeStack.badgeSize;
+  const step = _KernelBadgeStack.step;
+  const countLabelReserve = 92.0;
+  const overflowReserve = 40.0;
+  const titleReserve = 110.0;
+  const warningReserve = 82.0;
+  const chevronReserve = 22.0;
+  const maxStackWidthRatio = 0.31;
+
+  final fixedReserve =
+      countLabelReserve +
+      (hasTitle ? titleReserve : 0.0) +
+      (hasWarning ? warningReserve : 0.0) +
+      (interactive ? chevronReserve : 0.0);
+  final ratioLimit = availableWidth * maxStackWidthRatio;
+
+  for (var k = maxCap; k >= 1; k--) {
+    final stackWidth = badgeSize + (k - 1) * step;
+    if (stackWidth > ratioLimit) continue;
+    final needsOverflow = k < runningCount;
+    final totalNeeded =
+        fixedReserve + stackWidth + (needsOverflow ? overflowReserve : 0.0);
+    if (totalNeeded <= availableWidth) {
+      return k;
+    }
+  }
+  return 1;
+}
+
 /// Minimalist running-state pill bar docked above the composer.
 ///
 /// Mirrors [StepWebIcons]' circular overlapping favicon stack on the left
-/// (strictly using worker kernel/agent icons, up to [maxVisibleIcons] = 4,
-/// with `+N` overflow + total running count) and hides to 0 px whenever no
-/// worker is actively running and no immediate coordinator/stall alert needs
-/// attention. Tapping the bar opens and focuses `SidePanelSection.orchestrator`.
+/// (strictly using worker kernel/agent icons, up to [maxVisibleIcons] = 10 and
+/// adaptively trimmed when horizontal space tightens, with `+N` overflow +
+/// total running count) and hides to 0 px whenever no worker is actively
+/// running and no immediate coordinator/stall alert needs attention. Tapping
+/// the bar opens and focuses `SidePanelSection.orchestrator`.
 class OrchestratorRunningBar extends StatefulWidget {
   const OrchestratorRunningBar({super.key, required this.runtime, this.onTap});
 
@@ -314,7 +363,7 @@ class OrchestratorRunningBar extends StatefulWidget {
   final VoidCallback? onTap;
 
   /// Maximum overlapping circular kernel icons rendered before overflowing.
-  static const int maxVisibleIcons = 4;
+  static const int maxVisibleIcons = 10;
 
   /// Incremented on every [_OrchestratorRunningBarState.build] call; exposed
   /// for rebuild-gating regression tests.
@@ -460,14 +509,17 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
               left: summary.runningCount > 0 ? 7 : 11,
               right: 10,
             ),
-            child: _buildRow(
-              context,
-              l10n: l10n,
-              summary: summary,
-              warningText: warningText,
-              cutoutColor: cutoutColor,
-              hovered: effectiveHover,
-              interactive: interactive,
+            child: LayoutBuilder(
+              builder: (context, constraints) => _buildRow(
+                context,
+                availableWidth: constraints.maxWidth,
+                l10n: l10n,
+                summary: summary,
+                warningText: warningText,
+                cutoutColor: cutoutColor,
+                hovered: effectiveHover,
+                interactive: interactive,
+              ),
             ),
           ),
         ),
@@ -509,6 +561,7 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
 
   Widget _buildRow(
     BuildContext context, {
+    required double availableWidth,
     required AppLocalizations l10n,
     required _RunningBarSummary summary,
     required String? warningText,
@@ -517,7 +570,26 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
     required bool interactive,
   }) {
     final hasRunning = summary.runningCount > 0;
-    final overflow = summary.overflow;
+    final visibleCap = hasRunning
+        ? computeOrchestratorVisibleIconCap(
+            availableWidth: availableWidth,
+            candidateCount: summary.visibleWorkers.length,
+            runningCount: summary.runningCount,
+            hasTitle: summary.title.isNotEmpty,
+            hasWarning: warningText != null,
+            interactive: interactive,
+          )
+        : 0;
+    final displayedWorkers = visibleCap >= summary.visibleWorkers.length
+        ? summary.visibleWorkers
+        : summary.visibleWorkers.sublist(0, visibleCap);
+    var displayedRunningCount = 0;
+    for (final worker in displayedWorkers) {
+      if (worker.isRunning) displayedRunningCount++;
+    }
+    final overflow = hasRunning
+        ? math.max(0, summary.runningCount - displayedRunningCount)
+        : 0;
 
     final Widget titleSlot = summary.title.isEmpty
         ? const SizedBox.shrink()
@@ -549,7 +621,7 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
         if (hasRunning) ...[
           GiveWay(
             _KernelBadgeStack(
-              workers: summary.visibleWorkers,
+              workers: displayedWorkers,
               cutoutColor: cutoutColor,
             ),
           ),
@@ -704,34 +776,40 @@ class _KernelBadgeStack extends StatelessWidget {
             !MediaQuery.disableAnimationsOf(context) &&
             TickerMode.valuesOf(context).enabled;
         final stackWidth = badgeSize + (workers.length - 1) * step;
+        // Paint from right to left so index 0 (the leftmost active running
+        // worker) renders last and stays on top of dimmed trailing teammates.
         final stack = Stack(
           key: const ValueKey('orchestrator-running-icon-stack'),
           clipBehavior: Clip.none,
           children: [
-            for (final (i, worker) in workers.indexed)
+            for (var i = workers.length - 1; i >= 0; i--)
               if (animate)
                 AnimatedPositioned(
-                  key: ValueKey('orchestrator-running-badge-${worker.name}'),
+                  key: ValueKey(
+                    'orchestrator-running-badge-${workers[i].name}',
+                  ),
                   duration: const Duration(milliseconds: 200),
                   curve: Curves.easeOutCubic,
                   left: i * step,
                   top: 0,
                   child: _AnimatedKernelBadge(
                     index: i,
-                    kernelId: worker.kernelId,
-                    isRunning: worker.isRunning,
+                    kernelId: workers[i].kernelId,
+                    isRunning: workers[i].isRunning,
                     cutoutColor: cutoutColor,
                   ),
                 )
               else
                 Positioned(
-                  key: ValueKey('orchestrator-running-badge-${worker.name}'),
+                  key: ValueKey(
+                    'orchestrator-running-badge-${workers[i].name}',
+                  ),
                   left: i * step,
                   top: 0,
                   child: _AnimatedKernelBadge(
                     index: i,
-                    kernelId: worker.kernelId,
-                    isRunning: worker.isRunning,
+                    kernelId: workers[i].kernelId,
+                    isRunning: workers[i].isRunning,
                     cutoutColor: cutoutColor,
                   ),
                 ),
@@ -784,7 +862,7 @@ class _AnimatedKernelBadgeState extends State<_AnimatedKernelBadge>
   @override
   void initState() {
     super.initState();
-    final delayMs = widget.index * 28;
+    final delayMs = math.min(widget.index, 6) * 24;
     const enterMs = 200;
     final totalMs = delayMs + enterMs;
     _controller = AnimationController(
