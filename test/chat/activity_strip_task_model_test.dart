@@ -48,13 +48,14 @@ void main() {
     model: model,
   );
 
-  testWidgets('a task row shows its model beside the description, faint and '
-      'truncated, the full id on hover', (tester) async {
+  testWidgets('a task row shows its short model label beside the description, '
+      'faint and truncated, with the full id on hover', (tester) async {
     await pumpStrip(tester, [
       task(description: 'Read a.txt', model: 'claude-sonnet-5-5'),
     ]);
-    final model = find.text('· claude-sonnet-5-5');
+    final model = find.text('· Sonnet 5.5');
     expect(model, findsOneWidget);
+    expect(find.text('· claude-sonnet-5-5'), findsNothing);
     final hover = tester.widget<IdeHover>(
       find.ancestor(of: model, matching: find.byType(IdeHover)),
     );
@@ -62,6 +63,18 @@ void main() {
     final label = tester.widget<Text>(model);
     expect(label.maxLines, 1);
     expect(label.overflow, TextOverflow.ellipsis);
+
+    // Date-stamped Claude model IDs also shorten cleanly while hovering the
+    // full raw model ID.
+    await pumpStrip(tester, [
+      task(description: 'Read b.txt', model: 'claude-haiku-4-5-20251001'),
+    ]);
+    final haiku = find.text('· Haiku 4.5');
+    expect(haiku, findsOneWidget);
+    final haikuHover = tester.widget<IdeHover>(
+      find.ancestor(of: haiku, matching: find.byType(IdeHover)),
+    );
+    expect(haikuHover.message, 'claude-haiku-4-5-20251001');
   });
 
   testWidgets('a task without a model shows no model text, and never the '

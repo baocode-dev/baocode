@@ -681,6 +681,7 @@ class _TaskRow extends StatelessWidget {
       final value? when value.isNotEmpty => value,
       _ => null,
     };
+    final modelInfo = model == null ? null : AgentStep.modelName(model);
     return _StripRow(
       onTap: onOpen,
       semanticLabel: onOpen == null
@@ -729,15 +730,15 @@ class _TaskRow extends StatelessWidget {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (model != null)
-                            // The model it runs on, faint: as the handed
-                            // row says its conversation's (see
-                            // [_HandedRow]); the full id on hover.
+                          if (modelInfo case (:final label, :final upstream))
+                            // The model it runs on, faint: as the agent step
+                            // and handed row say theirs (see
+                            // [AgentStep.modelName]); the full id on hover.
                             Flexible(
                               child: IdeHover(
-                                message: model,
+                                message: [?upstream, model!].join(' · '),
                                 child: Text(
-                                  '· $model',
+                                  '· $label',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(

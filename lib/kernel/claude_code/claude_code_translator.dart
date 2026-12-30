@@ -3100,7 +3100,8 @@ class ClaudeTranslator {
     if (replaying) return;
     final model = _agents[card]?.item.model;
     if (model == null) return;
-    for (final task in _tasks.values) {
+    var changed = false;
+    for (final task in [..._tasks.values]) {
       if (task.kind != KernelTaskKind.agent ||
           task.toolUseId != card ||
           task.status != CommandStatus.running ||
@@ -3108,9 +3109,9 @@ class ClaudeTranslator {
         continue;
       }
       _tasks[task.id] = task.copyWith(model: model);
-      _reportTasks();
-      return;
+      changed = true;
     }
+    if (changed) _reportTasks();
   }
 
   /// Whether a task sent to the background is at work still: the CLI
