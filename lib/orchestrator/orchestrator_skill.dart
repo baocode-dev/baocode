@@ -53,6 +53,9 @@ abstract final class OrchestratorSkill {
       '`session` (`<worker>`, `"workers"`, `"指挥官"`/`"coordinator"`, or '
       '`"all"` — with optional steering `text` on resume), or terminates a '
       'worker; `session_merge` merges worktree branches; '
+      'the coordinator may observe external unarchived conversations read-only '
+      'via `session_list(include_external: true)`, `session_read`, and '
+      '`session_changes` (all writes remain blocked); '
       '(5) Workers run unattended with full permissions — never ask the user '
       'questions, spawn sub-workers, or merge branches.';
 
@@ -102,6 +105,7 @@ BaoCode Orchestrator uses a lightweight, stateless-machine append-only event boa
 - **`orchestrator_control(action: "resume", session, text?)`**: Requires explicit `session` (`<worker>`, `"workers"` to resume paused workers only, `"指挥官"`/`"coordinator"`, or `"all"`). Resumes paused sessions via `send()` with an optional steering prompt `text` (never wakes unpaused idle workers).
 - **`orchestrator_control(action: "kill", session, reason?)`**: Stops a worker permanently and releases its `files_owned` lock.
 - **`session_merge(session)`**: Merges a worker's isolated worktree branch back into the current branch.
+- **External read-only observation (coordinator-only)**: Call `session_list(include_external: true)` plus `session_read` / `session_changes` to inspect unarchived sidebar conversations across projects without mutating them (writes remain blocked, and workers cannot access external conversations).
 
 ## 4. Unattended Worker Rules
 

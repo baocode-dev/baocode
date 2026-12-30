@@ -550,6 +550,7 @@ void main() {
         agentId: 'codex',
         cwd: app,
         parentSessionId: coord.id!,
+        adopted: false,
       );
       bridge.coldWorkers['persisted-worker-claude'] = (
         sessionId: 'persisted-worker-claude',
@@ -558,6 +559,7 @@ void main() {
         agentId: 'claude',
         cwd: app,
         parentSessionId: coord.id!,
+        adopted: false,
       );
       expect(links.titleOf('persisted-worker-99'), '测试');
       expect(links.statusOf('persisted-worker-99'), HandedStatus.done);
@@ -1051,12 +1053,20 @@ void main() {
     await until(() => worker.id != null);
     await until(() => !worker.session.isStreaming);
 
-    // While active, coord cannot see or read the external session.
+    // While active, default session_list hides external, session_read is
+    // read-only allowed for coordinator, and writes stay strictly blocked.
     final activeList = await callTool('session_list', {}, from: coord.id);
     expect(activeList, contains('backend'));
     expect(activeList, isNot(contains(external.id!)));
     expect(
       await callTool('session_read', {'session': external.id!}, from: coord.id),
+      contains('Done and verified.'),
+    );
+    expect(
+      await callTool('session_send', {
+        'session': external.id!,
+        'text': 'should fail',
+      }, from: coord.id),
       contains('outside this orchestration'),
     );
 
@@ -1272,6 +1282,7 @@ class _FakeBridge extends OrchestratorSessionBridge {
       String? agentId,
       String? cwd,
       String? parentSessionId,
+      bool adopted,
     })
   >
   coldWorkers = {};
@@ -1413,6 +1424,7 @@ class _FakeBridge extends OrchestratorSessionBridge {
     String? agentId,
     String? cwd,
     String? parentSessionId,
+    bool adopted,
   })?
   workerDescriptor(String sessionIdOrName) => coldWorkers[sessionIdOrName];
 }

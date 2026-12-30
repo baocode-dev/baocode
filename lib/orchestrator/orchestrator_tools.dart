@@ -645,6 +645,9 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
   @override
   bool isOrchestratorMember(String? sessionId) {
     if (sessionId == null || sessionId.isEmpty) return false;
+    if (OrchestratorRuntimeRegistry.isHiddenWorkerSession(sessionId)) {
+      return true;
+    }
     if (OrchestratorRuntimeRegistry.isWorkerSession(sessionId)) return true;
     final runtime = _resolve(sessionId);
     if (runtime == null) return false;
@@ -1050,6 +1053,7 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     String? agentId,
     String? cwd,
     String? parentSessionId,
+    bool adopted,
   })?
   workerDescriptor(String sessionIdOrName) {
     final query = sessionIdOrName.trim();
@@ -1063,10 +1067,13 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
         return (
           sessionId: member.sessionId!,
           title: member.name,
-          projectPath: rt.cwd,
+          projectPath: member.projectPath ?? rt.cwd,
           agentId: member.agent,
-          cwd: member.worktreePath ?? rt.cwd,
+          cwd:
+              member.worktreePath ??
+              (member.adopted ? member.projectPath : rt.cwd),
           parentSessionId: rt.sessionId,
+          adopted: member.adopted,
         );
       }
     }

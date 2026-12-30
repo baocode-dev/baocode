@@ -269,6 +269,7 @@ abstract class OrchestratorSessionBridge {
     String? agentId,
     String? cwd,
     String? parentSessionId,
+    bool adopted,
   })?
   workerDescriptor(String sessionIdOrName) => null;
 

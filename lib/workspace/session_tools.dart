@@ -130,6 +130,11 @@ abstract final class SessionTools {
   static final Map<AgentThread, ({String path, String branch})> _worktrees =
       Map.identity();
 
+  /// Returns the recorded git worktree `(path, branch)` created for [thread],
+  /// or `null` if [thread] was not spawned in a worktree.
+  static ({String path, String branch})? worktreeOf(AgentThread thread) =>
+      _worktrees[thread];
+
   /// Per-plan abort cleanups registered by the orchestrator bridge so failed
   /// `session_new` calls release in-flight name/`files_owned` reservations.
   static final Map<OrchestratorSpawnPlan, void Function()> _spawnCleanups =
@@ -576,18 +581,65 @@ abstract final class SessionTools {
     bool isSameOrchestrationThread(String? callerId, AgentThread thread) =>
         _isSameOrchestrationThread(callerId, thread);
 
+    bool isCoordinatorCaller(ClaudeSdkCall call) {
+      final bridge = orchestratorBridge;
+      final callerId = call.sessionId;
+      return bridge != null &&
+          callerId != null &&
+          bridge.isOrchestratorCoordinator(callerId);
+    }
+
+    bool isWorkerCaller(ClaudeSdkCall call) {
+      final bridge = orchestratorBridge;
+      final callerId = call.sessionId;
+      if (bridge == null || callerId == null) return false;
+      return bridge.isOrchestratorMember(callerId) &&
+          !bridge.isOrchestratorCoordinator(callerId);
+    }
+
+    bool isInAnyOtherOrchestration(String? callerId, AgentThread thread) {
+      final bridge = orchestratorBridge;
+      if (bridge == null) return false;
+      for (final id in _idsOf(thread)) {
+        if (bridge.isOrchestratorMember(id) ||
+            bridge.isOrchestratorCoordinator(id)) {
+          if (callerId == null || !bridge.isSameOrchestration(callerId, id)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    bool isExternalReadable(ClaudeSdkCall call, AgentThread thread) =>
+        !thread.archived &&
+        workspace.listsHost(thread.project.host) &&
+        !workspace.isHidden(thread.project) &&
+        !workspace.isAppFolder(thread.project.path) &&
+        !workspace.isOrchestratorWorkerThread(thread) &&
+        workspace.listsInSidebar(thread) &&
+        !isSameOrchestrationThread(call.sessionId, thread) &&
+        !isInAnyOtherOrchestration(call.sessionId, thread) &&
+        !_isCaller(thread, call);
+
     /// The conversations listed, but the one asking.
-    List<AgentThread> chats(ClaudeSdkCall call) {
+    List<AgentThread> chats(
+      ClaudeSdkCall call, {
+      bool includeExternal = false,
+    }) {
       final bridge = orchestratorBridge;
       final inOrchestration =
           bridge != null && bridge.isOrchestratorMember(call.sessionId);
+      final allowExternal =
+          includeExternal && inOrchestration && isCoordinatorCaller(call);
       return [
         for (final thread in workspace.threads)
           if (!thread.archived &&
               !workspace.isAppFolder(thread.project.path) &&
               !_isCaller(thread, call) &&
               (inOrchestration
-                  ? isSameOrchestrationThread(call.sessionId, thread)
+                  ? (isSameOrchestrationThread(call.sessionId, thread) ||
+                        (allowExternal && isExternalReadable(call, thread)))
                   : workspace.listsInSidebar(thread)))
             thread,
       ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
@@ -602,11 +654,16 @@ abstract final class SessionTools {
       return null;
     }
 
-    AgentThread chat(Object? id, ClaudeSdkCall call) {
+    AgentThread chat(
+      Object? id,
+      ClaudeSdkCall call, {
+      bool allowExternalReadOnly = false,
+    }) {
       final bridge = orchestratorBridge;
       final callerId = call.sessionId;
       final inOrchestration =
           bridge != null && bridge.isOrchestratorMember(callerId);
+      final allowExternal = allowExternalReadOnly && isCoordinatorCaller(call);
       final raw = id is String ? id.trim() : null;
       final resolved =
           (bridge != null && inOrchestration && raw != null && raw.isNotEmpty)
@@ -636,6 +693,7 @@ abstract final class SessionTools {
               kernel: targetKernel,
               cwd: desc.cwd,
               parentSessionId: desc.parentSessionId,
+              hideFromSidebar: !desc.adopted,
             );
           }
         }
@@ -649,7 +707,10 @@ abstract final class SessionTools {
           throw ArgumentError('That is this conversation.');
         }
         if (callerMatch == _CallerMatch.prefix) {
-          final prefixMatches = _prefixMatches(chats(call), raw);
+          final prefixMatches = _prefixMatches(
+            chats(call, includeExternal: allowExternal),
+            raw,
+          );
           if (prefixMatches.isNotEmpty) {
             final caller = _callerOf(workspace, call);
             throw StateError(
@@ -661,7 +722,7 @@ abstract final class SessionTools {
           }
           throw ArgumentError('That is this conversation.');
         }
-        return resolveThread(chats(call), raw);
+        return resolveThread(chats(call, includeExternal: allowExternal), raw);
       }
       if (found == null) {
         throw StateError('No session $id. List them with session_list.');
@@ -674,6 +735,16 @@ abstract final class SessionTools {
       }
       if (inOrchestration) {
         if (!isSameOrchestrationThread(callerId, found)) {
+          if (allowExternal && isExternalReadable(call, found)) {
+            return found;
+          }
+          if (isCoordinatorCaller(call) && isExternalReadable(call, found)) {
+            throw StateError(
+              'Session $id is outside this orchestration and is read-only in '
+              'Orchestrator Mode (only session_read and session_changes are '
+              'allowed for external conversations).',
+            );
+          }
           throw StateError('Session $id is outside this orchestration.');
         }
       } else if (workspace.isOrchestratorWorkerThread(found)) {
@@ -767,9 +838,26 @@ abstract final class SessionTools {
             'type': 'boolean',
             'description': 'Only those you started or wrote to.',
           },
+          'include_external': {
+            'type': 'boolean',
+            'description':
+                'Coordinator-only in Orchestrator Mode: also list unarchived '
+                'external sidebar conversations across projects as read-only '
+                '(marked "| external (read-only)"). Rejected for workers.',
+          },
           'limit': {'type': 'integer', 'description': 'At most; 20 if none.'},
         },
         (input, call) async {
+          final includeExternal = input['include_external'] == true;
+          if (includeExternal && isWorkerCaller(call)) {
+            throw StateError(
+              'Orchestrator workers cannot list external conversations. Call '
+              'session_list without include_external to list team members.',
+            );
+          }
+          final bridge = orchestratorBridge;
+          final inOrchestration =
+              bridge != null && bridge.isOrchestratorMember(call.sessionId);
           final project = input['project'] as String?;
           final status = input['status'] as String? ?? 'all';
           final query = (input['query'] as String?)?.toLowerCase();
@@ -777,7 +865,7 @@ abstract final class SessionTools {
           final onlyMine = input['mine'] == true;
           final limit = ((input['limit'] as num?)?.toInt() ?? 20).clamp(1, 100);
           final lines = [
-            for (final thread in chats(call))
+            for (final thread in chats(call, includeExternal: includeExternal))
               if ((project == null ||
                       thread.project.name == project ||
                       thread.project.path == project) &&
@@ -792,7 +880,8 @@ abstract final class SessionTools {
                       final model? => ' | $model',
                       null => '',
                     }}'
-                    '${yours.contains(thread) ? ' | yours' : ''}',
+                    '${yours.contains(thread) ? ' | yours' : ''}'
+                    '${inOrchestration && !isSameOrchestrationThread(call.sessionId, thread) ? ' | external (read-only)' : ''}',
           ];
           return lines.isEmpty ? 'None.' : lines.take(limit).join('\n');
         },
@@ -822,7 +911,11 @@ abstract final class SessionTools {
           },
         },
         (input, call) async {
-          final thread = chat(input['session'], call);
+          final thread = chat(
+            input['session'],
+            call,
+            allowExternalReadOnly: true,
+          );
           final session = await _opened(thread);
           final count = ((input['count'] as num?)?.toInt() ?? 12).clamp(1, 60);
           var skip = ((input['skip'] as num?)?.toInt() ?? 0).clamp(0, 100000);
@@ -1495,7 +1588,11 @@ abstract final class SessionTools {
             'Reading does not wake it.',
         {'session': sessionId},
         (input, call) async {
-          final thread = chat(input['session'], call);
+          final thread = chat(
+            input['session'],
+            call,
+            allowExternalReadOnly: true,
+          );
           final session = await _opened(thread);
           final pending = {
             for (final change in session.fileChanges) change.path: change,

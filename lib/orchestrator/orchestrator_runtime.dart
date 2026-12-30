@@ -232,6 +232,12 @@ abstract interface class OrchestratorHostDelegate {
   /// Notifies the host that the board event log changed (resets / schedules
   /// the 0-token stall watchdog).
   void notifyBoardChanged();
+
+  /// Adopts active handed child conversations from the coordinator into this
+  /// orchestration board without interrupting running turns.
+  ///
+  /// Returns the allocated short names of newly adopted members.
+  Future<List<String>> adoptHandedMembers();
 }
 
 /// Default offline/test host delegate used when no live workspace is attached.
@@ -383,13 +389,19 @@ class NoopOrchestratorHostDelegate implements OrchestratorHostDelegate {
 
   @override
   void notifyBoardChanged() {}
+
+  @override
+  Future<List<String>> adoptHandedMembers() async => const [];
 }
 
 /// Process-wide registry mapping coordinator sessions, worker sessions, and
 /// active project/worktree directories to their [OrchestratorRuntime].
 abstract final class OrchestratorRuntimeRegistry {
   static final Map<String, OrchestratorRuntime> _byCoordinatorSession = {};
-  static final Map<String, ({OrchestratorRuntime runtime, String? memberName})>
+  static final Map<
+    String,
+    ({OrchestratorRuntime runtime, String? memberName, bool adopted})
+  >
   _byWorkerSession = {};
   static final Map<String, OrchestratorRuntime> _byCwd = {};
   static final List<OrchestratorRuntime> _all = [];
@@ -410,10 +422,29 @@ abstract final class OrchestratorRuntimeRegistry {
     return rt != null && _isActive(rt);
   }
 
-  /// Whether [sessionId] is registered as an orchestration worker session.
+  /// Whether [sessionId] is currently registered as an active orchestration
+  /// worker session. Adopted user conversations stop acting as workers as soon
+  /// as their orchestration scope becomes inactive.
   static bool isWorkerSession(String? sessionId) {
     if (sessionId == null || sessionId.isEmpty) return false;
-    return _byWorkerSession.containsKey(sessionId);
+    final entry = _byWorkerSession[sessionId];
+    if (entry == null) return false;
+    return !entry.adopted || _isActive(entry.runtime);
+  }
+
+  /// Whether [sessionId] is a sidebar-hidden internal orchestrator worker
+  /// session (excludes adopted pre-existing user conversations).
+  static bool isHiddenWorkerSession(String? sessionId) {
+    if (sessionId == null || sessionId.isEmpty) return false;
+    final entry = _byWorkerSession[sessionId];
+    return entry != null && !entry.adopted;
+  }
+
+  /// Whether [sessionId] is registered as an adopted (non-hidden) member.
+  static bool isAdoptedWorkerSession(String? sessionId) {
+    if (sessionId == null || sessionId.isEmpty) return false;
+    final entry = _byWorkerSession[sessionId];
+    return entry != null && entry.adopted;
   }
 
   /// Returns the coordinator session id owning [workerSessionId], if known.
@@ -486,6 +517,7 @@ abstract final class OrchestratorRuntimeRegistry {
     String workerSessionId, {
     String? memberName,
     String? worktreePath,
+    bool adopted = false,
   }) {
     if (!_all.contains(runtime)) _all.add(runtime);
     final trimmedSid = workerSessionId.trim();
@@ -496,6 +528,7 @@ abstract final class OrchestratorRuntimeRegistry {
         memberName: (memberName != null && memberName.trim().isNotEmpty)
             ? memberName.trim()
             : existing?.memberName,
+        adopted: adopted,
       );
     }
     if (worktreePath != null && worktreePath.trim().isNotEmpty) {
@@ -681,7 +714,11 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// directory from ordinary conversations. Releases immediately once the user
   /// turns Orchestrator Mode off with no running workers, while board history
   /// remains readable via [hasActivity].
-  bool get isScopeActive => _enabled || runningMemberCount > 0;
+  bool get isScopeActive =>
+      _enabled ||
+      snapshot.members.any(
+        (m) => !m.adopted && m.status == OrchestratorLiveStatus.working,
+      );
 
   /// Enables Orchestrator Mode on this conversation (zero confirmation gate).
   void enter() {
@@ -701,6 +738,35 @@ class OrchestratorRuntime extends ChangeNotifier {
     );
     OrchestratorRuntimeRegistry.promote(this);
     _notify();
+    unawaited(_adoptHandedSafely());
+  }
+
+  Future<List<String>>? _adoptInFlight;
+
+  /// Adopts active handed child conversations from the coordinator into this
+  /// orchestration board without interrupting running turns.
+  Future<List<String>> adoptHandedMembers() => _adoptHandedSafely();
+
+  Future<List<String>> _adoptHandedSafely() {
+    if (_disposed || !_enabled) return Future<List<String>>.value(const []);
+    final inFlight = _adoptInFlight;
+    if (inFlight != null) return inFlight;
+    late final Future<List<String>> run;
+    run = () async {
+      try {
+        if (_disposed || !_enabled) return const <String>[];
+        return await host.adoptHandedMembers();
+      } on Object catch (error) {
+        debugPrint('Orchestrator adoptHandedMembers failed: $error');
+        return const <String>[];
+      } finally {
+        if (identical(_adoptInFlight, run)) {
+          _adoptInFlight = null;
+        }
+      }
+    }();
+    _adoptInFlight = run;
+    return run;
   }
 
   /// Exits Orchestrator Mode and schedules a one-shot exit reminder note.
@@ -895,6 +961,7 @@ class OrchestratorRuntime extends ChangeNotifier {
           sid,
           memberName: m.name,
           worktreePath: m.worktreePath,
+          adopted: m.adopted,
         );
       }
     }
@@ -966,8 +1033,10 @@ class OrchestratorRuntime extends ChangeNotifier {
     String effort = '',
     String? worktreeBranch,
     String? worktreePath,
+    String? projectPath,
     List<String> filesOwned = const [],
     required String brief,
+    bool adopted = false,
     OrchestratorSpawnReservation? reservation,
   }) async {
     final trimmedName = name.trim();
@@ -1047,11 +1116,14 @@ class OrchestratorRuntime extends ChangeNotifier {
           effort: effort.trim(),
           worktreeBranch: _nonEmpty(worktreeBranch),
           worktreePath: _nonEmpty(worktreePath),
+          projectPath: _nonEmpty(projectPath),
           filesOwned: normalizedFiles,
           brief: brief.trim(),
+          adopted: adopted,
           from: orchestratorCoordinatorName,
         ),
       );
+      if (_disposed) return event;
       _lastReadSeq[trimmedName] = event.seq;
       if (trimmedSid.isNotEmpty) {
         _liveSessionIds[trimmedName] = trimmedSid;
@@ -1060,8 +1132,11 @@ class OrchestratorRuntime extends ChangeNotifier {
           trimmedSid,
           memberName: trimmedName,
           worktreePath: _nonEmpty(worktreePath),
+          adopted: adopted,
         );
-        unawaited(boardStore.recordWorkerId(trimmedSid));
+        if (!adopted) {
+          unawaited(boardStore.recordWorkerId(trimmedSid));
+        }
       }
       _invalidateSnapshot();
       // Release reservation ONLY after the spawn event is folded into `_events`.
@@ -1094,15 +1169,18 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (trimmedName.isEmpty || trimmedSid.isEmpty || _disposed) return;
     final prev = _liveSessionIds[trimmedName];
     _liveSessionIds[trimmedName] = trimmedSid;
+    final member = snapshot.memberByNameOrSession(trimmedName);
+    final isAdopted = member?.adopted ?? false;
     OrchestratorRuntimeRegistry.bindWorkerSession(
       this,
       trimmedSid,
       memberName: trimmedName,
-      worktreePath:
-          _nonEmpty(worktreePath) ??
-          snapshot.memberByNameOrSession(trimmedName)?.worktreePath,
+      worktreePath: _nonEmpty(worktreePath) ?? member?.worktreePath,
+      adopted: isAdopted,
     );
-    unawaited(boardStore.recordWorkerId(trimmedSid));
+    if (!isAdopted) {
+      unawaited(boardStore.recordWorkerId(trimmedSid));
+    }
 
     if (!_isSyntheticSessionId(trimmedSid)) {
       final persistedSid = _persistedSessionIdOf(trimmedName);
@@ -1831,8 +1909,11 @@ class OrchestratorRuntime extends ChangeNotifier {
         cleanSid,
         memberName: member.name,
         worktreePath: member.worktreePath,
+        adopted: member.adopted,
       );
-      unawaited(boardStore.recordWorkerId(cleanSid));
+      if (!member.adopted) {
+        unawaited(boardStore.recordWorkerId(cleanSid));
+      }
       _invalidateSnapshot();
     }
     _notify();
@@ -2355,6 +2436,67 @@ class OrchestratorRuntime extends ChangeNotifier {
         isOrchestratorSystemName(trimmed);
   }
 
+  static final RegExp _adoptedNameBadChars = RegExp(
+    r'[^\p{L}\p{N}_-]+',
+    unicode: true,
+  );
+  static final RegExp _adoptedNameTrimEdges = RegExp(r'^[-_]+|[-_]+$');
+
+  static final RegExp _adoptedTitleControls = RegExp(
+    r'[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]+',
+  );
+  static final RegExp _adoptedTitleWhitespace = RegExp(r'\s+');
+  static final RegExp _adoptedTitleReminderTag = RegExp(
+    r'<\s*/?\s*(?:system-reminder|agent-message)\b[^>]*>',
+    caseSensitive: false,
+  );
+
+  /// Sanitizes an untrusted conversation title before embedding it in a board
+  /// `spawn.brief` or `<agent-message>`, neutralizing control/Bidi chars,
+  /// newlines, `@mentions`, and prompt-framing tags.
+  static String sanitizeAdoptedTitle(String rawTitle, {int maxLength = 120}) {
+    var cleaned = rawTitle
+        .replaceAll(_adoptedTitleControls, ' ')
+        .replaceAll(_adoptedTitleReminderTag, ' ')
+        .replaceAll(_adoptedTitleWhitespace, ' ')
+        .trim()
+        .replaceAll('@', '＠')
+        .replaceAll('<', '‹')
+        .replaceAll('>', '›');
+    if (cleaned.length > maxLength && maxLength > 0) {
+      var cut = maxLength - 1;
+      if (cut > 0 && cut < cleaned.length) {
+        final lastUnit = cleaned.codeUnitAt(cut - 1);
+        if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) {
+          cut--;
+        }
+      }
+      cleaned = '${cleaned.substring(0, cut).trimRight()}…';
+    }
+    return cleaned;
+  }
+
+  /// Sanitizes an existing conversation title into a concise, `@mention`-safe
+  /// base short name for adopting it onto the board.
+  static String sanitizeAdoptedName(String rawTitle, {int maxLength = 24}) {
+    var cleaned = rawTitle
+        .trim()
+        .replaceAll(_adoptedNameBadChars, '-')
+        .replaceAll(_adoptedNameTrimEdges, '');
+    if (cleaned.length > maxLength && maxLength > 0) {
+      var cut = maxLength;
+      final lastUnit = cleaned.codeUnitAt(cut - 1);
+      if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) {
+        cut--;
+      }
+      cleaned = cleaned.substring(0, cut).replaceAll(_adoptedNameTrimEdges, '');
+    }
+    if (cleaned.isEmpty || _isReservedMemberName(cleaned)) {
+      return '成员';
+    }
+    return cleaned;
+  }
+
   String allocateShortName(String rawName) {
     var base = rawName.trim().replaceAll(RegExp(r'\s+'), '-');
     if (base.isEmpty || _isReservedMemberName(base)) {
@@ -2547,6 +2689,10 @@ class OrchestratorRuntime extends ChangeNotifier {
     final clean = _nonEmpty(sessionId);
     if (clean == null) return false;
     if (clean == _sessionId) return false;
+    final member = snapshot.memberByNameOrSession(clean);
+    if (member != null) {
+      return !member.adopted || isScopeActive;
+    }
     if (_liveSessionIds.values.contains(clean)) return true;
     for (final e in _events) {
       if ((e.type == OrchestratorEventType.spawn ||
@@ -2652,6 +2798,8 @@ class OrchestratorRuntime extends ChangeNotifier {
         ..write(':')
         ..write(m.taskDone)
         ..write(':')
+        ..write(m.waitingOnUser)
+        ..write(':')
         ..write(m.failure ?? '')
         ..write(':')
         ..write(m.failureIsQuota);
@@ -2703,10 +2851,14 @@ class OrchestratorRuntime extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _adoptInFlight = null;
     _pendingSpawns.clear();
+    // Detach host while `_eventFolder` / `snapshot` are still intact so
+    // `detachRuntime()` can accurately distinguish adopted user conversations
+    // from internal workers and never force-release them.
+    host.detachRuntime();
     _eventFolder.clear();
     _cachedSnapshot = null;
-    host.detachRuntime();
     OrchestratorRuntimeRegistry.unregister(this);
     super.dispose();
   }
