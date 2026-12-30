@@ -43,6 +43,7 @@ void main() {
     String projectPath = '/tmp/baocode-app',
   }) {
     final ws = Workspace.mock();
+    ws.addProjectFolders([projectPath]);
     final project = ws.projectAt(projectPath);
     ws.startAgent(
       project,
@@ -197,7 +198,8 @@ void main() {
         expect(find.text('Standup Digest'), findsOneWidget);
         expect(find.text('Nightly Check'), findsNothing);
 
-        // Switch back to All and simulate an external CLI creation.
+        // Switch back to All and simulate an external CLI one-time creation.
+        // One-time tasks stay hidden by default until toggled on in the header.
         await tester.tap(find.text('All'));
         await tester.pump();
         await service.createTask(
@@ -207,6 +209,11 @@ void main() {
           newChat: true,
           cwd: '/tmp/baocode-app',
         );
+        await tester.pump();
+        expect(find.text('CLI Rollout Check'), findsNothing);
+        expect(find.text('One-time (1)'), findsOneWidget);
+
+        await tester.tap(find.text('One-time (1)'));
         await tester.pump();
         expect(find.text('CLI Rollout Check'), findsOneWidget);
         expect(find.textContaining('Once ·'), findsOneWidget);
@@ -574,6 +581,13 @@ void main() {
             ),
           ),
         );
+
+        // One-time tasks are hidden by default until toggled in header.
+        expect(find.text('Completed Once'), findsNothing);
+        expect(find.text('Paused Future Once'), findsNothing);
+        expect(find.text('One-time (2)'), findsOneWidget);
+        await tester.tap(find.text('One-time (2)'));
+        await tester.pump();
 
         // 1. Tap expired completed one-shot card directly to edit: only
         // change prompt/name and save without touching runAt.
@@ -1037,6 +1051,330 @@ void main() {
         await tester.pump(const Duration(seconds: 4));
       },
     );
+
+    testWidgets(
+      'hides one-time schedules by default until toggled on, and auto-reveals '
+      'when creating a new one-time schedule',
+      (tester) async {
+        tester.view.physicalSize = const Size(1100, 760);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final service = TaskSchedulerService(
+          store: MemoryScheduleStore([
+            ScheduledTask(
+              id: 'sch_cron_keep',
+              name: 'Daily Digest',
+              prompt: 'Summarize daily commits',
+              cwd: '/tmp/baocode-app',
+              newChat: true,
+              spec: ScheduleSpec.cron('0 9 * * *'),
+              enabled: true,
+              createdAt: DateTime(2026, 12, 30, 8, 0),
+              nextRunAt: DateTime(2026, 12, 31, 9, 0),
+            ),
+            ScheduledTask(
+              id: 'sch_once_pending',
+              name: 'Pending Rollout Check',
+              prompt: 'Check canary rollout',
+              cwd: '/tmp/baocode-app',
+              newChat: true,
+              spec: ScheduleSpec.once(DateTime(2026, 12, 30, 12, 0)),
+              enabled: true,
+              createdAt: DateTime(2026, 12, 30, 9, 0),
+              nextRunAt: DateTime(2026, 12, 30, 12, 0),
+            ),
+            ScheduledTask(
+              id: 'sch_once_done',
+              name: 'Done One-shot',
+              prompt: 'Old reminder',
+              cwd: '/tmp/baocode-app',
+              newChat: true,
+              spec: ScheduleSpec.once(DateTime(2026, 12, 30, 10, 0)),
+              enabled: false,
+              runCount: 1,
+              createdAt: DateTime(2026, 12, 30, 7, 0),
+              lastRunAt: DateTime(2026, 12, 30, 10, 0),
+            ),
+          ]),
+          clock: () => fixedNow,
+        );
+        addTearDown(service.dispose);
+        await service.load();
+        final workspace = makeWorkspaceWithSession();
+        addTearDown(workspace.dispose);
+
+        await tester.pumpWidget(
+          wrap(
+            SchedulesView(
+              scheduler: service,
+              workspace: workspace,
+              onClose: () {},
+              clock: () => fixedNow,
+              showTitleBar: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Recurring task is shown; both pending and completed one-time tasks are hidden.
+        expect(find.text('Daily Digest'), findsOneWidget);
+        expect(find.text('Pending Rollout Check'), findsNothing);
+        expect(find.text('Done One-shot'), findsNothing);
+        expect(find.text('One-time (2)'), findsOneWidget);
+
+        // Toggle on -> both one-time tasks become visible.
+        await tester.tap(find.text('One-time (2)'));
+        await tester.pumpAndSettle();
+        expect(find.text('Pending Rollout Check'), findsOneWidget);
+        expect(find.text('Done One-shot'), findsOneWidget);
+
+        // Toggle off -> hidden again.
+        await tester.tap(find.text('One-time (2)'));
+        await tester.pumpAndSettle();
+        expect(find.text('Pending Rollout Check'), findsNothing);
+        expect(find.text('Done One-shot'), findsNothing);
+
+        // Creating a new one-time schedule via UI auto-reveals one-time tasks on return.
+        await tester.tap(find.text('New Schedule'));
+        await tester.pumpAndSettle();
+        final fields = find.descendant(
+          of: find.byType(ScheduleEditorPage),
+          matching: find.byType(TextField),
+        );
+        await tester.enterText(fields.at(0), 'Verify production metrics');
+        await tester.enterText(fields.at(1), 'Fresh Once Task');
+        await tester.tap(find.text('One-time'));
+        await tester.pump();
+        await tester.tap(find.text('In 15m'));
+        await tester.pump();
+        await tester.tap(find.text('Create'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Fresh Once Task'), findsOneWidget);
+        expect(find.text('One-time (3)'), findsOneWidget);
+      },
+    );
+
+    testWidgets('target session picker uses bounded sidebar-style popover with project '
+        'groups, live search, and hides orchestrator workers', (tester) async {
+      tester.view.physicalSize = const Size(1100, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final service = TaskSchedulerService(
+        store: MemoryScheduleStore(),
+        clock: () => fixedNow,
+      );
+      addTearDown(service.dispose);
+      await service.load();
+
+      final workspace = Workspace.mock();
+      addTearDown(workspace.dispose);
+      workspace.addProjectFolders(['/tmp/baocode', '/tmp/mobile']);
+      final baocodeProject = workspace.projectAt('/tmp/baocode');
+      final mobileProject = workspace.projectAt('/tmp/mobile');
+      final remoteProject = workspace.projectAt('ssh://prod/srv/app');
+
+      // Populate many local sessions across two projects so an unbounded
+      // menu would exceed the 720px viewport.
+      for (var i = 1; i <= 18; i++) {
+        workspace.startAgent(
+          baocodeProject,
+          resume: SessionRecord(
+            id: 'sess-bao-$i',
+            title: i == 12
+                ? 'Nightly Release Hotfix'
+                : 'BaoCode Thread ${i.toString().padLeft(2, '0')}',
+            updatedAt: DateTime(2026, 12, 30, 10, i),
+            cwd: baocodeProject.path,
+          ),
+        );
+      }
+      for (var i = 1; i <= 8; i++) {
+        workspace.startAgent(
+          mobileProject,
+          resume: SessionRecord(
+            id: 'sess-mob-$i',
+            title: i == 4
+                ? 'iOS Push Notification Audit'
+                : 'Mobile Thread ${i.toString().padLeft(2, '0')}',
+            updatedAt: DateTime(2026, 12, 30, 9, i),
+            cwd: mobileProject.path,
+          ),
+        );
+      }
+
+      // Hidden orchestrator worker sessions (both via hideFromSidebar and
+      // explicit markOrchestratorWorkerSession) must never leak into picker.
+      workspace.startAgent(
+        baocodeProject,
+        hideFromSidebar: true,
+        workerName: 'review-orch-neon',
+        resume: SessionRecord(
+          id: 'worker-review-orch-neon',
+          title: 'review-orch-neon',
+          updatedAt: DateTime(2026, 12, 30, 11, 15),
+          cwd: baocodeProject.path,
+        ),
+      );
+      workspace.startAgent(
+        baocodeProject,
+        resume: SessionRecord(
+          id: 'worker-session-foundation',
+          title: 'session-foundation',
+          updatedAt: DateTime(2026, 12, 30, 11, 16),
+          cwd: baocodeProject.path,
+        ),
+      );
+      workspace.markOrchestratorWorkerSession('worker-session-foundation');
+
+      // Archived local session & remote SSH session must also be excluded.
+      final archivedThread = workspace.startAgent(
+        baocodeProject,
+        resume: SessionRecord(
+          id: 'sess-archived-01',
+          title: 'Archived Legacy Chat',
+          updatedAt: DateTime(2026, 12, 30, 11, 10),
+          cwd: baocodeProject.path,
+        ),
+      );
+      workspace.setArchived(archivedThread, true);
+      workspace.startAgent(
+        remoteProject,
+        resume: SessionRecord(
+          id: 'sess-remote-01',
+          title: 'Remote Prod Debug',
+          updatedAt: DateTime(2026, 12, 30, 11, 12),
+          cwd: remoteProject.path,
+        ),
+      );
+
+      await tester.pumpWidget(
+        wrap(
+          SchedulesView(
+            scheduler: service,
+            workspace: workspace,
+            onClose: () {},
+            clock: () => fixedNow,
+            showTitleBar: false,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Open create secondary page and switch Delivery target to Bound session.
+      await tester.tap(find.text('New Schedule'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Bound session'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ScheduleSessionPicker), findsOneWidget);
+      // Trigger defaults to a visible sidebar session, never a hidden worker.
+      expect(find.textContaining('review-orch-neon'), findsNothing);
+      expect(find.textContaining('session-foundation'), findsNothing);
+
+      // Open the anchored sidebar-style session popover.
+      await tester.ensureVisible(find.byType(ScheduleSessionPicker));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(ScheduleSessionPicker));
+      await tester.pumpAndSettle();
+
+      final panelFinder = find.byKey(
+        const ValueKey('schedule-session-picker-panel'),
+      );
+      expect(panelFinder, findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // Bounded width & height: never blows out viewport height.
+      final panelRect = tester.getRect(panelFinder);
+      expect(panelRect.width, greaterThanOrEqualTo(360));
+      expect(panelRect.width, lessThanOrEqualTo(420));
+      expect(
+        panelRect.height,
+        lessThanOrEqualTo(ScheduleSessionPicker.maxPopoverHeight),
+      );
+      expect(panelRect.bottom, lessThanOrEqualTo(720));
+      expect(panelRect.top, greaterThanOrEqualTo(0));
+
+      // Grouped by project matching sidebar order; collapsing first project
+      // reveals the second project group directly in view.
+      final baocodeHeader = find.descendant(
+        of: panelFinder,
+        matching: find.text('baocode'),
+      );
+      expect(baocodeHeader, findsOneWidget);
+      await tester.tap(baocodeHeader);
+      await tester.pumpAndSettle();
+      expect(find.text('BaoCode Thread 18'), findsNothing);
+      expect(
+        find.descendant(of: panelFinder, matching: find.text('mobile')),
+        findsOneWidget,
+      );
+      // Re-expand baocode group.
+      await tester.tap(baocodeHeader);
+      await tester.pumpAndSettle();
+      expect(find.text('BaoCode Thread 18'), findsOneWidget);
+
+      // Hidden orchestrator workers, archived, and remote sessions excluded.
+      expect(find.text('review-orch-neon'), findsNothing);
+      expect(find.text('session-foundation'), findsNothing);
+      expect(find.text('Archived Legacy Chat'), findsNothing);
+      expect(find.text('Remote Prod Debug'), findsNothing);
+
+      // Live search filters by conversation title and by project name.
+      final searchFinder = find.byKey(
+        const ValueKey('schedule-session-picker-search'),
+      );
+      await tester.enterText(searchFinder, 'Push Notification');
+      await tester.pumpAndSettle();
+      expect(find.text('iOS Push Notification Audit'), findsOneWidget);
+      expect(
+        find.descendant(of: panelFinder, matching: find.text('mobile')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: panelFinder, matching: find.text('baocode')),
+        findsNothing,
+      );
+
+      // Searching hidden worker name returns no matching agents.
+      await tester.enterText(searchFinder, 'review-orch-neon');
+      await tester.pumpAndSettle();
+      expect(find.text('No matching agents'), findsOneWidget);
+
+      // Esc dismisses the session popover without leaving the secondary page.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(panelFinder, findsNothing);
+      expect(find.byType(ScheduleEditorPage), findsOneWidget);
+
+      // Re-open, search for target session, pick it, and save schedule.
+      await tester.tap(find.byType(ScheduleSessionPicker));
+      await tester.pumpAndSettle();
+      await tester.enterText(searchFinder, 'Hotfix');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Nightly Release Hotfix'));
+      await tester.pumpAndSettle();
+      expect(panelFinder, findsNothing);
+      expect(find.textContaining('Nightly Release Hotfix'), findsOneWidget);
+
+      final fields = find.descendant(
+        of: find.byType(ScheduleEditorPage),
+        matching: find.byType(TextField),
+      );
+      await tester.enterText(fields.at(0), 'Run hotfix verification');
+      await tester.enterText(fields.at(1), 'Hotfix Watch');
+      await tester.pump();
+      await tester.tap(find.text('Create'));
+      await tester.pumpAndSettle();
+
+      final created = service.tasks.single;
+      expect(created.name, 'Hotfix Watch');
+      expect(created.newChat, isFalse);
+      expect(created.sessionId, 'sess-bao-12');
+      expect(created.cwd, '/tmp/baocode');
+    });
   });
 
   group('Workbench & Sidebar integration', () {
@@ -1281,7 +1619,7 @@ void main() {
           await tester.pumpAndSettle();
 
           // 3. Create secondary page with reused conversation SessionModelPicker
-          // open (wide & narrow, zero overflow).
+          // and sidebar-style ScheduleSessionPicker open (wide & narrow, zero overflow).
           await tester.tap(find.text('新建任务'));
           await tester.pumpAndSettle();
           expect(find.byType(ScheduleEditorPage), findsOneWidget);
@@ -1292,6 +1630,19 @@ void main() {
           expect(tester.takeException(), isNull);
           await tester.sendKeyEvent(LogicalKeyboardKey.escape);
           await tester.pumpAndSettle();
+
+          // Switch to target session and verify sidebar-style session popover.
+          await tester.tap(find.text('指定会话'));
+          await tester.pumpAndSettle();
+          expect(find.byType(ScheduleSessionPicker), findsOneWidget);
+          await tester.ensureVisible(find.byType(ScheduleSessionPicker));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byType(ScheduleSessionPicker));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+
           tester.view.physicalSize = const Size(460, 720);
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);

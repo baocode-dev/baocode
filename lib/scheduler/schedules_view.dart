@@ -116,6 +116,7 @@ class SchedulesViewState extends State<SchedulesView>
   );
 
   ScheduleFilterTab _filter = ScheduleFilterTab.all;
+  bool _showOneTime = false;
   bool _scrolled = false;
   final Set<String> _runningIds = {};
   final Set<String> _togglingIds = {};
@@ -269,7 +270,12 @@ class SchedulesViewState extends State<SchedulesView>
   void _clearFilters() {
     _query.clear();
     _search.flush();
-    setState(() => _filter = ScheduleFilterTab.all);
+    setState(() {
+      _filter = ScheduleFilterTab.all;
+      if (widget.scheduler.tasks.any((t) => t.kind == ScheduleKind.once)) {
+        _showOneTime = true;
+      }
+    });
   }
 
   void _showToast(String message, {bool isError = false}) {
@@ -288,6 +294,7 @@ class SchedulesViewState extends State<SchedulesView>
     final query = _search.text.trim().toLowerCase();
 
     final filtered = all.where((task) {
+      if (!_showOneTime && task.kind == ScheduleKind.once) return false;
       switch (_filter) {
         case ScheduleFilterTab.all:
           break;
@@ -461,7 +468,12 @@ class SchedulesViewState extends State<SchedulesView>
       running: liveTask != null && _runningIds.contains(liveTask.id),
       toggling: liveTask != null && _togglingIds.contains(liveTask.id),
       onBack: _closeEditor,
-      onSaved: (_) => _closeEditor(),
+      onSaved: (saved) {
+        if (saved.kind == ScheduleKind.once && !_showOneTime) {
+          setState(() => _showOneTime = true);
+        }
+        _closeEditor();
+      },
       onSubmittingChanged: (submitting) => _editorSubmitting = submitting,
       onOpenAgent: widget.onOpenAgent,
       onToggleEnabled: liveTask == null
@@ -486,6 +498,9 @@ class SchedulesViewState extends State<SchedulesView>
         Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
     final referenceSession = _referenceSession;
     final hasAnyTasks = widget.scheduler.tasks.isNotEmpty;
+    final onceCount = widget.scheduler.tasks
+        .where((t) => t.kind == ScheduleKind.once)
+        .length;
     final visible = hasAnyTasks
         ? _visibleTasks(referenceSession: referenceSession, locale: locale)
         : const <ScheduledTask>[];
@@ -518,7 +533,11 @@ class SchedulesViewState extends State<SchedulesView>
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          _buildHeader(context, hasAnyTasks: hasAnyTasks),
+                          _buildHeader(
+                            context,
+                            hasAnyTasks: hasAnyTasks,
+                            onceCount: onceCount,
+                          ),
                           Expanded(
                             child: !hasAnyTasks
                                 ? _buildEmptyWelcome(l10n)
@@ -584,7 +603,11 @@ class SchedulesViewState extends State<SchedulesView>
     ),
   );
 
-  Widget _buildHeader(BuildContext context, {required bool hasAnyTasks}) {
+  Widget _buildHeader(
+    BuildContext context, {
+    required bool hasAnyTasks,
+    required int onceCount,
+  }) {
     final l10n = context.l10n;
     return WorkspaceWidthBuilder(
       builder: (context, side, width) {
@@ -621,6 +644,15 @@ class SchedulesViewState extends State<SchedulesView>
               )
             : null;
 
+        final oneTimeToggle = hasAnyTasks
+            ? _OneTimeTogglePill(
+                label: l10n.schedulesKindOnce,
+                count: onceCount,
+                selected: _showOneTime,
+                onTap: () => setState(() => _showOneTime = !_showOneTime),
+              )
+            : null;
+
         final search = hasAnyTasks
             ? CompactSearchField(
                 controller: _query,
@@ -650,9 +682,9 @@ class SchedulesViewState extends State<SchedulesView>
               Wrap(
                 alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 12,
+                spacing: 10,
                 runSpacing: 8,
-                children: [title, ?filterControl],
+                children: [title, ?filterControl, ?oneTimeToggle],
               ),
               const SizedBox(height: 10),
               Row(
@@ -671,10 +703,10 @@ class SchedulesViewState extends State<SchedulesView>
             children: [
               Expanded(
                 child: Wrap(
-                  spacing: 14,
+                  spacing: 10,
                   runSpacing: 8,
                   crossAxisAlignment: WrapCrossAlignment.center,
-                  children: [title, ?filterControl],
+                  children: [title, ?filterControl, ?oneTimeToggle],
                 ),
               ),
               if (search != null || newButton != null) ...[
@@ -1354,6 +1386,89 @@ class _DeleteCardButtonState extends State<_DeleteCardButton> {
       onPressed: widget.onPressed,
     ),
   );
+}
+
+class _OneTimeTogglePill extends StatelessWidget {
+  const _OneTimeTogglePill({
+    required this.label,
+    required this.count,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final int count;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = count > 0 ? '$label ($count)' : label;
+    return Semantics(
+      button: true,
+      toggled: selected,
+      label: text,
+      child: HoverBuilder(
+        cursor: SystemMouseCursors.click,
+        builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: OpticalControlSurface(
+            tier: OpticalControlTier.chip,
+            scale: SpecularScale.micro,
+            selected: selected,
+            hovered: hovered,
+            height: 26,
+            padding: const EdgeInsets.symmetric(horizontal: 9),
+            borderRadius: BorderRadius.circular(8),
+            fallbackDecoration: BoxDecoration(
+              color: selected
+                  ? Color.alphaBlend(
+                      AppColors.accent.withValues(alpha: 0.14),
+                      SettingsColors.card,
+                    )
+                  : hovered
+                  ? SettingsColors.hover
+                  : SettingsColors.card,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: selected
+                    ? AppColors.accent.withValues(alpha: 0.45)
+                    : SettingsColors.stroke,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (selected) ...[
+                  Icon(
+                    Codicons.check,
+                    size: 11.5,
+                    color: AppColors.textPrimary,
+                  ),
+                  const SizedBox(width: 4),
+                ],
+                Text(
+                  text,
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.2,
+                    fontWeight: selected ? FontWeight.w500 : FontWeight.normal,
+                    color: selected
+                        ? AppColors.textPrimary
+                        : ThemeSurfaceStyle.current != null && hovered
+                        ? AppColors.textPrimary
+                        : SettingsColors.textSecondary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _ScheduleToast extends StatelessWidget {
