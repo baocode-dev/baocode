@@ -753,6 +753,35 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             pluginOptions.first;
       }
 
+      if (wanted.isNotEmpty) {
+        final providerOptions = [
+          for (final o in options)
+            if (parsePluginModelRef(o.id) == null &&
+                (parseModelRef(o.id)?.provider.toLowerCase() ==
+                        canonicalAgent ||
+                    o.group?.id.toLowerCase() == canonicalAgent ||
+                    o.group?.label.toLowerCase() == canonicalAgent))
+              o,
+        ];
+        if (providerOptions.isNotEmpty) {
+          final rawLower = rawModel.toLowerCase();
+          return providerOptions
+                  .where((o) => o.id.toLowerCase() == rawLower)
+                  .firstOrNull ??
+              providerOptions
+                  .where((o) => o.id.toLowerCase() == wanted)
+                  .firstOrNull ??
+              providerOptions
+                  .where(
+                    (o) => parseModelRef(o.id)?.model.toLowerCase() == wanted,
+                  )
+                  .firstOrNull ??
+              providerOptions
+                  .where((o) => o.label.toLowerCase() == wanted)
+                  .firstOrNull;
+        }
+      }
+
       // No `@plugin:<agent>/*` options exist: only fall back to bare id/label
       // when running directly on that native plugin kernel or on a test/mock
       // kernel that exposes no `@plugin:` options at all.
@@ -3098,6 +3127,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         sessionId: resumableId,
         title: member.name,
         kernel: _findKernel(member.agent),
+        model: member.model.isNotEmpty ? member.model : null,
+        effort: member.effort.isNotEmpty ? member.effort : null,
         cwd: member.worktreePath ?? fallbackProjectPath ?? project.path,
         parentSessionId: _runtime?.sessionId ?? coordinatorSessionId,
         hideFromSidebar: false,

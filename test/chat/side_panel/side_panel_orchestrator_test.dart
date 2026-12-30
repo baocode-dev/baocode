@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:baocode/chat/agent_view.dart' show SubagentHeader;
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/chat/composer/session_model_picker.dart';
 import 'package:baocode/chat/session_links.dart';
 import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/side_panel/side_panel_controller.dart';
@@ -99,6 +100,129 @@ class _StubKernel implements AgentKernel {
   void dispose() {
     unawaited(_events.close());
   }
+}
+
+class _SelectableModelKernel
+    implements AgentKernel, SelectsModel, SelectsEffort {
+  _SelectableModelKernel({
+    required this.descriptor,
+    required this.sessionId,
+    required List<KernelOption> initialModels,
+    String? initialModel,
+    String? initialEffort,
+  }) : _selectedEffort = initialEffort {
+    _model = LocalChoice(
+      initialModels,
+      selected: initialModel,
+      onChanged: (_) => _emitInfoChanged(),
+    );
+    _effort = _SimpleEffortSetting(
+      optionsForModel: (_) => _defaultEfforts,
+      getSelected: () => _selectedEffort,
+      onSelect: (_, id) {
+        _selectedEffort = id;
+        _emitInfoChanged();
+      },
+    );
+  }
+
+  static const _defaultEfforts = [
+    KernelOption('low', 'Low', Icons.bolt, ''),
+    KernelOption('medium', 'Medium', Icons.bolt, ''),
+    KernelOption('high', 'High', Icons.bolt, ''),
+    KernelOption('xhigh', 'XHigh', Icons.bolt, ''),
+  ];
+
+  final StreamController<KernelEvent> _events = StreamController.broadcast();
+  String? _selectedEffort;
+  int _seq = 0;
+
+  late final LocalChoice _model;
+  late final _SimpleEffortSetting _effort;
+
+  void populateModels(List<KernelOption> options, {String? selected}) {
+    _model
+      ..options = options
+      ..reported = selected;
+    _emitInfoChanged();
+  }
+
+  void _emitInfoChanged() {
+    if (!_events.isClosed) {
+      _events.add(KernelInfoChanged(++_seq));
+    }
+  }
+
+  @override
+  final String? sessionId;
+
+  @override
+  final KernelDescriptor descriptor;
+
+  @override
+  KernelChoiceSource get model => _model;
+
+  @override
+  ModelSetting get effort => _effort;
+
+  @override
+  Stream<KernelEvent> get events => _events.stream;
+
+  @override
+  KernelHealth get health => KernelHealth.ready;
+
+  @override
+  void send(KernelTurn turn) {}
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void cancel() {}
+
+  @override
+  void restart() {}
+
+  @override
+  void prepare() {}
+
+  @override
+  void release({bool force = false}) {}
+
+  @override
+  Future<void> get stopped => Future.value();
+
+  @override
+  void dispose() {
+    unawaited(_events.close());
+  }
+}
+
+class _SimpleEffortSetting implements ModelSetting {
+  _SimpleEffortSetting({
+    required this.optionsForModel,
+    required this.getSelected,
+    required this.onSelect,
+  });
+
+  final List<KernelOption> Function(String model) optionsForModel;
+  final String? Function() getSelected;
+  final void Function(String model, String id) onSelect;
+
+  @override
+  bool get toggle => false;
+
+  @override
+  String? get selected => getSelected();
+
+  @override
+  String? selectedFor(String model) => getSelected();
+
+  @override
+  List<KernelOption> optionsFor(String model) => optionsForModel(model);
+
+  @override
+  void select(String model, String id) => onSelect(model, id);
 }
 
 class _MutableProbeHost extends NoopOrchestratorHostDelegate {
@@ -1286,6 +1410,284 @@ void main() {
       expect(worker2ChatFinder, findsNothing);
       expect(find.byType(SubagentHeader), findsNothing);
       expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'switching into orchestrator worker secondary layer updates composer model & effort to match worker (sync plugin/provider + async delayed models + preserves manual override)',
+    (tester) async {
+      tester.view.physicalSize = const Size(1600, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      const allModels = [
+        KernelOption('claude-opus-4-6', 'Claude Opus 4.6', Icons.bolt, ''),
+        KernelOption(
+          '@plugin:antigravity/gemini-4-neon',
+          'Gemini 4 Neon',
+          Icons.bolt,
+          '',
+          group: KernelOptionGroup('plugin:antigravity', 'Antigravity'),
+        ),
+        KernelOption(
+          '@deepseek/deepseek-v4.1-flash',
+          'DeepSeek V4.1 Flash',
+          Icons.bolt,
+          '',
+          group: KernelOptionGroup('deepseek', 'DeepSeek'),
+        ),
+      ];
+
+      final createdKernels = <String, _SelectableModelKernel>{};
+      late final KernelDescriptor claudeDescriptor;
+      claudeDescriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.terminal,
+        description: 'Unified selectable kernel',
+        create: (ctx) {
+          final sid = ctx.resume?.id ?? 'coord-main';
+          final kernel = _SelectableModelKernel(
+            descriptor: claudeDescriptor,
+            sessionId: sid,
+            // Deliberately start every thread on the coordinator default model
+            // so the test proves switching into a worker explicitly syncs its
+            // composer model/effort from the orchestrator board member.
+            initialModels: allModels,
+            initialModel: 'claude-opus-4-6',
+            initialEffort: 'medium',
+          );
+          createdKernels[sid] = kernel;
+          return kernel;
+        },
+      );
+      late final KernelDescriptor asyncPluginDescriptor;
+      asyncPluginDescriptor = KernelDescriptor(
+        id: 'codex',
+        label: 'Codex',
+        icon: Icons.terminal,
+        description: 'Async plugin kernel',
+        create: (ctx) {
+          final sid = ctx.resume?.id ?? 'codex-async';
+          final kernel = _SelectableModelKernel(
+            descriptor: asyncPluginDescriptor,
+            sessionId: sid,
+            // Start with empty model options like a real cold PluginKernel
+            // before session/create returns.
+            initialModels: const [],
+            initialModel: null,
+            initialEffort: null,
+          );
+          createdKernels[sid] = kernel;
+          return kernel;
+        },
+      );
+
+      final workspace = Workspace(
+        projects: const [Project('baocode', '/workspace/baocode')],
+        kernels: [claudeDescriptor, asyncPluginDescriptor],
+      );
+      addTearDown(workspace.dispose);
+      final coordinator = workspace.create(project: workspace.projects.first);
+      final coordSession = coordinator.session;
+      final coordId = SessionTools.idOf(coordinator);
+
+      final workerNeon = workspace.ensureOrchestratorWorkerThread(
+        coordinator.project,
+        sessionId: 'sid-worker-neon',
+        title: 'rev-neon-b3',
+        kernel: claudeDescriptor,
+        model: 'gemini-4-neon',
+        effort: 'high',
+        parentSessionId: coordId,
+        hideFromSidebar: true,
+      )!;
+      final workerDeepSeek = workspace.ensureOrchestratorWorkerThread(
+        coordinator.project,
+        sessionId: 'sid-worker-ds',
+        title: 'rev-ds-b3',
+        kernel: claudeDescriptor,
+        model: 'deepseek-v4.1-flash',
+        parentSessionId: coordId,
+        hideFromSidebar: true,
+      )!;
+      final workerCodexAsync = workspace.ensureOrchestratorWorkerThread(
+        coordinator.project,
+        sessionId: 'sid-worker-codex',
+        title: 'rev-codex-async',
+        kernel: asyncPluginDescriptor,
+        model: 'gpt-5.4-codex',
+        effort: 'xhigh',
+        parentSessionId: coordId,
+        hideFromSidebar: true,
+      )!;
+
+      coordSession.enterOrchestratorMode();
+      await coordSession.orchestrator.setTitle('模型同步验证');
+      await coordSession.orchestrator.recordSpawn(
+        name: 'rev-neon-b3',
+        sessionId: 'sid-worker-neon',
+        agent: 'antigravity',
+        model: 'gemini-4-neon',
+        effort: 'high',
+        brief: 'neon review',
+      );
+      await coordSession.orchestrator.recordSpawn(
+        name: 'rev-ds-b3',
+        sessionId: 'sid-worker-ds',
+        agent: 'deepseek',
+        model: 'deepseek-v4.1-flash',
+        brief: 'deepseek review',
+      );
+      await coordSession.orchestrator.recordSpawn(
+        name: 'rev-codex-async',
+        sessionId: 'sid-worker-codex',
+        agent: 'codex',
+        model: 'gpt-5.4-codex',
+        effort: 'xhigh',
+        brief: 'async codex review',
+      );
+      coordSession.orchestrator.recordStallAlert(
+        OrchestratorStallAlert(
+          seq: 1,
+          reason: '等待确认',
+          createdAt: DateTime.utc(2026, 12, 30, 12, 0),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Workbench(workspace: workspace),
+        ),
+      );
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+
+      // Open Orchestrator side panel.
+      await tester.tap(find.byKey(const ValueKey('orchestrator-running-bar')));
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+      expect(coordSession.selected(KernelChoiceKind.model), 'claude-opus-4-6');
+
+      // 1. Switch to rev-neon-b3 (plugin model on claude-code) -> composer
+      //    model & effort become Gemini 4 Neon / high while coordinator stays
+      //    untouched on Claude Opus 4.6.
+      await tester.tap(
+        find.byKey(const ValueKey('orchestrator-member-rev-neon-b3')),
+      );
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(
+        workerNeon.session.selected(KernelChoiceKind.model),
+        '@plugin:antigravity/gemini-4-neon',
+      );
+      expect(workerNeon.session.selected(KernelChoiceKind.effort), 'high');
+      expect(coordSession.selected(KernelChoiceKind.model), 'claude-opus-4-6');
+      final neonChatFinder = find.byWidgetPredicate(
+        (w) => w is ChatScreen && identical(w.session, workerNeon.session),
+      );
+      expect(
+        find.descendant(
+          of: find.descendant(
+            of: neonChatFinder,
+            matching: find.byType(SessionModelPicker),
+          ),
+          matching: find.textContaining('Gemini 4 Neon'),
+        ),
+        findsOneWidget,
+      );
+
+      // 2. Switch to rev-ds-b3 (custom provider `deepseek` on claude-code
+      //    alongside installed `@plugin:` options) -> resolves provider model!
+      await tester.tap(
+        find.byKey(const ValueKey('orchestrator-member-rev-ds-b3')),
+      );
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(
+        workerDeepSeek.session.selected(KernelChoiceKind.model),
+        '@deepseek/deepseek-v4.1-flash',
+      );
+      final dsChatFinder = find.byWidgetPredicate(
+        (w) => w is ChatScreen && identical(w.session, workerDeepSeek.session),
+      );
+      expect(
+        find.descendant(
+          of: find.descendant(
+            of: dsChatFinder,
+            matching: find.byType(SessionModelPicker),
+          ),
+          matching: find.textContaining('DeepSeek V4.1 Flash'),
+        ),
+        findsOneWidget,
+      );
+
+      // 3. Switch to rev-codex-async (async PluginKernel whose model options
+      //    start empty and populate later) -> syncs automatically once ready!
+      await tester.tap(
+        find.byKey(const ValueKey('orchestrator-member-rev-codex-async')),
+      );
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(workerCodexAsync.session.models, isNull);
+      expect(
+        workerCodexAsync.session.kernelContext.settings[KernelChoiceKind
+            .model
+            .name],
+        'gpt-5.4-codex',
+      );
+      expect(
+        workerCodexAsync.session.kernelContext.settings[KernelChoiceKind
+            .effort
+            .name],
+        'xhigh',
+      );
+
+      // Simulate PluginKernel session/create finishing with a different default.
+      createdKernels['sid-worker-codex']!.populateModels(const [
+        KernelOption('gpt-5-mini', 'GPT-5 Mini', Icons.bolt, ''),
+        KernelOption('gpt-5.4-codex', 'GPT-5.4 Codex', Icons.bolt, ''),
+      ], selected: 'gpt-5-mini');
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(
+        workerCodexAsync.session.selected(KernelChoiceKind.model),
+        'gpt-5.4-codex',
+      );
+      expect(
+        workerCodexAsync.session.selected(KernelChoiceKind.effort),
+        'xhigh',
+      );
+
+      // 4. User manually switches workerNeon's model in composer -> closing and
+      //    reopening workerNeon preserves the user's manual pick!
+      workerNeon.session.models!.onSelected(allModels.first);
+      expect(
+        workerNeon.session.selected(KernelChoiceKind.model),
+        'claude-opus-4-6',
+      );
+      await tester.tap(
+        find.byKey(const ValueKey('orchestrator-member-rev-neon-b3')),
+      );
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(
+        workerNeon.session.selected(KernelChoiceKind.model),
+        'claude-opus-4-6',
+      );
       expect(tester.takeException(), isNull);
     },
   );
