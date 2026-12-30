@@ -16670,6 +16670,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get todoTreeEmpty => 'No TODO comments found.';
 
   @override
+  String get todoTreeEmptyExcluded =>
+      'No TODO comments found (some items are ignored).';
+
+  @override
+  String get todoTreeIgnore => 'Ignore in Todo Tree';
+
+  @override
+  String get todoTreeInclude => 'Include in Todo Tree';
+
+  @override
+  String todoTreeIgnoreFolder(String folder) {
+    return 'Ignore Folder \'$folder\' in Todo Tree';
+  }
+
+  @override
   String get todoTreeNoMatches => 'No matching TODO comments.';
 
   @override

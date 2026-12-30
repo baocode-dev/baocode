@@ -30,6 +30,7 @@ import '../../services/language.dart';
 import '../../services/scm_service.dart';
 import '../../services/search_view.dart';
 import '../../services/terminal_view.dart';
+import '../../services/todo_tree.dart';
 import '../contributions.dart';
 import '../environment.dart';
 import '../options.dart';
@@ -72,6 +73,7 @@ class ExplorerViewPart extends StatelessWidget {
     final scm = services.get<ScmService>();
     final chat = services.get<ChatService>();
     final terminalView = services.get<TerminalViewService>();
+    final todoTree = services.find<TodoTreeService>();
     final caret = services.get<EditorService>().caret;
     final local = workspace.files is! IdeHostFiles;
     final activePath =
@@ -212,6 +214,8 @@ class ExplorerViewPart extends StatelessWidget {
                               onFindInFolder: services
                                   .get<SearchViewService>()
                                   .findInFolder,
+                              isTodoExcluded: todoTree?.isPathExcluded,
+                              onToggleTodoExclude: todoTree?.togglePathExcluded,
                               onOpenInTerminal: terminalView.terminals == null
                                   ? null
                                   : terminalView.openIn,

@@ -15711,6 +15711,20 @@ class AppLocalizationsZh extends AppLocalizations {
   String get todoTreeEmpty => '未找到 TODO 注释。';
 
   @override
+  String get todoTreeEmptyExcluded => '未找到 TODO 注释（已忽略部分文件或目录）。';
+
+  @override
+  String get todoTreeIgnore => '在待办树中忽略';
+
+  @override
+  String get todoTreeInclude => '在待办树中取消忽略';
+
+  @override
+  String todoTreeIgnoreFolder(String folder) {
+    return '在待办树中忽略目录“$folder”';
+  }
+
+  @override
   String get todoTreeNoMatches => '没有匹配的 TODO 注释。';
 
   @override

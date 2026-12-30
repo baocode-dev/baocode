@@ -844,6 +844,8 @@ class IdeExplorer extends StatefulWidget {
     this.onError,
     this.onOpenInDefaultApp,
     this.onFindInFolder,
+    this.isTodoExcluded,
+    this.onToggleTodoExclude,
     this.onShowHistory,
     this.onShowLocalHistory,
     this.onCompareFiles,
@@ -905,6 +907,13 @@ class IdeExplorer extends StatefulWidget {
 
   /// Find in Folder...: searches in a folder.
   final ValueChanged<String>? onFindInFolder;
+
+  /// Whether a file or folder is currently ignored in Todo Tree.
+  final bool Function(String path, {required bool isDirectory})? isTodoExcluded;
+
+  /// Toggles whether a file or folder is ignored in Todo Tree.
+  final void Function(String path, {required bool isDirectory})?
+  onToggleTodoExclude;
 
   /// Shows the Git log of a file or folder: Show History.
   final ValueChanged<String>? onShowHistory;
@@ -2314,6 +2323,15 @@ class IdeExplorerState extends State<IdeExplorer>
                 IdeKeybinding(LogicalKeyboardKey.keyF, shift: true, alt: true),
               ]),
               onSelected: () => widget.onFindInFolder!(path),
+            ),
+          if (!isRoot && !multiple && widget.onToggleTodoExclude != null)
+            IdeMenuAction(
+              (widget.isTodoExcluded?.call(path, isDirectory: isFolder) ??
+                      false)
+                  ? l10n.todoTreeInclude
+                  : l10n.todoTreeIgnore,
+              onSelected: () =>
+                  widget.onToggleTodoExclude!(path, isDirectory: isFolder),
             ),
         ],
         [

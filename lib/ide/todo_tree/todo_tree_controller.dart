@@ -149,6 +149,218 @@ final class TodoTreeItemRow extends TodoTreeRow {
 const String defaultTodoExcludes =
     '**/.dart_tool,**/__pycache__,**/.gradle,**/.venv';
 
+/// Normalizes persisted Todo Tree exclude paths: trims whitespace, converts
+/// `\` to `/`, collapses duplicate `/`, strips leading `./`, preserves a
+/// single trailing `/` to distinguish directories from files, removes empty
+/// entries, and deduplicates while preserving order.
+List<String> normalizeTodoExcludes(Iterable<String> raw) {
+  final seen = <String>{};
+  final normalized = <String>[];
+  for (final entry in raw) {
+    var path = entry
+        .trim()
+        .replaceAll(r'\', '/')
+        .replaceAll(RegExp(r'/+'), '/');
+    while (path.startsWith('./')) {
+      path = path.substring(2);
+    }
+    if (path.isEmpty || path == '/' || path == '.') continue;
+    if (seen.add(path)) normalized.add(path);
+  }
+  return List<String>.unmodifiable(normalized);
+}
+
+/// Computes the canonical exclude key for [path] relative to [root]/[roots].
+///
+/// Directories end with `/` (e.g. `dist/`); files do not (e.g. `src/gen.dart`).
+/// In multi-root workspaces, the entry is prefixed with its root folder name
+/// (or normalized root path when roots share a basename) so ignoring a path in
+/// one root does not affect another root. Returns an empty string when [path]
+/// is a workspace root itself.
+String todoExcludeKey(
+  String path, {
+  required bool isDirectory,
+  String root = '',
+  List<String> roots = const [],
+}) {
+  if (path.isEmpty) return '';
+  final match = _matchWorkspaceRoot(path, root, roots);
+  String key;
+  if (match != null) {
+    if (match.context.equals(match.root, path)) return '';
+    final rel = match.context
+        .relative(path, from: match.root)
+        .replaceAll(r'\', '/');
+    if (rel.isEmpty || rel == '.') return '';
+    if (roots.length > 1) {
+      final prefix = _multiRootPrefix(match.root, roots);
+      key = '$prefix/$rel';
+    } else {
+      key = rel;
+    }
+  } else {
+    final candidates = roots.isNotEmpty ? roots : [root];
+    for (final candidate in candidates) {
+      if (candidate.isEmpty) continue;
+      if (_contextFor(path, candidate).equals(candidate, path)) return '';
+    }
+    key = capitalDrive(path).replaceAll(r'\', '/');
+  }
+  key = key.replaceAll(RegExp(r'/+'), '/');
+  while (key.endsWith('/') && key.length > 1) {
+    key = key.substring(0, key.length - 1);
+  }
+  if (key.isEmpty || key == '/' || key == '.') return '';
+  return isDirectory ? '$key/' : key;
+}
+
+final _globMeta = RegExp(r'[*?{},[\]]');
+
+/// Combines [defaultTodoExcludes] with user-ignored workspace entries targeting
+/// [targetRoot] into the comma-separated glob string expected by
+/// [IdeTextQuery.excludes].
+///
+/// Entries are emitted as root-anchored `./...` patterns so ignoring `dist/`
+/// excludes `dist/**` without touching `distribute/` or `dist.dart`, and
+/// ignoring `src/gen.dart` excludes only that exact file. Paths containing glob
+/// metacharacters are skipped here and enforced via exact path matching in
+/// [isTodoPathExcluded].
+String buildTodoSearchExcludes(
+  Iterable<String> excludes, {
+  String targetRoot = '',
+  List<String> roots = const [],
+}) {
+  final parts = <String>[defaultTodoExcludes];
+  final isMultiRoot = roots.length > 1;
+  final rootPrefix = isMultiRoot && targetRoot.isNotEmpty
+      ? '${_multiRootPrefix(targetRoot, roots)}/'
+      : null;
+
+  for (final raw in normalizeTodoExcludes(excludes)) {
+    String? relative;
+    if (rootPrefix != null) {
+      if (!raw.startsWith(rootPrefix)) continue;
+      relative = raw.substring(rootPrefix.length);
+    } else {
+      // Absolute external paths (empty-window open files) are not under a root.
+      if (raw.startsWith('/') || isWindowsPath(raw)) continue;
+      relative = raw;
+    }
+    if (relative.endsWith('/')) {
+      relative = relative.substring(0, relative.length - 1);
+    }
+    if (relative.isEmpty || _globMeta.hasMatch(relative)) continue;
+    parts.add('./$relative');
+  }
+  return parts.join(',');
+}
+
+/// Returns whether [path] is excluded by [excludes] (plus built-in search and
+/// Todo Tree default excludes when [includeDefaults] is true) relative to
+/// [root] / [roots].
+bool isTodoPathExcluded(
+  String path, {
+  bool isDirectory = false,
+  String root = '',
+  List<String> roots = const [],
+  Iterable<String> excludes = const [],
+  bool includeDefaults = true,
+}) {
+  final normalized = normalizeTodoExcludes(excludes);
+  if (normalized.isNotEmpty) {
+    final key = todoExcludeKey(
+      path,
+      isDirectory: isDirectory,
+      root: root,
+      roots: roots,
+    );
+    if (_matchesTodoExcludeEntries(key, normalized, isDirectory: isDirectory)) {
+      return true;
+    }
+  }
+  if (!includeDefaults) return false;
+  final rel = _relativeToMatchingRoot(path, root, roots);
+  return _defaultTodoExcludedGlobs.hasMatch(rel);
+}
+
+bool _matchesTodoExcludeEntries(
+  String key,
+  List<String> excludes, {
+  required bool isDirectory,
+}) {
+  if (key.isEmpty || excludes.isEmpty) return false;
+  for (final entry in excludes) {
+    if (entry.endsWith('/')) {
+      if (key.startsWith(entry)) return true;
+    } else {
+      if (!isDirectory && key == entry) return true;
+    }
+  }
+  return false;
+}
+
+final IdePathGlobs _defaultTodoExcludedGlobs = IdePathGlobs([
+  ...ideSearchPathGlobs(defaultTodoExcludes),
+  ...ideDefaultSearchExcludes,
+]);
+
+p.Context _contextFor(String path, [String other = '']) =>
+    isWindowsPath(path) ||
+        isWindowsPath(other) ||
+        ((path.contains(r'\') || other.contains(r'\')) &&
+            !path.startsWith('/') &&
+            !other.startsWith('/'))
+    ? p.windows
+    : p.posix;
+
+({String root, p.Context context})? _matchWorkspaceRoot(
+  String path,
+  String root,
+  List<String> roots,
+) {
+  final candidates = roots.isNotEmpty ? roots : [root];
+  String? bestRoot;
+  p.Context? bestContext;
+  for (final candidate in candidates) {
+    if (candidate.isEmpty) continue;
+    final context = _contextFor(path, candidate);
+    if (context.isWithin(candidate, path)) {
+      if (bestRoot == null || candidate.length > bestRoot.length) {
+        bestRoot = candidate;
+        bestContext = context;
+      }
+    }
+  }
+  if (bestRoot == null || bestContext == null) return null;
+  return (root: bestRoot, context: bestContext);
+}
+
+String _multiRootPrefix(String targetRoot, List<String> roots) {
+  final base = hostBasename(targetRoot);
+  var count = 0;
+  for (final r in roots) {
+    if (hostBasename(r) == base) count++;
+  }
+  if (count <= 1 && base.isNotEmpty) return base;
+  var normalized = capitalDrive(targetRoot).replaceAll(r'\', '/');
+  while (normalized.endsWith('/') && normalized.length > 1) {
+    normalized = normalized.substring(0, normalized.length - 1);
+  }
+  return normalized;
+}
+
+String _relativeToMatchingRoot(String path, String root, List<String> roots) {
+  final match = _matchWorkspaceRoot(path, root, roots);
+  if (match != null) {
+    return match.context.relative(path, from: match.root).replaceAll(r'\', '/');
+  }
+  var normalized = path.replaceAll(r'\', '/');
+  while (normalized.startsWith('/')) {
+    normalized = normalized.substring(1);
+  }
+  return normalized;
+}
+
 /// Scans workspace files for Todo comments, groups and filters results, and
 /// keeps them up to date on document edits/saves and filesystem changes.
 class TodoTreeController extends ChangeNotifier {
@@ -159,6 +371,7 @@ class TodoTreeController extends ChangeNotifier {
     String root = '',
     List<String> roots = const [],
     List<String> tags = defaultTodoTags,
+    List<String> excludes = const [],
     this.maxResults = 5000,
     this.refreshDebounce = const Duration(milliseconds: 250),
     this.watchDebounce = const Duration(milliseconds: 450),
@@ -166,7 +379,8 @@ class TodoTreeController extends ChangeNotifier {
        _roots = List<String>.unmodifiable(roots),
        _hasScope = root.isNotEmpty || roots.isNotEmpty,
        _tags = normalizeTodoTags(tags),
-       _matcher = TodoCommentMatcher(tags);
+       _matcher = TodoCommentMatcher(tags),
+       _excludes = normalizeTodoExcludes(excludes);
 
   final IdeTextSearch engine;
 
@@ -186,6 +400,9 @@ class TodoTreeController extends ChangeNotifier {
   List<String> _tags;
   TodoCommentMatcher _matcher;
   List<String> get tags => _tags;
+
+  List<String> _excludes;
+  List<String> get excludes => _excludes;
 
   TodoGroupMode _groupMode = TodoGroupMode.byFile;
   TodoGroupMode get groupMode => _groupMode;
@@ -276,6 +493,109 @@ class TodoTreeController extends ChangeNotifier {
       }
     }
     _changed();
+  }
+
+  /// Whether [path] is explicitly toggled as ignored in this workspace.
+  bool hasExclude(String path, {required bool isDirectory}) {
+    final key = _excludeKey(path, isDirectory: isDirectory);
+    return key.isNotEmpty && _excludes.contains(key);
+  }
+
+  /// Toggles whether [path] (file or directory) is ignored in Todo Tree.
+  void toggleExclude(String path, {required bool isDirectory}) {
+    setPathExcluded(
+      path,
+      isDirectory: isDirectory,
+      excluded: !hasExclude(path, isDirectory: isDirectory),
+    );
+  }
+
+  /// Explicitly marks [path] (file or directory) as ignored or included.
+  void setPathExcluded(
+    String path, {
+    required bool isDirectory,
+    required bool excluded,
+  }) {
+    final key = _excludeKey(path, isDirectory: isDirectory);
+    if (key.isEmpty) return;
+    final next = [..._excludes];
+    if (excluded) {
+      if (next.contains(key)) return;
+      next.add(key);
+    } else {
+      if (!next.remove(key)) return;
+    }
+    setExcludes(next);
+  }
+
+  /// Replaces the persisted workspace exclude list.
+  ///
+  /// Immediately drops newly excluded entries from memory. When any exclude is
+  /// removed (or when the previous scan was truncated or still running),
+  /// triggers a rescan if visible or marks the workspace stale if hidden.
+  void setExcludes(Iterable<String> rawExcludes) {
+    final next = normalizeTodoExcludes(rawExcludes);
+    if (listEquals(next, _excludes)) return;
+    final previous = _excludes;
+    final removedAny = previous.any((entry) => !next.contains(entry));
+    _excludes = next;
+    _pruneExcludedItems();
+    _rowsCache = null;
+    if (_hasScanned) {
+      if (removedAny || _limitHit || _scanning) {
+        if (_visible) {
+          scan(_root, roots: _roots);
+          return;
+        }
+        _staleWorkspace = true;
+      } else {
+        _scheduleWatchSetup();
+      }
+    }
+    _changed();
+  }
+
+  /// Returns the search engine exclude string for [targetRoot].
+  String searchExcludesForRoot(String targetRoot) =>
+      buildTodoSearchExcludes(_excludes, targetRoot: targetRoot, roots: _roots);
+
+  /// Returns the parent directory of [filePath] if it is a subdirectory inside
+  /// the workspace (not a workspace root itself); otherwise null.
+  String? parentSubdirectoryOf(String filePath) {
+    final match = _matchWorkspaceRoot(filePath, _root, _roots);
+    if (match == null) return null;
+    final dir = match.context.dirname(filePath);
+    if (dir.isEmpty ||
+        match.context.equals(dir, match.root) ||
+        !match.context.isWithin(match.root, dir)) {
+      return null;
+    }
+    return dir;
+  }
+
+  String _excludeKey(String path, {required bool isDirectory}) =>
+      todoExcludeKey(
+        path,
+        isDirectory: isDirectory,
+        root: _root,
+        roots: _roots,
+      );
+
+  void _pruneExcludedItems() {
+    for (final path in _itemsByFile.keys.toList()) {
+      if (_isExcludedPath(path)) {
+        _itemsByFile.remove(path);
+        _collapsedByFile.remove(path);
+      }
+    }
+    _dirtyFiles.removeWhere(_isExcludedPath);
+    if (_selected case TodoTreeItemSelection(:final item)
+        when _isExcludedPath(item.path)) {
+      _selected = null;
+    } else if (_selected case TodoTreeGroupSelection(:final groupId)
+        when _groupMode == TodoGroupMode.byFile && _isExcludedPath(groupId)) {
+      _selected = null;
+    }
   }
 
   /// Tracks whether the Todo Tree sidebar is currently visible.
@@ -374,7 +694,7 @@ class TodoTreeController extends ChangeNotifier {
       _matcher.searchPattern,
       isRegExp: true,
       isCaseSensitive: true,
-      excludes: defaultTodoExcludes,
+      excludes: searchExcludesForRoot(_root),
       useExcludesAndIgnoreFiles: true,
       maxResults: maxResults,
     );
@@ -477,6 +797,7 @@ class TodoTreeController extends ChangeNotifier {
         if (_disposed || generation != _generation) return;
         switch (event) {
           case IdeFileMatches(:final path, :final matches):
+            if (_isExcludedPath(path)) break;
             if (reader != null) {
               pendingQueue.add(IdeFileMatches(path, matches));
               unawaited(pumpQueue());
@@ -542,7 +863,9 @@ class TodoTreeController extends ChangeNotifier {
     }
     final before = _dirtyFiles.length;
     for (final path in paths) {
-      if (path.isNotEmpty) _dirtyFiles.add(path);
+      if (path.isEmpty) continue;
+      if (_isExcludedPath(path) && !_itemsByFile.containsKey(path)) continue;
+      _dirtyFiles.add(path);
     }
     if (_dirtyFiles.length == before) return;
     _fileRefreshTimer?.cancel();
@@ -609,14 +932,23 @@ class TodoTreeController extends ChangeNotifier {
     }
   }
 
-  static final IdePathGlobs _excludedGlobs = IdePathGlobs([
-    ...ideSearchPathGlobs(defaultTodoExcludes),
-    ...ideDefaultSearchExcludes,
-  ]);
+  /// Whether [path] is excluded by default rules or user-ignored files/folders.
+  bool isExcludedPath(String path, {bool isDirectory = false}) =>
+      _isExcludedPath(path, isDirectory: isDirectory);
 
-  bool _isExcludedPath(String path) {
-    final relative = relativeFileOf(path).replaceAll(r'\', '/');
-    return _excludedGlobs.hasMatch(relative);
+  bool _isExcludedPath(String path, {bool isDirectory = false}) {
+    if (_excludes.isNotEmpty) {
+      final key = _excludeKey(path, isDirectory: isDirectory);
+      if (_matchesTodoExcludeEntries(
+        key,
+        _excludes,
+        isDirectory: isDirectory,
+      )) {
+        return true;
+      }
+    }
+    final relative = _relativeToMatchingRoot(path, _root, _roots);
+    return _defaultTodoExcludedGlobs.hasMatch(relative);
   }
 
   void _scheduleWatchSetup() {
@@ -849,22 +1181,48 @@ class TodoTreeController extends ChangeNotifier {
   /// Serializable state kept across runs in workspace view state.
   Map<String, Object?> get kept => {
     if (_groupMode != TodoGroupMode.byFile) 'groupMode': _groupMode.name,
+    if (_excludes.isNotEmpty) 'excludes': _excludes,
   };
 
   void restore(Object? state) {
-    if (state is! Map) return;
-    if (state['groupMode'] case final String name) {
-      _groupMode = TodoGroupMode.values.asNameMap()[name] ?? _groupMode;
-      _rowsCache = null;
+    final map = state is Map ? state : null;
+    var changed = false;
+    if (map?['groupMode'] case final String name) {
+      final nextMode = TodoGroupMode.values.asNameMap()[name] ?? _groupMode;
+      if (nextMode != _groupMode) {
+        _groupMode = nextMode;
+        _rowsCache = null;
+        changed = true;
+      }
     }
+    final restoredExcludes = switch (map?['excludes']) {
+      final List<Object?> raw => normalizeTodoExcludes([
+        for (final entry in raw)
+          if (entry is String) entry,
+      ]),
+      _ => const <String>[],
+    };
+    if (!listEquals(restoredExcludes, _excludes)) {
+      _excludes = restoredExcludes;
+      _pruneExcludedItems();
+      _rowsCache = null;
+      changed = true;
+      if (_hasScanned) {
+        if (_visible) {
+          scan(_root, roots: _roots);
+          return;
+        }
+        _staleWorkspace = true;
+      }
+    }
+    if (changed) _changed();
   }
 
   void _changed() {
     if (!_disposed) notifyListeners();
   }
 
-  static p.Context _pathContext(String path) =>
-      path.contains(r'\') && !path.startsWith('/') ? p.windows : p.posix;
+  static p.Context _pathContext(String path) => _contextFor(path);
 
   static String _dirname(String path) => _pathContext(path).dirname(path);
 
