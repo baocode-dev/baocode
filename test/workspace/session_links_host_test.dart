@@ -78,7 +78,7 @@ class _DriveKernel implements AgentKernel {
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void dispose() {
