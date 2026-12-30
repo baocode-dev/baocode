@@ -570,6 +570,7 @@ class KernelTask {
     this.stoppable = true,
     this.summary,
     this.outputFile,
+    this.model,
   });
 
   final String id;
@@ -592,6 +593,10 @@ class KernelTask {
   /// The command's output on the project's host, reported by the CLI.
   final String? outputFile;
 
+  /// The model a subagent task runs on, as the CLI answered it (a bare
+  /// id); null where not known.
+  final String? model;
+
   KernelTask copyWith({
     CommandStatus? status,
     String? summary,
@@ -599,6 +604,7 @@ class KernelTask {
     bool? stoppable,
     String? description,
     String? outputFile,
+    String? model,
   }) => KernelTask(
     id: id,
     description: description ?? this.description,
@@ -610,6 +616,7 @@ class KernelTask {
     stoppable: stoppable ?? this.stoppable,
     summary: summary ?? this.summary,
     outputFile: outputFile ?? this.outputFile,
+    model: model ?? this.model,
   );
 }
 

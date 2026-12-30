@@ -1299,13 +1299,17 @@ class ClaudeTranslator {
     final at = _sentAt(message);
     final synthetic = body['model'] == '<synthetic>';
     // A subagent's: the model it runs on, as the upstream answered.
-    if (_agents[parent] case final agent? when !synthetic) {
-      if (_string(body['model']) case final answered?
-          when answered.isNotEmpty) {
-        final model = _ownModel(answered);
-        if (model != agent.item.model) {
-          agent.item = agent.item.copyWith(model: model);
-          _putAgent(parent!);
+    if (parent case final id? when !synthetic) {
+      if (_agents[id] case final agent?) {
+        if (_string(body['model']) case final answered?
+            when answered.isNotEmpty) {
+          final model = _ownModel(answered);
+          if (model != agent.item.model) {
+            agent.item = agent.item.copyWith(model: model);
+            _putAgent(id);
+            // Its task's strip row runs on the same model now.
+            _syncTaskModelOf(id);
+          }
         }
       }
     }
@@ -2407,6 +2411,9 @@ class ClaudeTranslator {
             background: true,
           );
           _putAgent(id);
+          // The task may have started before this answer: its strip row
+          // gets the model the CLI resolved all the same.
+          _syncTaskModelOf(id);
           return;
         }
         agent.item = agent.item.copyWith(
@@ -2980,6 +2987,9 @@ class ClaudeTranslator {
           background: workflow || message['is_backgrounded'] == true,
           stoppable: message['stoppable'] != false,
           outputFile: _string(message['output_file']) ?? _taskOutputs[taskId],
+          // A subagent's: the model it came to know it runs on, kept as
+          // the card learns it (see [_syncTaskModelOf]).
+          model: _agents[card]?.item.model,
         );
         _reportTasks();
         // Continued: at work again, in its card.
@@ -3124,6 +3134,26 @@ class ClaudeTranslator {
     agent.item = agent.item.copyWith(background: true);
     _putAgent(toolUseId!);
     if (!replaying) _syncForegroundActivity();
+  }
+
+  /// Carries the model [card] came to know it runs on to its running
+  /// task's strip row (see [_assistant]).
+  void _syncTaskModelOf(String card) {
+    if (replaying) return;
+    final model = _agents[card]?.item.model;
+    if (model == null) return;
+    var changed = false;
+    for (final task in [..._tasks.values]) {
+      if (task.kind != KernelTaskKind.agent ||
+          task.toolUseId != card ||
+          task.status != CommandStatus.running ||
+          task.model == model) {
+        continue;
+      }
+      _tasks[task.id] = task.copyWith(model: model);
+      changed = true;
+    }
+    if (changed) _reportTasks();
   }
 
   /// Whether a task sent to the background is at work still: the CLI
@@ -3670,7 +3700,12 @@ class ClaudeTranslator {
             startedAt: startedAt,
             toolUseId: workerId,
             background: true,
+            model: agent.item.model,
           );
+          tasksChanged = true;
+        } else if (agent.item.model != null && prev.model != agent.item.model) {
+          // A worker switched model while running: its row follows.
+          _tasks[workerId] = prev.copyWith(model: agent.item.model);
           tasksChanged = true;
         }
       } else if (_tasks[workerId] case final prev?
