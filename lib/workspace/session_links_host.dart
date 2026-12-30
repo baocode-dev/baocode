@@ -4,6 +4,7 @@ import '../bots/bot_tools.dart';
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../chat/session_links.dart';
+import '../chat/widgets/agent_step.dart' show AgentStep;
 import 'session_tools.dart';
 import 'workspace.dart';
 
@@ -229,6 +230,13 @@ class WorkspaceSessionLinks extends ChangeNotifier
   }
 
   @override
+  void stop(String id) {
+    final thread = _threadFor(id);
+    if (thread == null || !thread.isOpen || !thread.session.isStreaming) return;
+    thread.session.stop();
+  }
+
+  @override
   void delete(String id) {
     final thread = _threadFor(id);
     if (thread == null) return;
@@ -323,6 +331,10 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
   final Set<String> _handedIdSet = {};
   final Map<int, ChatItem> _handedSources = {};
   final Set<int> _pendingHanded = {};
+
+  // Active listeners and cached latest step details for open running children.
+  final Map<ChatSession, VoidCallback> _childListeners = Map.identity();
+  final Map<ChatSession, _ChildDetail> _childDetails = Map.identity();
 
   void _stepped() {
     if (session.itemCount == _count &&
@@ -436,36 +448,150 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
         !bridge.isOrchestratorCoordinator(tid);
   }
 
+  void _childChanged(ChatSession child) {
+    if (!_childListeners.containsKey(child)) return;
+    final previous = _childDetails[child]?.detail;
+    final next = _detailOf(child);
+    if (next == previous) return;
+    refresh();
+  }
+
+  String? _detailOf(ChatSession child) {
+    final count = child.itemCount;
+    if (count == 0) return null;
+    final l10n = links.workspace.l10n();
+    // Skip synthetic LiveStatusItem rows at the tail to grab the latest step.
+    var topIndex = count - 1;
+    var topItem = child.itemAt(topIndex);
+    while (topItem is LiveStatusItem) {
+      topIndex--;
+      if (topIndex < 0) return null;
+      topItem = child.itemAt(topIndex);
+    }
+    final topId = child.itemIdAt(topIndex);
+    final cached = _childDetails[child];
+    if (cached != null &&
+        cached.topIndex == topIndex &&
+        cached.topItemId == topId &&
+        cached.locale == l10n.localeName &&
+        identical(cached.topItem, topItem)) {
+      return cached.detail;
+    }
+    String? detail;
+    for (var i = topIndex; i >= 0; i--) {
+      final item = i == topIndex ? topItem : child.itemAt(i);
+      if (item is LiveStatusItem ||
+          item is UserMessageItem ||
+          item is NoticeItem ||
+          item is KernelSwitchItem) {
+        continue;
+      }
+      // Avoid per-token churn while a single-line text or thinking title streams.
+      if (item is AssistantTextItem && !item.text.contains('\n')) continue;
+      if (item is ThinkingItem &&
+          !item.text.contains('\n') &&
+          item.text.trimLeft().startsWith('**')) {
+        continue;
+      }
+      if (AgentStep.latestItemText(item, l10n: l10n) case final line?) {
+        detail = line;
+        break;
+      }
+    }
+    _childDetails[child] = _ChildDetail(
+      topIndex: topIndex,
+      topItemId: topId,
+      locale: l10n.localeName,
+      topItem: topItem,
+      detail: detail,
+    );
+    return detail;
+  }
+
+  void _syncChildListeners(Set<ChatSession> active) {
+    if (_childListeners.isNotEmpty) {
+      final stale = [
+        for (final child in _childListeners.keys)
+          if (!active.contains(child)) child,
+      ];
+      for (final child in stale) {
+        final listener = _childListeners.remove(child);
+        if (listener != null) child.removeListener(listener);
+        _childDetails.remove(child);
+      }
+    }
+    for (final child in active) {
+      if (_childListeners.containsKey(child)) continue;
+      void listener() => _childChanged(child);
+      _childListeners[child] = listener;
+      child.addListener(listener);
+    }
+  }
+
   void refresh() {
     _count = session.itemCount;
     _streaming = session.isStreaming;
     _syncHandedIds();
     if (_handedIds.isEmpty) {
+      if (_childListeners.isNotEmpty) _syncChildListeners(const {});
       if (value.isNotEmpty) value = const [];
       return;
     }
     final seen = Set<AgentThread>.identity();
+    final activeChildren = Set<ChatSession>.identity();
     final items = <HandedConversation>[];
     for (final id in _handedIds) {
       final thread = links._threadFor(id);
       if (thread == null || !seen.add(thread)) continue;
       if (thread.archived || _isOrchestratorWorker(thread)) continue;
+      final status = WorkspaceSessionLinks._status(thread);
+      final String? detail;
+      if (status == HandedStatus.running && thread.isOpen) {
+        final child = thread.session;
+        activeChildren.add(child);
+        detail = _detailOf(child);
+      } else {
+        detail = null;
+      }
       items.add(
         HandedConversation(
           id: SessionTools.idOf(thread),
           title: thread.title,
-          status: WorkspaceSessionLinks._status(thread),
+          status: status,
           model: SessionTools.modelOf(thread)?.label,
+          detail: detail,
         ),
       );
     }
+    _syncChildListeners(activeChildren);
     final now = prioritizeHanded(items);
     if (!listEquals(now, value)) value = now;
   }
 
   @override
   void dispose() {
+    for (final entry in _childListeners.entries) {
+      entry.key.removeListener(entry.value);
+    }
+    _childListeners.clear();
+    _childDetails.clear();
     session.removeListener(_stepped);
     super.dispose();
   }
+}
+
+class _ChildDetail {
+  const _ChildDetail({
+    required this.topIndex,
+    required this.topItemId,
+    required this.locale,
+    required this.topItem,
+    required this.detail,
+  });
+
+  final int topIndex;
+  final String? topItemId;
+  final String locale;
+  final ChatItem topItem;
+  final String? detail;
 }

@@ -61,6 +61,7 @@ class ActivityStrip extends StatefulWidget {
     this.detailOf,
     this.handed = const [],
     this.onOpenHanded,
+    this.onStopHanded,
     this.onArchiveHanded,
     this.onArchiveManyHanded,
     this.onDeleteHanded,
@@ -77,6 +78,9 @@ class ActivityStrip extends StatefulWidget {
 
   /// Opens one of [handed].
   final ValueChanged<HandedConversation>? onOpenHanded;
+
+  /// Stops a running conversation in [handed].
+  final ValueChanged<HandedConversation>? onStopHanded;
 
   /// Archives one of [handed].
   final ValueChanged<HandedConversation>? onArchiveHanded;
@@ -405,6 +409,13 @@ class _ActivityStripState extends State<ActivityStrip> {
                               onOpen: switch (widget.onOpenHanded) {
                                 final open? => () => open(conversation),
                                 null => null,
+                              },
+                              onStop: switch (widget.onStopHanded) {
+                                final stop?
+                                    when conversation.status ==
+                                        HandedStatus.running =>
+                                  () => stop(conversation),
+                                _ => null,
                               },
                               onArchive: switch (widget.onArchiveHanded) {
                                 final archive? => () => archive(conversation),
@@ -933,16 +944,19 @@ class _HandedRow extends StatelessWidget {
     super.key,
     required this.conversation,
     this.onOpen,
+    this.onStop,
     this.onArchive,
     this.onDelete,
   });
 
   final HandedConversation conversation;
   final VoidCallback? onOpen;
+  final VoidCallback? onStop;
   final VoidCallback? onArchive;
   final VoidCallback? onDelete;
 
-  bool get _hasMenu => onOpen != null || onArchive != null || onDelete != null;
+  bool get _hasMenu =>
+      onOpen != null || onStop != null || onArchive != null || onDelete != null;
 
   void _showMenu(BuildContext context, Offset position) {
     final l10n = context.l10n;
@@ -954,6 +968,8 @@ class _HandedRow extends StatelessWidget {
           [
             if (onOpen case final open?)
               IdeMenuAction(l10n.chatOpenLink, onSelected: open),
+            if (onStop case final stop?)
+              IdeMenuAction(l10n.chatStop, onSelected: stop),
             if (onArchive case final archive?)
               IdeMenuAction(l10n.sidebarArchive, onSelected: archive),
           ],
@@ -971,6 +987,15 @@ class _HandedRow extends StatelessWidget {
     final l10n = context.l10n;
     final status = conversation.status;
     final waiting = status == HandedStatus.waiting;
+    final model = switch (conversation.model?.trim()) {
+      final value? when value.isNotEmpty => value,
+      _ => null,
+    };
+    final detail = switch (conversation.detail?.trim()) {
+      final value? when status == HandedStatus.running && value.isNotEmpty =>
+        value,
+      _ => null,
+    };
     return _StripRow(
       onTap: onOpen,
       onContextMenu: _hasMenu
@@ -1001,61 +1026,126 @@ class _HandedRow extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         Expanded(
-          child: Row(
-            children: [
-              Flexible(
-                child: Text(
-                  conversation.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: AppColors.text,
-                    fontSize: DockBar.fontSize,
-                  ),
-                ),
-              ),
-              // The model it works on, faint: what the user follows.
-              if (conversation.model case final model?)
-                Flexible(
-                  child: Padding(
-                    padding: const EdgeInsets.only(left: 6),
-                    child: Text(
-                      '· $model',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: AppColors.textFaint,
-                        fontSize: DockBar.fontSize,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final hasStop = !waiting && onStop != null;
+              final trailingReserve = hasStop ? 22.0 : 0.0;
+              final bodyWidth = (constraints.maxWidth - trailingReserve).clamp(
+                0.0,
+                double.infinity,
+              );
+              final statusMaxWidth = (bodyWidth - 8).clamp(0.0, double.infinity) * 0.5;
+              return Row(
+                children: [
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, titleConstraints) => Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              conversation.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: AppColors.text,
+                                fontSize: DockBar.fontSize,
+                              ),
+                            ),
+                          ),
+                          // At most half of it, the title having the rest —
+                          // matching [_TaskRow].
+                          if (model != null || detail != null)
+                            ConstrainedBox(
+                              constraints: BoxConstraints(
+                                maxWidth: titleConstraints.maxWidth / 2,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.only(left: 6),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    // The model it works on, faint: what the
+                                    // user follows.
+                                    if (model case final model?)
+                                      Flexible(
+                                        child: Text(
+                                          '· $model',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: AppColors.textFaint,
+                                            fontSize: DockBar.fontSize,
+                                          ),
+                                        ),
+                                      ),
+                                    if (model != null && detail != null)
+                                      const SizedBox(width: 6),
+                                    if (detail case final detail?)
+                                      Flexible(
+                                        child: FlipSwitcher(
+                                          child: Text(
+                                            '· $detail',
+                                            key: ValueKey(detail),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: AppColors.textFaint,
+                                              fontSize: DockBar.fontSize,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),
-                ),
-            ],
+                  const SizedBox(width: 8),
+                  if (waiting && onOpen != null)
+                    SizedBox(
+                      height: 20,
+                      child: FittedBox(
+                        child: PanelButton(
+                          label: l10n.sessionAnswer,
+                          primary: true,
+                          pill: _StripShape.isPill(context),
+                          onTap: onOpen,
+                        ),
+                      ),
+                    )
+                  else ...[
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: statusMaxWidth),
+                      child: Text(
+                        l10n.sessionStatus(status.name),
+                        maxLines: 1,
+                        softWrap: false,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: status == HandedStatus.running
+                              ? AppColors.textMuted
+                              : AppColors.textFaint,
+                          fontSize: DockBar.fontSize,
+                        ),
+                      ),
+                    ),
+                    if (onStop case final stop?) ...[
+                      const SizedBox(width: 8),
+                      _IconAction(
+                        icon: Icons.stop_rounded,
+                        tooltip: l10n.chatStop,
+                        onTap: stop,
+                      ),
+                    ],
+                  ],
+                ],
+              );
+            },
           ),
         ),
-        const SizedBox(width: 8),
-        if (waiting && onOpen != null)
-          SizedBox(
-            height: 20,
-            child: FittedBox(
-              child: PanelButton(
-                label: l10n.sessionAnswer,
-                primary: true,
-                pill: _StripShape.isPill(context),
-                onTap: onOpen,
-              ),
-            ),
-          )
-        else
-          Text(
-            l10n.sessionStatus(status.name),
-            style: TextStyle(
-              color: status == HandedStatus.running
-                  ? AppColors.textMuted
-                  : AppColors.textFaint,
-              fontSize: DockBar.fontSize,
-            ),
-          ),
       ],
     );
   }

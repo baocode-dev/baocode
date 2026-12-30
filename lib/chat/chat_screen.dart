@@ -1014,6 +1014,9 @@ class _ChatScreenState extends State<ChatScreen>
       onOpenHanded: sessionLinks == null
           ? null
           : (conversation) => sessionLinks.open(conversation.id),
+      onStopHanded: sessionActions == null
+          ? null
+          : (conversation) => sessionActions.stop(conversation.id),
       onArchiveHanded: sessionActions == null
           ? null
           : (conversation) => sessionActions.archive(conversation.id),

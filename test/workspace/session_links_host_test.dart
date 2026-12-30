@@ -48,6 +48,7 @@ class _DriveKernel implements AgentKernel {
 
   final _events = StreamController<KernelEvent>.broadcast();
   int _seq = 0;
+  int cancelCount = 0;
 
   @override
   Stream<KernelEvent> get events => _events.stream;
@@ -69,7 +70,9 @@ class _DriveKernel implements AgentKernel {
   void answer(String requestId, InteractionAnswer answer) {}
 
   @override
-  void cancel() {}
+  void cancel() {
+    cancelCount++;
+  }
 
   @override
   void restart() {}
@@ -504,6 +507,230 @@ void main() {
       expect(links.titleOf('real-session-99'), 'Dynamic Worker');
       expect(links.titleOf('real-session-42'), isNull);
       expect(links.threadIndexBuildCountForTesting, buildsBefore + 1);
+    },
+  );
+
+  test(
+    'WorkspaceSessionLinks tracks live detail for open running handed '
+    'children, skips per-token churn, and stops streaming children',
+    () async {
+      const projectPath = '/tmp/live-detail-project';
+      final catalog = _StubCatalog([
+        SessionRecord(
+          id: 'child-run',
+          title: 'Worker',
+          updatedAt: DateTime(2026, 12, 1),
+          cwd: projectPath,
+        ),
+      ]);
+      final created = <String?, _DriveKernel>{};
+      late final KernelDescriptor kernel;
+      kernel = KernelDescriptor(
+        id: 'stub',
+        label: 'Stub',
+        icon: Icons.bolt,
+        description: '',
+        catalog: catalog,
+        create: (context) {
+          final k = _DriveKernel(kernel, sessionId: context.resume?.id);
+          created[context.resume?.id] = k;
+          return k;
+        },
+      );
+
+      final workspace = Workspace(
+        kernels: [kernel],
+        projects: [Project('live', projectPath)],
+      );
+      addTearDown(workspace.dispose);
+      await workspace.load();
+
+      final lead = workspace.create(project: workspace.projects.single);
+      final leadKernel = created[null]!;
+      final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+      var linksDisposed = false;
+      addTearDown(() {
+        if (!linksDisposed) links.dispose();
+      });
+      final handed = links.handedFrom(lead.session);
+      var notifications = 0;
+      handed.addListener(() => notifications++);
+
+      // Reference child-run before opening it: closed child has null detail.
+      leadKernel.emit(
+        (seq) => ItemUpserted(
+          seq,
+          'send-run',
+          const ToolCallItem(
+            kind: ToolKind.other,
+            target: 'session_send',
+            tool: 'session_send',
+            input: {'session': 'child-run', 'text': 'work'},
+          ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(handed.value.single.status, HandedStatus.done);
+      expect(handed.value.single.detail, isNull);
+
+      // Stopping a closed/idle session is a safe no-op.
+      links.stop('child-run');
+      links.stop('missing-session');
+
+      // Open child-run and start a streaming turn with a tool call.
+      final childThread = workspace.threads.firstWhere(
+        (t) => t.id == 'child-run',
+      );
+      childThread.session;
+      final childKernel = created['child-run']!;
+      childKernel.emit((seq) => TurnStarted(seq, 't1'));
+      childKernel.emit(
+        (seq) => ItemUpserted(
+          seq,
+          'tool-1',
+          const ToolCallItem(
+            kind: ToolKind.read,
+            target: 'login.dart',
+            status: ToolStatus.running,
+          ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(handed.value.single.status, HandedStatus.running);
+      final firstDetail = handed.value.single.detail;
+      expect(firstDetail, contains('login.dart'));
+
+      // Single-line streaming AssistantTextItem and bold ThinkingItem tokens
+      // must not trigger repeated notifications.
+      final beforeTokens = notifications;
+      childKernel.emit(
+        (seq) => ItemUpserted(
+          seq,
+          'think-1',
+          const ThinkingItem(text: '**Plan', tokens: 0),
+          streaming: true,
+        ),
+      );
+      childKernel.emit(
+        (seq) => ItemUpserted(
+          seq,
+          'think-1',
+          const ThinkingItem(text: '**Planning', tokens: 0),
+          streaming: true,
+        ),
+      );
+      childKernel.emit(
+        (seq) => ItemUpserted(
+          seq,
+          'txt-1',
+          const AssistantTextItem('Checking'),
+          streaming: true,
+        ),
+      );
+      childKernel.emit(
+        (seq) => ItemUpserted(
+          seq,
+          'txt-1',
+          const AssistantTextItem('Checking the auth flow'),
+          streaming: true,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(notifications, beforeTokens);
+      expect(handed.value.single.detail, firstDetail);
+
+      // Once line 1 finishes with a newline, detail updates once; subsequent
+      // tokens after the newline produce zero extra notifications.
+      childKernel.emit(
+        (seq) => ItemUpserted(
+          seq,
+          'txt-1',
+          const AssistantTextItem('Checking the auth flow\n'),
+          streaming: true,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(handed.value.single.detail, 'Checking the auth flow');
+      final afterLineOne = notifications;
+      expect(afterLineOne, beforeTokens + 1);
+
+      childKernel.emit(
+        (seq) => ItemUpserted(
+          seq,
+          'txt-1',
+          const AssistantTextItem('Checking the auth flow\nmore tokens here'),
+          streaming: true,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(notifications, afterLineOne);
+
+      // Moving to a second tool call updates detail cleanly.
+      childKernel.emit(
+        (seq) => ItemUpserted(
+          seq,
+          'tool-2',
+          const ToolCallItem(
+            kind: ToolKind.edit,
+            target: 'auth.dart',
+            status: ToolStatus.running,
+          ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(handed.value.single.detail, contains('auth.dart'));
+      expect(handed.value.single.detail, isNot(firstDetail));
+
+      // HandedConversation equality and hashCode reflect detail.
+      const a = HandedConversation(
+        id: 'x',
+        title: 'T',
+        status: HandedStatus.running,
+        detail: 'Read a.dart',
+      );
+      const b = HandedConversation(
+        id: 'x',
+        title: 'T',
+        status: HandedStatus.running,
+        detail: 'Edit b.dart',
+      );
+      expect(a, isNot(equals(b)));
+      expect(a.hashCode, isNot(equals(b.hashCode)));
+
+      // stop(id) cancels the open streaming child; once its turn ends, status
+      // settles to done and detail clears.
+      expect(childKernel.cancelCount, 0);
+      links.stop('child-run');
+      expect(childKernel.cancelCount, 1);
+
+      childKernel.emit((seq) => TurnEnded(seq, 't1'));
+      await Future<void>.delayed(Duration.zero);
+      expect(handed.value.single.status, HandedStatus.done);
+      expect(handed.value.single.detail, isNull);
+
+      // Stopping again while no longer streaming is a no-op.
+      links.stop('child-run');
+      expect(childKernel.cancelCount, 1);
+
+      // Re-running then disposing links stops notifying cleanly.
+      childKernel.emit((seq) => TurnStarted(seq, 't2'));
+      await Future<void>.delayed(Duration.zero);
+      final countBeforeDispose = notifications;
+      linksDisposed = true;
+      links.dispose();
+      childKernel.emit(
+        (seq) => ItemUpserted(
+          seq,
+          'tool-3',
+          const ToolCallItem(
+            kind: ToolKind.read,
+            target: 'after_dispose.dart',
+            status: ToolStatus.running,
+          ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(notifications, countBeforeDispose);
     },
   );
 }

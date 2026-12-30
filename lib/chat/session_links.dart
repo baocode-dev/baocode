@@ -21,6 +21,7 @@ class HandedConversation {
     required this.title,
     required this.status,
     this.model,
+    this.detail,
   });
 
   final String id;
@@ -30,16 +31,21 @@ class HandedConversation {
   /// The model it is on, by its name; null where not known.
   final String? model;
 
+  /// What it did last while running, as a short single-line summary; null
+  /// when idle or nothing to say.
+  final String? detail;
+
   @override
   bool operator ==(Object other) =>
       other is HandedConversation &&
       other.id == id &&
       other.title == title &&
       other.status == status &&
-      other.model == model;
+      other.model == model &&
+      other.detail == detail;
 
   @override
-  int get hashCode => Object.hash(id, title, status, model);
+  int get hashCode => Object.hash(id, title, status, model, detail);
 }
 
 int _handedRank(HandedStatus status) => switch (status) {
@@ -111,6 +117,9 @@ abstract interface class SessionLinkActions {
 
   /// Archives all of [ids] together.
   void archiveAll(Iterable<String> ids);
+
+  /// Stops the turn it is working on, if open and streaming.
+  void stop(String id);
 
   /// Deletes it (same as deleting it in the sidebar).
   void delete(String id);
