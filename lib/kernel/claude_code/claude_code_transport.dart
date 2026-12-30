@@ -66,6 +66,7 @@ class ClaudeLaunch {
     this.pluginId,
     this.settingsPath,
     this.promptPath,
+    this.mcpConfigPath,
     this.directories = const [],
     this.skillsDirectory,
     this.extraSkillsDirectories = const [],
@@ -243,6 +244,10 @@ class ClaudeLaunch {
   /// system starts a process with.
   final String? promptPath;
 
+  /// Optional `--mcp-config` JSON file overriding local stdio MCP servers with
+  /// `HostMcpHub` loopback endpoints alongside SDK and remote HTTP servers.
+  final String? mcpConfigPath;
+
   /// What it is told as its system prompt ([ownPrompt]), or after Claude
   /// Code's own.
   String get systemPrompt => ownPrompt
@@ -259,9 +264,12 @@ class ClaudeLaunch {
   /// This launch with [systemPrompt] in the file at [path].
   ClaudeLaunch withPromptFile(String path) => copyWith(promptPath: path);
 
+  /// This launch with its `--mcp-config` JSON in the file at [path].
+  ClaudeLaunch withMcpConfigFile(String path) => copyWith(mcpConfigPath: path);
+
   /// This launch in [cwd], or with [env], or with [skillsDirectory], or its
   /// flag settings in the file at [settingsPath], or its prompt in the file at
-  /// [promptPath], or with [instructions].
+  /// [promptPath], or with [mcpConfigPath], or with [instructions].
   ClaudeLaunch copyWith({
     String? cwd,
     String? sessionId,
@@ -270,6 +278,7 @@ class ClaudeLaunch {
     List<String>? extraSkillsDirectories,
     String? settingsPath,
     String? promptPath,
+    String? mcpConfigPath,
     String? instructions,
   }) => ClaudeLaunch(
     cwd: cwd ?? this.cwd,
@@ -289,6 +298,7 @@ class ClaudeLaunch {
     pluginId: pluginId,
     settingsPath: settingsPath ?? this.settingsPath,
     promptPath: promptPath ?? this.promptPath,
+    mcpConfigPath: mcpConfigPath ?? this.mcpConfigPath,
     directories: directories,
     skillsDirectory: skillsDirectory ?? this.skillsDirectory,
     extraSkillsDirectories:
@@ -456,7 +466,15 @@ class ClaudeLaunch {
       tools.join(','),
       if (!userServers) '--strict-mcp-config',
     ],
-    if (sdkServers.isNotEmpty) ...[
+    if (mcpConfigPath case final path?) ...[
+      if (tools == null || userServers) '--strict-mcp-config',
+      '--mcp-config',
+      path,
+      if (sdkServers.isNotEmpty) ...[
+        '--allowedTools',
+        sdkServers.map((name) => 'mcp__$name').join(','),
+      ],
+    ] else if (sdkServers.isNotEmpty) ...[
       '--mcp-config',
       jsonEncode({
         'mcpServers': {

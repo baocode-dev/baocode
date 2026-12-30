@@ -12,6 +12,7 @@ import '../hooks/hooks.dart';
 import '../util/cancel.dart';
 import '../util/json.dart';
 import '../util/processes.dart';
+import 'host_mcp_hub.dart';
 import 'jsonrpc.dart';
 import 'oauth.dart';
 import 'transports.dart';
@@ -63,26 +64,35 @@ class McpServer {
 
   bool get connected => status == 'connected';
 
-  Map<String, Object?> toStatus() => {
-    'name': name,
-    'status': status,
-    'scope': scope,
-    if (serverInfo.isNotEmpty)
-      'serverInfo': {
-        'name': serverInfo['name'],
-        'version': serverInfo['version'],
-      },
-    'tools': [
-      for (final tool in tools)
-        {
-          'name': tool['name'],
-          if (tool['annotations'] != null) 'annotations': tool['annotations'],
+  Map<String, Object?> toStatus() {
+    final isHub = config['baocodeHub'] == true;
+    final reportedType = isHub
+        ? (asString(config['originalType']) ?? 'stdio')
+        : type;
+    return {
+      'name': name,
+      'status': status,
+      'scope': scope,
+      if (serverInfo.isNotEmpty)
+        'serverInfo': {
+          'name': serverInfo['name'],
+          'version': serverInfo['version'],
         },
-    ],
-    'error': ?error,
-    // As configured: no variable's value (a token) shown.
-    'config': {'type': type, 'url': ?asString(config['url'])},
-  };
+      'tools': [
+        for (final tool in tools)
+          {
+            'name': tool['name'],
+            if (tool['annotations'] != null) 'annotations': tool['annotations'],
+          },
+      ],
+      'error': ?error,
+      // As configured: never expose loopback hub token URL or variable values.
+      'config': {
+        'type': reportedType,
+        if (!isHub && asString(config['url']) != null) 'url': config['url'],
+      },
+    };
+  }
 }
 
 /// The session's MCP servers: read from where Claude Code keeps them,
@@ -209,6 +219,84 @@ class McpManager {
     'GIT_EDITOR': 'true',
   });
 
+  /// Discovers non-SDK MCP servers and resolved environments for a session in
+  /// [cwd] without instantiating an [AgentSession] (used by `HostMcpHub` and
+  /// desktop transports).
+  ///
+  /// When [stdioOnly] is true, only `stdio` servers are returned in `servers`
+  /// while non-stdio (`http`/`streamable-http`/`sse`) servers are returned
+  /// separately in `remoteServers` so callers can proxy stdio through
+  /// `HostMcpHub` while preserving native HTTP/OAuth handling.
+  static ({
+    Map<String, McpServer> servers,
+    Map<String, McpServer> remoteServers,
+    Map<String, String> environment,
+    Map<String, String> commandEnvironment,
+    Set<String> projectDisabledServers,
+    String oauthStoreFile,
+  })
+  discoverSessionServers({
+    required Map<String, String> environment,
+    required String cwd,
+    String? configDir,
+    Map<String, Object?> flagSettings = const {},
+    bool strictMcpConfig = false,
+    Map<String, Map<String, Object?>> extraServers = const {},
+    String extraScope = 'plugin',
+    bool stdioOnly = false,
+  }) {
+    final paths = AgentPaths.from(environment, configDir: configDir);
+    final settings = AgentSettings(paths: paths, cwd: cwd, flag: flagSettings);
+    final plugins = strictMcpConfig
+        ? const <Plugin>[]
+        : loadPlugins(paths, settings);
+    final all = discoverConfigured(
+      paths: paths,
+      cwd: cwd,
+      settings: settings,
+      plugins: plugins,
+      strictMcpConfig: strictMcpConfig,
+      extraServers: extraServers,
+      extraScope: extraScope,
+    )..removeWhere((_, server) => server.type == 'sdk');
+    final projectDisabled = disabledServerNames(paths, cwd);
+    final commandEnv = commandEnvironmentFor(environment, settings);
+    final expandEnv = caseFoldedEnvironment({
+      ...environment,
+      for (final MapEntry(:key, :value) in settings.env.entries)
+        if ((key != 'ANTHROPIC_API_KEY' && key != 'ANTHROPIC_AUTH_TOKEN') ||
+            environment[key] == value)
+          key: value,
+    });
+    if (!stdioOnly) {
+      return (
+        servers: all,
+        remoteServers: const {},
+        environment: expandEnv,
+        commandEnvironment: commandEnv,
+        projectDisabledServers: projectDisabled,
+        oauthStoreFile: p.join(paths.configDir, '.baocode-mcp-oauth.json'),
+      );
+    }
+    final stdio = <String, McpServer>{};
+    final remote = <String, McpServer>{};
+    for (final MapEntry(:key, :value) in all.entries) {
+      if (value.type == 'stdio') {
+        stdio[key] = value;
+      } else {
+        remote[key] = value;
+      }
+    }
+    return (
+      servers: stdio,
+      remoteServers: remote,
+      environment: expandEnv,
+      commandEnvironment: commandEnv,
+      projectDisabledServers: projectDisabled,
+      oauthStoreFile: p.join(paths.configDir, '.baocode-mcp-oauth.json'),
+    );
+  }
+
   /// Creates the [McpTransport] for [server].
   static McpTransport createTransport(
     McpServer server, {
@@ -216,6 +304,7 @@ class McpManager {
     required Map<String, String> commandEnvironment,
     required String cwd,
     McpOAuth? oauth,
+    bool forceHubReconnect = false,
     Future<Map<String, Object?>> Function(
       String subtype,
       Map<String, Object?> fields,
@@ -248,11 +337,20 @@ class McpManager {
         );
       case 'http' || 'streamable-http':
         final url = requireHttpUrl();
+        final isHub = config['baocodeHub'] == true;
+        final requestTimeout = isHub
+            ? _timeout(environment, 'MCP_TOOL_TIMEOUT', 300000) +
+                  const Duration(seconds: 30)
+            : const Duration(seconds: 60);
         return StreamableHttpTransport(
           url,
           headers: strings(config['headers']),
           environment: environment,
-          auth: oauth == null
+          requestTimeout: requestTimeout,
+          oneShotInitHeaders: isHub && forceHubReconnect
+              ? const {hubMcpReconnectHeader: '1'}
+              : const {},
+          auth: isHub || oauth == null
               ? null
               : () => oauth.headers(McpOAuth.keyOf(server.name, url)),
         );
@@ -297,14 +395,24 @@ class McpManager {
   /// The servers set up for the session, as Claude Code finds them: the
   /// user's, the project's (`.mcp.json`), this folder's own in
   /// `~/.claude.json`, the plugins', the host's.
-  Map<String, McpServer> configured() => discoverConfigured(
-    paths: session.paths,
-    cwd: session.cwd,
-    settings: session.settings,
-    plugins: session.plugins,
-    sdkServers: session.sdkServers,
-    strictMcpConfig: session.options.strictMcpConfig,
-  );
+  Map<String, McpServer> configured() {
+    final found = discoverConfigured(
+      paths: session.paths,
+      cwd: session.cwd,
+      settings: session.settings,
+      plugins: session.plugins,
+      sdkServers: session.sdkServers,
+      strictMcpConfig: session.options.strictMcpConfig,
+    );
+    if (session.options.hubMcpServers case final hubServers?) {
+      for (final MapEntry(:key, :value) in hubServers.entries) {
+        if (found[key]?.type == 'sdk') continue;
+        final scope = asString(value['scope']) ?? found[key]?.scope ?? 'user';
+        found[key] = McpServer(name: key, scope: scope, config: value);
+      }
+    }
+    return found;
+  }
 
   Set<String> get _disabled => disabledServerNames(session.paths, session.cwd);
 
@@ -345,16 +453,21 @@ class McpManager {
   }
 
   /// Connects [server] (again).
-  Future<void> connect(McpServer server) {
+  Future<void> connect(McpServer server, {bool forceHubReconnect = false}) {
     if (_closed) return Future.value();
     late final Future<void> run;
-    run = _connectImpl(server)
-        .whenComplete(() => _inFlightConnects.remove(run));
+    run = _connectImpl(
+      server,
+      forceHubReconnect: forceHubReconnect,
+    ).whenComplete(() => _inFlightConnects.remove(run));
     _inFlightConnects.add(run);
     return run;
   }
 
-  Future<void> _connectImpl(McpServer server) async {
+  Future<void> _connectImpl(
+    McpServer server, {
+    bool forceHubReconnect = false,
+  }) async {
     await _disconnect(server);
     if (_closed) return;
     server
@@ -365,7 +478,10 @@ class McpManager {
     JsonRpcPeer? peer;
     try {
       if (_closed) return;
-      transport = server.transport = _transport(server);
+      transport = server.transport = _transport(
+        server,
+        forceHubReconnect: forceHubReconnect,
+      );
       peer = server.peer = JsonRpcPeer(transport.send);
       final activeTransport = transport;
       final activePeer = peer;
@@ -463,7 +579,7 @@ class McpManager {
     if (!_closed) onToolsChanged?.call();
   }
 
-  McpTransport _transport(McpServer server) =>
+  McpTransport _transport(McpServer server, {bool forceHubReconnect = false}) =>
       transportFactory?.call(server) ??
       createTransport(
         server,
@@ -471,6 +587,7 @@ class McpManager {
         commandEnvironment: session.commandEnvironment,
         cwd: session.cwd,
         oauth: oauth,
+        forceHubReconnect: forceHubReconnect,
         hostRequest: session.hostRequest,
       );
 
@@ -657,7 +774,10 @@ class McpManager {
     if (_closed) return;
     final server = servers[name];
     if (server == null) throw StateError('No MCP server named $name');
-    await connect(server);
+    await connect(
+      server,
+      forceHubReconnect: server.config['baocodeHub'] == true,
+    );
   }
 
   /// Begins signing in to [name]: the page the user is to open, or null

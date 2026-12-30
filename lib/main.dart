@@ -58,6 +58,7 @@ import 'ide/language_mode.dart';
 import 'ide/lsp/language_features.dart';
 import 'ide/lsp/lsp_process.dart';
 import 'ide/lsp/packs/language_packs.dart';
+import 'mcp/host_mcp_hub.dart';
 import 'ide/terminal/pty.dart';
 import 'ide/terminal/terminal_clipboard.dart' show TerminalCopyOnSelection;
 import 'ide/terminal/terminal_colors.dart';
@@ -1135,6 +1136,9 @@ class _BaoCodeAppState extends State<BaoCodeApp>
           debugPrint('Built-in scheduler stop failed: $error');
         }),
         stopClaudeProcesses(),
+        DesktopMcpHub.disposeShared().catchError((Object error) {
+          debugPrint('Host MCP hub stop failed: $error');
+        }),
         RemoteClaudeTransport.stopAll(),
         stopModelProxy(),
         stopLspProcesses(),

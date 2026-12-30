@@ -8,6 +8,7 @@ import 'package:bao_agent/bao_agent.dart'
     show
         AgentPaths,
         ForeignBrief,
+        HostMcpSessionLease,
         Hunk,
         McpBridge,
         SessionStore,
@@ -26,6 +27,7 @@ import 'package:bao_remote/local.dart'
 import 'package:path/path.dart' as p;
 
 import '../../chat/chat_models.dart';
+import '../../mcp/host_mcp_hub_io.dart';
 import '../../platform/data_dir.dart';
 import '../agent_kernel.dart';
 import '../claude_code/claude_code_translator.dart' show ClaudeTranslator;
@@ -562,8 +564,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   final Map<String, McpEndpoint> _mcpEndpoints = {};
   McpHttpServer? _mcpHttpServer;
   Future<McpHttpServer?>? _openingMcpServer;
+  HostMcpSessionLease? _mcpHubLease;
   McpBridge? _mcpBridge;
-  Future<McpBridge?>? _openingMcpBridge;
+  Future<void>? _openingLocalMcp;
+  bool _localMcpLoaded = false;
   Map<String, Object?> _flagSettings;
   Set<String> _disabledServers;
   Map<String, Set<String>> _disabledTools;
@@ -3475,6 +3479,17 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         disabledTools: _disabledTools,
         deniedRules: _deniedRules,
       );
+      if (_mcpHubLease case final lease?) {
+        unawaited(
+          lease
+              .updateFilters(
+                disabledServers: _disabledServers,
+                disabledTools: _disabledTools,
+                deniedRules: _deniedRules,
+              )
+              .catchError((Object _) {}),
+        );
+      }
     }
     final touchesBrief = settings.keys.any(
       (key) => !_nonBriefFlagKeys.contains(key),
@@ -3493,30 +3508,31 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
   }
 
-  Future<McpBridge?> _ensureMcpBridge() {
+  Future<void> _ensureLocalMcp() {
     if (_closed ||
         isRemote ||
         _remoteWorkspace != null ||
-        _mcpServersLoader != null) {
-      return Future.value(null);
+        _mcpServersLoader != null ||
+        _localMcpLoaded) {
+      return Future.value();
     }
-    if (_mcpBridge case final existing?) return Future.value(existing);
-    return _openingMcpBridge ??=
+    return _openingLocalMcp ??=
         () async {
           final base = _environment ?? await ClaudeEnvironment.of();
-          if (_closed) return null;
+          if (_closed) return;
           final merged = {...base, ...ClaudeEnvironment.stateDirectory(base)};
           final strict = launch.tools != null && !launch.userServers;
           final extraServers = strict
               ? const <String, Map<String, Object?>>{}
               : enabledPluginMcpServers();
-          final bridge = McpBridge.discover(
+          final reg = await DesktopMcpHub.registerLocalSession(
             environment: merged,
             cwd: launch.cwd,
             flagSettings: Map<String, Object?>.of(_flagSettings),
             strictMcpConfig: strict,
             extraServers: extraServers,
             additionalRoots: launch.directories,
+            excludeServers: _sdkServers.toSet(),
             disabledServers: Set<String>.of(_disabledServers),
             disabledTools: {
               for (final entry in _disabledTools.entries)
@@ -3525,19 +3541,54 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             deniedRules: Set<String>.of(_deniedRules),
           );
           if (_closed) {
-            await bridge.close().catchError((Object _) {});
-            return null;
+            await reg.lease?.dispose().catchError((Object _) {});
+            return;
           }
-          // Re-apply in case `apply_flag_settings` arrived while reading env.
-          bridge.updateDisabled(
-            disabledServers: _disabledServers,
-            disabledTools: _disabledTools,
-            deniedRules: _deniedRules,
-          );
-          _mcpBridge = bridge;
-          return bridge;
+          if (reg.lease case final lease?) {
+            // Re-apply in case `apply_flag_settings` arrived while reading env.
+            await lease
+                .updateFilters(
+                  disabledServers: _disabledServers,
+                  disabledTools: _disabledTools,
+                  deniedRules: _deniedRules,
+                )
+                .catchError((Object _) {});
+            if (_closed) {
+              await lease.dispose().catchError((Object _) {});
+              return;
+            }
+            _mcpHubLease = lease;
+          }
+          if (reg.remoteServers.isNotEmpty) {
+            final bridge = McpBridge(
+              servers: reg.remoteServers,
+              cwd: launch.cwd,
+              environment: reg.environment,
+              commandEnvironment: reg.commandEnvironment,
+              roots: [launch.cwd, ...launch.directories],
+              oauthStoreFile: reg.oauthStoreFile,
+              projectDisabledServers: reg.projectDisabledServers,
+              disabledServers: Set<String>.of(_disabledServers),
+              disabledTools: {
+                for (final entry in _disabledTools.entries)
+                  entry.key: Set<String>.of(entry.value),
+              },
+              deniedRules: Set<String>.of(_deniedRules),
+            );
+            if (_closed) {
+              await bridge.close().catchError((Object _) {});
+              return;
+            }
+            bridge.updateDisabled(
+              disabledServers: _disabledServers,
+              disabledTools: _disabledTools,
+              deniedRules: _deniedRules,
+            );
+            _mcpBridge = bridge;
+          }
+          _localMcpLoaded = true;
         }().whenComplete(() {
-          _openingMcpBridge = null;
+          _openingLocalMcp = null;
         });
   }
 
@@ -3555,17 +3606,28 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   }
 
   Future<List<Map<String, Object?>>> _bridgedMcpStatuses() async {
-    final McpBridge? bridge;
     try {
-      bridge = await _ensureMcpBridge();
+      await _ensureLocalMcp();
     } on Object {
       return const [];
     }
-    if (bridge == null || _closed) return const [];
-    return [
-      for (final status in bridge.statuses())
-        if (!_sdkServers.contains(status['name'])) status,
-    ];
+    if (_closed) return const [];
+    final out = <Map<String, Object?>>[];
+    if (_mcpHubLease case final lease?) {
+      try {
+        for (final status in await lease.statuses()) {
+          if (!_sdkServers.contains(status['name'])) out.add(status);
+        }
+      } on Object {
+        // Non-fatal: keep any remote statuses.
+      }
+    }
+    if (_mcpBridge case final bridge?) {
+      for (final status in bridge.statuses()) {
+        if (!_sdkServers.contains(status['name'])) out.add(status);
+      }
+    }
+    return out;
   }
 
   static List<Map<String, Object?>> _mergeMcpStatuses(
@@ -3660,8 +3722,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         return const [];
       }
     }
-    final bridge = await _ensureMcpBridge();
+    await _ensureLocalMcp();
     if (_closed) return const [];
+    final bridge = _mcpBridge;
+    final hubLease = _mcpHubLease;
     final remoteName = _remoteServerName;
     final remoteHandler = _remoteMcpHandler;
     final hasRemoteMcp = remoteName != null && remoteHandler != null;
@@ -3705,6 +3769,18 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             ),
           );
           out.add(_encodeMcpEndpoint(name, endpoint));
+        }
+      }
+    }
+    if (hubLease != null) {
+      for (final entry in hubLease.endpoints) {
+        final name = entry['name'];
+        if (name is String &&
+            name.isNotEmpty &&
+            !_sdkServers.contains(name) &&
+            name != remoteName &&
+            seen.add(name)) {
+          out.add(entry);
         }
       }
     }
@@ -5355,6 +5431,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     _mcpEndpoints.clear();
     for (final endpoint in endpoints) {
       unawaited(endpoint.close().catchError((Object _) {}));
+    }
+    final hubLease = _mcpHubLease;
+    _mcpHubLease = null;
+    if (hubLease != null) {
+      unawaited(hubLease.dispose().catchError((Object _) {}));
     }
     final mcpBridge = _mcpBridge;
     _mcpBridge = null;

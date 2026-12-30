@@ -227,8 +227,13 @@ HttpClient _httpClient(
   Duration connectionTimeout = const Duration(seconds: 30),
 }) => HttpClient()
   ..connectionTimeout = connectionTimeout
-  ..findProxy = (url) =>
-      HttpClient.findProxyFromEnvironment(url, environment: environment);
+  ..findProxy = (url) {
+    final host = url.host.toLowerCase();
+    if (host == '127.0.0.1' || host == 'localhost' || host == '::1') {
+      return 'DIRECT';
+    }
+    return HttpClient.findProxyFromEnvironment(url, environment: environment);
+  };
 
 Future<void> _drainBounded(
   HttpClientResponse response, {
@@ -284,7 +289,8 @@ class StreamableHttpTransport extends McpTransport {
     this.environment = const {},
     this.requestTimeout = const Duration(seconds: 60),
     this.streamIdleTimeout = const Duration(seconds: 120),
-  });
+    Map<String, String> oneShotInitHeaders = const {},
+  }) : _oneShotInitHeaders = Map<String, String>.of(oneShotInitHeaders);
 
   final Uri url;
   final Map<String, String> headers;
@@ -292,6 +298,7 @@ class StreamableHttpTransport extends McpTransport {
   final Map<String, String> environment;
   final Duration requestTimeout;
   final Duration streamIdleTimeout;
+  final Map<String, String> _oneShotInitHeaders;
 
   late final HttpClient _client = _httpClient(
     environment,
@@ -335,6 +342,12 @@ class StreamableHttpTransport extends McpTransport {
       ..set(HttpHeaders.acceptHeader, 'application/json, text/event-stream');
     for (final MapEntry(:key, :value) in headers.entries) {
       request.headers.set(key, value);
+    }
+    if (message['method'] == 'initialize' && _oneShotInitHeaders.isNotEmpty) {
+      for (final MapEntry(:key, :value) in _oneShotInitHeaders.entries) {
+        request.headers.set(key, value);
+      }
+      _oneShotInitHeaders.clear();
     }
     if (auth case final auth?) {
       for (final MapEntry(:key, :value) in (await auth().timeout(

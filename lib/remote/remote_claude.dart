@@ -10,10 +10,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_agent/bao_agent.dart' show newUuid;
+import 'package:bao_agent/bao_agent.dart'
+    show HostMcpSessionLease, McpBridge, mcpNormalize, newUuid;
 import 'package:bao_remote/claude.dart';
 import 'package:bao_remote/client.dart';
 import 'package:bao_remote/files.dart' show IdeFileNotFoundException;
+import 'package:bao_remote/local.dart'
+    show ClaudeEnvironment, ClaudeSettingsFile;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
@@ -30,6 +33,7 @@ import '../kernel/plugins/kernel_plugin_manager_io.dart'
     show IoKernelPluginManager;
 import '../kernel/plugins/plugin_transport_factory_io.dart'
     show RemoteWorkspaceConfig, startPlugin, startPluginTransport;
+import '../mcp/host_mcp_hub_io.dart';
 import '../models/launch_environment.dart';
 import '../models/model_providers.dart';
 import '../platform/data_dir.dart' show DataDirectory;
@@ -71,13 +75,164 @@ Future<ClaudeCodeTransport> startClaude(ClaudeLaunch launch) async {
         ClaudeCore.noModel,
       ),
       ClaudeCore.builtin => startDartCore(launch),
-      ClaudeCore.cli => startClaudeProcess(launch),
+      ClaudeCore.cli => _startCliWithMcpHub(launch),
     };
   }
   if (launch.pluginId case final pluginId?) {
     return _startRemotePlugin(host, pluginId, launch);
   }
   return RemoteClaudeTransport.start(SshHosts.instance[host], launch);
+}
+
+Future<ClaudeCodeTransport> _startCliWithMcpHub(ClaudeLaunch launch) async {
+  LocalMcpSessionRegistration? reg;
+  try {
+    final base = await ClaudeEnvironment.of();
+    final merged = {...base, ...ClaudeEnvironment.stateDirectory(base)};
+    final strict = launch.tools != null && !launch.userServers;
+    reg = await DesktopMcpHub.registerLocalSession(
+      environment: merged,
+      cwd: launch.cwd,
+      flagSettings: launch.settings,
+      strictMcpConfig: strict,
+      additionalRoots: launch.directories,
+      excludeServers: launch.sdkServers.toSet(),
+      disabledServers: launch.switches.disabledServers,
+      disabledTools: launch.switches.disabledTools,
+      deniedRules: {
+        ...McpBridge.deniedRulesFromSettings(launch.settings),
+        ...launch.switches.denyRules,
+      },
+    );
+  } on Object {
+    reg = null;
+  }
+  final lease = reg?.lease;
+  if (lease == null || lease.hubServerConfigs.isEmpty) {
+    return startClaudeProcess(launch);
+  }
+  final disabled = {
+    ...reg!.projectDisabledServers,
+    ...McpBridge.disabledServersFromSettings(launch.settings),
+    ...launch.switches.disabledServers,
+  };
+  final deniedRules = {
+    ...McpBridge.deniedRulesFromSettings(launch.settings),
+    ...launch.switches.denyRules,
+  };
+  bool isDisabled(String name) {
+    final norm = mcpNormalize(name);
+    return disabled.contains(name) ||
+        disabled.contains(norm) ||
+        deniedRules.contains('mcp__$norm');
+  }
+
+  final servers = <String, Object?>{};
+  for (final MapEntry(:key, :value) in reg.remoteServers.entries) {
+    if (isDisabled(key)) continue;
+    servers[key] = value.config;
+  }
+  for (final MapEntry(:key, :value) in lease.hubServerConfigs.entries) {
+    if (isDisabled(key)) continue;
+    servers[key] = {
+      'type': 'http',
+      'url': value['url'],
+      'headers': value['headers'],
+    };
+  }
+  for (final name in launch.sdkServers) {
+    servers[name] = {'type': 'sdk', 'name': name};
+  }
+  String? configPath;
+  try {
+    configPath = await ClaudeSettingsFile.write({'mcpServers': servers});
+    final inner = await startClaudeProcess(
+      launch.withMcpConfigFile(configPath),
+    );
+    return _HubLeasedClaudeTransport(inner, lease, configPath);
+  } on Object {
+    unawaited(lease.dispose().catchError((Object _) {}));
+    if (configPath != null) {
+      unawaited(
+        ClaudeSettingsFile.delete(configPath).catchError((Object _) {}),
+      );
+    }
+    rethrow;
+  }
+}
+
+class _HubLeasedClaudeTransport implements ClaudeCodeTransport {
+  _HubLeasedClaudeTransport(this._inner, this._lease, this._configPath) {
+    unawaited(_inner.exited.whenComplete(_cleanup));
+  }
+
+  final ClaudeCodeTransport _inner;
+  HostMcpSessionLease? _lease;
+  String? _configPath;
+
+  void _cleanup() {
+    final lease = _lease;
+    _lease = null;
+    if (lease != null) {
+      unawaited(lease.dispose().catchError((Object _) {}));
+    }
+    final path = _configPath;
+    _configPath = null;
+    if (path != null) {
+      unawaited(ClaudeSettingsFile.delete(path).catchError((Object _) {}));
+    }
+  }
+
+  @override
+  Stream<Map<String, Object?>> get messages => _inner.messages;
+
+  @override
+  void write(Map<String, Object?> message) {
+    if (_lease case final lease?) {
+      if (message case {
+        'type': 'control_request',
+        'request': {
+          'subtype': 'apply_flag_settings',
+          'settings': final Map<Object?, Object?> rawSettings,
+        },
+      }) {
+        final settings = <String, Object?>{
+          for (final MapEntry(:key, :value) in rawSettings.entries)
+            if (key is String) key: value,
+        };
+        final hasPerms = settings.containsKey('permissions');
+        final hasServers = settings.containsKey(McpBridge.disabledServersKey);
+        final hasTools = settings.containsKey(McpBridge.disabledToolsKey);
+        if (hasPerms || hasServers || hasTools) {
+          unawaited(
+            lease
+                .updateFilters(
+                  deniedRules: hasPerms
+                      ? McpBridge.deniedRulesFromSettings(settings)
+                      : null,
+                  disabledServers: hasServers
+                      ? McpBridge.disabledServersFromSettings(settings)
+                      : (hasPerms ? const {} : null),
+                  disabledTools: hasTools
+                      ? McpBridge.disabledToolsFromSettings(settings)
+                      : (hasPerms ? const {} : null),
+                )
+                .catchError((Object _) {}),
+          );
+        }
+      }
+    }
+    _inner.write(message);
+  }
+
+  @override
+  void close() {
+    _cleanup();
+    _inner.close();
+  }
+
+  @override
+  Future<void> get exited => _inner.exited;
 }
 
 Future<String> _remoteWorkspaceScratchDir(String host, String remoteCwd) async {
