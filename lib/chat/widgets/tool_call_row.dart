@@ -17,6 +17,7 @@ import '../side_panel/file_link_menu.dart';
 import '../side_panel/file_open.dart';
 import '../todo_board.dart' show isTodoResolved;
 import 'agent_message_block.dart';
+import 'code_citation.dart' show MarkdownSnapshotScope;
 import 'content_image.dart';
 import 'hover_builder.dart';
 import 'step_header.dart';
@@ -418,8 +419,7 @@ class ToolCallRow extends StatelessWidget {
         if (mentions.any((m) => m.toLowerCase() == 'all')) {
           peerName = '全员';
         } else {
-          final sep =
-              Localizations.maybeLocaleOf(context)?.languageCode == 'zh'
+          final sep = Localizations.maybeLocaleOf(context)?.languageCode == 'zh'
               ? '、'
               : ', ';
           peerName = mentions.join(sep);
@@ -443,7 +443,9 @@ class ToolCallRow extends StatelessWidget {
       modelBadge: modelBadge,
       preview: preview.isNotEmpty ? preview : target,
       running: _running,
-      expanded: onToggle != null ? expanded : null,
+      expanded: onToggle != null || MarkdownSnapshotScope.active(context)
+          ? expanded
+          : null,
       onToggle: onToggle,
       bodyBuilder: fullText != null && fullText.isNotEmpty
           ? (_) => Text(
@@ -548,12 +550,13 @@ class ToolCallRow extends StatelessWidget {
         _ => boardReadIcon,
       },
       'board_read' => input['status'] == true ? subagentsIcon : boardReadIcon,
-      'orchestrator_control' =>
-        switch ((input['action'] as String?)?.trim().toLowerCase()) {
-          'kill' || 'pause' => stopTaskIcon,
-          'model' => defineSubagentIcon,
-          _ => subagentsIcon,
-        },
+      'orchestrator_control' => switch ((input['action'] as String?)
+          ?.trim()
+          .toLowerCase()) {
+        'kill' || 'pause' => stopTaskIcon,
+        'model' => defineSubagentIcon,
+        _ => subagentsIcon,
+      },
       'BashOutput' || 'TaskOutput' => backgroundTaskIcon,
       'KillShell' || 'KillBash' || 'TaskStop' => stopTaskIcon,
       'ManageTask' => switch (input['action']) {

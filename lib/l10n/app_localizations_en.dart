@@ -2901,6 +2901,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatOpenLink => 'Open';
 
   @override
+  String get chatCopyAsImageFailed => 'Could not copy selection as an image.';
+
+  @override
   String pastedTextGone(String path) {
     return 'This paste is no longer at $path.';
   }

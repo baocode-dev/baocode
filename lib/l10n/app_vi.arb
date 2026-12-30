@@ -845,6 +845,7 @@
   "chatQuote": "Trích dẫn",
   "chatQuoteAside": "Nhân tiện",
   "chatOpenLink": "Mở",
+  "chatCopyAsImageFailed": "Không thể sao chép vùng chọn dưới dạng ảnh.",
   "pastedTextGone": "Dán này không còn ở {path} nữa.",
   "pastedTextLines": "{count, plural, =1{+1 dòng} other{+{count} dòng}}",
   "imageCopy": "Sao chép hình ảnh",

@@ -399,15 +399,16 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
     Widget body = Builder(
       builder: (context) {
         final holdsCurrent = ChatFindRow.holdsCurrent(context);
+        final snapshot = MarkdownSnapshotScope.active(context);
         final massive =
             !holdsCurrent &&
             _isMassiveBody(splitCodeAppendix(widget.text).body);
         return _Collapsed(
           shrinkWrap: fitted,
           collapsedHeight: _lineHeight * _collapsedLines,
-          // All of it while it holds the find's match at hand, which may
-          // be in the lines it hides.
-          collapseAbove: holdsCurrent
+          // All of it while it holds the find's match at hand, or when
+          // rendering a static image snapshot (unless massive).
+          collapseAbove: holdsCurrent || (snapshot && !massive)
               ? double.infinity
               : _lineHeight * (_collapsedLines + 1),
           child: InlineCodeText(

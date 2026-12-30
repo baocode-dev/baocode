@@ -2826,6 +2826,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatOpenLink => '打开';
 
   @override
+  String get chatCopyAsImageFailed => '无法将所选内容复制为图片。';
+
+  @override
   String pastedTextGone(String path) {
     return '这段粘贴的内容已不在 $path。';
   }

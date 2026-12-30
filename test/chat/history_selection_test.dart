@@ -1874,23 +1874,29 @@ void main() {
     // Within a line: over the characters selected, in their middle (within
     // a character of it: the selection ends at characters' edges).
     final drag = await tester.startGesture(
-      at(top, 2),
+      at(top, 200),
       kind: PointerDeviceKind.mouse,
     );
     await tester.pump();
-    await drag.moveTo(at(top, 120));
+    await drag.moveTo(at(top, 320));
     await tester.pumpAndSettle();
     var rect = tester.getRect(bar);
     expect(rect.bottom, lessThanOrEqualTo(firstLine));
-    expect(rect.center.dx, closeTo((at(top, 2).dx + at(top, 120).dx) / 2, 16));
+    expect(
+      rect.center.dx,
+      closeTo((at(top, 200).dx + at(top, 320).dx) / 2, 16),
+    );
 
     // Further along the line: in the middle again in the frame the
     // selection is, not one behind it, there at once (it only comes and
     // goes softly).
-    await drag.moveTo(at(top, 240));
+    await drag.moveTo(at(top, 440));
     await tester.pump();
     rect = tester.getRect(bar);
-    expect(rect.center.dx, closeTo((at(top, 2).dx + at(top, 240).dx) / 2, 16));
+    expect(
+      rect.center.dx,
+      closeTo((at(top, 200).dx + at(top, 440).dx) / 2, 16),
+    );
     await tester.pumpAndSettle();
     expect(tester.getRect(bar), rect);
 

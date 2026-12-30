@@ -5218,6 +5218,12 @@ abstract class AppLocalizations {
   /// **'Open'**
   String get chatOpenLink;
 
+  /// Shown when copying the selected conversation blocks as an image fails (e.g. empty or exceeds maximum image size).
+  ///
+  /// In en, this message translates to:
+  /// **'Could not copy selection as an image.'**
+  String get chatCopyAsImageFailed;
+
   /// Shown in place of a long paste kept in a file that has since gone.
   ///
   /// In en, this message translates to:

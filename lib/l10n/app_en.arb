@@ -1630,6 +1630,10 @@
   "@chatOpenLink": {
     "description": "Over a link selected in the conversation: opens it in the default browser or mail app."
   },
+  "chatCopyAsImageFailed": "Could not copy selection as an image.",
+  "@chatCopyAsImageFailed": {
+    "description": "Shown when copying the selected conversation blocks as an image fails (e.g. empty or exceeds maximum image size)."
+  },
   "pastedTextGone": "This paste is no longer at {path}.",
   "@pastedTextGone": {
     "description": "Shown in place of a long paste kept in a file that has since gone.",

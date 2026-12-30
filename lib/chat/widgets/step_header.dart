@@ -6,6 +6,7 @@ import '../../theme/app_theme.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
 import 'hover_builder.dart';
+import 'code_citation.dart' show MarkdownSnapshotScope;
 import 'hover_scrollbar.dart';
 import 'image_thumbnails.dart' show PreviewClick, PreviewPressScope;
 import 'scroll_edge_fade.dart';
@@ -82,6 +83,7 @@ class StepHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final snapshot = MarkdownSnapshotScope.active(context);
     final toggle = onToggle;
     final weight = bold ? FontWeight.w600 : null;
     // Built once: hovering must not rebuild the text, or a selection in it
@@ -89,8 +91,8 @@ class StepHeader extends StatelessWidget {
     final line = spans != null
         ? Text.rich(
             TextSpan(children: spans),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            maxLines: snapshot ? null : 1,
+            overflow: snapshot ? TextOverflow.visible : TextOverflow.ellipsis,
             style: TextStyle(color: AppColors.textMuted, fontSize: fontSize),
           )
         : running
@@ -116,8 +118,8 @@ class StepHeader extends StatelessWidget {
                   ),
               ],
             ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+            maxLines: snapshot ? null : 1,
+            overflow: snapshot ? TextOverflow.visible : TextOverflow.ellipsis,
             style: TextStyle(
               color: AppColors.textMuted,
               fontSize: fontSize,
@@ -127,7 +129,9 @@ class StepHeader extends StatelessWidget {
     // One that opens to more toggles on its click: the file it is about
     // opens from its right click then (see FileLinkMenuRegion).
     final open = toggle == null ? onOpen : null;
-    final click = open ?? toggle;
+    final click = snapshot ? null : (open ?? toggle);
+    final showOpenSlot = open != null && !snapshot;
+    final showToggleSlot = toggle != null && (!snapshot || expanded);
     final header = HoverBuilder(
       cursor: click == null ? MouseCursor.defer : SystemMouseCursors.click,
       builder: (context, hovered) => Padding(
@@ -145,7 +149,7 @@ class StepHeader extends StatelessWidget {
               SizedBox(width: trailingGap),
               trailing,
             ],
-            if (open != null) ...[
+            if (showOpenSlot) ...[
               const SizedBox(width: 2),
               // Reserved slot so showing the chevron on hover never shifts
               // or re-ellipsizes the line horizontally.
@@ -160,7 +164,7 @@ class StepHeader extends StatelessWidget {
                 ),
               ),
             ],
-            if (toggle != null) ...[
+            if (showToggleSlot) ...[
               const SizedBox(width: 2),
               // Reserved slot so showing the chevron on hover/expand never
               // shifts text horizontally; kept out of the selection, which
@@ -348,48 +352,67 @@ class _StepBodyState extends State<StepBody> {
   @override
   Widget build(BuildContext context) {
     final StepBody(:child, :maxHeight, :padding, :overlay, :header) = widget;
+    final snapshot = MarkdownSnapshotScope.active(context);
     final style = ThemeSurfaceStyle.current;
     // The line between the sidebar and the conversation.
     final line = style?.cardHeaderDividerColor ?? AppColors.partBorder;
-    Widget scroll = SingleChildScrollView(
-      controller: _controller,
-      reverse: widget.followEnd,
-      padding: padding,
-      child: WheelLatch(
-        keep: widget.keepWheel,
+    Widget body;
+    if (snapshot) {
+      // Static image snapshots lay out the full expanded body without a
+      // maxHeight clip, scroll view, edge fade, or scrollbar overlays.
+      body = Padding(
+        padding: padding,
         child: SizedBox(width: double.infinity, child: child),
-      ),
-    );
-    if (widget.fadeEdges) {
-      scroll = ScrollEdgeFade(fadeLength: 12, child: scroll);
-    }
-    Widget stack(bool hovered) => Stack(
-      children: [
-        ConstrainedBox(
-          constraints: BoxConstraints(maxHeight: maxHeight),
-          child: widget.scrollbar
-              ? Scrollbar(
-                  controller: _controller,
-                  thumbVisibility: hovered,
-                  child: scroll,
-                )
-              : scroll,
+      );
+      if (overlay case final overlay?) {
+        body = Stack(
+          children: [
+            body,
+            Positioned(top: 6, right: 6, child: overlay),
+          ],
+        );
+      }
+    } else {
+      Widget scroll = SingleChildScrollView(
+        controller: _controller,
+        reverse: widget.followEnd,
+        padding: padding,
+        child: WheelLatch(
+          keep: widget.keepWheel,
+          child: SizedBox(width: double.infinity, child: child),
         ),
-        if (widget.bottom case final bottom?)
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: bottom(context, hovered),
+      );
+      if (widget.fadeEdges) {
+        scroll = ScrollEdgeFade(fadeLength: 12, child: scroll);
+      }
+      Widget stack(bool hovered) => Stack(
+        children: [
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxHeight),
+            child: widget.scrollbar
+                ? Scrollbar(
+                    controller: _controller,
+                    thumbVisibility: hovered,
+                    child: scroll,
+                  )
+                : scroll,
           ),
-        if (overlay case final overlay?)
-          Positioned(top: 6, right: 6, child: overlay),
-      ],
-    );
-    // Its scrollbars show while the mouse is over it ([HoverScrollbar]).
-    Widget body = widget.scrollbar || widget.bottom != null
-        ? HoverBuilder(builder: (context, hovered) => stack(hovered))
-        : stack(false);
+          if (widget.bottom case final bottom?)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: bottom(context, hovered),
+            ),
+          if (overlay case final overlay?)
+            Positioned(top: 6, right: 6, child: overlay),
+        ],
+      );
+      // Its scrollbars show while the mouse is over it ([HoverScrollbar]).
+      body = widget.scrollbar || widget.bottom != null
+          ? HoverBuilder(builder: (context, hovered) => stack(hovered))
+          : stack(false);
+    }
     if (header case final header?) {
       body = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

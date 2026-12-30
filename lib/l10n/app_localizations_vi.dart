@@ -2936,6 +2936,10 @@ class AppLocalizationsVi extends AppLocalizations {
   String get chatOpenLink => 'Mở';
 
   @override
+  String get chatCopyAsImageFailed =>
+      'Không thể sao chép vùng chọn dưới dạng ảnh.';
+
+  @override
   String pastedTextGone(String path) {
     return 'Dán này không còn ở $path nữa.';
   }

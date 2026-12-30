@@ -10,8 +10,9 @@ abstract final class SvgIcons {
   /// Usage: a conversation's, and Settings → Usage (Lucide's chart-pie).
   static const usage = IconData(0xe000, fontFamily: fontFamily);
 
-  /// The conversation's selection bar's Copy, Quote and By the Way (Remix
-  /// Icon's file-copy-line, double-quotes-l and chat-3-line).
+  /// The conversation's selection bar's Copy, Copy as Image, Quote and By the
+  /// Way (Remix Icon's file-copy-line, image-line, double-quotes-l and
+  /// chat-3-line).
   static const copy = IconData(0xe001, fontFamily: fontFamily);
   static const quote = IconData(0xe002, fontFamily: fontFamily);
   static const aside = IconData(0xe003, fontFamily: fontFamily);
@@ -23,6 +24,9 @@ abstract final class SvgIcons {
   static const collapseAll = IconData(0xe005, fontFamily: fontFamily);
   static const expandAll = IconData(0xe006, fontFamily: fontFamily);
 
+  /// Selection bar's Copy as Image (Remix Icon's image-line).
+  static const image = IconData(0xe007, fontFamily: fontFamily);
+
   static const _assets = {
     0xe000: 'assets/icons/lucide-chart-pie.svg',
     0xe001: 'assets/icons/file-copy-line.svg',
@@ -31,6 +35,7 @@ abstract final class SvgIcons {
     0xe004: 'assets/icons/lucide-bell.svg',
     0xe005: 'assets/icons/lucide-copy-minus.svg',
     0xe006: 'assets/icons/lucide-copy-plus.svg',
+    0xe007: 'assets/icons/image-line.svg',
   };
 
   /// [icon]'s SVG, where it is one of these.
