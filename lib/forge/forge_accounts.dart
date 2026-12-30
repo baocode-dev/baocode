@@ -17,7 +17,7 @@ import 'forge_ref.dart';
 
 /// BaoCode's OAuth apps' ids (public: a device flow needs no secret). Empty
 /// until they are registered: only tokens can be used then.
-const githubClientId = '';
+const githubClientId = String.fromEnvironment('BAOCODE_GITHUB_CLIENT_ID');
 const gitlabClientId = '';
 
 /// What the device flow asks for: GitHub's `repo` (issues and pull

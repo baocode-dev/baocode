@@ -1194,7 +1194,78 @@ class KernelPluginManifest {
   }
 }
 
-/// An entry in `catalog.json` advertising an official kernel plugin.
+/// Reference to the GitHub issue backing discussion and feedback for a plugin.
+@immutable
+class PluginFeedbackRef {
+  const PluginFeedbackRef({
+    required this.owner,
+    required this.repo,
+    required this.number,
+  });
+
+  static final _segmentPattern = RegExp(r'^[A-Za-z0-9_.-]+$');
+
+  final String owner;
+  final String repo;
+  final int number;
+
+  Uri get htmlUrl => Uri.https('github.com', '/$owner/$repo/issues/$number');
+
+  factory PluginFeedbackRef.fromJson(Map<Object?, Object?> json) {
+    final owner = _optionalNonEmpty(json['owner']);
+    final repo = _optionalNonEmpty(json['repo']);
+    final rawNumber = json['number'];
+    final number = rawNumber is int ? rawNumber : null;
+    if (owner == null ||
+        owner == '.' ||
+        owner == '..' ||
+        owner.startsWith('-') ||
+        !_segmentPattern.hasMatch(owner) ||
+        repo == null ||
+        repo == '.' ||
+        repo == '..' ||
+        repo.startsWith('-') ||
+        !_segmentPattern.hasMatch(repo) ||
+        number == null ||
+        number <= 0) {
+      throw const FormatException(
+        'feedbackIssue must include valid owner, repo, and positive issue number.',
+      );
+    }
+    return PluginFeedbackRef(owner: owner, repo: repo, number: number);
+  }
+
+  static PluginFeedbackRef? tryFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    try {
+      return PluginFeedbackRef.fromJson(raw);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Map<String, Object?> toJson() => {
+    'owner': owner,
+    'repo': repo,
+    'number': number,
+  };
+
+  @override
+  bool operator ==(Object other) =>
+      other is PluginFeedbackRef &&
+      other.owner == owner &&
+      other.repo == repo &&
+      other.number == number;
+
+  @override
+  int get hashCode => Object.hash(owner, repo, number);
+
+  @override
+  String toString() => '$owner/$repo#$number';
+}
+
+/// An entry in `catalog.json` or the community plugin index advertising a
+/// kernel plugin.
 class CatalogEntry {
   const CatalogEntry({
     required this.id,
@@ -1215,6 +1286,16 @@ class CatalogEntry {
     this.usesAppModels = false,
     this.legacyKernelIds = const [],
     this.capabilities = const {},
+    this.isCommunity = false,
+    this.author,
+    this.authorUrl,
+    this.repository,
+    this.version,
+    this.commit,
+    this.platforms = const [],
+    this.readme,
+    this.feedbackIssue,
+    this.tags = const [],
   });
 
   factory CatalogEntry.fromJson(Map<Object?, Object?> json) {
@@ -1233,6 +1314,15 @@ class CatalogEntry {
         mode,
       _ => KernelPluginManifest.defaultProtocolMode,
     };
+    final platforms = [
+      for (final platform in (json['platforms'] as List?) ?? const [])
+        if (platform is String && platform.trim().isNotEmpty)
+          platform.trim().toLowerCase(),
+    ];
+    final tags = [
+      for (final tag in (json['tags'] as List?) ?? const [])
+        if (tag is String && tag.trim().isNotEmpty) tag.trim(),
+    ];
     return CatalogEntry(
       id: id,
       name: _optionalNonEmpty(json['name']) ?? '@baocode/kernel-$id',
@@ -1263,6 +1353,16 @@ class CatalogEntry {
       capabilities: KernelPluginManifest.parseCapabilities(
         json['capabilities'],
       ),
+      isCommunity: json['isCommunity'] == true,
+      author: _optionalNonEmpty(json['author']),
+      authorUrl: _optionalNonEmpty(json['authorUrl']),
+      repository: _optionalNonEmpty(json['repository']),
+      version: _optionalNonEmpty(json['version']),
+      commit: _optionalNonEmpty(json['commit']),
+      platforms: platforms.isEmpty ? const [] : List.unmodifiable(platforms),
+      readme: LocalizedText.parseOptional(json['readme']),
+      feedbackIssue: PluginFeedbackRef.tryFromJson(json['feedbackIssue']),
+      tags: tags.isEmpty ? const [] : List.unmodifiable(tags),
     );
   }
 
@@ -1284,6 +1384,16 @@ class CatalogEntry {
   final bool usesAppModels;
   final List<String> legacyKernelIds;
   final Set<KernelCapability> capabilities;
+  final bool isCommunity;
+  final String? author;
+  final String? authorUrl;
+  final String? repository;
+  final String? version;
+  final String? commit;
+  final List<String> platforms;
+  final LocalizedText? readme;
+  final PluginFeedbackRef? feedbackIssue;
+  final List<String> tags;
 
   LocalizedText get localizedLabel =>
       _localizedLabel ?? LocalizedText.plain(label);
@@ -1294,6 +1404,50 @@ class CatalogEntry {
   String labelFor(String locale) => localizedLabel.resolve(locale);
 
   String descriptionFor(String locale) => localizedDescription.resolve(locale);
+
+  /// Whether this entry supports the operating system name (`macos`,
+  /// `windows`, `linux`). Empty [platforms] means all platforms.
+  bool supportsPlatform(String operatingSystem) =>
+      platforms.isEmpty ||
+      platforms.contains(operatingSystem.trim().toLowerCase());
+
+  /// Resolves the localized relative documentation path for [locale], or null
+  /// when no readme is advertised.
+  String? readmeFor(String locale) {
+    final resolved = readme?.resolve(locale);
+    return resolved == null || resolved.isEmpty ? null : resolved;
+  }
+
+  CatalogEntry copyWith({bool? isCommunity}) => CatalogEntry(
+    id: id,
+    name: name,
+    label: label,
+    description: description,
+    source: source,
+    localizedLabel: _localizedLabel,
+    localizedDescription: _localizedDescription,
+    remoteSource: remoteSource,
+    icon: icon,
+    bundled: bundled,
+    cli: cli,
+    tier: tier,
+    protocol: protocol,
+    protocolMode: protocolMode,
+    supportsRemote: supportsRemote,
+    usesAppModels: usesAppModels,
+    legacyKernelIds: legacyKernelIds,
+    capabilities: capabilities,
+    isCommunity: isCommunity ?? this.isCommunity,
+    author: author,
+    authorUrl: authorUrl,
+    repository: repository,
+    version: version,
+    commit: commit,
+    platforms: platforms,
+    readme: readme,
+    feedbackIssue: feedbackIssue,
+    tags: tags,
+  );
 
   /// Non-bundled remote source used when updating a plugin initially installed
   /// from the bundled archive; null when only the bundled copy is known.
@@ -1324,6 +1478,16 @@ class CatalogEntry {
     if (legacyKernelIds.isNotEmpty) 'legacyKernelIds': legacyKernelIds,
     if (capabilities.isNotEmpty)
       'capabilities': [for (final cap in capabilities) cap.name],
+    if (isCommunity) 'isCommunity': true,
+    'author': ?author,
+    'authorUrl': ?authorUrl,
+    'repository': ?repository,
+    'version': ?version,
+    'commit': ?commit,
+    if (platforms.isNotEmpty) 'platforms': platforms,
+    if (readme case final readme?) 'readme': readme.toJson(),
+    if (feedbackIssue case final issue?) 'feedbackIssue': issue.toJson(),
+    if (tags.isNotEmpty) 'tags': tags,
   };
 
   /// Parses `catalog.json` (either a top-level list or `{"plugins": [...]}`).

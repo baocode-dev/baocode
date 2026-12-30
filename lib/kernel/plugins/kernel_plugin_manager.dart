@@ -5,8 +5,10 @@ import 'package:path/path.dart' as p;
 
 import '../../models/secret_store.dart';
 import '../../settings/user_settings.dart';
+import '../../update/version.dart' show AppVersion;
 import '../kernel_types.dart';
 import 'bun_runtime.dart';
+import 'community_plugins_catalog.dart';
 import 'kernel_plugin_manager_stub.dart'
     if (dart.library.io) 'kernel_plugin_manager_io.dart'
     as platform;
@@ -17,13 +19,95 @@ import 'plugin_source.dart';
 import 'plugin_status.dart';
 
 export 'bun_runtime.dart';
+export 'community_plugins_catalog.dart';
 export 'plugin_channel.dart';
+export 'plugin_comments.dart';
 export 'plugin_manifest.dart';
 export 'plugin_model_ref.dart';
 export 'plugin_process.dart'
     show disposeAllPluginProcesses, reapKernelPluginProcesses;
 export 'plugin_source.dart';
 export 'plugin_status.dart';
+
+/// Describes an available update for an installed official or community plugin.
+@immutable
+class PluginUpdateInfo {
+  const PluginUpdateInfo({
+    required this.pluginId,
+    required this.source,
+    required this.isCommunity,
+    this.currentVersion,
+    this.latestVersion,
+    this.currentRef,
+    this.latestRef,
+    this.releaseUrl,
+  });
+
+  final String pluginId;
+  final String? currentVersion;
+  final String? latestVersion;
+  final String? currentRef;
+  final String? latestRef;
+  final String source;
+  final bool isCommunity;
+  final Uri? releaseUrl;
+
+  /// Returns whether [candidate] is strictly newer than [current] under semver
+  /// rules (supporting `x.y.z` and pre-release suffixes, ignoring `+build`).
+  static bool isNewerVersion(String? candidate, String? current) {
+    if (candidate == null || current == null) return false;
+    final candCore = candidate.trim().split('+').first;
+    final currCore = current.trim().split('+').first;
+    final cand = AppVersion.tryParse(candCore);
+    final curr = AppVersion.tryParse(currCore);
+    if (cand == null || curr == null) return false;
+    return cand > curr;
+  }
+
+  /// Returns whether [sourceA] and [sourceB] refer to the exact same GitHub
+  /// repository (`owner/repo`, case-insensitive) and subdirectory.
+  static bool isSameGitHubPackage(String sourceA, String sourceB) {
+    try {
+      final a = PluginSource.parse(sourceA);
+      final b = PluginSource.parse(sourceB);
+      if (a is! GitHubPluginSource || b is! GitHubPluginSource) return false;
+      return a.owner.toLowerCase() == b.owner.toLowerCase() &&
+          a.repo.toLowerCase() == b.repo.toLowerCase() &&
+          (a.subdir ?? '') == (b.subdir ?? '');
+    } on FormatException {
+      return false;
+    }
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is PluginUpdateInfo &&
+      other.pluginId == pluginId &&
+      other.currentVersion == currentVersion &&
+      other.latestVersion == latestVersion &&
+      other.currentRef == currentRef &&
+      other.latestRef == latestRef &&
+      other.source == source &&
+      other.isCommunity == isCommunity &&
+      other.releaseUrl == releaseUrl;
+
+  @override
+  int get hashCode => Object.hash(
+    pluginId,
+    currentVersion,
+    latestVersion,
+    currentRef,
+    latestRef,
+    source,
+    isCommunity,
+    releaseUrl,
+  );
+
+  @override
+  String toString() =>
+      'PluginUpdateInfo($pluginId: $currentVersion -> $latestVersion, '
+      'community: $isCommunity)';
+}
 
 /// Cached PATH lookup result for a plugin's underlying CLI binary.
 class PluginCliProbe {
@@ -216,8 +300,27 @@ abstract class KernelPluginManager extends ChangeNotifier {
 
   List<InstalledPluginRecord> get installed;
   List<CatalogEntry> get catalog;
+  List<CatalogEntry> get communityCatalog => const [];
+  String? get communityCatalogIconDir => null;
+  bool get communityCatalogLoading => false;
+  Map<String, PluginUpdateInfo> get availableUpdates => const {};
+  int get availableUpdateCount => availableUpdates.length;
   Map<String, PluginCliProbe> get cliProbes;
   bool get initialized;
+
+  /// Refreshes the community plugin catalog (cached first, then network with
+  /// a 15-minute TTL unless [force] is true).
+  Future<void> refreshCommunityCatalog({bool force = false}) async {}
+
+  /// Loads localized README markdown for a community [CatalogEntry].
+  Future<String?> loadPluginReadme(CatalogEntry entry, String locale) async =>
+      null;
+
+  /// Safely loads `README.md` from an installed plugin's root directory.
+  Future<String?> loadInstalledPluginReadme(String id) async => null;
+
+  /// Checks for updates across installed community plugins.
+  Future<void> checkCommunityUpdates({bool force = false}) async {}
 
   /// Completes once any in-flight startup [initialize] (including bundled
   /// plugin synchronization) has finished. Resolves immediately if [initialize]
@@ -320,6 +423,11 @@ abstract class KernelPluginManager extends ChangeNotifier {
       );
     }
     for (final entry in catalog) {
+      if (entry.id == id || entry.legacyKernelIds.contains(id)) {
+        return (label: entry.label, iconBuilder: catalogIconOf(entry));
+      }
+    }
+    for (final entry in communityCatalog) {
       if (entry.id == id || entry.legacyKernelIds.contains(id)) {
         return (label: entry.label, iconBuilder: catalogIconOf(entry));
       }
@@ -536,9 +644,63 @@ abstract class KernelPluginManager extends ChangeNotifier {
   String? get catalogIconDir => null;
 
   /// Returns an icon builder for [entry], supporting brand icons, installed
-  /// plugin files, and cached icons extracted from `bundled.tar.gz`.
+  /// plugin files, cached icons extracted from `bundled.tar.gz`, and cached
+  /// community plugin icons under [communityCatalogIconDir].
   Widget Function(double size, Color color)? catalogIconOf(CatalogEntry entry) {
     final spec = entry.icon;
+    if (entry.isCommunity) {
+      if (findByKernelId(entry.id) case final record?) {
+        if (installDirOf(record.id) case final installedDir?) {
+          if (buildPluginIcon(record.manifest.icon, packageDir: installedDir)
+              case final built?) {
+            return built;
+          }
+        }
+      }
+      if (spec == null) return null;
+      if (spec is BrandPluginIcon) return buildPluginIcon(spec);
+      if (spec case FilePluginIcon(
+        :final path,
+        :final isSvg,
+        :final darkRelativePath,
+        :final monochrome,
+      )) {
+        final dir = communityCatalogIconDir;
+        if (dir == null) return null;
+        final rel = CommunityPluginsCatalog.iconRelativeToIconsDir(path);
+        if (rel == null) return null;
+        final darkRel = darkRelativePath == null
+            ? null
+            : CommunityPluginsCatalog.iconRelativeToIconsDir(darkRelativePath);
+        try {
+          KernelPluginManifest.resolveContainedPath(
+            dir,
+            rel,
+            label: 'community icon',
+          );
+          if (darkRel != null) {
+            KernelPluginManifest.resolveContainedPath(
+              dir,
+              darkRel,
+              label: 'community icon',
+            );
+          }
+        } on FormatException {
+          return null;
+        }
+        return buildPluginIcon(
+          FilePluginIcon(
+            rel,
+            isSvg: isSvg,
+            darkRelativePath: darkRel,
+            monochrome: monochrome,
+          ),
+          packageDir: dir,
+        );
+      }
+      return null;
+    }
+
     if (spec == null) return null;
     if (spec is BrandPluginIcon) return buildPluginIcon(spec);
     if (installDirOf(entry.id) case final installedDir?) {

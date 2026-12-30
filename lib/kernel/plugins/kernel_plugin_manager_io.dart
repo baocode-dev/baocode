@@ -91,6 +91,13 @@ class IoKernelPluginManager extends KernelPluginManager {
     this._registryPublicKey = updatePublicKey,
     this._autoCheckRegistry = false,
     this._registryCheckInterval = const Duration(hours: 6),
+    this._communityPrimaryFeed,
+    this._communityFallbackFeed,
+    String? communityCacheDir,
+    this._communityHttpClient,
+    bool? autoCheckCommunity,
+    this._communityRefreshInterval = const Duration(minutes: 15),
+    DateTime Function()? clock,
     Future<void> Function(String stagedDir, KernelPluginManifest manifest)?
     verifyStaged,
   }) : _secrets = secrets ?? SecretStore.instance,
@@ -98,6 +105,7 @@ class IoKernelPluginManager extends KernelPluginManager {
        _kernelsDirOverride = kernelsDir,
        _logsDirOverride = logsDir,
        _dataDirOverride = dataDir,
+       _communityCacheDirOverride = communityCacheDir,
        _environment = environment ?? ClaudeEnvironment.of,
        _proxyEnvironment =
            proxyEnvironment ?? NetworkProxy.instance.environment,
@@ -105,6 +113,10 @@ class IoKernelPluginManager extends KernelPluginManager {
            proxyRouteChanges ?? NetworkProxy.instance.routeChanges,
        _onOpenUrl = onOpenUrl ?? ((uri) => openExternal(uri.toString())),
        _appVersion = appVersion ?? currentAppVersion,
+       _autoCheckCommunity =
+           autoCheckCommunity ??
+           !Platform.environment.containsKey('FLUTTER_TEST'),
+       _clock = clock ?? DateTime.now,
        _verifyStagedOverride = verifyStaged {
     final envRegistry = Platform.environment[pluginRegistryUrlVariable]?.trim();
     final parsedEnvRegistry = envRegistry != null && envRegistry.isNotEmpty
@@ -162,6 +174,13 @@ class IoKernelPluginManager extends KernelPluginManager {
   final String _registryPublicKey;
   final bool _autoCheckRegistry;
   final Duration _registryCheckInterval;
+  final Uri? _communityPrimaryFeed;
+  final Uri? _communityFallbackFeed;
+  final String? _communityCacheDirOverride;
+  final HttpClient Function()? _communityHttpClient;
+  final bool _autoCheckCommunity;
+  final Duration _communityRefreshInterval;
+  final DateTime Function() _clock;
   final Future<void> Function(String stagedDir, KernelPluginManifest manifest)?
   _verifyStagedOverride;
   late final Uri _pluginRegistryUrl;
@@ -179,6 +198,12 @@ class IoKernelPluginManager extends KernelPluginManager {
   List<InstalledPluginRecord>? _enabledPluginsCache;
   List<CatalogEntry> _catalog = const [];
   String? _catalogIconDir;
+  List<CatalogEntry> _communityCatalog = const [];
+  String? _communityCatalogIconDir;
+  bool _communityCatalogLoading = false;
+  DateTime? _lastCommunityRefreshAt;
+  Future<void>? _communityRefreshInFlight;
+  final Map<String, PluginUpdateInfo> _availableUpdates = {};
   Map<String, PluginCliProbe> _cliProbes = const {};
   final Map<String, PluginProcess> _processes = {};
   final Map<(String, String), PluginProcess> _remoteProcesses = {};
@@ -257,7 +282,28 @@ class IoKernelPluginManager extends KernelPluginManager {
   List<CatalogEntry> get catalog => _catalog;
 
   @override
+  List<CatalogEntry> get communityCatalog => _communityCatalog;
+
+  @override
+  String? get communityCatalogIconDir => _communityCatalogIconDir;
+
+  @override
+  bool get communityCatalogLoading => _communityCatalogLoading;
+
+  @override
+  Map<String, PluginUpdateInfo> get availableUpdates =>
+      Map.unmodifiable(_availableUpdates);
+
+  @override
   String? get catalogIconDir => _catalogIconDir;
+
+  String get _communityCacheDirPath =>
+      _communityCacheDirOverride ??
+      p.join(DataDirectory.current.cacheDir, 'community-plugins');
+
+  Set<String> get _officialCatalogIds => {
+    for (final entry in _catalog) entry.id.toLowerCase(),
+  };
 
   @override
   Map<String, PluginCliProbe> get cliProbes => _cliProbes;
@@ -507,6 +553,151 @@ class IoKernelPluginManager extends KernelPluginManager {
         (_) => unawaited(checkRegistryUpdates()),
       );
     }
+    if (_autoCheckCommunity && !_disposed) {
+      unawaited(refreshCommunityCatalog().catchError((Object _) {}));
+    }
+  }
+
+  @override
+  Future<void> refreshCommunityCatalog({bool force = false}) {
+    final inFlight = _communityRefreshInFlight;
+    if (inFlight != null) return inFlight;
+    late final Future<void> future;
+    future = _refreshCommunityCatalog(force: force).whenComplete(() {
+      if (identical(_communityRefreshInFlight, future)) {
+        _communityRefreshInFlight = null;
+      }
+    });
+    _communityRefreshInFlight = future;
+    return future;
+  }
+
+  Future<void> _refreshCommunityCatalog({required bool force}) async {
+    if (_disposed) return;
+    final officialIds = _officialCatalogIds;
+    if (_communityCatalog.isEmpty) {
+      try {
+        final cached = await readCachedCommunityCatalog(
+          cacheDir: _communityCacheDirPath,
+          officialIds: officialIds,
+        );
+        if (_disposed) return;
+        if (cached.entries.isNotEmpty) {
+          _communityCatalog = cached.entries;
+          _communityCatalogIconDir = cached.iconDir;
+          _recomputeCommunityUpdates();
+          _notify();
+        }
+      } on Object catch (error) {
+        debugPrint('Could not read cached community catalog: $error');
+      }
+    }
+
+    final lastRefresh = _lastCommunityRefreshAt;
+    if (!force &&
+        lastRefresh != null &&
+        _clock().difference(lastRefresh) < _communityRefreshInterval) {
+      if (_recomputeCommunityUpdates()) _notify();
+      return;
+    }
+
+    _communityCatalogLoading = true;
+    _notify();
+    try {
+      final result = await fetchCommunityCatalog(
+        primaryFeed: _communityPrimaryFeed,
+        fallbackFeed: _communityFallbackFeed,
+        cacheDir: _communityCacheDirPath,
+        officialIds: officialIds,
+        client: _communityHttpClient,
+      );
+      if (_disposed) return;
+      _lastCommunityRefreshAt = _clock();
+      final prevIconDir = _communityCatalogIconDir;
+      if (!result.fromCache || _communityCatalog.isEmpty) {
+        _communityCatalog = result.entries;
+        _communityCatalogIconDir = result.iconDir;
+      }
+      if (!result.fromCache) {
+        if (prevIconDir != null) invalidatePluginIconCache(prevIconDir);
+        if (result.iconDir case final dir? when dir != prevIconDir) {
+          invalidatePluginIconCache(dir);
+        }
+      }
+      _recomputeCommunityUpdates();
+    } on Object catch (error) {
+      debugPrint('Community plugin catalog refresh failed: $error');
+    } finally {
+      _communityCatalogLoading = false;
+      _notify();
+    }
+  }
+
+  @override
+  Future<void> checkCommunityUpdates({bool force = false}) =>
+      refreshCommunityCatalog(force: force);
+
+  @override
+  Future<String?> loadPluginReadme(CatalogEntry entry, String locale) =>
+      fetchCommunityReadme(
+        entry,
+        locale,
+        primaryFeed: _communityPrimaryFeed,
+        fallbackFeed: _communityFallbackFeed,
+        cacheDir: _communityCacheDirPath,
+        client: _communityHttpClient,
+      );
+
+  @override
+  Future<String?> loadInstalledPluginReadme(String id) async {
+    final record = _find(id);
+    if (record == null) return null;
+    return readInstalledPluginReadme(_installer.installDirFor(record));
+  }
+
+  bool _recomputeCommunityUpdates() {
+    final prev = Map<String, PluginUpdateInfo>.of(_availableUpdates);
+    final installedIds = {
+      for (final record in _installed)
+        if (!record.isLinked) record.id,
+    };
+    _availableUpdates.removeWhere(
+      (id, info) => info.isCommunity || !installedIds.contains(id),
+    );
+    final byId = {for (final entry in _communityCatalog) entry.id: entry};
+    for (final record in _installed) {
+      if (record.isLinked) continue;
+      final entry = byId[record.id];
+      if (entry == null) continue;
+      final commit = entry.commit;
+      if (commit == null) continue;
+      if (!PluginUpdateInfo.isSameGitHubPackage(record.source, entry.source)) {
+        continue;
+      }
+      final refChanged = record.resolvedRef != commit;
+      final newerVersion = PluginUpdateInfo.isNewerVersion(
+        entry.version,
+        record.version,
+      );
+      if (!refChanged && !newerVersion) continue;
+      _availableUpdates[record.id] = PluginUpdateInfo(
+        pluginId: record.id,
+        currentVersion: record.version,
+        latestVersion: entry.version,
+        currentRef: record.resolvedRef,
+        latestRef: commit,
+        source: entry.source,
+        isCommunity: true,
+        releaseUrl: entry.repository == null
+            ? null
+            : Uri.tryParse(entry.repository!),
+      );
+    }
+    if (prev.length != _availableUpdates.length) return true;
+    for (final MapEntry(:key, :value) in _availableUpdates.entries) {
+      if (prev[key] != value) return true;
+    }
+    return false;
   }
 
   /// Silently aligns installed official bundled plugins with the running app's
@@ -625,7 +816,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     required bool respectSettings,
   }) async {
     if (_disposed) return const [];
-    if (respectSettings && !_autoUpdatesAllowedBySettings()) return const [];
+    final canAutoApply = !respectSettings || _autoUpdatesAllowedBySettings();
     if (!_hasExplicitRegistryUrl && _baselineGeneration <= 0) return const [];
 
     final runtime = await _assets.ensureExtracted();
@@ -651,10 +842,11 @@ class IoKernelPluginManager extends KernelPluginManager {
     if (index == null || _disposed) return const [];
 
     var shouldSave = false;
+    var updatesChanged = false;
     if (index.generation < _minAcceptedRegistryGeneration()) {
       return const [];
     }
-    if (index.generation > _lastRegistryGeneration) {
+    if (canAutoApply && index.generation > _lastRegistryGeneration) {
       _lastRegistryGeneration = index.generation;
       shouldSave = true;
     }
@@ -669,15 +861,37 @@ class IoKernelPluginManager extends KernelPluginManager {
         continue;
       }
       final entry = index.plugins[current.id];
-      if (entry == null ||
-          entry.hostApi != _hostApi ||
-          !entry.isCompatibleWithApp(_appVersion)) {
+      final state = _currentBundledState(current, runtime.version);
+      final hasUpdate =
+          entry != null &&
+          entry.hostApi == _hostApi &&
+          entry.isCompatibleWithApp(_appVersion) &&
+          entry.generation > state.generation &&
+          (state.rev == null || entry.rev != state.rev);
+      if (!hasUpdate) {
+        if (_availableUpdates[current.id]?.isCommunity == false) {
+          _availableUpdates.remove(current.id);
+          updatesChanged = true;
+        }
         continue;
       }
-      final state = _currentBundledState(current, runtime.version);
-      if (entry.generation <= state.generation) continue;
-      if (state.rev != null && entry.rev == state.rev) continue;
-      if (_hasActiveSessions(current.id)) continue;
+      if (!canAutoApply || _hasActiveSessions(current.id)) {
+        final info = PluginUpdateInfo(
+          pluginId: current.id,
+          currentVersion: current.version,
+          latestVersion: entry.version,
+          currentRef: current.resolvedRef,
+          latestRef: entry.rev,
+          source: current.source,
+          isCommunity: false,
+          releaseUrl: entry.url,
+        );
+        if (_availableUpdates[current.id] != info) {
+          _availableUpdates[current.id] = info;
+          updatesChanged = true;
+        }
+        continue;
+      }
 
       try {
         final result = await _installer.installFromRegistryEntry(
@@ -714,6 +928,9 @@ class IoKernelPluginManager extends KernelPluginManager {
         final saved = result.record.copyWith(enabled: latest.enabled);
         _upsertRecord(saved);
         _clearModelState(current.id);
+        if (_availableUpdates.remove(current.id) != null) {
+          updatesChanged = true;
+        }
         updated.add(saved);
         shouldSave = true;
       } on Object catch (error) {
@@ -724,7 +941,9 @@ class IoKernelPluginManager extends KernelPluginManager {
     }
     if (shouldSave && !_disposed) {
       await _saveInstalled();
-      if (updated.isNotEmpty) _notify();
+    }
+    if ((updated.isNotEmpty || updatesChanged) && !_disposed) {
+      _notify();
     }
     return updated;
   }
@@ -1133,6 +1352,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     );
     _upsertRecord(result.record);
     _clearModelState(result.record.id);
+    _availableUpdates.remove(result.record.id);
     await _saveInstalled();
     _notify();
     return result.record;
@@ -1205,6 +1425,8 @@ class IoKernelPluginManager extends KernelPluginManager {
             );
             _upsertRecord(result.record);
             _clearModelState(id);
+            _availableUpdates.remove(existing.id);
+            _availableUpdates.remove(id);
             await _saveInstalled();
             _notify();
             return result.record;
@@ -1230,14 +1452,27 @@ class IoKernelPluginManager extends KernelPluginManager {
       );
       _upsertRecord(result.record);
       _clearModelState(id);
+      _availableUpdates.remove(existing.id);
+      _availableUpdates.remove(id);
       await _saveInstalled();
       _notify();
       return result.record;
     }
 
-    final source = parsedSource is LocalPluginSource
-        ? parsedSource.copyWith(link: existing.isLinked)
-        : parsedSource;
+    final pendingUpdate = _availableUpdates[existing.id];
+    final PluginSource source;
+    if (pendingUpdate != null &&
+        pendingUpdate.isCommunity &&
+        PluginUpdateInfo.isSameGitHubPackage(
+          existing.source,
+          pendingUpdate.source,
+        )) {
+      source = PluginSource.parse(pendingUpdate.source);
+    } else if (parsedSource is LocalPluginSource) {
+      source = parsedSource.copyWith(link: existing.isLinked);
+    } else {
+      source = parsedSource;
+    }
     final result = await _installer.install(
       source,
       onProgress: onProgress,
@@ -1247,6 +1482,8 @@ class IoKernelPluginManager extends KernelPluginManager {
     );
     _upsertRecord(result.record);
     _clearModelState(id);
+    _availableUpdates.remove(existing.id);
+    _availableUpdates.remove(result.record.id);
     await _saveInstalled();
     _notify();
     return result.record;
@@ -1270,6 +1507,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     final removedDir = _installer.installDirFor(existing);
     await _installer.uninstall(existing, deleteData: deleteData);
     _installed.removeWhere((record) => record.id == canonicalId);
+    _availableUpdates.remove(canonicalId);
     _enabledPluginsCache = null;
     invalidatePluginIconCache(removedDir);
     await _saveInstalled();

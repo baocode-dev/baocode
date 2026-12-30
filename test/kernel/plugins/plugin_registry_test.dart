@@ -971,11 +971,13 @@ void main() {
         },
       );
       expect(await manager.checkRegistryUpdates(), isEmpty);
+      expect(manager.availableUpdates['pi']?.isCommunity, isFalse);
 
       // 8. Re-enabling automatic mode applies pi hotfix now that it is idle.
       await settings.update(UpdateMode.settingKey, UpdateMode.automatic.value);
       final appliedPi = await manager.checkRegistryUpdates();
       expect(appliedPi.map((r) => r.id), ['pi']);
+      expect(manager.availableUpdates.containsKey('pi'), isFalse);
 
       // 9. Replaying older index generation (2000 < 3000) is ignored.
       final rollbackCodex = _packPlugin(
