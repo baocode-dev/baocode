@@ -4,48 +4,67 @@ import 'package:flutter/widgets.dart';
 
 import '../chat/widgets/pixel_loader.dart';
 import '../theme/app_theme.dart' show AppColors;
+import '../theme/codicons.dart';
 import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'workspace.dart';
 
-/// Builds with [thread]'s status, again as it changes: a session not
+/// Builds with [thread]'s indicator, again as it changes: a session not
 /// opened has none to change; one that is may start, stop or ask while
 /// shown.
 class ThreadStatusBuilder extends StatelessWidget {
   const ThreadStatusBuilder(this.thread, this.builder, {super.key});
 
   final AgentThread thread;
-  final Widget Function(BuildContext context, ThreadStatus status) builder;
+  final Widget Function(BuildContext context, ThreadIndicator indicator)
+  builder;
 
   @override
   Widget build(BuildContext context) {
-    if (!thread.isOpen) return builder(context, thread.shownStatus);
+    if (!thread.isOpen) return builder(context, thread.indicator);
     return ListenableBuilder(
       listenable: thread.session,
-      builder: (context, _) => builder(context, thread.shownStatus),
+      builder: (context, _) => builder(context, thread.indicator),
     );
   }
 }
 
 /// What an agent needs, as the sidebar shows it: a spinner while it runs,
-/// an amber dot when it waits on a question, a blue dot when it finished
-/// unseen; nothing when idle.
+/// a static terminal icon while only a background command runs, an amber dot
+/// when it waits on a question, a blue dot when it finished unseen; nothing
+/// when idle.
 class ThreadStatusMark extends StatelessWidget {
-  const ThreadStatusMark(this.status, {super.key});
+  const ThreadStatusMark(ThreadStatus status, {super.key})
+    : indicator = status == ThreadStatus.needsInput
+          ? ThreadIndicator.needsInput
+          : status == ThreadStatus.running
+          ? ThreadIndicator.running
+          : status == ThreadStatus.unread
+          ? ThreadIndicator.unread
+          : ThreadIndicator.idle;
 
-  final ThreadStatus status;
+  const ThreadStatusMark.indicator(this.indicator, {super.key});
+
+  final ThreadIndicator indicator;
+
+  ThreadStatus get status => indicator.status;
 
   @override
   Widget build(BuildContext context) {
     final style = ThemeSurfaceStyle.current;
-    return switch (status) {
-      ThreadStatus.running => const PixelLoader.agent(),
-      ThreadStatus.needsInput => _dot(
+    return switch (indicator) {
+      ThreadIndicator.running => const PixelLoader.agent(),
+      ThreadIndicator.command => Icon(
+        Codicons.terminal,
+        size: 12,
+        color: AppColors.textMuted,
+      ),
+      ThreadIndicator.needsInput => _dot(
         themeColors['list.warningForeground'],
         glow: style?.statusWarnGlowColor,
       ),
-      ThreadStatus.unread => _dot(AppColors.accent),
-      ThreadStatus.idle => const SizedBox.shrink(),
+      ThreadIndicator.unread => _dot(AppColors.accent),
+      ThreadIndicator.idle => const SizedBox.shrink(),
     };
   }
 

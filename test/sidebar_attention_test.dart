@@ -541,11 +541,19 @@ void main() {
     expect(read.hasUnread, isFalse);
     expect(read.projects.first.activity, ThreadIndicator.command);
 
+    // No nested hover card on the leading terminal icon; the row-level hover
+    // over the title reports "Background command running" cleanly once.
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-    await mouse.addPointer(location: tester.getCenter(terminal));
-    await tester.pump(ideHoverDelay);
-    expect(find.text('Background command running'), findsOneWidget);
-    await mouse.removePointer();
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(tester.getCenter(terminal));
+    await tester.pump(ideHoverDelay + const Duration(milliseconds: 50));
+    expect(find.text('Background command running'), findsNothing);
+    await mouse.moveTo(tester.getCenter(_inSidebar(find.text('Dev server'))));
+    await tester.pump(ideHoverDelay + const Duration(milliseconds: 50));
+    expect(find.textContaining('Background command running'), findsOneWidget);
+    await mouse.moveTo(Offset.zero);
+    await tester.pump(const Duration(milliseconds: 200));
 
     ws.select(thread);
     kernel.emit((seq) => TurnStarted(seq, 'again'));
@@ -591,6 +599,80 @@ void main() {
     await tester.pump();
     expect(terminal, findsNothing);
     expect(spinner, findsNothing);
+  });
+
+  test('background-command unread uses unread rank/timestamp and projectActivity prefers running over command', () async {
+    final now = DateTime.now();
+    final env = _makeWorkspace([
+      SessionRecord(
+        id: 'cmd-unread',
+        title: 'Dev server unread',
+        cwd: '/tmp/proj',
+        updatedAt: now.subtract(const Duration(hours: 2)),
+      ),
+      SessionRecord(
+        id: 'active-agent',
+        title: 'Active agent',
+        cwd: '/tmp/proj',
+        updatedAt: now.subtract(const Duration(minutes: 1)),
+      ),
+    ]);
+    final ws = env.workspace;
+    addTearDown(ws.dispose);
+    await ws.load();
+
+    final cmdThread = _thread(ws, 'cmd-unread')..session;
+    final activeThread = _thread(ws, 'active-agent')..session;
+    final cmdKernel = env.kernels['cmd-unread']!;
+    final activeKernel = env.kernels['active-agent']!;
+
+    final command = KernelTask(
+      id: 'dev',
+      description: 'npm run dev',
+      kind: KernelTaskKind.command,
+      status: CommandStatus.running,
+      startedAt: now.subtract(const Duration(hours: 1)),
+    );
+
+    // Background-command thread finishes a turn while unselected (unread),
+    // while activeThread is actively streaming.
+    ws.select(activeThread);
+    cmdKernel
+      ..emit((seq) => TurnStarted(seq, 'c1'))
+      ..emit((seq) => TasksReported(seq, [command]))
+      ..emit((seq) => TurnEnded(seq, 'c1'));
+    activeKernel.emit((seq) => TurnStarted(seq, 'a1'));
+    await Future<void>.delayed(Duration.zero);
+
+    final snap1 = collectSidebarAttention(ws, now: DateTime.now());
+    expect(snap1.entries.map((e) => e.thread.id), [
+      'cmd-unread',
+      'active-agent',
+    ]);
+    final unreadEntry = snap1.entries.first;
+    expect(unreadEntry.bucket, AttentionBucket.unread);
+    expect(unreadEntry.reason, AttentionReason.unread);
+    expect(unreadEntry.at, cmdThread.lastCompletedAt);
+    expect(unreadEntry.score, greaterThan(snap1.entries.last.score));
+    expect(snap1.projects.single.badge, ThreadStatus.unread);
+    expect(snap1.projects.single.activity, ThreadIndicator.running);
+
+    // Mark unread seen: cmdThread becomes command-only running, while
+    // activeThread is still actively running -> projectActivity stays running.
+    ws.markAllUnreadSeen();
+    final snap2 = collectSidebarAttention(ws, now: DateTime.now());
+    expect(snap2.hasUnread, isFalse);
+    expect(snap2.projects.single.badge, isNull);
+    expect(snap2.projects.single.activity, ThreadIndicator.running);
+
+    // Stop activeThread (already selected, so idle) -> only background
+    // command remains -> projectActivity degrades cleanly to command.
+    activeKernel.emit((seq) => TurnEnded(seq, 'a1'));
+    await Future<void>.delayed(Duration.zero);
+    final snap3 = collectSidebarAttention(ws, now: DateTime.now());
+    expect(snap3.projects.single.badge, isNull);
+    expect(snap3.projects.single.activity, ThreadIndicator.command);
+    expect(cmdThread.indicator, ThreadIndicator.command);
   });
 
   testWidgets(

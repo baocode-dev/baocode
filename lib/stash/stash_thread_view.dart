@@ -116,9 +116,9 @@ Widget _mark(
           ? idle(false)
           : ThreadStatusBuilder(
               thread,
-              (context, status) => status == ThreadStatus.idle
+              (context, indicator) => indicator == ThreadIndicator.idle
                   ? idle(true)
-                  : ThreadStatusMark(status),
+                  : ThreadStatusMark.indicator(indicator),
             ),
     ),
   );

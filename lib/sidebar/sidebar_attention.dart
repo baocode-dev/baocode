@@ -212,8 +212,8 @@ SidebarAttentionSnapshot collectSidebarAttention(
             : 0.0) +
         (thread.diff != null ? _boostPendingDiff : 0.0);
 
-    switch (thread.shownStatus) {
-      case ThreadStatus.needsInput:
+    switch (thread.indicator) {
+      case ThreadIndicator.needsInput:
         final at = thread.needsInputSince ?? thread.updatedAt;
         active.add(
           AttentionEntry(
@@ -225,7 +225,7 @@ SidebarAttentionSnapshot collectSidebarAttention(
             pinned: pinned,
           ),
         );
-      case ThreadStatus.unread:
+      case ThreadIndicator.unread:
         final at = thread.lastCompletedAt ?? thread.updatedAt;
         active.add(
           AttentionEntry(
@@ -237,21 +237,19 @@ SidebarAttentionSnapshot collectSidebarAttention(
             pinned: pinned,
           ),
         );
-      case ThreadStatus.running:
-        // Keep the running rank while surfacing an unread reply over a command.
+      case ThreadIndicator.running || ThreadIndicator.command:
         final at = thread.runningSince ?? thread.updatedAt;
-        final unread = thread.indicator == ThreadIndicator.unread;
         active.add(
           AttentionEntry(
             thread: thread,
-            bucket: unread ? AttentionBucket.unread : AttentionBucket.running,
-            reason: unread ? AttentionReason.unread : AttentionReason.running,
+            bucket: AttentionBucket.running,
+            reason: AttentionReason.running,
             at: at,
             score: _baseRunning + boosts + _recencyScore(at, clock),
             pinned: pinned,
           ),
         );
-      case ThreadStatus.idle:
+      case ThreadIndicator.idle:
         final completedAt = thread.lastCompletedAt;
         final isLiveCompleted =
             completedAt != null &&
@@ -303,9 +301,10 @@ SidebarAttentionSnapshot collectSidebarAttention(
         projectBadge.putIfAbsent(path, () => ThreadStatus.unread);
       case AttentionBucket.running:
         final indicator = entry.thread.indicator;
-        if (indicator == ThreadIndicator.running ||
-            !projectActivity.containsKey(path)) {
-          projectActivity[path] = indicator;
+        if (indicator == ThreadIndicator.running) {
+          projectActivity[path] = ThreadIndicator.running;
+        } else {
+          projectActivity.putIfAbsent(path, () => ThreadIndicator.command);
         }
       case AttentionBucket.pinned:
       case AttentionBucket.recentCompleted:

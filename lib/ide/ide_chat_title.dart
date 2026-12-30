@@ -361,8 +361,8 @@ class _ChatTabsState extends State<_ChatTabs> {
   }
 }
 
-/// An agent's icon in the history: a spinner while it runs, as the
-/// sidebar shows it; else pinned, or a chat.
+/// An agent's icon in tabs and history: a spinner while it runs, a static
+/// terminal icon while only a background command runs, else pinned or a chat.
 class IdeThreadIcon extends StatelessWidget {
   const IdeThreadIcon(this.thread, {super.key});
 
@@ -371,14 +371,16 @@ class IdeThreadIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ThreadStatusBuilder(
     thread,
-    (context, status) => status == ThreadStatus.running
-        ? SizedBox.square(
-            dimension: 16,
-            child: Center(
-              child: PixelLoader.agent(color: IconTheme.of(context).color),
-            ),
-          )
-        : Icon(thread.pinned ? Codicons.pinned : Codicons.commentDiscussion),
+    (context, indicator) => switch (indicator) {
+      ThreadIndicator.running => SizedBox.square(
+        dimension: 16,
+        child: Center(
+          child: PixelLoader.agent(color: IconTheme.of(context).color),
+        ),
+      ),
+      ThreadIndicator.command => const Icon(Codicons.terminal),
+      _ => Icon(thread.pinned ? Codicons.pinned : Codicons.commentDiscussion),
+    },
   );
 }
 
@@ -472,15 +474,16 @@ class _ChatTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ThreadStatusBuilder(
     thread,
-    (context, status) => IdeEditorTab(
+    (context, indicator) => IdeEditorTab(
       icon: IdeThreadIcon(thread),
       label: title,
       active: active,
       renaming: renaming,
       onRenamed: onRename,
-      mark: switch (status) {
-        ThreadStatus.needsInput ||
-        ThreadStatus.unread => (_) => Center(child: ThreadStatusMark(status)),
+      mark: switch (indicator) {
+        ThreadIndicator.needsInput || ThreadIndicator.unread => (_) => Center(
+          child: ThreadStatusMark.indicator(indicator),
+        ),
         _ => null,
       },
       closeTooltip: closeTooltip,

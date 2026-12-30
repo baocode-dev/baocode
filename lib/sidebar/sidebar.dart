@@ -5237,10 +5237,7 @@ class _ThreadRow extends StatelessWidget {
                                             : context.l10n.sidebarFoldAsides,
                                         onTap: asides.onToggle,
                                       ),
-                                      _ => StatusIndicator.from(
-                                        indicator,
-                                        hover: true,
-                                      ),
+                                      _ => StatusIndicator.from(indicator),
                                     },
                                   ),
                                 ),
@@ -5882,19 +5879,9 @@ class _TagPill extends StatelessWidget {
 class StatusIndicator extends StatelessWidget {
   const StatusIndicator(this.status, {super.key});
 
-  static Widget from(ThreadIndicator indicator, {bool hover = false}) {
+  static Widget from(ThreadIndicator indicator) {
     if (indicator == ThreadIndicator.command) {
-      final icon = Icon(
-        Codicons.terminal,
-        size: 12,
-        color: AppColors.textMuted,
-      );
-      return hover
-          ? _RowHover(
-              content: (context) => Text(context.l10n.sidebarBackgroundCommand),
-              child: icon,
-            )
-          : icon;
+      return Icon(Codicons.terminal, size: 12, color: AppColors.textMuted);
     }
     return StatusIndicator(indicator.status);
   }
