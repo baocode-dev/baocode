@@ -17365,4 +17365,132 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get generalSettingsIsolatePanelVisibilityDescription =>
       'Keep the right side panel and bottom terminal open or closed independently for each conversation when switching chats. When off, all conversations share the same panel visibility.';
+
+  @override
+  String pluginsUpdatesSidebarBadge(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count plugin updates available',
+      one: '1 plugin update available',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String pluginsUpdateAvailableTooltip(String version) {
+    return 'Update available ($version)';
+  }
+
+  @override
+  String get pluginsUpdateBannerTitle => 'Update available';
+
+  @override
+  String pluginsUpdateBannerVersion(String current, String latest) {
+    return '$current → $latest';
+  }
+
+  @override
+  String get pluginsUpdateNow => 'Update';
+
+  @override
+  String get pluginsUpdating => 'Updating…';
+
+  @override
+  String get pluginsSectionCommunity => 'Community';
+
+  @override
+  String get pluginsSubmitPlugin => 'Submit plugin';
+
+  @override
+  String get pluginsCommunityLoading => 'Loading community plugins…';
+
+  @override
+  String get pluginsMetaSource => 'Source';
+
+  @override
+  String get pluginsMetaPlatforms => 'Platforms';
+
+  @override
+  String get pluginsReadmeHeading => 'About';
+
+  @override
+  String get pluginsReadmeLoading => 'Loading README…';
+
+  @override
+  String pluginsCommentsHeading(int count) {
+    return 'Comments & Feedback ($count)';
+  }
+
+  @override
+  String get pluginsCommentsHeadingLoading => 'Comments & Feedback';
+
+  @override
+  String get pluginsCommentsOpenOnGitHub => 'Open on GitHub';
+
+  @override
+  String get pluginsCommentsLoading => 'Loading comments…';
+
+  @override
+  String get pluginsCommentsEmpty => 'No comments yet.';
+
+  @override
+  String get pluginsCommentsAuthorBadge => 'Author';
+
+  @override
+  String get pluginsCommentsReply => 'Reply';
+
+  @override
+  String get pluginsCommentsPlaceholder => 'Write a comment or feedback…';
+
+  @override
+  String get pluginsCommentsPost => 'Comment';
+
+  @override
+  String get pluginsCommentsPosting => 'Posting…';
+
+  @override
+  String pluginsCommentsPostingAs(String login) {
+    return 'Commenting as @$login';
+  }
+
+  @override
+  String pluginsCommentsTooLong(int max) {
+    return 'Comment exceeds $max characters.';
+  }
+
+  @override
+  String get pluginsCommentsSignInPrompt =>
+      'Sign in with GitHub to comment directly here.';
+
+  @override
+  String get pluginsCommentsSignInBrowser => 'Sign in with GitHub';
+
+  @override
+  String get pluginsCommentsSignInToken => 'Sign in with Token';
+
+  @override
+  String get pluginsCommentsSignInTokenToComment =>
+      'Sign in with Token to comment';
+
+  @override
+  String get pluginsCommentsCommentOnGitHub => 'Comment on GitHub';
+
+  @override
+  String get pluginsCommentsReauthRequired =>
+      'GitHub sign-in expired. Please sign in again to comment.';
+
+  @override
+  String get pluginsCommentsRateLimited =>
+      'GitHub API rate limit reached. Try again later or open on GitHub.';
+
+  @override
+  String pluginsCommentsLoadFailed(String error) {
+    return 'Failed to load comments: $error';
+  }
+
+  @override
+  String pluginsCommentsPostFailed(String error) {
+    return 'Failed to post comment: $error';
+  }
 }

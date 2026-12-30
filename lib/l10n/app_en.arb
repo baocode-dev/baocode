@@ -10919,5 +10919,98 @@
   "schedulesFieldModel": "Model",
   "schedulesModelDefault": "Workspace default",
   "generalSettingsIsolatePanelVisibility": "Remember Panel Visibility per Chat",
-  "generalSettingsIsolatePanelVisibilityDescription": "Keep the right side panel and bottom terminal open or closed independently for each conversation when switching chats. When off, all conversations share the same panel visibility."
+  "generalSettingsIsolatePanelVisibilityDescription": "Keep the right side panel and bottom terminal open or closed independently for each conversation when switching chats. When off, all conversations share the same panel visibility.",
+  "pluginsUpdatesSidebarBadge": "{count, plural, =1{1 plugin update available} other{{count} plugin updates available}}",
+  "@pluginsUpdatesSidebarBadge": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsUpdateAvailableTooltip": "Update available ({version})",
+  "@pluginsUpdateAvailableTooltip": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsUpdateBannerTitle": "Update available",
+  "pluginsUpdateBannerVersion": "{current} → {latest}",
+  "@pluginsUpdateBannerVersion": {
+    "placeholders": {
+      "current": {
+        "type": "String"
+      },
+      "latest": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsUpdateNow": "Update",
+  "pluginsUpdating": "Updating…",
+  "pluginsSectionCommunity": "Community",
+  "pluginsSubmitPlugin": "Submit plugin",
+  "pluginsCommunityLoading": "Loading community plugins…",
+  "pluginsMetaSource": "Source",
+  "pluginsMetaPlatforms": "Platforms",
+  "pluginsReadmeHeading": "About",
+  "pluginsReadmeLoading": "Loading README…",
+  "pluginsCommentsHeading": "Comments & Feedback ({count})",
+  "@pluginsCommentsHeading": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsCommentsHeadingLoading": "Comments & Feedback",
+  "pluginsCommentsOpenOnGitHub": "Open on GitHub",
+  "pluginsCommentsLoading": "Loading comments…",
+  "pluginsCommentsEmpty": "No comments yet.",
+  "pluginsCommentsAuthorBadge": "Author",
+  "pluginsCommentsReply": "Reply",
+  "pluginsCommentsPlaceholder": "Write a comment or feedback…",
+  "pluginsCommentsPost": "Comment",
+  "pluginsCommentsPosting": "Posting…",
+  "pluginsCommentsPostingAs": "Commenting as @{login}",
+  "@pluginsCommentsPostingAs": {
+    "placeholders": {
+      "login": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsCommentsTooLong": "Comment exceeds {max} characters.",
+  "@pluginsCommentsTooLong": {
+    "placeholders": {
+      "max": {
+        "type": "int"
+      }
+    }
+  },
+  "pluginsCommentsSignInPrompt": "Sign in with GitHub to comment directly here.",
+  "pluginsCommentsSignInBrowser": "Sign in with GitHub",
+  "pluginsCommentsSignInToken": "Sign in with Token",
+  "pluginsCommentsSignInTokenToComment": "Sign in with Token to comment",
+  "pluginsCommentsCommentOnGitHub": "Comment on GitHub",
+  "pluginsCommentsReauthRequired": "GitHub sign-in expired. Please sign in again to comment.",
+  "pluginsCommentsRateLimited": "GitHub API rate limit reached. Try again later or open on GitHub.",
+  "pluginsCommentsLoadFailed": "Failed to load comments: {error}",
+  "@pluginsCommentsLoadFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "pluginsCommentsPostFailed": "Failed to post comment: {error}",
+  "@pluginsCommentsPostFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  }
 }

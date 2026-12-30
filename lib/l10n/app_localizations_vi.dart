@@ -17353,4 +17353,132 @@ class AppLocalizationsVi extends AppLocalizations {
   @override
   String get generalSettingsIsolatePanelVisibilityDescription =>
       'Khi bật, mỗi cuộc trò chuyện sẽ giữ riêng trạng thái mở hoặc đóng của bảng bên phải và terminal phía dưới khi chuyển đổi. Khi tắt, mọi cuộc trò chuyện dùng chung trạng thái hiển thị.';
+
+  @override
+  String pluginsUpdatesSidebarBadge(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Có $count bản cập nhật plugin',
+      one: 'Có 1 bản cập nhật plugin',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String pluginsUpdateAvailableTooltip(String version) {
+    return 'Có bản cập nhật ($version)';
+  }
+
+  @override
+  String get pluginsUpdateBannerTitle => 'Có bản cập nhật mới';
+
+  @override
+  String pluginsUpdateBannerVersion(String current, String latest) {
+    return '$current → $latest';
+  }
+
+  @override
+  String get pluginsUpdateNow => 'Cập nhật';
+
+  @override
+  String get pluginsUpdating => 'Đang cập nhật…';
+
+  @override
+  String get pluginsSectionCommunity => 'Cộng đồng';
+
+  @override
+  String get pluginsSubmitPlugin => 'Gửi plugin';
+
+  @override
+  String get pluginsCommunityLoading => 'Đang tải plugin cộng đồng…';
+
+  @override
+  String get pluginsMetaSource => 'Mã nguồn';
+
+  @override
+  String get pluginsMetaPlatforms => 'Nền tảng';
+
+  @override
+  String get pluginsReadmeHeading => 'Giới thiệu';
+
+  @override
+  String get pluginsReadmeLoading => 'Đang tải giới thiệu…';
+
+  @override
+  String pluginsCommentsHeading(int count) {
+    return 'Bình luận & góp ý ($count)';
+  }
+
+  @override
+  String get pluginsCommentsHeadingLoading => 'Bình luận & góp ý';
+
+  @override
+  String get pluginsCommentsOpenOnGitHub => 'Mở trên GitHub';
+
+  @override
+  String get pluginsCommentsLoading => 'Đang tải bình luận…';
+
+  @override
+  String get pluginsCommentsEmpty => 'Chưa có bình luận.';
+
+  @override
+  String get pluginsCommentsAuthorBadge => 'Tác giả';
+
+  @override
+  String get pluginsCommentsReply => 'Trả lời';
+
+  @override
+  String get pluginsCommentsPlaceholder => 'Viết bình luận hoặc góp ý…';
+
+  @override
+  String get pluginsCommentsPost => 'Gửi bình luận';
+
+  @override
+  String get pluginsCommentsPosting => 'Đang gửi…';
+
+  @override
+  String pluginsCommentsPostingAs(String login) {
+    return 'Bình luận với tên @$login';
+  }
+
+  @override
+  String pluginsCommentsTooLong(int max) {
+    return 'Bình luận vượt quá $max ký tự.';
+  }
+
+  @override
+  String get pluginsCommentsSignInPrompt =>
+      'Đăng nhập GitHub để bình luận trực tiếp tại đây.';
+
+  @override
+  String get pluginsCommentsSignInBrowser => 'Đăng nhập bằng GitHub';
+
+  @override
+  String get pluginsCommentsSignInToken => 'Đăng nhập bằng Token';
+
+  @override
+  String get pluginsCommentsSignInTokenToComment =>
+      'Đăng nhập bằng Token để bình luận';
+
+  @override
+  String get pluginsCommentsCommentOnGitHub => 'Bình luận trên GitHub';
+
+  @override
+  String get pluginsCommentsReauthRequired =>
+      'Phiên đăng nhập GitHub đã hết hạn. Vui lòng đăng nhập lại.';
+
+  @override
+  String get pluginsCommentsRateLimited =>
+      'Đã đạt giới hạn GitHub API. Hãy thử lại sau hoặc mở trên GitHub.';
+
+  @override
+  String pluginsCommentsLoadFailed(String error) {
+    return 'Không thể tải bình luận: $error';
+  }
+
+  @override
+  String pluginsCommentsPostFailed(String error) {
+    return 'Không thể gửi bình luận: $error';
+  }
 }

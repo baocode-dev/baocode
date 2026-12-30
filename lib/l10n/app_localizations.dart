@@ -28175,6 +28175,210 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Keep the right side panel and bottom terminal open or closed independently for each conversation when switching chats. When off, all conversations share the same panel visibility.'**
   String get generalSettingsIsolatePanelVisibilityDescription;
+
+  /// No description provided for @pluginsUpdatesSidebarBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 plugin update available} other{{count} plugin updates available}}'**
+  String pluginsUpdatesSidebarBadge(int count);
+
+  /// No description provided for @pluginsUpdateAvailableTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Update available ({version})'**
+  String pluginsUpdateAvailableTooltip(String version);
+
+  /// No description provided for @pluginsUpdateBannerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Update available'**
+  String get pluginsUpdateBannerTitle;
+
+  /// No description provided for @pluginsUpdateBannerVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'{current} → {latest}'**
+  String pluginsUpdateBannerVersion(String current, String latest);
+
+  /// No description provided for @pluginsUpdateNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Update'**
+  String get pluginsUpdateNow;
+
+  /// No description provided for @pluginsUpdating.
+  ///
+  /// In en, this message translates to:
+  /// **'Updating…'**
+  String get pluginsUpdating;
+
+  /// No description provided for @pluginsSectionCommunity.
+  ///
+  /// In en, this message translates to:
+  /// **'Community'**
+  String get pluginsSectionCommunity;
+
+  /// No description provided for @pluginsSubmitPlugin.
+  ///
+  /// In en, this message translates to:
+  /// **'Submit plugin'**
+  String get pluginsSubmitPlugin;
+
+  /// No description provided for @pluginsCommunityLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading community plugins…'**
+  String get pluginsCommunityLoading;
+
+  /// No description provided for @pluginsMetaSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Source'**
+  String get pluginsMetaSource;
+
+  /// No description provided for @pluginsMetaPlatforms.
+  ///
+  /// In en, this message translates to:
+  /// **'Platforms'**
+  String get pluginsMetaPlatforms;
+
+  /// No description provided for @pluginsReadmeHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'About'**
+  String get pluginsReadmeHeading;
+
+  /// No description provided for @pluginsReadmeLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading README…'**
+  String get pluginsReadmeLoading;
+
+  /// No description provided for @pluginsCommentsHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Comments & Feedback ({count})'**
+  String pluginsCommentsHeading(int count);
+
+  /// No description provided for @pluginsCommentsHeadingLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Comments & Feedback'**
+  String get pluginsCommentsHeadingLoading;
+
+  /// No description provided for @pluginsCommentsOpenOnGitHub.
+  ///
+  /// In en, this message translates to:
+  /// **'Open on GitHub'**
+  String get pluginsCommentsOpenOnGitHub;
+
+  /// No description provided for @pluginsCommentsLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading comments…'**
+  String get pluginsCommentsLoading;
+
+  /// No description provided for @pluginsCommentsEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No comments yet.'**
+  String get pluginsCommentsEmpty;
+
+  /// No description provided for @pluginsCommentsAuthorBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Author'**
+  String get pluginsCommentsAuthorBadge;
+
+  /// No description provided for @pluginsCommentsReply.
+  ///
+  /// In en, this message translates to:
+  /// **'Reply'**
+  String get pluginsCommentsReply;
+
+  /// No description provided for @pluginsCommentsPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Write a comment or feedback…'**
+  String get pluginsCommentsPlaceholder;
+
+  /// No description provided for @pluginsCommentsPost.
+  ///
+  /// In en, this message translates to:
+  /// **'Comment'**
+  String get pluginsCommentsPost;
+
+  /// No description provided for @pluginsCommentsPosting.
+  ///
+  /// In en, this message translates to:
+  /// **'Posting…'**
+  String get pluginsCommentsPosting;
+
+  /// No description provided for @pluginsCommentsPostingAs.
+  ///
+  /// In en, this message translates to:
+  /// **'Commenting as @{login}'**
+  String pluginsCommentsPostingAs(String login);
+
+  /// No description provided for @pluginsCommentsTooLong.
+  ///
+  /// In en, this message translates to:
+  /// **'Comment exceeds {max} characters.'**
+  String pluginsCommentsTooLong(int max);
+
+  /// No description provided for @pluginsCommentsSignInPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with GitHub to comment directly here.'**
+  String get pluginsCommentsSignInPrompt;
+
+  /// No description provided for @pluginsCommentsSignInBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with GitHub'**
+  String get pluginsCommentsSignInBrowser;
+
+  /// No description provided for @pluginsCommentsSignInToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with Token'**
+  String get pluginsCommentsSignInToken;
+
+  /// No description provided for @pluginsCommentsSignInTokenToComment.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with Token to comment'**
+  String get pluginsCommentsSignInTokenToComment;
+
+  /// No description provided for @pluginsCommentsCommentOnGitHub.
+  ///
+  /// In en, this message translates to:
+  /// **'Comment on GitHub'**
+  String get pluginsCommentsCommentOnGitHub;
+
+  /// No description provided for @pluginsCommentsReauthRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub sign-in expired. Please sign in again to comment.'**
+  String get pluginsCommentsReauthRequired;
+
+  /// No description provided for @pluginsCommentsRateLimited.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub API rate limit reached. Try again later or open on GitHub.'**
+  String get pluginsCommentsRateLimited;
+
+  /// No description provided for @pluginsCommentsLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to load comments: {error}'**
+  String pluginsCommentsLoadFailed(String error);
+
+  /// No description provided for @pluginsCommentsPostFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to post comment: {error}'**
+  String pluginsCommentsPostFailed(String error);
 }
 
 class _AppLocalizationsDelegate

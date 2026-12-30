@@ -16347,4 +16347,128 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get generalSettingsIsolatePanelVisibilityDescription =>
       '开启后，切换对话时各对话单独保持右侧侧栏和底部终端的展开与收起状态；关闭时所有对话共享展开状态。';
+
+  @override
+  String pluginsUpdatesSidebarBadge(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count 个插件可更新',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String pluginsUpdateAvailableTooltip(String version) {
+    return '可更新至 $version';
+  }
+
+  @override
+  String get pluginsUpdateBannerTitle => '有可用更新';
+
+  @override
+  String pluginsUpdateBannerVersion(String current, String latest) {
+    return '$current → $latest';
+  }
+
+  @override
+  String get pluginsUpdateNow => '更新';
+
+  @override
+  String get pluginsUpdating => '正在更新…';
+
+  @override
+  String get pluginsSectionCommunity => '社区插件';
+
+  @override
+  String get pluginsSubmitPlugin => '提交插件';
+
+  @override
+  String get pluginsCommunityLoading => '正在加载社区插件…';
+
+  @override
+  String get pluginsMetaSource => '源码仓库';
+
+  @override
+  String get pluginsMetaPlatforms => '支持平台';
+
+  @override
+  String get pluginsReadmeHeading => '插件介绍';
+
+  @override
+  String get pluginsReadmeLoading => '正在加载介绍…';
+
+  @override
+  String pluginsCommentsHeading(int count) {
+    return '评论与意见（$count）';
+  }
+
+  @override
+  String get pluginsCommentsHeadingLoading => '评论与意见';
+
+  @override
+  String get pluginsCommentsOpenOnGitHub => '在 GitHub 打开';
+
+  @override
+  String get pluginsCommentsLoading => '正在加载评论…';
+
+  @override
+  String get pluginsCommentsEmpty => '暂无评论。';
+
+  @override
+  String get pluginsCommentsAuthorBadge => '作者';
+
+  @override
+  String get pluginsCommentsReply => '回复';
+
+  @override
+  String get pluginsCommentsPlaceholder => '写下评论或意见…';
+
+  @override
+  String get pluginsCommentsPost => '发表评论';
+
+  @override
+  String get pluginsCommentsPosting => '正在发表…';
+
+  @override
+  String pluginsCommentsPostingAs(String login) {
+    return '以 @$login 身份发表';
+  }
+
+  @override
+  String pluginsCommentsTooLong(int max) {
+    return '评论不能超过 $max 字。';
+  }
+
+  @override
+  String get pluginsCommentsSignInPrompt => '登录 GitHub 后可直接在此发表评论。';
+
+  @override
+  String get pluginsCommentsSignInBrowser => '通过 GitHub 网页登录';
+
+  @override
+  String get pluginsCommentsSignInToken => 'Token 登录';
+
+  @override
+  String get pluginsCommentsSignInTokenToComment => '通过 Token 登录以直接评论';
+
+  @override
+  String get pluginsCommentsCommentOnGitHub => '在 GitHub 网页评论';
+
+  @override
+  String get pluginsCommentsReauthRequired => 'GitHub 登录已过期，请重新登录后再发表评论。';
+
+  @override
+  String get pluginsCommentsRateLimited =>
+      'GitHub API 请求受限，请稍后重试或前往 GitHub 查看。';
+
+  @override
+  String pluginsCommentsLoadFailed(String error) {
+    return '加载评论失败：$error';
+  }
+
+  @override
+  String pluginsCommentsPostFailed(String error) {
+    return '发表评论失败：$error';
+  }
 }

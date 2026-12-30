@@ -1761,6 +1761,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       next?.promptInputHandler = _askPluginPrompt;
       next?.promptFormHandler = _askPluginPromptForm;
       next?.modelProxyConsentHandler = _askPluginModelProxyConsent;
+      setState(() {});
     }
   }
 
@@ -4538,6 +4539,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           ? null
           : () => _pluginsOpen ? _closeCustomize() : _showPlugins(),
       pluginsOpen: _pluginsOpen,
+      pluginManager: agent == null ? _pluginPromptManager : null,
       onSchedules: agent != null || _effectiveScheduler == null
           ? null
           : () => _schedulesOpen ? _closeCustomize() : _showSchedules(),
