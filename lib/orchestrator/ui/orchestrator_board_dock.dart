@@ -154,6 +154,13 @@ class OrchestratorBoardDock extends StatefulWidget {
   /// Bounded expanded body height so the dock never hijacks the chat viewport.
   static const double maxExpandedHeight = 340.0;
 
+  @visibleForTesting
+  static Widget debugBuildNameActivityRow({
+    required Widget name,
+    required Widget dot,
+    required Widget activity,
+  }) => _OverviewNameActivityRow(children: [name, dot, activity]);
+
   @override
   State<OrchestratorBoardDock> createState() => _OrchestratorBoardDockState();
 }
@@ -455,8 +462,8 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
   // Incremental cache of latest cleaned board-post preview per member.
   List<OrchestratorBoardMessage>? _latestPostMessagesRef;
   int _latestPostCount = 0;
-  int _latestPostFirstSeq = 0;
-  int _latestPostLastSeq = 0;
+  OrchestratorBoardMessage? _latestPostFirstMsg;
+  OrchestratorBoardMessage? _latestPostLastMsg;
   final Map<String, String> _latestPostByMember = <String, String>{};
 
   // Cached Overview tab partition (`liveOrdered`, `killed`, `alerts`, and
@@ -469,9 +476,27 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
   // only when member visual metadata (name/agent/model/effort) changes.
   List<OrchestratorMemberView> _feedMembersRef = const [];
 
+  void _resetDerivedCaches() {
+    _latestPostMessagesRef = null;
+    _latestPostCount = 0;
+    _latestPostFirstMsg = null;
+    _latestPostLastMsg = null;
+    _latestPostByMember.clear();
+    _partitionMembersRef = null;
+    _partitionStallAlert = null;
+    _overviewPartition = null;
+    _feedMembersRef = const [];
+    _memberModelLabelCache.clear();
+    _lastExpandedChild = null;
+  }
+
   @override
   void didUpdateWidget(covariant _OrchestratorBoardCard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.runtime, widget.runtime)) {
+      _resetDerivedCaches();
+      _bodySnapshot = widget.snapshot;
+    }
     if (widget.open) {
       _hasBeenOpened = true;
       _bodySnapshot = widget.snapshot;
@@ -699,8 +724,8 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
     final isAppendOnly =
         _latestPostCount > 0 &&
         messages.length >= _latestPostCount &&
-        messages[0].seq == _latestPostFirstSeq &&
-        messages[_latestPostCount - 1].seq == _latestPostLastSeq;
+        identical(messages[0], _latestPostFirstMsg) &&
+        identical(messages[_latestPostCount - 1], _latestPostLastMsg);
 
     if (isAppendOnly) {
       for (var i = _latestPostCount; i < messages.length; i++) {
@@ -715,7 +740,7 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
       }
       _latestPostMessagesRef = messages;
       _latestPostCount = messages.length;
-      _latestPostLastSeq = messages.last.seq;
+      _latestPostLastMsg = messages.last;
       return _latestPostByMember;
     }
 
@@ -737,8 +762,8 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
     }
     _latestPostMessagesRef = messages;
     _latestPostCount = messages.length;
-    _latestPostFirstSeq = messages.isEmpty ? 0 : messages.first.seq;
-    _latestPostLastSeq = messages.isEmpty ? 0 : messages.last.seq;
+    _latestPostFirstMsg = messages.isEmpty ? null : messages.first;
+    _latestPostLastMsg = messages.isEmpty ? null : messages.last;
     return _latestPostByMember;
   }
 
@@ -1897,6 +1922,53 @@ class _RenderOverviewNameActivityRow extends RenderBox
   }
 
   @override
+  Size computeDryLayout(covariant BoxConstraints constraints) {
+    final avail = constraints.maxWidth.isFinite ? constraints.maxWidth : 240.0;
+    final maxH = constraints.maxHeight;
+    final name = firstChild;
+    final dot = name != null ? childAfter(name) : null;
+    final activity = dot != null ? childAfter(dot) : null;
+    if (name == null || dot == null || activity == null) {
+      return constraints.constrain(Size.zero);
+    }
+
+    if (avail < 56.0) {
+      final nameSize = name.getDryLayout(
+        BoxConstraints(maxWidth: avail, maxHeight: maxH),
+      );
+      return constraints.constrain(Size(avail, nameSize.height));
+    }
+
+    final dotSize = dot.getDryLayout(
+      BoxConstraints(maxWidth: avail, maxHeight: maxH),
+    );
+    final remainingAfterDot = avail - dotSize.width;
+    if (remainingAfterDot < 24.0) {
+      final nameSize = name.getDryLayout(
+        BoxConstraints(maxWidth: avail, maxHeight: maxH),
+      );
+      return constraints.constrain(Size(avail, nameSize.height));
+    }
+
+    final nameMaxW = math.min(
+      140.0,
+      math.min(remainingAfterDot, math.max(24.0, remainingAfterDot * 0.44)),
+    );
+    final nameSize = name.getDryLayout(
+      BoxConstraints(maxWidth: nameMaxW, maxHeight: maxH),
+    );
+    final actW = math.max(0.0, avail - nameSize.width - dotSize.width);
+    final actSize = activity.getDryLayout(
+      BoxConstraints(minWidth: actW, maxWidth: actW, maxHeight: maxH),
+    );
+    final h = math.max(
+      nameSize.height,
+      math.max(dotSize.height, actSize.height),
+    );
+    return constraints.constrain(Size(avail, h));
+  }
+
+  @override
   void performLayout() {
     final avail = constraints.maxWidth.isFinite ? constraints.maxWidth : 240.0;
     final maxH = constraints.maxHeight;
@@ -1912,23 +1984,27 @@ class _RenderOverviewNameActivityRow extends RenderBox
     final dotData = dot.parentData! as _NameActivityParentData;
     final actData = activity.parentData! as _NameActivityParentData;
 
-    if (avail < 56.0) {
+    void layoutNarrow() {
       name.layout(
         BoxConstraints(maxWidth: avail, maxHeight: maxH),
         parentUsesSize: true,
       );
       dot.layout(BoxConstraints.tight(Size.zero), parentUsesSize: true);
       activity.layout(BoxConstraints.tight(Size.zero), parentUsesSize: true);
+      size = constraints.constrain(Size(avail, name.size.height));
       nameData
         ..visible = true
-        ..offset = Offset.zero;
+        ..offset = Offset(0, (size.height - name.size.height) / 2);
       dotData
         ..visible = false
         ..offset = Offset.zero;
       actData
         ..visible = false
         ..offset = Offset.zero;
-      size = constraints.constrain(Size(avail, name.size.height));
+    }
+
+    if (avail < 56.0) {
+      layoutNarrow();
       return;
     }
 
@@ -1937,7 +2013,16 @@ class _RenderOverviewNameActivityRow extends RenderBox
       parentUsesSize: true,
     );
     final dotW = dot.size.width;
-    final nameMaxW = math.min(140.0, math.max(24.0, (avail - dotW) * 0.44));
+    final remainingAfterDot = avail - dotW;
+    if (remainingAfterDot < 24.0) {
+      layoutNarrow();
+      return;
+    }
+
+    final nameMaxW = math.min(
+      140.0,
+      math.min(remainingAfterDot, math.max(24.0, remainingAfterDot * 0.44)),
+    );
     name.layout(
       BoxConstraints(maxWidth: nameMaxW, maxHeight: maxH),
       parentUsesSize: true,

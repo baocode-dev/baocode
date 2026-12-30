@@ -80,6 +80,30 @@ class OrchestratorBoardFeed extends StatefulWidget {
   final String? coordinatorModel;
   final String? coordinatorEffort;
 
+  /// Total cached key references tracked across unresolved `#seq` buckets;
+  /// exposed for eviction leak regression tests.
+  @visibleForTesting
+  static int debugUnresolvedCiteKeyCount(State state) =>
+      (state as _OrchestratorBoardFeedState)._unresolvedCiteDependents.values
+          .fold<int>(0, (acc, set) => acc + set.length);
+
+  /// Number of non-empty unresolved `#seq` buckets currently tracked; exposed
+  /// for eviction leak regression tests.
+  @visibleForTesting
+  static int debugUnresolvedCiteBucketCount(State state) =>
+      (state as _OrchestratorBoardFeedState)._unresolvedCiteDependents.length;
+
+  @visibleForTesting
+  static Widget debugBuildHeaderMiddleRow({
+    required bool hasModel,
+    required bool hasMentions,
+    required List<Widget> children,
+  }) => _HeaderMiddleRow(
+    hasModel: hasModel,
+    hasMentions: hasMentions,
+    children: children,
+  );
+
   @override
   State<OrchestratorBoardFeed> createState() => _OrchestratorBoardFeedState();
 }
@@ -90,6 +114,7 @@ typedef _RichSpanCacheKey = (int, String, Brightness, int, int, int);
 class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
   static const int _maxTokenCacheEntries = 256;
   static const int _maxRichSpanCacheEntries = 256;
+  static const int _maxUnresolvedCiteBuckets = 512;
   static const double _feedCacheExtent = 260.0;
   static const double _estimatedRowExtent = 58.0;
 
@@ -101,6 +126,8 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
       <_RichSpanCacheKey, List<InlineSpan>>{};
   final Map<int, Set<_RichSpanCacheKey>> _unresolvedCiteDependents =
       <int, Set<_RichSpanCacheKey>>{};
+  final Map<_RichSpanCacheKey, Set<int>> _unresolvedCitesByCacheKey =
+      <_RichSpanCacheKey, Set<int>>{};
 
   final ValueNotifier<({bool show, int unseen})> _jumpLatestNotifier =
       ValueNotifier<({bool show, int unseen})>((show: false, unseen: 0));
@@ -110,8 +137,8 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
 
   List<OrchestratorBoardMessage>? _syncedMessagesRef;
   int _syncedCount = 0;
-  int _syncedFirstSeq = 0;
-  int _syncedLastSeq = 0;
+  OrchestratorBoardMessage? _syncedFirstMsg;
+  OrchestratorBoardMessage? _syncedLastMsg;
 
   final List<String> _posters = <String>[];
   final Set<String> _seenPosters = <String>{};
@@ -172,6 +199,42 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     _memberSenderInfoByLower = next;
   }
 
+  void _removeRichSpanCacheEntry(_RichSpanCacheKey key) {
+    _richSpanCache.remove(key);
+    if (_unresolvedCitesByCacheKey.remove(key) case final citedSeqs?) {
+      for (final seq in citedSeqs) {
+        final deps = _unresolvedCiteDependents[seq];
+        if (deps != null) {
+          deps.remove(key);
+          if (deps.isEmpty) {
+            _unresolvedCiteDependents.remove(seq);
+          }
+        }
+      }
+    }
+  }
+
+  void _trackUnresolvedCite(int seq, _RichSpanCacheKey cacheKey) {
+    if (!_unresolvedCiteDependents.containsKey(seq) &&
+        _unresolvedCiteDependents.length >= _maxUnresolvedCiteBuckets) {
+      final oldestSeq = _unresolvedCiteDependents.keys.first;
+      final evictedKeys = _unresolvedCiteDependents.remove(oldestSeq);
+      if (evictedKeys != null) {
+        for (final key in evictedKeys) {
+          final seqs = _unresolvedCitesByCacheKey[key];
+          if (seqs != null) {
+            seqs.remove(oldestSeq);
+            if (seqs.isEmpty) {
+              _unresolvedCitesByCacheKey.remove(key);
+            }
+          }
+        }
+      }
+    }
+    (_unresolvedCiteDependents[seq] ??= <_RichSpanCacheKey>{}).add(cacheKey);
+    (_unresolvedCitesByCacheKey[cacheKey] ??= <int>{}).add(seq);
+  }
+
   void _recordMessage(OrchestratorBoardMessage m) {
     if (!isOrchestratorSystemName(m.from) && _seenPosters.add(m.from)) {
       _posters.add(m.from);
@@ -180,23 +243,25 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     _existingSeqs.add(m.seq);
     (_messagesByPoster[m.from] ??= <OrchestratorBoardMessage>[]).add(m);
     if (_unresolvedCiteDependents.remove(m.seq) case final keys?) {
-      for (final key in keys) {
-        _richSpanCache.remove(key);
+      for (final key in keys.toList()) {
+        _removeRichSpanCacheEntry(key);
       }
     }
   }
 
   /// Incrementally ingests newly appended messages in O(Δ) when [messages]
-  /// extends the previously synced prefix, falling back to a full rebuild only
-  /// on reset/replacement. Returns `true` when incremental append was used.
+  /// extends the previously synced prefix (verified by message object
+  /// identity so cross-board switches or reloads with matching `seq` numbers
+  /// always trigger a clean rebuild). Returns `true` when incremental append
+  /// was used.
   bool _syncMessageMeta(List<OrchestratorBoardMessage> messages) {
     if (identical(_syncedMessagesRef, messages)) return true;
 
     final isAppendOnly =
         _syncedCount > 0 &&
         messages.length >= _syncedCount &&
-        messages[0].seq == _syncedFirstSeq &&
-        messages[_syncedCount - 1].seq == _syncedLastSeq;
+        identical(messages[0], _syncedFirstMsg) &&
+        identical(messages[_syncedCount - 1], _syncedLastMsg);
 
     if (isAppendOnly) {
       final prevCount = _syncedCount;
@@ -205,7 +270,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
       }
       _syncedMessagesRef = messages;
       _syncedCount = messages.length;
-      _syncedLastSeq = messages.last.seq;
+      _syncedLastMsg = messages.last;
       return true;
     }
 
@@ -219,12 +284,13 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     }
     _syncedMessagesRef = messages;
     _syncedCount = messages.length;
-    _syncedFirstSeq = messages.isEmpty ? 0 : messages.first.seq;
-    _syncedLastSeq = messages.isEmpty ? 0 : messages.last.seq;
+    _syncedFirstMsg = messages.isEmpty ? null : messages.first;
+    _syncedLastMsg = messages.isEmpty ? null : messages.last;
 
     _tokenCache.removeWhere((key, _) => !_existingSeqs.contains(key.$1));
     _richSpanCache.clear();
     _unresolvedCiteDependents.clear();
+    _unresolvedCitesByCacheKey.clear();
     return false;
   }
 
@@ -369,6 +435,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     _tokenCache.clear();
     _richSpanCache.clear();
     _unresolvedCiteDependents.clear();
+    _unresolvedCitesByCacheKey.clear();
     super.dispose();
   }
 
@@ -742,6 +809,9 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
           senderWidget,
           Text(
             ' → ',
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.clip,
             style: TextStyle(color: AppColors.textFaint, fontSize: 11),
           ),
           Text(
@@ -775,6 +845,9 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
           ),
           Text(
             ' → ',
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.clip,
             style: TextStyle(color: AppColors.textFaint, fontSize: 11),
           ),
           Text(
@@ -934,8 +1007,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
     var spans = _richSpanCache[cacheKey];
     if (spans == null) {
       if (_richSpanCache.length >= _maxRichSpanCacheEntries) {
-        final evicted = _richSpanCache.keys.first;
-        _richSpanCache.remove(evicted);
+        _removeRichSpanCacheEntry(_richSpanCache.keys.first);
       }
       final tokens = _tokenizeBody(msg.seq, text);
       final built = <InlineSpan>[];
@@ -964,9 +1036,7 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
               );
             } else {
               if (seq != null) {
-                (_unresolvedCiteDependents[seq] ??= <_RichSpanCacheKey>{}).add(
-                  cacheKey,
-                );
+                _trackUnresolvedCite(seq, cacheKey);
               }
               built.add(
                 TextSpan(
@@ -1272,6 +1342,99 @@ class _RenderHeaderMiddleRow extends RenderBox
   }
 
   @override
+  Size computeDryLayout(covariant BoxConstraints constraints) {
+    final avail = constraints.maxWidth.isFinite ? constraints.maxWidth : 320.0;
+    final maxH = constraints.maxHeight;
+    final boxes = <RenderBox>[];
+    for (var child = firstChild; child != null; child = childAfter(child)) {
+      boxes.add(child);
+    }
+    if (boxes.isEmpty) {
+      return constraints.constrain(Size.zero);
+    }
+
+    var height = 0.0;
+    if (_hasModel && !_hasMentions && boxes.length >= 2) {
+      final gap = math.min(5.0, avail);
+      final senderMax = math.min(140.0, math.max(0.0, (avail - gap) * 0.45));
+      final senderSz = boxes[0].getDryLayout(
+        BoxConstraints(maxWidth: senderMax, maxHeight: maxH),
+      );
+      final effectiveGap = math.min(gap, math.max(0.0, avail - senderSz.width));
+      final modelW = math.max(0.0, avail - senderSz.width - effectiveGap);
+      final modelSz = boxes[1].getDryLayout(
+        BoxConstraints(minWidth: modelW, maxWidth: modelW, maxHeight: maxH),
+      );
+      height = math.max(senderSz.height, modelSz.height);
+    } else if (!_hasModel && _hasMentions && boxes.length >= 3) {
+      final arrowSz = boxes[1].getDryLayout(
+        BoxConstraints(maxWidth: avail, maxHeight: maxH),
+      );
+      final arrowW = math.min(arrowSz.width, avail);
+      final senderMax = math.min(140.0, math.max(0.0, (avail - arrowW) * 0.45));
+      final senderSz = boxes[0].getDryLayout(
+        BoxConstraints(maxWidth: senderMax, maxHeight: maxH),
+      );
+      final mentionsW = math.max(0.0, avail - senderSz.width - arrowW);
+      final mentionsSz = boxes[2].getDryLayout(
+        BoxConstraints(
+          minWidth: mentionsW,
+          maxWidth: mentionsW,
+          maxHeight: maxH,
+        ),
+      );
+      height = math.max(
+        senderSz.height,
+        math.max(arrowSz.height, mentionsSz.height),
+      );
+    } else if (_hasModel && _hasMentions && boxes.length >= 4) {
+      final arrowSz = boxes[2].getDryLayout(
+        BoxConstraints(maxWidth: avail, maxHeight: maxH),
+      );
+      final arrowW = math.min(arrowSz.width, avail);
+      final remForSenderAndModel = math.max(0.0, avail - arrowW);
+      final gap = math.min(5.0, remForSenderAndModel);
+      final usable = math.max(0.0, remForSenderAndModel - gap);
+      final senderMax = math.min(120.0, usable * 0.34);
+      final modelCap = math.min(180.0, usable * 0.44);
+      final senderSz = boxes[0].getDryLayout(
+        BoxConstraints(maxWidth: senderMax, maxHeight: maxH),
+      );
+      final effectiveGap = math.min(
+        gap,
+        math.max(0.0, remForSenderAndModel - senderSz.width),
+      );
+      final modelMax = math.min(
+        modelCap,
+        math.max(0.0, remForSenderAndModel - senderSz.width - effectiveGap),
+      );
+      final modelSz = boxes[1].getDryLayout(
+        BoxConstraints(maxWidth: modelMax, maxHeight: maxH),
+      );
+      final used = senderSz.width + effectiveGap + modelSz.width + arrowW;
+      final mentionsW = math.max(0.0, avail - used);
+      final mentionsSz = boxes[3].getDryLayout(
+        BoxConstraints(
+          minWidth: mentionsW,
+          maxWidth: mentionsW,
+          maxHeight: maxH,
+        ),
+      );
+      height = math.max(
+        math.max(senderSz.height, modelSz.height),
+        math.max(arrowSz.height, mentionsSz.height),
+      );
+    } else {
+      final firstSz = boxes.first.getDryLayout(
+        BoxConstraints(maxWidth: avail, maxHeight: maxH),
+      );
+      height = firstSz.height;
+    }
+
+    return constraints.constrain(Size(avail, height));
+  }
+
+  @override
   void performLayout() {
     final avail = constraints.maxWidth.isFinite ? constraints.maxWidth : 320.0;
     final maxH = constraints.maxHeight;
@@ -1291,8 +1454,15 @@ class _RenderHeaderMiddleRow extends RenderBox
       height = math.max(height, box.size.height);
     }
 
+    void zeroRest(int fromIndex) {
+      for (var i = fromIndex; i < boxes.length; i++) {
+        boxes[i].layout(BoxConstraints.tight(Size.zero), parentUsesSize: true);
+        (boxes[i].parentData! as _HeaderMiddleParentData).offset = Offset.zero;
+      }
+    }
+
     if (_hasModel && !_hasMentions && boxes.length >= 2) {
-      const gap = 5.0;
+      final gap = math.min(5.0, avail);
       final sender = boxes[0];
       final model = boxes[1];
       final senderMax = math.min(140.0, math.max(0.0, (avail - gap) * 0.45));
@@ -1301,13 +1471,18 @@ class _RenderHeaderMiddleRow extends RenderBox
         parentUsesSize: true,
       );
       place(sender, 0);
-      x = sender.size.width + gap;
+      final effectiveGap = math.min(
+        gap,
+        math.max(0.0, avail - sender.size.width),
+      );
+      x = sender.size.width + effectiveGap;
       final modelW = math.max(0.0, avail - x);
       model.layout(
         BoxConstraints(minWidth: modelW, maxWidth: modelW, maxHeight: maxH),
         parentUsesSize: true,
       );
       place(model, x);
+      zeroRest(2);
     } else if (!_hasModel && _hasMentions && boxes.length >= 3) {
       final sender = boxes[0];
       final arrow = boxes[1];
@@ -1316,7 +1491,7 @@ class _RenderHeaderMiddleRow extends RenderBox
         BoxConstraints(maxWidth: avail, maxHeight: maxH),
         parentUsesSize: true,
       );
-      final arrowW = arrow.size.width;
+      final arrowW = math.min(arrow.size.width, avail);
       final senderMax = math.min(140.0, math.max(0.0, (avail - arrowW) * 0.45));
       sender.layout(
         BoxConstraints(maxWidth: senderMax, maxHeight: maxH),
@@ -1336,8 +1511,8 @@ class _RenderHeaderMiddleRow extends RenderBox
         parentUsesSize: true,
       );
       place(mentions, x);
+      zeroRest(3);
     } else if (_hasModel && _hasMentions && boxes.length >= 4) {
-      const gap = 5.0;
       final sender = boxes[0];
       final model = boxes[1];
       final arrow = boxes[2];
@@ -1346,8 +1521,10 @@ class _RenderHeaderMiddleRow extends RenderBox
         BoxConstraints(maxWidth: avail, maxHeight: maxH),
         parentUsesSize: true,
       );
-      final arrowW = arrow.size.width;
-      final usable = math.max(0.0, avail - gap - arrowW);
+      final arrowW = math.min(arrow.size.width, avail);
+      final remForSenderAndModel = math.max(0.0, avail - arrowW);
+      final gap = math.min(5.0, remForSenderAndModel);
+      final usable = math.max(0.0, remForSenderAndModel - gap);
       final senderMax = math.min(120.0, usable * 0.34);
       final modelCap = math.min(180.0, usable * 0.44);
       sender.layout(
@@ -1355,8 +1532,15 @@ class _RenderHeaderMiddleRow extends RenderBox
         parentUsesSize: true,
       );
       place(sender, 0);
-      x = sender.size.width + gap;
-      final modelMax = math.min(modelCap, math.max(0.0, avail - x - arrowW));
+      final effectiveGap = math.min(
+        gap,
+        math.max(0.0, remForSenderAndModel - sender.size.width),
+      );
+      x = sender.size.width + effectiveGap;
+      final modelMax = math.min(
+        modelCap,
+        math.max(0.0, remForSenderAndModel - sender.size.width - effectiveGap),
+      );
       model.layout(
         BoxConstraints(maxWidth: modelMax, maxHeight: maxH),
         parentUsesSize: true,
@@ -1375,12 +1559,14 @@ class _RenderHeaderMiddleRow extends RenderBox
         parentUsesSize: true,
       );
       place(mentions, x);
+      zeroRest(4);
     } else {
       boxes.first.layout(
         BoxConstraints(maxWidth: avail, maxHeight: maxH),
         parentUsesSize: true,
       );
       place(boxes.first, 0);
+      zeroRest(1);
     }
 
     size = constraints.constrain(Size(avail, height));

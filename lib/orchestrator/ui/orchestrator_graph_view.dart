@@ -107,6 +107,11 @@ class OrchestratorGraphView extends StatefulWidget {
   @visibleForTesting
   static int debugLayoutComputeCount = 0;
 
+  /// Current hovered node canonical id; exposed for stale-hover cleanup tests.
+  @visibleForTesting
+  static String? debugHoveredNodeFor(State state) =>
+      (state as _OrchestratorGraphViewState)._hoveredNodeNotifier.value;
+
   @override
   State<OrchestratorGraphView> createState() => _OrchestratorGraphViewState();
 }
@@ -1511,6 +1516,14 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   @override
   Widget build(BuildContext context) {
     final model = _getModel();
+    final hovered = _hoveredNodeNotifier.value;
+    if (hovered != null && !model.nodeByCanonical.containsKey(hovered)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _hoveredNodeNotifier.value == hovered) {
+          _hoveredNodeNotifier.value = null;
+        }
+      });
+    }
     final total = widget.snapshot.messages.length;
     final current = _effectiveIndex.clamp(0, total);
     final isDark = Theme.of(context).brightness == Brightness.dark;

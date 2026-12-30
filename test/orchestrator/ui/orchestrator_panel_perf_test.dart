@@ -1,11 +1,13 @@
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_board_dock.dart';
+import 'package:baocode/orchestrator/ui/orchestrator_board_feed.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_graph_view.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/workbench_theme.dart'
     show ThemeSettingDefaults, WorkbenchThemeService;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ContainerBoxParentData;
 import 'package:flutter_test/flutter_test.dart';
 
 class _PerfHostDelegate extends NoopOrchestratorHostDelegate {
@@ -681,6 +683,828 @@ void main() {
           expect(tester.takeException(), isNull);
           expect(_countRenderObjects(dockRoot), lessThan(1400));
         }
+      },
+    );
+  });
+
+  group('Review regression guards', () {
+    test('OrchestratorEventFolder matches foldOrchestratorBoard across all event types, edge cases, clear/reload, and out-of-order seqs', () {
+      final baseTs = DateTime.utc(2026, 12, 30, 10, 0, 0);
+      DateTime ts(int s) => baseTs.add(Duration(seconds: s));
+
+      final probes = <String, OrchestratorLiveProbe>{
+        'Alpha': const OrchestratorLiveProbe(
+          isOpen: true,
+          isStreaming: true,
+          stepsCount: 3,
+          currentActivity: 'working',
+        ),
+        'Alpha-2': const OrchestratorLiveProbe(
+          isOpen: true,
+          isStreaming: false,
+        ),
+        'beta': const OrchestratorLiveProbe(isOpen: false),
+        'gamma': const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+        'alpha': const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+      };
+      OrchestratorLiveProbe probeFn(String name, String? sid) =>
+          probes[name] ??
+          (sid != null ? probes[sid] : null) ??
+          OrchestratorLiveProbe.empty;
+
+      final events = <OrchestratorEvent>[
+        // Empty title ignored, then valid title applied.
+        OrchestratorEvent(
+          seq: 1,
+          ts: ts(1),
+          type: OrchestratorEventType.title,
+          title: '   ',
+        ),
+        OrchestratorEvent(
+          seq: 2,
+          ts: ts(2),
+          type: OrchestratorEventType.title,
+          title: '全事件等价校验',
+        ),
+        // Spawn active members including duplicate active name (`Alpha` -> `Alpha-2`).
+        OrchestratorEvent(
+          seq: 3,
+          ts: ts(3),
+          type: OrchestratorEventType.spawn,
+          name: 'Alpha',
+          sessionId: 'sid-alpha-1',
+          agent: 'codex',
+          model: '@plugin:codex/gpt-5.4-codex',
+          effort: 'high',
+          filesOwned: const ['lib/a.dart'],
+          brief: 'Alpha task',
+        ),
+        OrchestratorEvent(
+          seq: 4,
+          ts: ts(4),
+          type: OrchestratorEventType.spawn,
+          name: 'Alpha',
+          sessionId: 'sid-alpha-2',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'Duplicate active spawn -> Alpha-2',
+        ),
+        OrchestratorEvent(
+          seq: 5,
+          ts: ts(5),
+          type: OrchestratorEventType.spawn,
+          name: 'beta',
+          sessionId: 'sid-beta-1',
+          agent: 'antigravity',
+          model: '@plugin:antigravity/gemini-4-neon',
+          brief: 'Beta task',
+        ),
+        // Legacy `isAll` (broadcastTargets == null) BEFORE gamma spawns.
+        OrchestratorEvent(
+          seq: 6,
+          ts: ts(6),
+          type: OrchestratorEventType.post,
+          from: orchestratorCoordinatorName,
+          text: '@all 历史无 broadcastTargets 广播',
+          isAll: true,
+        ),
+        // Spawn gamma AFTER legacy isAll (must trigger legacy edge rebuild).
+        OrchestratorEvent(
+          seq: 7,
+          ts: ts(7),
+          type: OrchestratorEventType.spawn,
+          name: 'gamma',
+          sessionId: 'sid-gamma-1',
+          agent: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          brief: 'Gamma task',
+        ),
+        // Self-post + multi-mention + [done].
+        OrchestratorEvent(
+          seq: 8,
+          ts: ts(8),
+          type: OrchestratorEventType.post,
+          from: 'Alpha',
+          text: '@Alpha @beta @gamma [done] 自发+多提及完成',
+          mentions: const ['Alpha', 'beta', 'gamma'],
+          isDone: true,
+        ),
+        // Explicit broadcastTargets reopens Alpha's taskDone.
+        OrchestratorEvent(
+          seq: 9,
+          ts: ts(9),
+          type: OrchestratorEventType.post,
+          from: 'gamma',
+          text: '@all 显式目标广播',
+          isAll: true,
+          broadcastTargets: const ['Alpha', 'beta'],
+        ),
+        // System post.
+        OrchestratorEvent(
+          seq: 10,
+          ts: ts(10),
+          type: OrchestratorEventType.post,
+          from: orchestratorSystemName,
+          text: 'system notice',
+        ),
+        // Model failover updates agent/model/effort/sessionId + failedOverFrom.
+        OrchestratorEvent(
+          seq: 11,
+          ts: ts(11),
+          type: OrchestratorEventType.model,
+          name: 'Alpha',
+          sessionId: 'sid-alpha-handover',
+          agent: 'antigravity',
+          model: '@plugin:antigravity/gemini-4-neon',
+          effort: 'xhigh',
+          reason: 'rate limit',
+        ),
+        // Pause single, workers, coordinator, all.
+        OrchestratorEvent(
+          seq: 12,
+          ts: ts(12),
+          type: OrchestratorEventType.pause,
+          name: 'beta',
+        ),
+        OrchestratorEvent(
+          seq: 13,
+          ts: ts(13),
+          type: OrchestratorEventType.pause,
+          name: 'coordinator',
+        ),
+        OrchestratorEvent(
+          seq: 14,
+          ts: ts(14),
+          type: OrchestratorEventType.pause,
+          name: 'workers',
+        ),
+        OrchestratorEvent(
+          seq: 15,
+          ts: ts(15),
+          type: OrchestratorEventType.pause,
+          name: 'all',
+        ),
+        // Resume single without steering, then Mark done + resume with steering.
+        OrchestratorEvent(
+          seq: 16,
+          ts: ts(16),
+          type: OrchestratorEventType.resume,
+          name: 'coordinator',
+        ),
+        OrchestratorEvent(
+          seq: 17,
+          ts: ts(17),
+          type: OrchestratorEventType.post,
+          from: 'gamma',
+          text: '[done] gamma done',
+          isDone: true,
+        ),
+        OrchestratorEvent(
+          seq: 18,
+          ts: ts(18),
+          type: OrchestratorEventType.resume,
+          name: 'gamma',
+          text: '继续处理边界用例',
+        ),
+        OrchestratorEvent(
+          seq: 19,
+          ts: ts(19),
+          type: OrchestratorEventType.resume,
+          name: 'workers',
+          text: '恢复全部工人',
+        ),
+        OrchestratorEvent(
+          seq: 20,
+          ts: ts(20),
+          type: OrchestratorEventType.resume,
+          name: 'all',
+        ),
+        // Merge + kill + respawn over killed member with different casing (`Alpha` -> `alpha`).
+        OrchestratorEvent(
+          seq: 21,
+          ts: ts(21),
+          type: OrchestratorEventType.merge,
+          name: 'Alpha',
+          worktreeBranch: 'feat/alpha',
+        ),
+        OrchestratorEvent(
+          seq: 22,
+          ts: ts(22),
+          type: OrchestratorEventType.kill,
+          name: 'Alpha',
+          reason: 'retired',
+        ),
+        OrchestratorEvent(
+          seq: 23,
+          ts: ts(23),
+          type: OrchestratorEventType.spawn,
+          name: 'alpha',
+          sessionId: 'sid-alpha-reborn',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          brief: 'Reborn lowercase alpha replacing killed Alpha',
+        ),
+        // Close with summary.
+        OrchestratorEvent(
+          seq: 24,
+          ts: ts(24),
+          type: OrchestratorEventType.close,
+          summary: '全部完成并关闭看板',
+        ),
+      ];
+
+      final folder = OrchestratorEventFolder();
+      final applied = <OrchestratorEvent>[];
+
+      for (final event in events) {
+        folder.apply(event);
+        applied.add(event);
+
+        // Compare BOTH with `lastReadSeq == 0` (empty map) and explicit cursors.
+        for (final readCursors in const [
+          <String, int>{},
+          <String, int>{'Alpha': 0, 'alpha': 0, 'beta': 5, 'gamma': 10},
+        ]) {
+          final inc = folder.project(
+            probeMember: probeFn,
+            lastReadSeq: readCursors,
+          );
+          final ref = foldOrchestratorBoard(
+            applied,
+            probeMember: probeFn,
+            lastReadSeq: readCursors,
+          );
+          expect(inc, equals(ref), reason: 'mismatch at seq=${event.seq}');
+        }
+      }
+
+      // Verify `clear()` + reload with out-of-order `seq` events matches
+      // `foldOrchestratorBoard` identically.
+      final outOfOrder = <OrchestratorEvent>[
+        OrchestratorEvent(
+          seq: 10,
+          ts: ts(10),
+          type: OrchestratorEventType.spawn,
+          name: 'z-worker',
+          sessionId: 'sid-z',
+          agent: 'codex',
+          brief: 'late seq spawn',
+        ),
+        OrchestratorEvent(
+          seq: 5,
+          ts: ts(5),
+          type: OrchestratorEventType.post,
+          from: orchestratorCoordinatorName,
+          text: '@z-worker 乱序消息 5',
+          mentions: const ['z-worker'],
+        ),
+        OrchestratorEvent(
+          seq: 15,
+          ts: ts(15),
+          type: OrchestratorEventType.post,
+          from: orchestratorCoordinatorName,
+          text: '@z-worker 乱序消息 15',
+          mentions: const ['z-worker'],
+        ),
+        OrchestratorEvent(
+          seq: 2,
+          ts: ts(2),
+          type: OrchestratorEventType.post,
+          from: orchestratorCoordinatorName,
+          text: '@z-worker 乱序消息 2',
+          mentions: const ['z-worker'],
+        ),
+      ];
+
+      folder
+        ..clear()
+        ..applyAll(outOfOrder);
+      final reloadedInc = folder.project(
+        probeMember: (_, _) =>
+            const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+        lastReadSeq: const {'z-worker': 0},
+      );
+      final reloadedRef = foldOrchestratorBoard(
+        outOfOrder,
+        probeMember: (_, _) =>
+            const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+        lastReadSeq: const {'z-worker': 0},
+      );
+      expect(reloadedInc, equals(reloadedRef));
+    });
+
+    testWidgets(
+      'cross-board switch and same-seq reload never leak stale messages, posters, or Overview previews',
+      (tester) async {
+        final ts = DateTime.utc(2026, 12, 30, 11, 0, 0);
+
+        // 1. Direct OrchestratorBoardFeed switch with identical seq 1..2 and
+        //    even longer seq 1..3 using brand-new message objects.
+        final boardAMessages = <OrchestratorBoardMessage>[
+          OrchestratorBoardMessage(
+            seq: 1,
+            ts: ts,
+            from: 'alpha',
+            text: 'Board A 原始消息 1',
+          ),
+          OrchestratorBoardMessage(
+            seq: 2,
+            ts: ts.add(const Duration(seconds: 1)),
+            from: 'alpha',
+            text: 'Board A 原始消息 2',
+          ),
+        ];
+        final boardBMessages = <OrchestratorBoardMessage>[
+          OrchestratorBoardMessage(
+            seq: 1,
+            ts: ts,
+            from: 'beta',
+            text: 'Board B 全新消息 1',
+          ),
+          OrchestratorBoardMessage(
+            seq: 2,
+            ts: ts.add(const Duration(seconds: 1)),
+            from: 'beta',
+            text: 'Board B 全新消息 2',
+          ),
+          OrchestratorBoardMessage(
+            seq: 3,
+            ts: ts.add(const Duration(seconds: 2)),
+            from: 'gamma',
+            text: 'Board B 全新消息 3',
+          ),
+        ];
+
+        Widget wrapFeed(List<OrchestratorBoardMessage> msgs) => MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: SizedBox(
+              width: 480,
+              height: 260,
+              child: OrchestratorBoardFeed(messages: msgs, members: const []),
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(wrapFeed(boardAMessages));
+        await _pumpFrames(tester);
+        expect(find.textContaining('Board A 原始消息 2'), findsOneWidget);
+
+        // Replace with Board B (same seq 1,2 + extra seq 3) -> MUST rebuild
+        // cleanly with zero Board A posters or text remaining.
+        await tester.pumpWidget(wrapFeed(boardBMessages));
+        await _pumpFrames(tester);
+        expect(find.byKey(const ValueKey('board-filter-alpha')), findsNothing);
+        expect(find.byKey(const ValueKey('board-filter-beta')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('board-filter-gamma')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Board A'), findsNothing);
+        expect(find.textContaining('Board B 全新消息 3'), findsOneWidget);
+
+        // 2. OrchestratorBoardDock runtime swap under the SAME stateKey with
+        //    identical seq 1..3 MUST clear cached Overview `latestPostByMember`.
+        final sharedStateKey = Object();
+        final hostA = _PerfHostDelegate({
+          'worker': const OrchestratorLiveProbe(isOpen: true),
+        });
+        final rtA = OrchestratorRuntime(
+          runtimeId: 'swap-a',
+          sessionId: 'swap-a',
+          host: hostA,
+          boardStore: OrchestratorBoardStore(
+            storage: MemoryOrchestratorBoardStorage(),
+          ),
+          clock: () => ts,
+        )..enter();
+        addTearDown(rtA.dispose);
+        await rtA.recordSpawn(
+          name: 'worker',
+          sessionId: 'sid-wa',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          brief: 'Board A brief',
+        );
+        await rtA.postMessage(from: 'worker', text: 'Board A 旧预览内容');
+
+        final hostB = _PerfHostDelegate({
+          'worker': const OrchestratorLiveProbe(isOpen: true),
+        });
+        final rtB = OrchestratorRuntime(
+          runtimeId: 'swap-b',
+          sessionId: 'swap-b',
+          host: hostB,
+          boardStore: OrchestratorBoardStore(
+            storage: MemoryOrchestratorBoardStorage(),
+          ),
+          clock: () => ts,
+        )..enter();
+        addTearDown(rtB.dispose);
+        await rtB.recordSpawn(
+          name: 'worker',
+          sessionId: 'sid-wb',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          brief: 'Board B brief',
+        );
+        await rtB.postMessage(from: 'worker', text: 'Board B 新预览内容');
+
+        Widget wrapDockWithKey(OrchestratorRuntime rt) => MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: SizedBox(
+                width: 620,
+                child: OrchestratorBoardDock(
+                  runtime: rt,
+                  stateKey: sharedStateKey,
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(wrapDockWithKey(rtA));
+        await _pumpFrames(tester);
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-board-dock-header')),
+        );
+        await _pumpFrames(tester);
+        expect(find.text('Board A 旧预览内容'), findsOneWidget);
+
+        // Swap to rtB keeping the exact same stateKey (both have seq 1..2).
+        await tester.pumpWidget(wrapDockWithKey(rtB));
+        await _pumpFrames(tester);
+        expect(find.text('Board A 旧预览内容'), findsNothing);
+        expect(find.text('Board B 新预览内容'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'forward #seq citation upgrades when target arrives and 256-entry eviction prunes _unresolvedCiteDependents cleanly',
+      (tester) async {
+        final ts = DateTime.utc(2026, 12, 30, 12, 0, 0);
+        final messages = <OrchestratorBoardMessage>[
+          OrchestratorBoardMessage(
+            seq: 1,
+            ts: ts,
+            from: 'alice',
+            text: '等待前向引用 #3 到达',
+          ),
+          OrchestratorBoardMessage(
+            seq: 2,
+            ts: ts.add(const Duration(seconds: 1)),
+            from: 'bob',
+            text: '普通进展',
+          ),
+        ];
+
+        Widget wrapFeed(
+          List<OrchestratorBoardMessage> list, {
+          ThemeData? theme,
+        }) => MaterialApp(
+          theme: theme ?? buildAppTheme(),
+          home: Scaffold(
+            body: SizedBox(
+              width: 480,
+              height: 260,
+              child: OrchestratorBoardFeed(messages: list, members: const []),
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(wrapFeed(List.of(messages)));
+        await _pumpFrames(tester);
+
+        final feedState = tester.state(find.byType(OrchestratorBoardFeed));
+        expect(find.byKey(const ValueKey('board-cite-1-3')), findsNothing);
+        expect(
+          OrchestratorBoardFeed.debugUnresolvedCiteBucketCount(feedState),
+          1,
+        );
+        expect(OrchestratorBoardFeed.debugUnresolvedCiteKeyCount(feedState), 1);
+
+        // Target #3 arrives -> #1 upgrades to clickable citation & unresolved
+        // tracking drops cleanly to 0.
+        messages.add(
+          OrchestratorBoardMessage(
+            seq: 3,
+            ts: ts.add(const Duration(seconds: 2)),
+            from: 'bob',
+            text: '目标消息 #3 已到达',
+          ),
+        );
+        await tester.pumpWidget(wrapFeed(List.of(messages)));
+        await _pumpFrames(tester);
+
+        expect(find.byKey(const ValueKey('board-cite-1-3')), findsOneWidget);
+        expect(
+          OrchestratorBoardFeed.debugUnresolvedCiteBucketCount(feedState),
+          0,
+        );
+        expect(OrchestratorBoardFeed.debugUnresolvedCiteKeyCount(feedState), 0);
+
+        // Stress 320 messages each citing non-existent external numbers while
+        // scrolling through all of them and toggling themes -> eviction must
+        // keep `_unresolvedCiteDependents` strictly bounded with zero leaks.
+        for (var seq = 4; seq <= 320; seq++) {
+          messages.add(
+            OrchestratorBoardMessage(
+              seq: seq,
+              ts: ts.add(Duration(seconds: seq)),
+              from: seq.isEven ? 'alice' : 'bob',
+              text: '引用外部未解析编号 #${990000 + seq} 与 #${995000 + seq}',
+            ),
+          );
+        }
+
+        final lightTheme = ThemeData.light();
+        final darkTheme = ThemeData.dark();
+        for (final theme in [lightTheme, darkTheme, lightTheme]) {
+          await tester.pumpWidget(wrapFeed(List.of(messages), theme: theme));
+          await _pumpFrames(tester);
+          final scrollView = tester.widget<BoxScrollView>(
+            find.byKey(const ValueKey('orchestrator-board-scroll')),
+          );
+          final ctrl = scrollView.controller!;
+          final maxExt = ctrl.position.maxScrollExtent;
+          for (var step = 0; step <= 40; step++) {
+            ctrl.jumpTo(maxExt * (step / 40));
+            await tester.pump();
+          }
+        }
+
+        // At most 256 cached span entries exist, each citing 2 unresolved seqs,
+        // and bucket count is capped at 512.
+        expect(
+          OrchestratorBoardFeed.debugUnresolvedCiteBucketCount(feedState),
+          lessThanOrEqualTo(512),
+        );
+        expect(
+          OrchestratorBoardFeed.debugUnresolvedCiteKeyCount(feedState),
+          lessThanOrEqualTo(512),
+        );
+      },
+    );
+
+    testWidgets(
+      '_RenderOverviewNameActivityRow and _RenderHeaderMiddleRow support computeDryLayout and never overflow at 16px/56px under 2.5x textScaler',
+      (tester) async {
+        void verifyRenderBoxDryAndBounds(RenderBox box, double expectedWidth) {
+          expect(box.size.width, closeTo(expectedWidth, 0.01));
+          for (final w in const [0.0, 16.0, 56.0, 120.0, 320.0]) {
+            final c = BoxConstraints(maxWidth: w, maxHeight: 120);
+            final dry = box.getDryLayout(c);
+            expect(dry.width.isFinite, isTrue);
+            expect(dry.height.isFinite, isTrue);
+            expect(dry.width, lessThanOrEqualTo(w + 0.01));
+            expect(dry.height, greaterThanOrEqualTo(0.0));
+          }
+          // Dry layout under live constraints must match real performed size.
+          final liveDry = box.getDryLayout(box.constraints);
+          expect(liveDry.width, closeTo(box.size.width, 0.01));
+          expect(liveDry.height, closeTo(box.size.height, 0.01));
+
+          // Every child must have been laid out (no un-laid-out child) and stay
+          // strictly within [0, box.size.width].
+          box.visitChildren((child) {
+            final childBox = child as RenderBox;
+            expect(childBox.hasSize, isTrue);
+            final pd =
+                childBox.parentData! as ContainerBoxParentData<RenderBox>;
+            expect(pd.offset.dx, greaterThanOrEqualTo(-0.01));
+            expect(
+              pd.offset.dx + childBox.size.width,
+              lessThanOrEqualTo(box.size.width + 0.01),
+            );
+          });
+        }
+
+        const textStyle = TextStyle(fontSize: 12, height: 1.2);
+
+        // 1. Test `_RenderOverviewNameActivityRow` directly at exact widths
+        // (0, 16, 56, 140) under 2.5x textScaler — including the 56px case
+        // where `avail >= 56` yet `avail - dotW < 24` must fall back to narrow.
+        for (final width in const [0.0, 16.0, 56.0, 140.0]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: buildAppTheme(),
+              home: MediaQuery(
+                data: const MediaQueryData(textScaler: TextScaler.linear(2.5)),
+                child: Scaffold(
+                  body: Align(
+                    alignment: Alignment.topLeft,
+                    child: SizedBox(
+                      width: width,
+                      child: OrchestratorBoardDock.debugBuildNameActivityRow(
+                        name: const Text(
+                          'long-worker-name-for-narrow-test',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textStyle,
+                        ),
+                        dot: const Text(
+                          ' · ',
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.clip,
+                          style: textStyle,
+                        ),
+                        activity: const Text(
+                          '很长的实时活动描述用于测试极窄宽度与 2.5x 大字号下的边界裁切',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: textStyle,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await _pumpFrames(tester);
+          expect(tester.takeException(), isNull);
+
+          final finder = find.byWidgetPredicate(
+            (w) => w.runtimeType.toString() == '_OverviewNameActivityRow',
+          );
+          expect(finder, findsOneWidget);
+          verifyRenderBoxDryAndBounds(
+            finder.evaluate().single.renderObject! as RenderBox,
+            width,
+          );
+        }
+
+        // 2. Test `_RenderHeaderMiddleRow` across all 4 `(hasModel, hasMentions)`
+        // branches at exact widths (0, 16, 56, 180) under 2.5x textScaler.
+        Widget textLeaf(String s, {bool clip = false}) => Text(
+          s,
+          maxLines: 1,
+          softWrap: false,
+          overflow: clip ? TextOverflow.clip : TextOverflow.ellipsis,
+          style: textStyle,
+        );
+
+        final headerCases =
+            <({bool hasModel, bool hasMentions, List<Widget> children})>[
+              (
+                hasModel: true,
+                hasMentions: true,
+                children: [
+                  textLeaf('long-worker-name-for-narrow-test'),
+                  textLeaf('@plugin:codex/gpt-5.4-codex'),
+                  textLeaf(' → ', clip: true),
+                  textLeaf('@指挥官 @peer-1 @peer-2'),
+                ],
+              ),
+              (
+                hasModel: true,
+                hasMentions: false,
+                children: [
+                  textLeaf('long-worker-name-for-narrow-test'),
+                  textLeaf('@plugin:codex/gpt-5.4-codex'),
+                ],
+              ),
+              (
+                hasModel: false,
+                hasMentions: true,
+                children: [
+                  textLeaf('long-worker-name-for-narrow-test'),
+                  textLeaf(' → ', clip: true),
+                  textLeaf('@指挥官 @peer-1'),
+                ],
+              ),
+              (
+                hasModel: false,
+                hasMentions: false,
+                children: [textLeaf('long-worker-name-for-narrow-test')],
+              ),
+            ];
+
+        for (final width in const [0.0, 16.0, 56.0, 180.0]) {
+          for (final c in headerCases) {
+            await tester.pumpWidget(
+              MaterialApp(
+                theme: buildAppTheme(),
+                home: MediaQuery(
+                  data: const MediaQueryData(
+                    textScaler: TextScaler.linear(2.5),
+                  ),
+                  child: Scaffold(
+                    body: Align(
+                      alignment: Alignment.topLeft,
+                      child: SizedBox(
+                        width: width,
+                        child: OrchestratorBoardFeed.debugBuildHeaderMiddleRow(
+                          hasModel: c.hasModel,
+                          hasMentions: c.hasMentions,
+                          children: c.children,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await _pumpFrames(tester);
+            expect(tester.takeException(), isNull);
+
+            final finder = find.byWidgetPredicate(
+              (w) => w.runtimeType.toString() == '_HeaderMiddleRow',
+            );
+            expect(finder, findsOneWidget);
+            verifyRenderBoxDryAndBounds(
+              finder.evaluate().single.renderObject! as RenderBox,
+              width,
+            );
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'OrchestratorGraphView clears stale hovered node when hovered member is removed from graph',
+      (tester) async {
+        final ts = DateTime.utc(2026, 12, 30, 13, 0, 0);
+        OrchestratorSnapshot buildSnap({required bool includeTemp}) {
+          return OrchestratorSnapshot(
+            title: 'Hover cleanup',
+            head: 1,
+            members: [
+              OrchestratorMemberView(
+                name: 'keeper',
+                agent: 'codex',
+                agentLabel: 'Codex',
+                status: OrchestratorLiveStatus.waiting,
+              ),
+              OrchestratorMemberView(
+                name: 'temp-worker',
+                agent: 'claude-code',
+                agentLabel: 'Claude Code',
+                status: includeTemp
+                    ? OrchestratorLiveStatus.waiting
+                    : OrchestratorLiveStatus.killed,
+              ),
+            ],
+            messages: [
+              OrchestratorBoardMessage(
+                seq: 1,
+                ts: ts,
+                from: orchestratorCoordinatorName,
+                text: '@keeper task',
+                mentions: const ['keeper'],
+                isBrief: true,
+              ),
+            ],
+            edges: const [
+              OrchestratorEdge(
+                from: orchestratorCoordinatorName,
+                to: 'keeper',
+                directCount: 1,
+              ),
+            ],
+          );
+        }
+
+        Widget wrapGraph(OrchestratorSnapshot snap) => MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: SizedBox(
+              width: 520,
+              height: 300,
+              child: OrchestratorGraphView(snapshot: snap),
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(wrapGraph(buildSnap(includeTemp: true)));
+        await _pumpFrames(tester);
+
+        final graphState = tester.state(find.byType(OrchestratorGraphView));
+        final tempNode = find.byKey(const ValueKey('graph-node-temp-worker'));
+        expect(tempNode, findsOneWidget);
+
+        // Hover `temp-worker` and keep pointer stationary there.
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(mouse.removePointer);
+        await mouse.addPointer(location: Offset.zero);
+        await mouse.moveTo(tester.getCenter(tempNode));
+        await tester.pump();
+        expect(
+          OrchestratorGraphView.debugHoveredNodeFor(graphState),
+          'temp-worker',
+        );
+
+        // Kill `temp-worker` (never posted, so it disappears from graph nodes).
+        await tester.pumpWidget(wrapGraph(buildSnap(includeTemp: false)));
+        await tester.pump();
+        await tester.pump();
+
+        expect(tempNode, findsNothing);
+        expect(OrchestratorGraphView.debugHoveredNodeFor(graphState), isNull);
       },
     );
   });
