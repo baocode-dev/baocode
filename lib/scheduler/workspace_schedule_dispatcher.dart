@@ -309,7 +309,9 @@ class WorkspaceScheduleDispatcher {
           session.canSend) {
         _idleWatchers.remove(session);
         session.removeListener(listener);
-        _onSessionIdle();
+        scheduleMicrotask(() {
+          if (!_disposed) _onSessionIdle();
+        });
       }
     };
     _idleWatchers[session] = listener;

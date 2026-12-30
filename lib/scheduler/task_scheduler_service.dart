@@ -361,6 +361,10 @@ class TaskSchedulerService extends ChangeNotifier {
 
   /// Nudges the scheduler to immediately re-evaluate deferred/due tasks (e.g.
   /// when a previously busy `ChatSession` finishes its turn).
+  ///
+  /// Always defers asynchronously via [_arm] so callers invoked from a
+  /// synchronous `ChangeNotifier` / `AgentKernel` event callback never
+  /// re-enter `session.send()` on the same broadcast event stack.
   void wakeSoon() {
     if (_disposed || _dispatcher == null) return;
     final now = _localNow();
@@ -371,7 +375,7 @@ class TaskSchedulerService extends ChangeNotifier {
       _recheckRequested = true;
       return;
     }
-    unawaited(processDueTasks());
+    _arm(immediate: true);
   }
 
   /// Checks all enabled tasks and dispatches any that are due by now.

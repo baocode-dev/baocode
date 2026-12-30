@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/widgets.dart';
 
@@ -616,6 +617,9 @@ mixin KernelEventSource {
   final StreamController<KernelEvent> _events = StreamController.broadcast(
     sync: true,
   );
+  final Queue<KernelEvent> _pendingEvents = Queue<KernelEvent>();
+  bool _emitting = false;
+  bool _closing = false;
   int _seq = 0;
 
   Stream<KernelEvent> get events => _events.stream;
@@ -623,13 +627,38 @@ mixin KernelEventSource {
   int get nextSeq => ++_seq;
 
   void emit(KernelEvent event) {
-    if (!_events.isClosed) _events.add(event);
+    if (_closing || _events.isClosed) return;
+    if (_emitting) {
+      _pendingEvents.addLast(event);
+      return;
+    }
+    _emitting = true;
+    try {
+      _events.add(event);
+      while (!_closing && !_events.isClosed && _pendingEvents.isNotEmpty) {
+        _events.add(_pendingEvents.removeFirst());
+      }
+    } finally {
+      _emitting = false;
+      if (_closing) {
+        _pendingEvents.clear();
+        if (!_events.isClosed) _events.close();
+      } else if (_events.isClosed) {
+        _pendingEvents.clear();
+      }
+    }
   }
 
   /// Tells listeners the kernel's own state changed.
   void emitInfoChanged() => emit(KernelInfoChanged(nextSeq));
 
-  void closeEvents() => _events.close();
+  void closeEvents() {
+    _closing = true;
+    _pendingEvents.clear();
+    if (!_emitting && !_events.isClosed) {
+      _events.close();
+    }
+  }
 }
 
 /// A [KernelChoiceSource] over a list the kernel keeps, for kernels that

@@ -607,5 +607,188 @@ void main() {
       // Disposing the dispatcher must not throw debugAssertNotDisposed.
       expect(() => dispatcher.dispose(), returnsNormally);
     });
+
+    test('waking on idle does not re-enter sync kernel stream or brick subsequent sends', () async {
+      final clis = <FakeCli>[];
+      final descriptor = makeDescriptor(clis);
+      final workspace = Workspace(kernels: [descriptor]);
+      addTearDown(workspace.dispose);
+
+      final project = workspace.projectAt('/tmp/project-reentry');
+      final thread = workspace.startAgent(
+        project,
+        resume: SessionRecord(
+          id: 'sess-reentry',
+          title: 'Reentry Chat',
+          updatedAt: DateTime(2026, 6, 15, 10, 0),
+          cwd: '/tmp/project-reentry',
+        ),
+      );
+      final session = thread.session;
+      await pumpEventQueue();
+
+      var now = DateTime(2026, 6, 15, 10, 0, 0);
+      final service = TaskSchedulerService(
+        store: MemoryScheduleStore(),
+        clock: () => now,
+      );
+      await service.load();
+      addTearDown(service.dispose);
+
+      // Wire dispatcher exactly as IoBuiltinScheduler.attachWorkspace does.
+      final dispatcher = WorkspaceScheduleDispatcher(
+        workspace: workspace,
+        onSessionIdle: service.wakeSoon,
+      );
+      addTearDown(dispatcher.dispose);
+      service.dispatcher = dispatcher.dispatch;
+
+      // Start an active turn on the session.
+      session.send(const ComposerMessage(text: 'initial busy turn'));
+      await pumpEventQueue();
+      expect(session.isStreaming, isTrue);
+      expect(clis.single.users, hasLength(1));
+
+      // Schedule a due cron task on the busy session -> defers and attaches idle watcher.
+      final task = await service.createTask(
+        cron: '*/20 * * * *',
+        name: 'v5-train-monitor',
+        prompt: 'Check training status',
+        cwd: '/tmp/project-reentry',
+        sessionId: 'sess-reentry',
+      );
+      now = DateTime(2026, 6, 15, 10, 20, 0);
+      await service.processDueTasks();
+      expect(service.getTask(task.id)!.runCount, 0);
+      expect(service.getTask(task.id)!.lastError, isNull);
+      expect(dispatcher.idleWatcherCount, 1);
+
+      // Complete turn 1: previously this synchronously re-entered KernelEventSource.emit
+      // inside TurnEnded, throwing "Cannot fire new event. Controller is already firing
+      // an event" and leaving ClaudeCodeKernel._turn permanently non-null while UI was idle.
+      clis.single.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+      });
+      await pumpEventQueue();
+
+      final afterWake = service.getTask(task.id)!;
+      expect(afterWake.lastError, isNull);
+      expect(afterWake.runCount, 1);
+      expect(dispatcher.idleWatcherCount, 0);
+      expect(session.isStreaming, isTrue);
+      expect(clis.single.users, hasLength(2));
+      expect(
+        jsonEncode(clis.single.users.last),
+        contains('[Scheduled Task ${task.id}: v5-train-monitor]'),
+      );
+
+      // Complete the scheduled turn and ensure follow-up user messages start immediately
+      // rather than getting stuck queued behind a phantom turn.
+      clis.single.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+      });
+      await pumpEventQueue();
+      expect(session.isStreaming, isFalse);
+
+      session.send(const ComposerMessage(text: 'follow-up user prompt'));
+      await pumpEventQueue();
+      expect(session.isStreaming, isTrue);
+      expect(session.queued, isEmpty);
+      expect(clis.single.users, hasLength(3));
+      expect(
+        jsonEncode(clis.single.users.last),
+        contains('follow-up user prompt'),
+      );
+    });
+
+    test('deferred scheduled wake lets user-queued prompt run before scheduled task', () async {
+      final clis = <FakeCli>[];
+      final descriptor = makeDescriptor(clis);
+      final workspace = Workspace(kernels: [descriptor]);
+      addTearDown(workspace.dispose);
+
+      final project = workspace.projectAt('/tmp/project-priority');
+      final thread = workspace.startAgent(
+        project,
+        resume: SessionRecord(
+          id: 'sess-priority',
+          title: 'Priority Chat',
+          updatedAt: DateTime(2026, 6, 15, 10, 0),
+          cwd: '/tmp/project-priority',
+        ),
+      );
+      final session = thread.session;
+      await pumpEventQueue();
+
+      var now = DateTime(2026, 6, 15, 10, 0, 0);
+      final service = TaskSchedulerService(
+        store: MemoryScheduleStore(),
+        clock: () => now,
+      );
+      await service.load();
+      addTearDown(service.dispose);
+
+      final dispatcher = WorkspaceScheduleDispatcher(
+        workspace: workspace,
+        onSessionIdle: service.wakeSoon,
+      );
+      addTearDown(dispatcher.dispose);
+      service.dispatcher = dispatcher.dispatch;
+
+      // Turn 1 is active, and the user queues a follow-up message behind it.
+      session.send(const ComposerMessage(text: 'turn 1'));
+      await pumpEventQueue();
+      session.send(const ComposerMessage(text: 'user queued turn 2'));
+      await pumpEventQueue();
+      expect(session.isStreaming, isTrue);
+      expect(session.queued, hasLength(1));
+
+      // A scheduled task also becomes due while turn 1 is active.
+      final task = await service.createTask(
+        delay: '10s',
+        name: 'Periodic check',
+        prompt: 'Scheduled turn 3',
+        cwd: '/tmp/project-priority',
+        sessionId: 'sess-priority',
+      );
+      now = DateTime(2026, 6, 15, 10, 0, 10);
+      await service.processDueTasks();
+      expect(service.getTask(task.id)!.runCount, 0);
+
+      // Turn 1 finishes: the user's queued message must take over first,
+      // keeping the scheduled task deferred until turn 2 finishes.
+      clis.single.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+      });
+      await pumpEventQueue();
+      expect(session.isStreaming, isTrue);
+      expect(session.queued, isEmpty);
+      expect(clis.single.users, hasLength(2));
+      expect(
+        jsonEncode(clis.single.users.last),
+        contains('user queued turn 2'),
+      );
+      expect(service.getTask(task.id)!.runCount, 0);
+      expect(service.getTask(task.id)!.lastError, isNull);
+
+      // Turn 2 finishes: now the session is truly idle and the scheduled task runs.
+      clis.single.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+      });
+      await pumpEventQueue();
+      expect(session.isStreaming, isTrue);
+      expect(service.getTask(task.id)!.runCount, 1);
+      expect(service.getTask(task.id)!.lastError, isNull);
+      expect(clis.single.users, hasLength(3));
+      expect(jsonEncode(clis.single.users.last), contains('Scheduled turn 3'));
+    });
   });
 }
