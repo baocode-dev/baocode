@@ -327,6 +327,7 @@ typedef _WorkerLiveSummary = ({
   bool failureIsQuota,
   bool taskDone,
   bool paused,
+  bool waitingOnUser,
 });
 
 /// Live BaoCode [OrchestratorHostDelegate] connecting the stateless
@@ -645,6 +646,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   Timer? _liveNotifyTimer;
   final Map<String, Timer> _doneIdleReleaseTimers = {};
   final Set<String> _adoptingSessionIds = {};
+  final Set<String> _adoptedMemberNames = {};
+  final Set<AgentThread> _adoptedThreads = Set.identity();
   final Map<String, int> _adoptedAwaitingFirstTurnEndPosts = {};
   bool _closedWorkersReleased = false;
 
@@ -935,6 +938,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _workerWasStreaming[memberName] = session.isStreaming;
 
     _syncWorkerSessionId(memberName, thread, worktreePath: worktreePath);
+    if (_runtime?.snapshot.memberByNameOrSession(memberName)?.adopted ??
+        false) {
+      _adoptedMemberNames.add(memberName);
+      _adoptedThreads.add(thread);
+    }
     if (_coordinatorThread() case final coord? when coord.isOpen) {
       _ensureCoordinatorListener(coord);
     }
@@ -978,14 +986,19 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final releasedThreads = <AgentThread>{};
     for (final MapEntry(key: name, value: thread) in _workerThreads.entries) {
       final listener = _workerListeners.remove(name);
-      final member = _runtime?.snapshot.memberByNameOrSession(name);
+      final isAdopted =
+          _adoptedMemberNames.contains(name) ||
+          _adoptedThreads.contains(thread) ||
+          (_runtime?.snapshot.memberByNameOrSession(name)?.adopted ?? false);
       if (thread.isOpen && !thread.session.isDisposed) {
         if (listener != null) thread.session.removeListener(listener);
-        if (!(member?.adopted ?? false) && releasedThreads.add(thread)) {
+        if (!isAdopted && releasedThreads.add(thread)) {
           _releaseWorkerThread(thread, force: true);
         }
       }
     }
+    _adoptedMemberNames.clear();
+    _adoptedThreads.clear();
     if (_coordinatorBoundThread case final coord? when coord.isOpen) {
       if (_coordinatorListener case final listener?) {
         coord.session.removeListener(listener);
@@ -1682,7 +1695,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       }
       final ownedByOtherRuntime = aliases.any((id) {
         final owner = OrchestratorRuntimeRegistry.resolveBySession(id);
-        return owner != null && !identical(owner, runtime);
+        if (owner == null || identical(owner, runtime)) return false;
+        return owner.isScopeActive ||
+            OrchestratorRuntimeRegistry.isHiddenWorkerSession(id);
       });
       if (ownedByOtherRuntime) continue;
       if (workspace.isOrchestratorWorkerThread(thread)) continue;
@@ -1759,11 +1774,37 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         // is tracked on the shared board.
         SessionTools.unwatchReports(thread);
 
-        if (isStreamingNow &&
-            thread.isOpen &&
-            !thread.session.isDisposed &&
-            thread.session.isStreaming) {
-          _adoptedAwaitingFirstTurnEndPosts[reservation.assignedName] = 0;
+        _adoptedMemberNames.add(reservation.assignedName);
+        _adoptedThreads.add(thread);
+
+        if (isStreamingNow && thread.isOpen && !thread.session.isDisposed) {
+          if (thread.session.isStreaming) {
+            _adoptedAwaitingFirstTurnEndPosts[reservation.assignedName] = 0;
+          } else if (runtime.isScopeActive &&
+              !runtime.snapshot.closed &&
+              thread.session.pendingInteraction == null &&
+              !thread.session.canStartPlan) {
+            final reply = thread.session.lastTurnReply?.trim() ?? '';
+            final summary = reply.isEmpty
+                ? 'turn ended without a reply'
+                : sanitizeWorkerErrorText(reply, maxLength: 240);
+            final memberName = reservation.assignedName;
+            scheduleMicrotask(() {
+              if (_disposed ||
+                  !runtime.isScopeActive ||
+                  runtime.snapshot.closed) {
+                return;
+              }
+              unawaited(
+                runtime.postMessage(
+                  from: orchestratorSystemName,
+                  text:
+                      '@$orchestratorCoordinatorName Adopted session '
+                      '"$memberName" finished its in-flight turn: $summary',
+                ),
+              );
+            });
+          }
         }
 
         // Attach live observation without waking, messaging, or interrupting
@@ -2106,7 +2147,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
           prev.errorText != current.errorText ||
           prev.failureIsQuota != current.failureIsQuota ||
           prev.taskDone != current.taskDone ||
-          prev.paused != current.paused;
+          prev.paused != current.paused ||
+          prev.waitingOnUser != current.waitingOnUser;
       if (isStructuralTransition) {
         _liveNotifyTimer?.cancel();
         _liveNotifyTimer = null;
@@ -2129,6 +2171,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             currentMember != null &&
             currentMember.adopted &&
             currentMember.postsCount <= startPosts &&
+            runtime.isScopeActive &&
             !runtime.snapshot.closed &&
             session.pendingInteraction == null &&
             !session.canStartPlan) {
@@ -2137,7 +2180,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
               ? 'turn ended without a reply'
               : sanitizeWorkerErrorText(reply, maxLength: 240);
           scheduleMicrotask(() {
-            if (_disposed || runtime.snapshot.closed) return;
+            if (_disposed ||
+                !runtime.isScopeActive ||
+                runtime.snapshot.closed) {
+              return;
+            }
             unawaited(
               runtime.postMessage(
                 from: orchestratorSystemName,
@@ -2398,6 +2445,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       failureIsQuota: probe.failureIsQuota,
       taskDone: member?.taskDone ?? false,
       paused: member?.paused ?? false,
+      waitingOnUser: probe.waitingOnUser,
     );
   }
 
@@ -3343,7 +3391,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _stallTimer = null;
     if (_disposed || _pendingCoordinatorWakes.isNotEmpty) return;
     final runtime = _runtime;
-    if (runtime == null) return;
+    if (runtime == null || !runtime.isScopeActive) return;
     final snap = runtime.snapshot;
     if (snap.closed ||
         snap.coordinatorPaused ||
@@ -3369,7 +3417,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _stallTimer = null;
     if (_disposed || _pendingCoordinatorWakes.isNotEmpty) return;
     final runtime = _runtime;
-    if (runtime == null) return;
+    if (runtime == null || !runtime.isScopeActive) return;
     final snap = runtime.snapshot;
     if (snap.closed ||
         snap.coordinatorPaused ||
@@ -3534,12 +3582,30 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       }
     }
 
-    // (c) All threads idle with unpaused unfinished tasks.
+    // (c) All threads idle with unpaused unfinished tasks (excluding members
+    // waiting on the user and adopted conversations that have not received any
+    // non-brief board mention/broadcast assignment yet).
+    bool hasAdoptedTaskAssignment(String memberName) {
+      final lower = memberName.toLowerCase();
+      for (final msg in snap.messages) {
+        if (msg.isBrief || msg.isClose || msg.isDone) continue;
+        if (msg.mentions.any((n) => n.toLowerCase() == lower)) return true;
+        if (msg.isAll &&
+            (msg.broadcastTargets?.any((n) => n.toLowerCase() == lower) ??
+                false)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
     final unfinishedUnpaused = [
       for (final m in snap.members)
         if (m.status != OrchestratorLiveStatus.killed &&
             !m.paused &&
-            !m.taskDone)
+            !m.waitingOnUser &&
+            !m.taskDone &&
+            (!m.adopted || hasAdoptedTaskAssignment(m.name)))
           m.name,
     ];
     if (unfinishedUnpaused.isNotEmpty) {

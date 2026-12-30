@@ -2798,6 +2798,8 @@ class OrchestratorRuntime extends ChangeNotifier {
         ..write(':')
         ..write(m.taskDone)
         ..write(':')
+        ..write(m.waitingOnUser)
+        ..write(':')
         ..write(m.failure ?? '')
         ..write(':')
         ..write(m.failureIsQuota);
@@ -2851,9 +2853,12 @@ class OrchestratorRuntime extends ChangeNotifier {
     _disposed = true;
     _adoptInFlight = null;
     _pendingSpawns.clear();
+    // Detach host while `_eventFolder` / `snapshot` are still intact so
+    // `detachRuntime()` can accurately distinguish adopted user conversations
+    // from internal workers and never force-release them.
+    host.detachRuntime();
     _eventFolder.clear();
     _cachedSnapshot = null;
-    host.detachRuntime();
     OrchestratorRuntimeRegistry.unregister(this);
     super.dispose();
   }

@@ -3606,14 +3606,14 @@ void main() {
       );
 
       // Watchdog must NOT raise a false stall alert for waitingOnUser adopted member.
+      final waitingMember = snap.memberByNameOrSession(
+        waitingKernel.sessionId!,
+      )!;
       await Future<void>.delayed(const Duration(milliseconds: 120));
-      expect(
-        orchRuntime.stallAlert?.targetName,
-        isNot(waitingKernel.sessionId),
-      );
+      expect(orchRuntime.stallAlert?.targetName, isNot(waitingMember.name));
       expect(
         orchRuntime.stallAlert?.reason ?? '',
-        isNot(contains('Mobile-approval')),
+        isNot(contains(waitingMember.name)),
       );
 
       // P0-3: switchMemberModel(forceRestart: true) refuses to replace adopted member.
@@ -3752,6 +3752,97 @@ void main() {
         final joinedNotes = lastTurn.notes.join('\n');
         expect(joinedNotes, isNot(contains(orchestratorInternalSessionMarker)));
         expect(joinedNotes, isNot(contains('Do NOT ask the user questions')));
+      },
+    );
+
+    test(
+      'dispose() detaches streaming adopted member without stop or forceRelease, '
+      'and watchdog branch (c) stays silent for waitingOnUser adopted member',
+      () async {
+        final storage = MemoryOrchestratorBoardStorage();
+        final store = OrchestratorBoardStore(storage: storage);
+        final spawned = <String, _FakeKernel>{};
+        late KernelDescriptor fakeDesc;
+        var seq = 0;
+        fakeDesc = KernelDescriptor(
+          id: 'claude-code',
+          label: 'Claude Code',
+          icon: Icons.bolt_rounded,
+          description: '',
+          create: (context) {
+            final id = context.resume?.id ?? 'disp-${++seq}';
+            final k = _FakeKernel(fakeDesc, sessionId: id, syncEvents: true);
+            spawned[id] = k;
+            return k;
+          },
+        );
+
+        final repo = Project('repo', '/repo-disp');
+        final ws = Workspace(kernels: [fakeDesc], projects: [repo]);
+        addTearDown(ws.dispose);
+        final coordThread = ws.startAgent(repo);
+        coordThread.session.send(const ComposerMessage(text: 'coord'));
+        final coordKernel = spawned.values.first;
+        coordKernel.finishLastTurn(reply: 'Ready.');
+
+        final userThread = ws.startAgent(repo);
+        userThread.session.send(const ComposerMessage(text: 'long task'));
+        final userKernel = spawned.values.last;
+        final userSid = userKernel.sessionId!;
+        ws.rename(userThread, 'User Streaming');
+
+        // 1. Dedicated watchdog branch (c) test: ONLY waitingOnUser adopted member,
+        //    idle coordinator, zero unread -> stallAlert MUST remain null.
+        final host = WorkspaceOrchestratorHost(
+          workspace: ws,
+          coordinatorSessionId: coordKernel.sessionId,
+          cwd: '/repo-disp',
+          stallDelay: const Duration(milliseconds: 30),
+        );
+        final runtime = OrchestratorRuntime(
+          host: host,
+          boardStore: store,
+          sessionId: coordKernel.sessionId,
+          cwd: '/repo-disp',
+        );
+        runtime.enter();
+        await runtime.recordSpawn(
+          name: 'User-Streaming',
+          sessionId: userSid,
+          agent: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          projectPath: '/repo-disp',
+          brief: 'Adopted active conversation "User Streaming"',
+          adopted: true,
+        );
+        host.attachWorkerThread('User-Streaming', userThread);
+        final revBeforeWait = runtime.structureRevision;
+        userKernel.emitInteraction(
+          const ApprovalRequest(
+            id: 'appr-watch',
+            toolName: 'Bash',
+            title: 'Approve command',
+          ),
+        );
+        // Entering waitingOnUser bumps structureRevision immediately.
+        expect(runtime.structureRevision, greaterThan(revBeforeWait));
+        expect(
+          runtime.snapshot.memberByNameOrSession(userSid)!.waitingOnUser,
+          isTrue,
+        );
+        userKernel.finishLastTurn(reply: 'Waiting for user.');
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(runtime.stallAlert, isNull);
+
+        // 2. Dispose while adopted member is streaming MUST NOT stop or force-release it.
+        userThread.session.send(const ComposerMessage(text: 'continue'));
+        expect(userThread.session.isStreaming, isTrue);
+        final cancelsBefore = userKernel.cancelCalls;
+        final releasesBefore = userKernel.releaseCalls.length;
+        runtime.dispose();
+        expect(userThread.session.isStreaming, isTrue);
+        expect(userKernel.cancelCalls, cancelsBefore);
+        expect(userKernel.releaseCalls.length, releasesBefore);
       },
     );
   });

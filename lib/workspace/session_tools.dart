@@ -613,6 +613,7 @@ abstract final class SessionTools {
 
     bool isExternalReadable(ClaudeSdkCall call, AgentThread thread) =>
         !thread.archived &&
+        workspace.listsHost(thread.project.host) &&
         !workspace.isHidden(thread.project) &&
         !workspace.isAppFolder(thread.project.path) &&
         !workspace.isOrchestratorWorkerThread(thread) &&
