@@ -314,10 +314,12 @@ class IdeModal extends StatelessWidget {
   static bool _isImeComposing() {
     final focusContext = FocusManager.instance.primaryFocus?.context;
     if (focusContext == null) return false;
-    final state = focusContext is StatefulElement
-        ? focusContext.state
+    final state =
+        focusContext is StatefulElement &&
+            focusContext.state is EditableTextState
+        ? focusContext.state as EditableTextState
         : focusContext.findAncestorStateOfType<EditableTextState>();
-    if (state is! EditableTextState) return false;
+    if (state == null) return false;
     final composing = state.textEditingValue.composing;
     return composing.isValid && !composing.isCollapsed;
   }
