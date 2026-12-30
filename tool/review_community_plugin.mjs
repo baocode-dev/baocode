@@ -104,7 +104,8 @@ export const MAX_DIFF_BYTES = 48 * 1024;
 export const MAX_SOURCE_SUMMARY_BYTES = 48 * 1024;
 export const MAX_ASSET_DIFF_BYTES = 24 * 1024;
 export const MAX_SUSPICIOUS_FEATURES = 80;
-export const MAX_PR_FILES_PAGES = 5;
+export const MAX_COMPARE_FILES = 300;
+export const MAX_COMPARE_COMMITS = 250;
 export const MAX_COMMENT_PAGES = 10;
 export const TARBALL_TIMEOUT_MS = 30_000;
 export const AI_TIMEOUT_MS = 60_000;
@@ -118,7 +119,7 @@ export const SEMVER_RE =
   /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 export const BIDI_CONTROL_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
 
-const SOURCE_NO_NUL_EXT_RE = /\.(?:[cm]?[jt]s|json|md|svg)$/i;
+const SOURCE_NO_NUL_EXT_RE = /\.(?:[cm]?[jt]sx?|json|md|svg|py|ya?ml)$/i;
 const FORBIDDEN_EXECUTABLE_EXT_RE = /\.(?:node|wasm|exe|dll|so|dylib|bin|sh|bat|cmd|ps1)$/i;
 const BINARY_EXT_RE =
   /\.(?:png|jpe?g|webp|gif|ico|bmp|woff2?|ttf|otf|eot|zip|gz|tgz|tar|bz2|xz|7z|wasm|exe|dll|so|dylib|node|bin|pdf|mp3|mp4|wav|ogg|avif|pyc|class|jar)$/i;
@@ -378,6 +379,23 @@ function resolveContainedFile(baseDir, requiredSubdir, relPath, maxBytes, label,
   return readFileSync(realTarget);
 }
 
+function decodeCssEscapes(input) {
+  return String(input ?? '')
+    .replace(/\\\r?\n/g, '')
+    .replace(/\\([0-9a-f]{1,6})(?:\r\n|[ \t\r\n\f])?/gi, (full, hex) => {
+      const code = parseInt(hex, 16);
+      if (Number.isInteger(code) && code >= 0 && code <= 0x10ffff) {
+        return String.fromCodePoint(code);
+      }
+      return full;
+    })
+    .replace(/\\(.)/g, '$1');
+}
+
+function stripAttrWhitespace(value) {
+  return String(value ?? '').replace(/[\s\u0000-\u0020]+/g, '').toLowerCase();
+}
+
 export function validateSvgContent(content, label) {
   const errors = [];
   const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content ?? ''), 'utf8');
@@ -387,7 +405,8 @@ export function validateSvgContent(content, label) {
   }
   const text = buf.toString('utf8');
   const decoded = decodeHtmlEntities(text);
-  const compactDecoded = decoded.replace(/[\s\u0000-\u0020]+/g, '').toLowerCase();
+  const cssDecoded = decodeCssEscapes(decoded);
+  const compactDecoded = stripAttrWhitespace(cssDecoded);
 
   if (!/<\s*(?:[a-z0-9_-]+:)?svg\b/i.test(text)) {
     errors.push(`${label}: SVG file must contain an <svg> root element`);
@@ -401,10 +420,10 @@ export function validateSvgContent(content, label) {
   if (/<\?\s*xml-stylesheet\b/i.test(text)) {
     errors.push(`${label}: SVG must not contain <?xml-stylesheet processing instructions`);
   }
-  if (/@import\b/i.test(text) || /@import\b/i.test(decoded)) {
+  if (/@import\b/i.test(text) || /@import\b/i.test(cssDecoded)) {
     errors.push(`${label}: SVG must not contain @import rules`);
   }
-  if (/data\s*:/i.test(text) || compactDecoded.includes('data:')) {
+  if (/(?<![a-z0-9_-])data\s*:/i.test(text) || /(?<![a-z0-9_-])data:/i.test(compactDecoded)) {
     errors.push(`${label}: SVG must not contain data: URIs`);
   }
   if (/javascript\s*:/i.test(text) || compactDecoded.includes('javascript:')) {
@@ -413,12 +432,47 @@ export function validateSvgContent(content, label) {
   if (/vbscript\s*:/i.test(text) || compactDecoded.includes('vbscript:')) {
     errors.push(`${label}: SVG must not contain vbscript: URIs`);
   }
-  if (/(?:xlink:)?href\s*=\s*["']?\s*(?:https?:)?\/\//i.test(decoded)) {
-    errors.push(`${label}: SVG must not contain external http(s): href/xlink:href references`);
+
+  // Inspect href / xlink:href attribute values both before and after CSS escape decoding.
+  const hrefRe = /(?:xlink:)?href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+  for (const m of decoded.matchAll(hrefRe)) {
+    const rawVal = m[1] ?? m[2] ?? m[3] ?? '';
+    const cleanedRaw = stripAttrWhitespace(rawVal);
+    const cleanedCss = stripAttrWhitespace(decodeCssEscapes(rawVal));
+    if (
+      [cleanedRaw, cleanedCss].some(
+        (v) =>
+          /^(?:https?:|\/\/|\\\\|\\\/|\/\\)/i.test(v) ||
+          v.startsWith('javascript:') ||
+          v.startsWith('vbscript:') ||
+          v.startsWith('data:'),
+      )
+    ) {
+      errors.push(`${label}: SVG must not contain external or executable href/xlink:href reference`);
+      break;
+    }
   }
-  if (/url\s*\(\s*["']?\s*(?:https?:)?\/\//i.test(decoded)) {
-    errors.push(`${label}: SVG must not contain external http(s): url(...) references`);
+
+  // Inspect url(...) values both before and after CSS escape decoding.
+  const urlRe = /url\s*\(([^)]*)\)/gi;
+  for (const source of [decoded, cssDecoded]) {
+    let blocked = false;
+    for (const m of source.matchAll(urlRe)) {
+      const cleaned = stripAttrWhitespace(m[1]).replace(/^["']+|["']+$/g, '');
+      if (
+        /^(?:https?:|\/\/|\\\\|\\\/|\/\\)/i.test(cleaned) ||
+        cleaned.startsWith('javascript:') ||
+        cleaned.startsWith('vbscript:') ||
+        cleaned.startsWith('data:')
+      ) {
+        errors.push(`${label}: SVG must not contain external or executable url(...) reference`);
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) break;
   }
+
   const bidi = findBidiCodepoints(text);
   if (bidi.length > 0) {
     errors.push(`${label}: SVG contains Trojan Source / bidi Unicode control character(s) (${bidi.join(', ')})`);
@@ -982,7 +1036,7 @@ function checkDepsSection(deps, fieldName, errors, { strictProtocols = false } =
       continue;
     }
     if (!strictProtocols) continue;
-    if (/^(?:file|link|https?|git(?:\+[a-z]+)?):/i.test(trimmed)) {
+    if (/^(?:file|link|https?|git(?:\+[a-z]+)?|bitbucket|gitlab|gist):/i.test(trimmed)) {
       errors.push(`package.json ${fieldName}.${pkg}: forbidden non-registry dependency protocol "${spec}"`);
       continue;
     }
@@ -991,6 +1045,10 @@ function checkDepsSection(deps, fieldName, errors, { strictProtocols = false } =
       if (!parsed.ok) {
         errors.push(`package.json ${fieldName}.${pkg}: unpinned or invalid github dependency "${spec}"`);
       }
+      continue;
+    }
+    if (!trimmed.startsWith('@') && trimmed.includes('/')) {
+      errors.push(`package.json ${fieldName}.${pkg}: forbidden GitHub shorthand dependency "${spec}"`);
     }
   }
 }
@@ -1172,6 +1230,9 @@ function validateTarballUrl(rawUrl) {
   }
   if (parsed.username || parsed.password) {
     throw new Error('tarball URL must not contain embedded credentials');
+  }
+  if (parsed.port !== '') {
+    throw new Error(`tarball URL must not specify an explicit port (got "${parsed.port}")`);
   }
   if (!ALLOWED_TARBALL_HOSTS.has(parsed.hostname.toLowerCase())) {
     throw new Error(`tarball redirect/host "${parsed.hostname}" is not in allowlist`);
@@ -1983,17 +2044,42 @@ async function githubRequest(path, { method = 'GET', body = null, accept = 'appl
   return rawText ? stdout : stdout ? JSON.parse(stdout) : null;
 }
 
-async function fetchPrFilesAll(repo, prNumber, gh = githubRequest) {
-  const all = [];
-  let truncated = false;
-  for (let page = 1; page <= MAX_PR_FILES_PAGES; page++) {
-    const batch = await gh(`/repos/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`);
-    if (!Array.isArray(batch)) break;
-    all.push(...batch);
-    if (batch.length < 100) break;
-    if (page === MAX_PR_FILES_PAGES) truncated = true;
+export async function fetchPrFilesByCompare(repo, baseSha, headSha, gh = githubRequest) {
+  const errors = [];
+  if (!COMMIT_SHA_RE.test(String(baseSha || '')) || !COMMIT_SHA_RE.test(String(headSha || ''))) {
+    return {
+      files: [],
+      truncated: true,
+      errors: [`invalid base/head SHA for compare (${JSON.stringify(baseSha)}...${JSON.stringify(headSha)})`],
+    };
   }
-  return { files: all, truncated };
+  const compare = await gh(`/repos/${repo}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}`);
+  if (!isPlainObject(compare) || !Array.isArray(compare.files)) {
+    return { files: [], truncated: true, errors: ['GitHub compare API returned invalid files payload'] };
+  }
+  let truncated = false;
+  if (compare.files.length >= MAX_COMPARE_FILES) {
+    truncated = true;
+    errors.push(`GitHub compare files reached cap (${compare.files.length} >= ${MAX_COMPARE_FILES}); refusing auto-merge`);
+  }
+  if (typeof compare.total_commits === 'number' && compare.total_commits > MAX_COMPARE_COMMITS) {
+    truncated = true;
+    errors.push(`GitHub compare total_commits exceeds cap (${compare.total_commits} > ${MAX_COMPARE_COMMITS})`);
+  }
+  if (compare.base_commit?.sha && compare.base_commit.sha !== baseSha) {
+    errors.push(`compare base_commit.sha "${compare.base_commit.sha}" does not match expected baseSha "${baseSha}"`);
+  }
+  if (Array.isArray(compare.commits) && compare.commits.length > 0) {
+    const allCommitsPresent =
+      typeof compare.total_commits !== 'number' || compare.total_commits <= compare.commits.length;
+    if (allCommitsPresent) {
+      const lastCommitSha = compare.commits[compare.commits.length - 1]?.sha;
+      if (lastCommitSha && lastCommitSha !== headSha) {
+        errors.push(`compare tail commit "${lastCommitSha}" does not match expected headSha "${headSha}"`);
+      }
+    }
+  }
+  return { files: compare.files, truncated, errors };
 }
 
 async function fetchRepoFileAtRef(repo, filePath, ref, gh = githubRequest) {
@@ -2162,13 +2248,20 @@ export async function reviewPr({
   const baseIndexPath = join(baseDir, 'index.json');
   const baseIndex = JSON.parse(readFileSync(baseIndexPath, 'utf8'));
   const pr = await githubRequestImpl(`/repos/${repo}/pulls/${num}`);
-  const { files: prFiles, truncated: filesTruncated } = await fetchPrFilesAll(repo, num, githubRequestImpl);
+  const baseSha = pr.base?.sha || '';
+  const headSha = pr.head?.sha || '';
+  const {
+    files: prFiles,
+    truncated: filesTruncated,
+    errors: compareErrors,
+  } = await fetchPrFilesByCompare(repo, baseSha, headSha, githubRequestImpl);
 
-  // TOCTOU check: re-fetch PR and confirm head/base SHA and changed_files count are unchanged.
+  // TOCTOU check: re-fetch PR and confirm head/base SHA, ref, and changed_files count match compare result.
   const prAfter = await githubRequestImpl(`/repos/${repo}/pulls/${num}`);
   const toctouMismatch =
-    prAfter.head?.sha !== pr.head?.sha ||
-    prAfter.base?.sha !== pr.base?.sha ||
+    compareErrors.length > 0 ||
+    prAfter.head?.sha !== headSha ||
+    prAfter.base?.sha !== baseSha ||
     prAfter.base?.ref !== pr.base?.ref ||
     (typeof pr.changed_files === 'number' && prFiles.length !== pr.changed_files) ||
     (typeof prAfter.changed_files === 'number' && prFiles.length !== prAfter.changed_files);
@@ -2200,16 +2293,19 @@ export async function reviewPr({
     if (prBaseRepo.toLowerCase() !== repo.toLowerCase()) {
       validation.errors.push(`PR base repo must be "${repo}" (got ${JSON.stringify(prBaseRepo)})`);
     }
-    if (toctouMismatch) {
-      validation.errors.push('PR head/base SHA or changed_files count changed while fetching PR files (TOCTOU)');
+    if (compareErrors.length > 0) {
+      for (const e of compareErrors) validation.errors.push(e);
+    }
+    if (toctouMismatch && compareErrors.length === 0) {
+      validation.errors.push('PR head/base SHA or changed_files count changed while fetching compare files (TOCTOU)');
     }
     if (outsideFiles.length > 0) {
       validation.errors.push(
         `PR modifies files outside ${COMMUNITY_PLUGINS_PREFIX}: ${outsideFiles.slice(0, 10).join(', ')}`,
       );
     }
-    if (filesTruncated) {
-      validation.errors.push('PR file list exceeds pagination cap (500 files)');
+    if (filesTruncated && compareErrors.length === 0) {
+      validation.errors.push('PR file list exceeds compare cap (300 files)');
     }
 
     // Start from trusted main snapshot of site/community-plugins/.
@@ -2399,20 +2495,32 @@ export async function reviewPr({
   if (autoMerge && autoMergeDecision.allowed) {
     mergeResult.attempted = true;
     try {
-      const updatedNames = diff.updated.map((u) => `${u.id}@${u.pr.version}`).join(', ') || 'assets';
-      const resp = await githubRequestImpl(`/repos/${repo}/pulls/${num}/merge`, {
-        method: 'PUT',
-        body: {
-          merge_method: 'squash',
-          sha: pr.head.sha,
-          commit_title: `chore(community-plugins): update ${updatedNames} (#${num})`,
-          commit_message: `Auto-merged after pinned-tarball static validation and AI security review.\n\nPR #${num} by @${pr.user?.login}.`,
-        },
-      });
-      mergeResult.merged = Boolean(resp?.merged);
-      mergeResult.sha = resp?.sha || null;
-      if (!mergeResult.merged && !mergeResult.error) {
-        mergeResult.error = 'GitHub API returned merged=false';
+      // Final TOCTOU verification immediately before merge.
+      const prBeforeMerge = await githubRequestImpl(`/repos/${repo}/pulls/${num}`);
+      if (
+        prBeforeMerge.head?.sha !== headSha ||
+        prBeforeMerge.base?.sha !== baseSha ||
+        prBeforeMerge.base?.ref !== 'main' ||
+        prBeforeMerge.state !== 'open' ||
+        Boolean(prBeforeMerge.draft)
+      ) {
+        mergeResult.error = 'PR state/base/head changed immediately before merge (TOCTOU)';
+      } else {
+        const updatedNames = diff.updated.map((u) => `${u.id}@${u.pr.version}`).join(', ') || 'assets';
+        const resp = await githubRequestImpl(`/repos/${repo}/pulls/${num}/merge`, {
+          method: 'PUT',
+          body: {
+            merge_method: 'squash',
+            sha: headSha,
+            commit_title: `chore(community-plugins): update ${updatedNames} (#${num})`,
+            commit_message: `Auto-merged after pinned-tarball static validation and AI security review.\n\nPR #${num} by @${pr.user?.login}.`,
+          },
+        });
+        mergeResult.merged = Boolean(resp?.merged);
+        mergeResult.sha = resp?.sha || null;
+        if (!mergeResult.merged && !mergeResult.error) {
+          mergeResult.error = 'GitHub API returned merged=false';
+        }
       }
     } catch (err) {
       mergeResult.error = err.message;
@@ -2430,7 +2538,15 @@ export async function reviewPr({
   });
 
   if (postComment) {
-    await upsertPrComment(repo, num, commentBody, githubRequestImpl);
+    try {
+      await upsertPrComment(repo, num, commentBody, githubRequestImpl);
+    } catch (err) {
+      if (mergeResult.merged) {
+        console.warn(`[warn] PR #${num} merged cleanly, but posting review comment failed: ${err.message}`);
+      } else {
+        throw err;
+      }
+    }
   }
 
   const result = {

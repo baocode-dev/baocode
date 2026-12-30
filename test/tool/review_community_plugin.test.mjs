@@ -30,6 +30,7 @@ import {
   diffEntries,
   downloadTarball,
   evaluateAutoMerge,
+  fetchPrFilesByCompare,
   neutralizeDelimiter,
   parseAiReviewResponse,
   parseGithubSource,
@@ -334,10 +335,20 @@ test('validateSvgContent + validateMarkdownContent: blocks XSS bypasses and exte
     '<svg xmlns="http://www.w3.org/2000/svg"><!-- \u200E --></svg>',
     '<svg xmlns="http://www.w3.org/2000/svg"><!-- \u200F --></svg>',
     '<svg xmlns="http://www.w3.org/2000/svg"><!-- \u061C --></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><style>@\\69mport "https://evil.test/x.css";</style></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><rect fill="u\\72l(https://evil.test/x)"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><image href="\\\\evil.test/x"/></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><a href="java\tscript:alert(1)"/></svg>',
   ];
   for (const svg of badSvgs) {
     assert.ok(validateSvgContent(svg, 'icon.svg').length > 0, `should reject: ${svg.slice(0, 80)}`);
   }
+
+  // Benign "metadata:" text must NOT trigger data: false positive
+  assert.deepEqual(
+    validateSvgContent('<svg xmlns="http://www.w3.org/2000/svg"><desc>metadata: ok</desc></svg>', 'meta.svg'),
+    [],
+  );
 
   // Oversized SVG rejected by validateIndex
   {
@@ -437,14 +448,14 @@ test('parseTarGz + auditPackageEntries: PAX size, subdir symlinks, special typef
     await assert.rejects(() => parseTarGz(bomb, { maxUncompressedBytes: 64 * 1024 }), /exceeds limit/);
   }
 
-  // NUL byte inside source file hard-fails
-  {
+  // NUL byte inside source file hard-fails (including .jsx/.tsx/.py/.yml/.yaml)
+  for (const srcPath of ['src/index.js', 'src/App.jsx', 'src/App.tsx', 'scripts/helper.py', 'config.yml', 'config.yaml']) {
     const gz = buildTarGz({
       'package.json': JSON.stringify(cleanPkg),
-      'src/index.js': Buffer.from('// hide \0 eval("evil")', 'utf8'),
+      [srcPath]: Buffer.from('// hide \0 eval("evil")', 'utf8'),
     });
     const audit = auditPackageEntries(await parseTarGz(gz), entry);
-    assert.equal(audit.ok, false);
+    assert.equal(audit.ok, false, `expected NUL byte in ${srcPath} to fail`);
     assert.ok(audit.errors.some((e) => e.includes('NUL byte')));
   }
 
@@ -468,13 +479,30 @@ test('parseTarGz + auditPackageEntries: PAX size, subdir symlinks, special typef
     assert.ok(audit.errors.some((e) => e.includes(scriptName)));
   }
 
-  // Forbidden dependency protocols
-  for (const spec of ['workspace:*', 'file:../evil', 'link:../evil', 'https://evil.test/a.tgz', 'git+https://evil.test/r.git', 'github:alice/repo']) {
+  // Forbidden dependency protocols and GitHub shorthands (scoped npm allowed)
+  for (const spec of [
+    'workspace:*',
+    'file:../evil',
+    'link:../evil',
+    'https://evil.test/a.tgz',
+    'git+https://evil.test/r.git',
+    'github:alice/repo',
+    'bitbucket:alice/repo',
+    'alice/repo',
+    'alice/repo#main',
+  ]) {
     const gz = buildTarGz({
       'package.json': JSON.stringify({ ...cleanPkg, dependencies: { foo: spec } }),
     });
     const audit = auditPackageEntries(await parseTarGz(gz), entry);
     assert.equal(audit.ok, false, `expected dep "${spec}" to be rejected`);
+  }
+  {
+    const gz = buildTarGz({
+      'package.json': JSON.stringify({ ...cleanPkg, dependencies: { '@scope/pkg': '^1.0.0' } }),
+    });
+    const audit = auditPackageEntries(await parseTarGz(gz), entry);
+    assert.equal(audit.ok, true);
   }
 
   // pkg.name mismatch rejected
@@ -527,6 +555,12 @@ test('downloadTarball + runAiSecurityReview: redirect allowlist and SSRF guard',
       /not in allowlist/,
     );
   }
+
+  // Explicit port rejected
+  await assert.rejects(
+    () => downloadTarball(`https://codeload.github.com:8443/a/b/tar.gz/${SHA_A}`, { fetchImpl: async () => new Response('x') }),
+    /explicit port/,
+  );
 
   // Exceeding max 3 hops rejected
   {
@@ -689,7 +723,52 @@ test('upsertPrComment ignores spoofed non-bot marker comments and only patches g
   assert.ok(!calls.some((c) => c.path.endsWith('/comments/101')));
 });
 
-test('reviewPr end-to-end: TOCTOU blocks merge, static failure skips AI, oversized file still posts comment, merge error shown', async () => {
+test('fetchPrFilesByCompare: enforces base_commit, tail commit, 300 file cap, and 250 commit cap', async () => {
+  // base_commit mismatch
+  {
+    const res = await fetchPrFilesByCompare(REPO_DEFAULT, SHA_C, SHA_B, async () => ({
+      base_commit: { sha: SHA_A },
+      total_commits: 1,
+      commits: [{ sha: SHA_B }],
+      files: [{ filename: 'site/community-plugins/index.json', status: 'modified' }],
+    }));
+    assert.ok(res.errors.some((e) => e.includes('base_commit.sha')));
+  }
+  // tail commit mismatch
+  {
+    const res = await fetchPrFilesByCompare(REPO_DEFAULT, SHA_C, SHA_B, async () => ({
+      base_commit: { sha: SHA_C },
+      total_commits: 1,
+      commits: [{ sha: SHA_A }],
+      files: [{ filename: 'site/community-plugins/index.json', status: 'modified' }],
+    }));
+    assert.ok(res.errors.some((e) => e.includes('tail commit')));
+  }
+  // 300 file cap
+  {
+    const res = await fetchPrFilesByCompare(REPO_DEFAULT, SHA_C, SHA_B, async () => ({
+      base_commit: { sha: SHA_C },
+      total_commits: 1,
+      commits: [{ sha: SHA_B }],
+      files: Array.from({ length: 300 }, (_, i) => ({ filename: `site/community-plugins/docs/f-${i}.md`, status: 'added' })),
+    }));
+    assert.equal(res.truncated, true);
+    assert.ok(res.errors.some((e) => e.includes('300')));
+  }
+  // > 250 commits cap
+  {
+    const res = await fetchPrFilesByCompare(REPO_DEFAULT, SHA_C, SHA_B, async () => ({
+      base_commit: { sha: SHA_C },
+      total_commits: 251,
+      commits: [],
+      files: [{ filename: 'site/community-plugins/index.json', status: 'modified' }],
+    }));
+    assert.equal(res.truncated, true);
+    assert.ok(res.errors.some((e) => e.includes('250')));
+  }
+});
+
+test('reviewPr end-to-end: compare-pinned TOCTOU, auto-merge happy paths, comment failure resilience', async () => {
   const entry = makeValidEntry();
   const fx = makeRegistryFixture(entry);
   try {
@@ -712,8 +791,13 @@ test('reviewPr end-to-end: TOCTOU blocks merge, static failure skips AI, oversiz
             head: { sha: SHA_B },
           };
         }
-        if (path.includes('/files?')) {
-          return [{ filename: 'site/community-plugins/docs/demo-plugin.en.md', status: 'modified' }];
+        if (path === `/repos/${REPO_DEFAULT}/compare/${SHA_C}...${SHA_B}`) {
+          return {
+            base_commit: { sha: SHA_C },
+            total_commits: 1,
+            commits: [{ sha: SHA_B }],
+            files: [{ filename: 'site/community-plugins/docs/demo-plugin.en.md', status: 'modified' }],
+          };
         }
         if (path.includes('/contents/')) {
           return { type: 'file', encoding: 'base64', size: 10, content: Buffer.from('# Updated\n').toString('base64') };
@@ -761,8 +845,13 @@ test('reviewPr end-to-end: TOCTOU blocks merge, static failure skips AI, oversiz
             head: { sha: prReads === 1 ? SHA_B : SHA_A },
           };
         }
-        if (path.includes('/files?')) {
-          return [{ filename: 'site/community-plugins/docs/demo-plugin.en.md', status: 'modified' }];
+        if (path === `/repos/${REPO_DEFAULT}/compare/${SHA_C}...${SHA_B}`) {
+          return {
+            base_commit: { sha: SHA_C },
+            total_commits: 1,
+            commits: [{ sha: SHA_B }],
+            files: [{ filename: 'site/community-plugins/docs/demo-plugin.en.md', status: 'modified' }],
+          };
         }
         if (path.includes('/contents/')) {
           return { type: 'file', encoding: 'base64', size: 10, content: Buffer.from('# Race\n').toString('base64') };
@@ -802,8 +891,13 @@ test('reviewPr end-to-end: TOCTOU blocks merge, static failure skips AI, oversiz
             head: { sha: SHA_B },
           };
         }
-        if (path.includes('/files?')) {
-          return [{ filename: 'site/community-plugins/docs/demo-plugin.en.md', status: 'modified' }];
+        if (path === `/repos/${REPO_DEFAULT}/compare/${SHA_C}...${SHA_B}`) {
+          return {
+            base_commit: { sha: SHA_C },
+            total_commits: 1,
+            commits: [{ sha: SHA_B }],
+            files: [{ filename: 'site/community-plugins/docs/demo-plugin.en.md', status: 'modified' }],
+          };
         }
         if (path.includes('/contents/')) {
           return { type: 'file', size: 2 * 1024 * 1024 };
@@ -827,7 +921,202 @@ test('reviewPr end-to-end: TOCTOU blocks merge, static failure skips AI, oversiz
       assert.ok(postedComment.includes('exceeds 1 MB limit'));
     }
 
-    // 3. renderReviewComment displays mergeResult.error on failed merge
+    // 4. Auto-merge happy path: code update (with 3rd pre-merge /pulls check and comment error resilience)
+    {
+      const updatedIndex = {
+        version: 1,
+        plugins: [
+          makeValidEntry({
+            version: '0.2.0',
+            commit: SHA_B,
+            source: `github:alice/baocode-plugin-demo-plugin#${SHA_B}`,
+          }),
+        ],
+      };
+      let prReads = 0;
+      let mergeBody = null;
+      const gh = async (path, opts = {}) => {
+        if (path === `/repos/${REPO_DEFAULT}/pulls/20`) {
+          prReads++;
+          return {
+            number: 20,
+            title: 'chore: bump demo-plugin to 0.2.0',
+            state: 'open',
+            draft: false,
+            changed_files: 1,
+            user: { login: 'Alice' },
+            base: { ref: 'main', sha: SHA_C, repo: { full_name: REPO_DEFAULT } },
+            head: { sha: SHA_B },
+          };
+        }
+        if (path === `/repos/${REPO_DEFAULT}/compare/${SHA_C}...${SHA_B}`) {
+          return {
+            base_commit: { sha: SHA_C },
+            total_commits: 1,
+            commits: [{ sha: SHA_B }],
+            files: [{ filename: 'site/community-plugins/index.json', status: 'modified' }],
+          };
+        }
+        if (path.includes('/contents/site/community-plugins/index.json')) {
+          return {
+            type: 'file',
+            encoding: 'base64',
+            size: 100,
+            content: Buffer.from(JSON.stringify(updatedIndex)).toString('base64'),
+          };
+        }
+        if (path === `/repos/${REPO_DEFAULT}/pulls/20/merge` && opts.method === 'PUT') {
+          mergeBody = opts.body;
+          return { merged: true, sha: SHA_A };
+        }
+        if (path.includes('/comments?')) {
+          throw new Error('comment API 503');
+        }
+        throw new Error(`unexpected gh call: ${path}`);
+      };
+      const code = await reviewPr({
+        prNumber: 20,
+        baseDir: fx.dir,
+        postComment: true,
+        autoMerge: true,
+        githubRequestImpl: gh,
+        env: { COMMUNITY_PLUGIN_REVIEW_API_KEY: 'sk-test' },
+        verifyRemoteEntryImpl: async (e) => ({
+          ok: true,
+          errors: [],
+          warnings: [],
+          suspiciousFeatures: [],
+          suspiciousFeaturesTruncated: false,
+          fileCount: 1,
+          pkgFiles: [{ path: 'src/index.js', data: Buffer.from(e.commit === SHA_A ? 'export const v = 1;' : 'export const v = 2;') }],
+        }),
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              choices: [{ message: { content: JSON.stringify({ verdict: 'approve', summary: 'clean bump', findings: [] }) } }],
+            }),
+            { status: 200 },
+          ),
+      });
+      assert.equal(code, 0);
+      assert.equal(prReads, 3);
+      assert.equal(mergeBody?.sha, SHA_B);
+      assert.equal(mergeBody?.merge_method, 'squash');
+    }
+
+    // 5. Auto-merge happy path: asset-only doc update by owner
+    {
+      let mergeBody = null;
+      const gh = async (path, opts = {}) => {
+        if (path === `/repos/${REPO_DEFAULT}/pulls/21`) {
+          return {
+            number: 21,
+            title: 'docs: clarify setup',
+            state: 'open',
+            draft: false,
+            changed_files: 1,
+            user: { login: 'alice' },
+            base: { ref: 'main', sha: SHA_C, repo: { full_name: REPO_DEFAULT } },
+            head: { sha: SHA_B },
+          };
+        }
+        if (path === `/repos/${REPO_DEFAULT}/compare/${SHA_C}...${SHA_B}`) {
+          return {
+            base_commit: { sha: SHA_C },
+            total_commits: 1,
+            commits: [{ sha: SHA_B }],
+            files: [{ filename: 'site/community-plugins/docs/demo-plugin.en.md', status: 'modified' }],
+          };
+        }
+        if (path.includes('/contents/site/community-plugins/docs/demo-plugin.en.md')) {
+          return {
+            type: 'file',
+            encoding: 'base64',
+            size: 20,
+            content: Buffer.from('# Demo\nUpdated docs.\n').toString('base64'),
+          };
+        }
+        if (path === `/repos/${REPO_DEFAULT}/pulls/21/merge` && opts.method === 'PUT') {
+          mergeBody = opts.body;
+          return { merged: true, sha: SHA_A };
+        }
+        throw new Error(`unexpected gh call: ${path}`);
+      };
+      const code = await reviewPr({
+        prNumber: 21,
+        baseDir: fx.dir,
+        postComment: false,
+        autoMerge: true,
+        githubRequestImpl: gh,
+        env: { COMMUNITY_PLUGIN_REVIEW_API_KEY: 'sk-test' },
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              choices: [{ message: { content: JSON.stringify({ verdict: 'approve', summary: 'clean docs', findings: [] }) } }],
+            }),
+            { status: 200 },
+          ),
+      });
+      assert.equal(code, 0);
+      assert.equal(mergeBody?.sha, SHA_B);
+    }
+
+    // 6. Pre-merge TOCTOU abort: 3rd /pulls check flips head.sha -> merge MUST NOT fire
+    {
+      let prReads = 0;
+      let mergeCalled = false;
+      const gh = async (path, opts = {}) => {
+        if (path === `/repos/${REPO_DEFAULT}/pulls/22`) {
+          prReads++;
+          return {
+            number: 22,
+            title: 'docs: race before merge',
+            state: 'open',
+            draft: false,
+            changed_files: 1,
+            user: { login: 'alice' },
+            base: { ref: 'main', sha: SHA_C, repo: { full_name: REPO_DEFAULT } },
+            head: { sha: prReads <= 2 ? SHA_B : SHA_A },
+          };
+        }
+        if (path === `/repos/${REPO_DEFAULT}/compare/${SHA_C}...${SHA_B}`) {
+          return {
+            base_commit: { sha: SHA_C },
+            total_commits: 1,
+            commits: [{ sha: SHA_B }],
+            files: [{ filename: 'site/community-plugins/docs/demo-plugin.en.md', status: 'modified' }],
+          };
+        }
+        if (path.includes('/contents/')) {
+          return { type: 'file', encoding: 'base64', size: 20, content: Buffer.from('# Demo\n').toString('base64') };
+        }
+        if (path.endsWith('/merge') && opts.method === 'PUT') {
+          mergeCalled = true;
+          return { merged: true };
+        }
+        throw new Error(`unexpected gh call: ${path}`);
+      };
+      const code = await reviewPr({
+        prNumber: 22,
+        baseDir: fx.dir,
+        postComment: false,
+        autoMerge: true,
+        githubRequestImpl: gh,
+        env: { COMMUNITY_PLUGIN_REVIEW_API_KEY: 'sk-test' },
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              choices: [{ message: { content: JSON.stringify({ verdict: 'approve', summary: 'ok', findings: [] }) } }],
+            }),
+            { status: 200 },
+          ),
+      });
+      assert.equal(code, 1);
+      assert.equal(prReads, 3);
+      assert.equal(mergeCalled, false);
+    }
+
+    // 7. renderReviewComment displays mergeResult.error on failed merge
     const comment = renderReviewComment({
       pr: { number: 12, user: { login: 'alice' }, head: { sha: SHA_B }, base: { ref: 'main' } },
       validation: { ok: true, errors: [] },
