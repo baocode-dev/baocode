@@ -15035,6 +15035,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'The file changes made after this message will be kept.';
 
   @override
+  String get rewindHereFailed => 'Couldn\'t rewind to this message.';
+
+  @override
   String get generalSettingsRewindFiles => 'Edited Messages';
 
   @override

@@ -15087,6 +15087,9 @@ class AppLocalizationsVi extends AppLocalizations {
       'Các thay đổi tệp sau tin nhắn này sẽ được giữ lại.';
 
   @override
+  String get rewindHereFailed => 'Không thể quay lại tin nhắn này.';
+
+  @override
   String get generalSettingsRewindFiles => 'Chỉnh sửa tin nhắn trước';
 
   @override

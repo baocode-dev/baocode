@@ -9476,6 +9476,7 @@
   "rewindHereConfirmDetail": "This message and everything after it will be discarded. It goes back to the input box and is not sent.",
   "rewindHereRevertFiles": "The file changes made after this message will be undone.",
   "rewindHereKeepFiles": "The file changes made after this message will be kept.",
+  "rewindHereFailed": "Couldn't rewind to this message.",
   "generalSettingsRewindFiles": "Edited Messages",
   "generalSettingsRewindFilesDescription": "When you edit an earlier message and send it again, what happens to the files the agent changed after it. Commands' (Bash) changes are not tracked. Claude Code and BaoCode agent only.",
   "generalSettingsRewindAsk": "Ask Each Time",

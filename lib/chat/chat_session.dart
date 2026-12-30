@@ -1242,7 +1242,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       };
 
   @override
-  bool get canEditMessages => _kernel is RewindsConversation;
+  bool get canEditMessages => switch (_kernel) {
+    final DynamicCapabilities dyn =>
+      _kernel is RewindsConversation &&
+          dyn.capabilities.contains(KernelCapability.rewind),
+    RewindsConversation() => true,
+    _ => false,
+  };
 
   /// Messages can be sent while the agent works.
   bool get canQueue => _kernel is QueuesMessages;
@@ -2513,9 +2519,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     int index, {
     bool rewindFiles = false,
   }) async {
-    if (index < 0 || index >= _transcript.length) return null;
+    if (!canEditMessages || index < 0 || index >= _transcript.length) {
+      return null;
+    }
     final item = _transcript.itemAt(index);
-    if (item is! UserMessageItem) return null;
+    if (item is! UserMessageItem || item.queued || item.fromAgent != null) {
+      return null;
+    }
     final message = ComposerMessage(text: item.text, images: item.images);
     return await _rewindTo(index, revertFiles: rewindFiles) ? message : null;
   }
@@ -2523,10 +2533,14 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Rewinds the kernel to before the user message at [index] and drops
   /// the marks and review of the turns from it on; whether it went back.
   Future<bool> _rewindTo(int index, {required bool revertFiles}) async {
-    if (_kernel case final RewindsConversation kernel
-        when index >= 0 &&
-            index < _transcript.length &&
-            _transcript.itemAt(index) is UserMessageItem) {
+    if (!canEditMessages || index < 0 || index >= _transcript.length) {
+      return false;
+    }
+    final item = _transcript.itemAt(index);
+    if (item is! UserMessageItem || item.queued || item.fromAgent != null) {
+      return false;
+    }
+    if (_kernel case final RewindsConversation kernel) {
       stop();
       var turns = 0;
       String? lastSeen;
@@ -2579,10 +2593,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   Future<List<RewindFile>> rewindPlanAt(int index) async {
     final review = _activeReview;
     if (review == null ||
-        _kernel is! RewindsConversation ||
+        !canEditMessages ||
         index < 0 ||
-        index >= _transcript.length ||
-        _transcript.itemAt(index) is! UserMessageItem) {
+        index >= _transcript.length) {
+      return const [];
+    }
+    final item = _transcript.itemAt(index);
+    if (item is! UserMessageItem || item.queued || item.fromAgent != null) {
       return const [];
     }
     final turns = _turnsFrom(index);

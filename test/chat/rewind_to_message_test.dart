@@ -11,6 +11,7 @@ import 'package:baocode/chat/review/change_review.dart';
 import 'package:baocode/chat/review/review_store_io.dart';
 import 'package:baocode/chat/rewind_files_setting.dart';
 import 'package:baocode/chat/user_message_style.dart';
+import 'package:baocode/chat/widgets/inline_code.dart';
 import 'package:baocode/chat/widgets/user_message_bubble.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
@@ -158,6 +159,59 @@ class _PlainKernel with KernelEventSource implements AgentKernel {
   final descriptor = KernelDescriptor(
     id: 'rewind-fake',
     label: 'Rewind Fake',
+    icon: Icons.auto_awesome_rounded,
+    description: '',
+    create: (_) => kernel,
+  );
+  kernel.descriptor = descriptor;
+  return (descriptor: descriptor, kernel: kernel);
+}
+
+class _DynamicRewindKernel extends _RewindKernel
+    implements DynamicCapabilities, QueuesMessages {
+  Set<KernelCapability> caps = const {};
+  final List<KernelTurn> queuedTurns = [];
+
+  @override
+  Set<KernelCapability> get capabilities => caps;
+
+  @override
+  void send(KernelTurn turn) {
+    if (active != null && !turn.now) {
+      queuedTurns.add(turn);
+      emit(
+        ItemUpserted(
+          nextSeq,
+          turn.id,
+          UserMessageItem(text: turn.text, images: turn.images, queued: true),
+        ),
+      );
+      return;
+    }
+    super.send(turn);
+  }
+
+  @override
+  bool get holdsQueuedOnError => false;
+
+  @override
+  Future<bool> cancelQueued(String id) async => false;
+
+  @override
+  void sendQueuedNow(String id) {}
+
+  @override
+  void moveQueued(String id, int index) {}
+}
+
+({KernelDescriptor descriptor, _DynamicRewindKernel kernel})
+_dynamicRewindKernel({
+  Set<KernelCapability> capabilities = const {KernelCapability.rewind},
+}) {
+  final kernel = _DynamicRewindKernel()..caps = capabilities;
+  final descriptor = KernelDescriptor(
+    id: 'dynamic-rewind-fake',
+    label: 'Dynamic Rewind Fake',
     icon: Icons.auto_awesome_rounded,
     description: '',
     create: (_) => kernel,
@@ -384,6 +438,65 @@ void main() {
       expect(await session.rewindToMessage(0), isNull);
       expect(_said(session), ['first']);
     });
+
+    test(
+      'respects DynamicCapabilities.capabilities for KernelCapability.rewind',
+      () async {
+        final (:descriptor, :kernel) = _dynamicRewindKernel(
+          capabilities: const {},
+        );
+        final session = ChatSession(
+          kernel: descriptor,
+          kernels: [descriptor],
+          historyCount: 0,
+        );
+        addTearDown(session.dispose);
+        session.send(const ComposerMessage(text: 'first'));
+        kernel.endTurn();
+
+        expect(session.canEditMessages, isFalse);
+        expect(await session.rewindToMessage(0), isNull);
+        expect(kernel.log, isEmpty);
+        expect(_said(session), ['first']);
+
+        kernel.caps = const {KernelCapability.rewind};
+        expect(session.canEditMessages, isTrue);
+        final rewound = await session.rewindToMessage(0);
+        expect(rewound?.text, 'first');
+        expect(session.itemCount, 0);
+      },
+    );
+
+    test(
+      'rejects queued user messages without stopping the running turn',
+      () async {
+        final (:descriptor, :kernel) = _dynamicRewindKernel(
+          capabilities: const {KernelCapability.rewind},
+        );
+        final session = ChatSession(
+          kernel: descriptor,
+          kernels: [descriptor],
+          kernelContext: KernelContext(
+            workspace: () =>
+                const KernelWorkspace(folders: [], queuedInPlace: true),
+          ),
+          historyCount: 0,
+        );
+        addTearDown(session.dispose);
+        session.send(const ComposerMessage(text: 'running turn'));
+        session.send(const ComposerMessage(text: 'queued follow-up'));
+        final queuedIndex = [
+          for (var i = 0; i < session.itemCount; i++)
+            if (session.itemAt(i) case UserMessageItem(queued: true)) i,
+        ].single;
+
+        expect(await session.rewindToMessage(queuedIndex), isNull);
+        expect(kernel.log, isEmpty);
+        expect(kernel.rewindRequests, isEmpty);
+        expect(session.isStreaming, isTrue);
+        expect(_said(session), ['running turn', 'queued follow-up']);
+      },
+    );
 
     group('files', () {
       late Directory temp;
@@ -628,6 +741,345 @@ void main() {
       expect(_rewindButton(), findsNothing);
       await tester.pumpWidget(const SizedBox());
     });
+
+    testWidgets(
+      'hidden when a DynamicCapabilities kernel lacks KernelCapability.rewind',
+      (tester) async {
+        tester.view.physicalSize = const Size(1000, 720);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final (:descriptor, :kernel) = _dynamicRewindKernel(
+          capabilities: const {},
+        );
+        final session = ChatSession(
+          kernel: descriptor,
+          kernels: [descriptor],
+          historyCount: 0,
+        );
+        addTearDown(session.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: ChatScreen(session: session, embedded: true),
+          ),
+        );
+        await tester.pump();
+        session.send(const ComposerMessage(text: 'first prompt'));
+        kernel.endTurn();
+        await tester.pumpAndSettle();
+
+        await _hoverBubble(tester, 'first prompt');
+        expect(_rewindButton(), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+
+    testWidgets(
+      'hides rewind button and context menu on queued in-place messages',
+      (tester) async {
+        tester.view.physicalSize = const Size(1000, 720);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final (:descriptor, :kernel) = _dynamicRewindKernel(
+          capabilities: const {KernelCapability.rewind},
+        );
+        final session = ChatSession(
+          kernel: descriptor,
+          kernels: [descriptor],
+          kernelContext: KernelContext(
+            workspace: () =>
+                const KernelWorkspace(folders: [], queuedInPlace: true),
+          ),
+          historyCount: 0,
+        );
+        addTearDown(session.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: ChatScreen(session: session, embedded: true),
+          ),
+        );
+        await tester.pump();
+        session.send(const ComposerMessage(text: 'running turn'));
+        session.send(const ComposerMessage(text: 'queued follow-up'));
+        await tester.pumpAndSettle();
+
+        expect(_bubble('queued follow-up'), findsWidgets);
+        await _hoverBubble(tester, 'queued follow-up');
+        expect(_rewindButton(), findsNothing);
+
+        await tester.tap(
+          _bubble('queued follow-up').first,
+          buttons: kSecondaryButton,
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Rewind to here'), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+
+    testWidgets(
+      'shows lightweight failure feedback when the kernel refuses rewind',
+      (tester) async {
+        final (:session, :cli) = await _pumpChat(tester, rewinds: false);
+        await _sendTwoTurns(tester, session, cli);
+
+        await _hoverBubble(tester, 'first prompt');
+        await tester.tap(_visibleRewind());
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Rewind to here'));
+        await tester.pumpAndSettle();
+
+        expect(find.text("Couldn't rewind to this message."), findsOneWidget);
+        expect(_said(session), ['first prompt', 'second prompt']);
+        expect(_composerText(tester), isEmpty);
+
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+        expect(find.text("Couldn't rewind to this message."), findsNothing);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+
+    testWidgets(
+      're-resolves target by itemId when earlier items shift its index while '
+      'confirm dialog is open',
+      (tester) async {
+        tester.view.physicalSize = const Size(1000, 720);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final (:descriptor, :kernel) = _dynamicRewindKernel(
+          capabilities: const {KernelCapability.rewind},
+        );
+        final session = ChatSession(
+          kernel: descriptor,
+          kernels: [descriptor],
+          historyCount: 0,
+        );
+        addTearDown(session.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: ChatScreen(session: session, embedded: true),
+          ),
+        );
+        await tester.pump();
+
+        // index 0: first prompt, index 1: reply a1, index 2: second prompt,
+        // index 3: third prompt.
+        session.send(const ComposerMessage(text: 'first prompt'));
+        kernel.reply('a1', 'first answer');
+        kernel.endTurn();
+        session.send(const ComposerMessage(text: 'second prompt'));
+        kernel.endTurn();
+        session.send(const ComposerMessage(text: 'third prompt'));
+        kernel.endTurn();
+        await tester.pumpAndSettle();
+        final secondId = session.itemIdAt(2);
+        expect(secondId, isNotNull);
+
+        await _hoverBubble(tester, 'second prompt');
+        await tester.tap(_visibleRewind());
+        await tester.pumpAndSettle();
+        expect(find.text('Rewind to this message?'), findsOneWidget);
+
+        // Removing 'a1' shifts 'second prompt' from index 2 to 1 and moves
+        // 'third prompt' into the stale index 2.
+        kernel.emit(ItemRemoved(kernel.nextSeq, 'a1'));
+        await tester.pumpAndSettle();
+        expect(session.indexOfItem(secondId!), 1);
+
+        await tester.tap(find.text('Rewind to here'));
+        await tester.pumpAndSettle();
+
+        expect(kernel.rewindRequests.single['itemId'], secondId);
+        expect(kernel.rewindRequests.single['index'], 1);
+        expect(_said(session), ['first prompt']);
+        expect(_composerText(tester), contains('second prompt'));
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+
+    testWidgets(
+      'aborts cleanly when target disappears while confirm dialog is open',
+      (tester) async {
+        tester.view.physicalSize = const Size(1000, 720);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final (:descriptor, :kernel) = _dynamicRewindKernel(
+          capabilities: const {KernelCapability.rewind},
+        );
+        final session = ChatSession(
+          kernel: descriptor,
+          kernels: [descriptor],
+          historyCount: 0,
+        );
+        addTearDown(session.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: ChatScreen(session: session, embedded: true),
+          ),
+        );
+        await tester.pump();
+
+        // Send two turns; target is the second message (index 1).
+        session.send(const ComposerMessage(text: 'first prompt'));
+        kernel.endTurn();
+        session.send(const ComposerMessage(text: 'second prompt'));
+        kernel.endTurn();
+        await tester.pumpAndSettle();
+        final secondId = session.itemIdAt(1);
+        expect(secondId, isNotNull);
+
+        // Open confirm dialog on 'second prompt'.
+        await _hoverBubble(tester, 'second prompt');
+        await tester.tap(_visibleRewind());
+        await tester.pumpAndSettle();
+        expect(find.text('Rewind to this message?'), findsOneWidget);
+
+        // While dialog is open, rewind removes 'second prompt' completely and
+        // a brand-new message takes index 1.
+        kernel.emit(Rewound(kernel.nextSeq, itemId: secondId!, index: 1));
+        session.send(const ComposerMessage(text: 'unrelated replacement'));
+        kernel.endTurn();
+        await tester.pumpAndSettle();
+
+        // Confirming the stale dialog must NOT rewind 'unrelated replacement'.
+        await tester.tap(find.text('Rewind to here'));
+        await tester.pumpAndSettle();
+
+        expect(kernel.rewindRequests, isEmpty);
+        expect(_said(session), ['first prompt', 'unrelated replacement']);
+        expect(find.text("Couldn't rewind to this message."), findsOneWidget);
+        await tester.tap(find.text('OK'));
+        await tester.pumpAndSettle();
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+
+    testWidgets(
+      'sticky style reserves trailing action lane so long text is never '
+      'occluded and clicking rewind does not fire onEdit',
+      (tester) async {
+        final previous = UserMessageStyle.current.value;
+        UserMessageStyle.current.value = UserMessageStyle.sticky;
+        addTearDown(() => UserMessageStyle.current.value = previous);
+
+        var edited = 0;
+        var rewound = 0;
+        const longText =
+            'This is a deliberately long first line that fills the entire '
+            'width of a sticky user message bubble and wraps onto a second '
+            'and third line so the top-right corner would overlap without a '
+            'reserved action lane.';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 360,
+                  child: UserMessageBubble(
+                    text: longText,
+                    onEdit: () => edited++,
+                    onRewind: () => rewound++,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final bubbleRect = tester.getRect(find.byType(UserMessageBubble));
+        final textRect = tester.getRect(find.byType(InlineCodeText));
+        final gesture = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await gesture.addPointer(location: Offset.zero);
+        addTearDown(gesture.removePointer);
+        await gesture.moveTo(bubbleRect.center);
+        await tester.pumpAndSettle();
+
+        expect(_rewindButton(), findsOneWidget);
+        final buttonRect = tester.getRect(_rewindButton());
+        expect(buttonRect.left, greaterThanOrEqualTo(textRect.right));
+        expect(buttonRect.right, lessThanOrEqualTo(bubbleRect.right));
+
+        await tester.tap(_rewindButton());
+        await tester.pumpAndSettle();
+        expect(rewound, 1);
+        expect(edited, 0);
+      },
+    );
+
+    testWidgets(
+      'narrow column keeps hover rewind button unclipped in both bubble and '
+      'sticky styles',
+      (tester) async {
+        final previous = UserMessageStyle.current.value;
+        addTearDown(() => UserMessageStyle.current.value = previous);
+
+        const longText =
+            'Narrow column message that wraps across multiple lines without '
+            'clipping the rewind button.';
+
+        for (final style in UserMessageStyle.values) {
+          UserMessageStyle.current.value = style;
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: buildAppTheme(),
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: 180,
+                    child: UserMessageBubble(
+                      text: longText,
+                      onEdit: () {},
+                      onRewind: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final hostRect = tester.getRect(find.byType(UserMessageBubble));
+          final gesture = await tester.createGesture(
+            kind: PointerDeviceKind.mouse,
+          );
+          await gesture.addPointer(location: Offset.zero);
+          await gesture.moveTo(hostRect.center);
+          await tester.pumpAndSettle();
+
+          expect(tester.takeException(), isNull);
+          expect(_rewindButton(), findsOneWidget);
+          final buttonRect = tester.getRect(_rewindButton());
+          expect(buttonRect.width, greaterThanOrEqualTo(22));
+          expect(buttonRect.left, greaterThanOrEqualTo(hostRect.left));
+          expect(buttonRect.right, lessThanOrEqualTo(hostRect.right));
+          if (style == UserMessageStyle.bubble) {
+            final bubbleBox = find.ancestor(
+              of: find.byType(InlineCodeText),
+              matching: find.byType(Container),
+            );
+            expect(
+              buttonRect.right,
+              lessThanOrEqualTo(tester.getRect(bubbleBox.first).left),
+            );
+          }
+          await gesture.moveTo(Offset.zero);
+          await gesture.removePointer();
+          await tester.pumpWidget(const SizedBox());
+        }
+      },
+    );
   });
 }
 

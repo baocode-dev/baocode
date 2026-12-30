@@ -24336,6 +24336,12 @@ abstract class AppLocalizations {
   /// **'The file changes made after this message will be kept.'**
   String get rewindHereKeepFiles;
 
+  /// No description provided for @rewindHereFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Couldn\'t rewind to this message.'**
+  String get rewindHereFailed;
+
   /// No description provided for @generalSettingsRewindFiles.
   ///
   /// In en, this message translates to:

@@ -16,7 +16,6 @@ import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
-import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_find.dart';
 import '../chat_models.dart';
 import '../composer/composer_embeds.dart';
@@ -299,8 +298,14 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
 
   Widget _build(BuildContext context, UserMessageStyle style) {
     final fitted = style == UserMessageStyle.bubble;
-    final message = _buildBubble(context, fitted: fitted);
     final onRewind = widget.onRewind;
+    final message = _buildBubble(
+      context,
+      fitted: fitted,
+      trailingAction: !fitted && onRewind != null
+          ? _buildStickyRewindSlot(context, onRewind)
+          : null,
+    );
     if (onRewind == null) {
       return Align(
         alignment: Alignment.centerRight,
@@ -310,19 +315,6 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
         ),
       );
     }
-    Widget button() => Container(
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
-        color: AppColors.surfaceRaised,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: themeColors['chat.requestBorder']),
-      ),
-      child: CodeBlockIconButton(
-        icon: Codicons.history,
-        tooltip: context.l10n.chatRewindToMessage,
-        onTap: onRewind,
-      ),
-    );
     final bubble = ChatMenuActionsRegion(
       actions: (c) => [
         IdeMenuAction(c.l10n.chatRewindToMessage, onSelected: onRewind),
@@ -330,15 +322,7 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
       child: MouseRegion(
         onEnter: (_) => setState(() => _bubbleHover = true),
         onExit: (_) => setState(() => _bubbleHover = false),
-        child: fitted
-            ? message
-            : Stack(
-                children: [
-                  message,
-                  if (_hovered)
-                    PositionedDirectional(top: 4, end: 4, child: button()),
-                ],
-              ),
+        child: message,
       ),
     );
     if (!fitted) {
@@ -347,31 +331,108 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
         child: _WidthFactor(maxWidthFactor: 1, child: bubble),
       );
     }
-    // Place hover action outside the bubble's leading edge so short bubbles
-    // ("ok") are never covered and the bubble stays fixed on hover.
-    return _BubbleWithAction(
-      rtl: Directionality.of(context) == TextDirection.rtl,
+    // Place the hover action outside the bubble's leading edge so short
+    // bubbles ("ok") are never covered and the bubble stays fixed on hover.
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.end,
       children: [
-        _WidthFactor(maxWidthFactor: 1, child: bubble),
         if (_hovered)
           MouseRegion(
             onEnter: (_) => setState(() => _actionHover = true),
             onExit: (_) => setState(() => _actionHover = false),
             child: Padding(
               padding: const EdgeInsetsDirectional.only(end: 4),
-              child: button(),
+              child: CodeBlockIconButton(
+                icon: Codicons.history,
+                tooltip: context.l10n.chatRewindToMessage,
+                onTap: onRewind,
+              ),
             ),
-          ),
+          )
+        else
+          const SizedBox(width: 26, height: 22),
+        Flexible(
+          child: _WidthFactor(maxWidthFactor: _fittedWidth, child: bubble),
+        ),
       ],
     );
   }
 
+  /// Trailing action lane inside a full-width sticky bubble: reserves the slot
+  /// beside the first line so text never reflows on hover and the rewind icon
+  /// never covers the text.
+  Widget _buildStickyRewindSlot(BuildContext context, VoidCallback onRewind) =>
+      Padding(
+        padding: const EdgeInsetsDirectional.only(start: 6),
+        child: SizedBox(
+          width: 22,
+          // Fits inside a single 13.5px line without expanding 1-line bubbles;
+          // OverflowBox centers the 22x22 icon into the surrounding padding.
+          height: 20,
+          child: _hovered
+              ? OverflowBox(
+                  maxWidth: 22,
+                  maxHeight: 22,
+                  child: Listener(
+                    onPointerDown: (_) => _pressOnImage = true,
+                    child: CodeBlockIconButton(
+                      icon: Codicons.history,
+                      tooltip: context.l10n.chatRewindToMessage,
+                      onTap: onRewind,
+                    ),
+                  ),
+                )
+              : null,
+        ),
+      );
+
   /// The most of the column a [UserMessageStyle.bubble] bubble takes.
   static const _fittedWidth = 0.85;
 
-  Widget _buildBubble(BuildContext context, {required bool fitted}) {
+  Widget _buildBubble(
+    BuildContext context, {
+    required bool fitted,
+    Widget? trailingAction,
+  }) {
     final vocabulary = ComposerVocabulary.of(context);
     final style = ThemeSurfaceStyle.current;
+    Widget body = Builder(
+      builder: (context) {
+        final holdsCurrent = ChatFindRow.holdsCurrent(context);
+        final massive =
+            !holdsCurrent &&
+            _isMassiveBody(splitCodeAppendix(widget.text).body);
+        return _Collapsed(
+          shrinkWrap: fitted,
+          collapsedHeight: _lineHeight * _collapsedLines,
+          // All of it while it holds the find's match at hand, which may
+          // be in the lines it hides.
+          collapseAbove: holdsCurrent
+              ? double.infinity
+              : _lineHeight * (_collapsedLines + 1),
+          child: InlineCodeText(
+            _messageSpan(
+              widget.text,
+              vocabulary,
+              widget.images,
+              maxBodyLines: massive ? 24 : null,
+              maxBodyChars: massive ? 4000 : null,
+            ),
+            maxLines: massive ? _collapsedLines + 2 : null,
+            overflow: massive ? TextOverflow.clip : null,
+          ),
+        );
+      },
+    );
+    if (trailingAction != null) {
+      body = Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: body),
+          trailingAction,
+        ],
+      );
+    }
     return Listener(
       onPointerDown: _handleDown,
       onPointerUp: _handleUp,
@@ -400,34 +461,7 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
                   borderRadius: BorderRadius.circular(UserMessageBubble.radius),
                   border: Border.all(color: AppColors.bubbleBorder()),
                 ),
-          child: Builder(
-            builder: (context) {
-              final holdsCurrent = ChatFindRow.holdsCurrent(context);
-              final massive =
-                  !holdsCurrent &&
-                  _isMassiveBody(splitCodeAppendix(widget.text).body);
-              return _Collapsed(
-                shrinkWrap: fitted,
-                collapsedHeight: _lineHeight * _collapsedLines,
-                // All of it while it holds the find's match at hand, which may
-                // be in the lines it hides.
-                collapseAbove: holdsCurrent
-                    ? double.infinity
-                    : _lineHeight * (_collapsedLines + 1),
-                child: InlineCodeText(
-                  _messageSpan(
-                    widget.text,
-                    vocabulary,
-                    widget.images,
-                    maxBodyLines: massive ? 24 : null,
-                    maxBodyChars: massive ? 4000 : null,
-                  ),
-                  maxLines: massive ? _collapsedLines + 2 : null,
-                  overflow: massive ? TextOverflow.clip : null,
-                ),
-              );
-            },
-          ),
+          child: body,
         ),
       ),
     );
@@ -963,119 +997,6 @@ class _RenderWidthFactor extends RenderProxyBox {
       child.getDryLayout(_childConstraints(constraints)),
     );
   }
-}
-
-/// Right-aligns its first child (capped at [_UserMessageBubbleState._fittedWidth])
-/// and places an optional hover action flush against its leading edge.
-class _BubbleWithAction extends MultiChildRenderObjectWidget {
-  const _BubbleWithAction({required this.rtl, required super.children});
-  final bool rtl;
-
-  @override
-  _RenderBubbleWithAction createRenderObject(BuildContext context) =>
-      _RenderBubbleWithAction(rtl);
-
-  @override
-  void updateRenderObject(BuildContext context, _RenderBubbleWithAction ro) {
-    if (ro._rtl == rtl) return;
-    ro
-      .._rtl = rtl
-      ..markNeedsLayout();
-  }
-}
-
-class _BubbleActionParentData extends ContainerBoxParentData<RenderBox> {}
-
-class _RenderBubbleWithAction extends RenderBox
-    with
-        ContainerRenderObjectMixin<RenderBox, _BubbleActionParentData>,
-        RenderBoxContainerDefaultsMixin<RenderBox, _BubbleActionParentData> {
-  _RenderBubbleWithAction(this._rtl);
-  bool _rtl;
-  static const _factor = _UserMessageBubbleState._fittedWidth;
-
-  @override
-  void setupParentData(RenderBox child) {
-    if (child.parentData is! _BubbleActionParentData) {
-      child.parentData = _BubbleActionParentData();
-    }
-  }
-
-  BoxConstraints _bubbleConstraints(BoxConstraints c) => c.hasBoundedWidth
-      ? BoxConstraints(
-          maxWidth: c.maxWidth * _factor,
-          minHeight: c.minHeight,
-          maxHeight: c.maxHeight,
-        )
-      : c;
-
-  @override
-  void performLayout() {
-    final bubble = firstChild;
-    if (bubble == null) {
-      size = constraints.smallest;
-      return;
-    }
-    bubble.layout(_bubbleConstraints(constraints), parentUsesSize: true);
-    final w = constraints.hasBoundedWidth
-        ? constraints.maxWidth
-        : bubble.size.width;
-    final action = childAfter(bubble);
-    final aSize = action == null
-        ? Size.zero
-        : (action..layout(
-                BoxConstraints.loose(
-                  Size(
-                    math.max(0.0, w - bubble.size.width),
-                    bubble.size.height,
-                  ),
-                ),
-                parentUsesSize: true,
-              ))
-              .size;
-    final h = math.max(bubble.size.height, aSize.height);
-    size = constraints.constrain(Size(w, h));
-    final bx = _rtl ? 0.0 : w - bubble.size.width;
-    (bubble.parentData as _BubbleActionParentData).offset = Offset(
-      bx,
-      (h - bubble.size.height) / 2,
-    );
-    if (action != null) {
-      (action.parentData as _BubbleActionParentData).offset = Offset(
-        _rtl ? bubble.size.width : math.max(0.0, bx - aSize.width),
-        (h - aSize.height) / 2,
-      );
-    }
-  }
-
-  @override
-  Size computeDryLayout(BoxConstraints constraints) {
-    final bubble = firstChild;
-    if (bubble == null) return constraints.smallest;
-    final b = bubble.getDryLayout(_bubbleConstraints(constraints));
-    return constraints.constrain(
-      Size(
-        constraints.hasBoundedWidth ? constraints.maxWidth : b.width,
-        b.height,
-      ),
-    );
-  }
-
-  @override
-  double computeMinIntrinsicHeight(double width) =>
-      firstChild?.getMinIntrinsicHeight(width * _factor) ?? 0;
-
-  @override
-  double computeMaxIntrinsicHeight(double width) =>
-      firstChild?.getMaxIntrinsicHeight(width * _factor) ?? 0;
-
-  @override
-  void paint(PaintingContext context, Offset offset) =>
-      defaultPaint(context, offset);
-
-  @override
-  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
-      defaultHitTestChildren(result, position: position);
 }
 
 /// A [UserMessageStyle.bubble] bubble's outline: its editor's corners

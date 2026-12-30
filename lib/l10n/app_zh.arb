@@ -4046,6 +4046,7 @@
   "rewindHereConfirmDetail": "这条消息及之后的对话会被丢弃，消息会回到输入框，不会自动发送。",
   "rewindHereRevertFiles": "这条消息之后的文件改动会一并撤回。",
   "rewindHereKeepFiles": "这条消息之后的文件改动会保留。",
+  "rewindHereFailed": "无法回退到这条消息。",
   "generalSettingsRewindFiles": "修改历史消息",
   "generalSettingsRewindFilesDescription": "修改之前的消息并重新发送时，Agent 在那之后改过的文件怎么处理。命令（Bash）做的改动没有记录。仅支持 Claude Code 和 BaoCode Agent。",
   "generalSettingsRewindAsk": "每次询问",

@@ -39,8 +39,10 @@ Future<bool?> askRewindFiles(
   final l10n = context.l10n;
   final result = await showIdeInputDialog(
     context,
-    message: l10n.rewindFilesTitle,
-    detail: rewindFilesDetail(l10n, files),
+    message: sending ? l10n.rewindFilesTitle : l10n.rewindHereConfirmTitle,
+    detail: sending
+        ? rewindFilesDetail(l10n, files)
+        : '${l10n.rewindHereConfirmDetail}\n\n${rewindFilesDetail(l10n, files)}',
     buttons: [
       sending ? l10n.rewindFilesRevert : l10n.generalSettingsRewindRevert,
       sending ? l10n.rewindFilesKeep : l10n.generalSettingsRewindKeep,

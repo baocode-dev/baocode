@@ -14169,6 +14169,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get rewindHereKeepFiles => '这条消息之后的文件改动会保留。';
 
   @override
+  String get rewindHereFailed => '无法回退到这条消息。';
+
+  @override
   String get generalSettingsRewindFiles => '修改历史消息';
 
   @override
