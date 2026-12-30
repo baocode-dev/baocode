@@ -131,6 +131,7 @@ class ClaudeTranslator {
     _lastReplyEventId = null;
     _streamingMessage = false;
     _retryNoticeId = null;
+    _planWrittenInTurn = false;
     _replyTexts.clear();
     _resetUsage();
     _report(_waiting());
@@ -491,6 +492,9 @@ class ClaudeTranslator {
   String? _planRound;
   int _planRounds = 0;
 
+  /// Whether the turn under way wrote or edited a plan file successfully.
+  bool _planWrittenInTurn = false;
+
   /// Each round's card, by its id.
   final Map<String, PlanItem> _plans = {};
 
@@ -622,6 +626,7 @@ class ClaudeTranslator {
     final plan = _plans[card]!;
     if (tool.name == 'ExitPlanMode') {
       if (_planRound == card) _planRound = null;
+      _planWrittenInTurn = false;
       // Put to the user: it awaits their next message.
       if (text.contains(planPresented)) return;
       _resolvePlan(
@@ -638,6 +643,7 @@ class ClaudeTranslator {
     if (outcome != _Outcome.done) return;
     final path = _string(tool.input['file_path'])!;
     _planPath = path;
+    _planWrittenInTurn = true;
     if (!replaying) emit(PlanWritten(nextSeq(), path));
   }
 
@@ -646,6 +652,37 @@ class ClaudeTranslator {
     if (_awaitingPlan == card) _awaitingPlan = null;
     _plans[card] = plan;
     _put(card, plan);
+  }
+
+  /// Whether the turn under way wrote or edited a plan without putting it
+  /// to the user via ExitPlanMode (see [putDraftPlan]).
+  bool get hasDraftPlan => _draftPlan() != null;
+
+  /// The card of the round of planning written during this turn and still
+  /// in [PlanStatus.drafting]; null when none is.
+  String? _draftPlan() {
+    if (!_planWrittenInTurn) return null;
+    final card = _planRound;
+    if (card == null || _awaitingPlan == card) return null;
+    final plan = _plans[card];
+    if (plan == null || plan.status != PlanStatus.drafting) return null;
+    if (plan.text case final text?) {
+      return text.trim().isEmpty ? null : card;
+    }
+    return plan.path.isEmpty ? null : card;
+  }
+
+  /// Puts the draft plan of the round under way to the user: its card
+  /// goes from [PlanStatus.drafting] to [PlanStatus.awaiting], ends the
+  /// drafting round, and awaits their next message (see [awaitingPlan]).
+  void putDraftPlan() {
+    final card = _draftPlan();
+    if (card == null) return;
+    final plan = _plans[card]!;
+    if (_planRound == card) _planRound = null;
+    _planWrittenInTurn = false;
+    _resolvePlan(card, plan.copyWith(status: PlanStatus.awaiting));
+    _awaitingPlan = card;
   }
 
   /// The plan awaiting the user, started ([feedback] null) or sent back

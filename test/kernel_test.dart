@@ -3343,6 +3343,419 @@ void main() {
       },
     );
 
+    test('a plan revised without ExitPlanMode is put to the user across '
+        'rounds and can be started from its card', () async {
+      final cli = FakeCli();
+      final (:kernel, :transcript, events: _) = claude(cli);
+      kernel.mode.select('plan');
+      kernel.send(const KernelTurn(id: 'u1', text: 'plan the input box'));
+      await pumpEventQueue();
+      const planFile = '/home/me/.claude/plans/tall-input.md';
+      void said(String id, String name, Map<String, Object?> input) =>
+          cli.push({
+            'type': 'assistant',
+            'parent_tool_use_id': null,
+            'message': {
+              'id': 'msg-$id',
+              'role': 'assistant',
+              'content': [
+                {'type': 'tool_use', 'id': id, 'name': name, 'input': input},
+              ],
+            },
+          });
+      void result(String id, {String content = 'ok', bool error = false}) =>
+          cli.push({
+            'type': 'user',
+            'parent_tool_use_id': null,
+            'message': {
+              'role': 'user',
+              'content': [
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': id,
+                  'content': content,
+                  'is_error': error,
+                },
+              ],
+            },
+          });
+
+      // Round 1: model writes the plan and calls ExitPlanMode.
+      said('w1', 'Write', {'file_path': planFile, 'content': '# Grow'});
+      result('w1');
+      said('x1', 'ExitPlanMode', {'planFilePath': planFile});
+      result('x1', content: ClaudeTranslator.planPresented, error: true);
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      // User asks for a change; Round 2 edits the plan without ExitPlanMode.
+      kernel.send(const KernelTurn(id: 'u2', text: 'Mention tests'));
+      await pumpEventQueue();
+      cli.push({
+        'type': 'user',
+        'uuid': 'u2',
+        'parent_tool_use_id': null,
+        'message': {'role': 'user', 'content': 'Mention tests'},
+      });
+      said('e2', 'Edit', {
+        'file_path': planFile,
+        'old_string': '# Grow',
+        'new_string': '# Grow + tests',
+      });
+      result('e2');
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      var plans = transcript.liveItems
+          .map((entry) => entry.$2)
+          .whereType<PlanItem>()
+          .toList();
+      expect(plans, hasLength(2));
+      expect(plans[0].status, PlanStatus.sentBack);
+      expect(plans[1].status, PlanStatus.awaiting);
+      expect(plans[1].text, '# Grow + tests');
+      expect(kernel.mode.selected, 'plan');
+
+      // Second revision without ExitPlanMode starts a fresh round card
+      // rather than reusing the sent-back Round 2 card.
+      kernel.send(const KernelTurn(id: 'u3', text: 'Add edge cases'));
+      await pumpEventQueue();
+      cli.push({
+        'type': 'user',
+        'uuid': 'u3',
+        'parent_tool_use_id': null,
+        'message': {'role': 'user', 'content': 'Add edge cases'},
+      });
+      said('e3', 'Edit', {
+        'file_path': planFile,
+        'old_string': '# Grow + tests',
+        'new_string': '# Grow + tests + edges',
+      });
+      result('e3');
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      plans = transcript.liveItems
+          .map((entry) => entry.$2)
+          .whereType<PlanItem>()
+          .toList();
+      expect(plans, hasLength(3));
+      expect(plans[1].status, PlanStatus.sentBack);
+      expect(plans[2].status, PlanStatus.awaiting);
+      expect(plans[2].round, 3);
+      expect(plans[2].text, '# Grow + tests + edges');
+
+      // Started from its card: out of plan mode, into building.
+      kernel.startBuilding();
+      expect(kernel.mode.selected, 'agent');
+      kernel.send(const KernelTurn(id: 'u4', text: 'Carry out the plan'));
+      await pumpEventQueue();
+      final content = (cli.users.last['message'] as Map)['content'] as List;
+      expect(content, [
+        {'type': 'text', 'text': ClaudeTranslator.planStartedNote(planFile)},
+        {'type': 'text', 'text': 'Carry out the plan'},
+      ]);
+      kernel.dispose();
+    });
+
+    test('a plan edited in a resumed session without prior text in memory is '
+        'put to the user when the turn ends', () async {
+      final cli = FakeCli();
+      final (:kernel, :transcript, events: _) = claude(cli);
+      kernel.mode.select('plan');
+      kernel.send(const KernelTurn(id: 'u1', text: 'tweak the plan'));
+      await pumpEventQueue();
+      const planFile = '/home/me/.claude/plans/resumed.md';
+      cli.push({
+        'type': 'assistant',
+        'parent_tool_use_id': null,
+        'message': {
+          'id': 'msg-e1',
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 'e1',
+              'name': 'Edit',
+              'input': {
+                'file_path': planFile,
+                'old_string': 'Step 1',
+                'new_string': 'Step 1 (updated)',
+              },
+            },
+          ],
+        },
+      });
+      cli.push({
+        'type': 'user',
+        'parent_tool_use_id': null,
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'tool_result', 'tool_use_id': 'e1', 'content': 'ok'},
+          ],
+        },
+      });
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      final plan = transcript.liveItems
+          .map((entry) => entry.$2)
+          .whereType<PlanItem>()
+          .single;
+      expect(plan.status, PlanStatus.awaiting);
+      expect(plan.path, planFile);
+      expect(plan.text, isNull);
+      kernel.dispose();
+    });
+
+    test('failed or empty plan edits are not put to the user', () async {
+      for (final scenario in ['failedEdit', 'emptyWrite']) {
+        final cli = FakeCli();
+        final (:kernel, :transcript, events: _) = claude(cli);
+        kernel.mode.select('plan');
+        kernel.send(const KernelTurn(id: 'u1', text: 'plan it'));
+        await pumpEventQueue();
+        const planFile = '/home/me/.claude/plans/tall-input.md';
+        cli.push({
+          'type': 'assistant',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'msg-w1',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'w1',
+                'name': scenario == 'failedEdit' ? 'Edit' : 'Write',
+                'input': scenario == 'failedEdit'
+                    ? {
+                        'file_path': planFile,
+                        'old_string': 'missing',
+                        'new_string': 'new',
+                      }
+                    : {'file_path': planFile, 'content': '   \n  '},
+              },
+            ],
+          },
+        });
+        cli.push({
+          'type': 'user',
+          'parent_tool_use_id': null,
+          'message': {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 'w1',
+                'content': scenario == 'failedEdit' ? 'not found' : 'ok',
+                'is_error': scenario == 'failedEdit',
+              },
+            ],
+          },
+        });
+        cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+        await pumpEventQueue();
+
+        final plan = transcript.liveItems
+            .map((entry) => entry.$2)
+            .whereType<PlanItem>()
+            .single;
+        expect(plan.status, PlanStatus.drafting, reason: scenario);
+        kernel.dispose();
+      }
+    });
+
+    test('a plan written without ExitPlanMode is not put to the user by a '
+        'stopped or failed turn, nor by an ordinary one', () async {
+      Future<void> stopped({required bool failure}) async {
+        final cli = FakeCli();
+        final (:kernel, :transcript, events: _) = claude(cli);
+        kernel.mode.select('plan');
+        kernel.send(const KernelTurn(id: 'u1', text: 'plan it'));
+        await pumpEventQueue();
+        const planFile = '/home/me/.claude/plans/tall-input.md';
+        cli.push({
+          'type': 'assistant',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'msg-w1',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'w1',
+                'name': 'Write',
+                'input': {'file_path': planFile, 'content': '# Grow'},
+              },
+            ],
+          },
+        });
+        cli.push({
+          'type': 'user',
+          'parent_tool_use_id': null,
+          'message': {
+            'role': 'user',
+            'content': [
+              {'type': 'tool_result', 'tool_use_id': 'w1', 'content': 'ok'},
+            ],
+          },
+        });
+        await pumpEventQueue();
+        // Stopped by the user, or failed: the draft stays a draft.
+        if (failure) {
+          cli.push({
+            'type': 'result',
+            'subtype': 'error_during_execution',
+            'is_error': true,
+          });
+        } else {
+          kernel.cancel();
+        }
+        await pumpEventQueue();
+        final plan = transcript.liveItems
+            .map((entry) => entry.$2)
+            .whereType<PlanItem>()
+            .single;
+        expect(plan.status, PlanStatus.drafting);
+        kernel.dispose();
+      }
+
+      await stopped(failure: true);
+      await stopped(failure: false);
+    });
+
+    test('an ordinary turn in agent mode does not put a plan file to the '
+        'user, even if a later read-only turn runs in plan mode', () async {
+      final cli = FakeCli();
+      final (:kernel, :transcript, events: _) = claude(cli);
+      kernel.send(const KernelTurn(id: 'u1', text: 'write the file'));
+      await pumpEventQueue();
+      const planFile = '/home/me/.claude/plans/tall-input.md';
+      cli.push({
+        'type': 'assistant',
+        'parent_tool_use_id': null,
+        'message': {
+          'id': 'msg-w1',
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 'w1',
+              'name': 'Write',
+              'input': {'file_path': planFile, 'content': '# Grow'},
+            },
+          ],
+        },
+      });
+      cli.push({
+        'type': 'user',
+        'parent_tool_use_id': null,
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'tool_result', 'tool_use_id': 'w1', 'content': 'ok'},
+          ],
+        },
+      });
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      // Not in plan mode: nothing is put to the user.
+      var plan = transcript.liveItems
+          .map((entry) => entry.$2)
+          .whereType<PlanItem>()
+          .single;
+      expect(plan.status, PlanStatus.drafting);
+
+      // Switching to plan mode for a read-only turn does not promote that
+      // earlier Agent-mode file.
+      kernel.mode.select('plan');
+      kernel.send(const KernelTurn(id: 'u2', text: 'just read the code'));
+      await pumpEventQueue();
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      plan = transcript.liveItems
+          .map((entry) => entry.$2)
+          .whereType<PlanItem>()
+          .single;
+      expect(plan.status, PlanStatus.drafting);
+      kernel.dispose();
+    });
+
+    test('a plan draft is not put to the user while a question awaits the '
+        'user', () async {
+      final cli = FakeCli();
+      final (:kernel, :transcript, events: _) = claude(cli);
+      kernel.mode.select('plan');
+      kernel.send(const KernelTurn(id: 'u1', text: 'plan it'));
+      await pumpEventQueue();
+      const planFile = '/home/me/.claude/plans/tall-input.md';
+      cli.push({
+        'type': 'assistant',
+        'parent_tool_use_id': null,
+        'message': {
+          'id': 'msg-w1',
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 'w1',
+              'name': 'Write',
+              'input': {'file_path': planFile, 'content': '# Grow'},
+            },
+          ],
+        },
+      });
+      cli.push({
+        'type': 'user',
+        'parent_tool_use_id': null,
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'tool_result', 'tool_use_id': 'w1', 'content': 'ok'},
+          ],
+        },
+      });
+      // The model asks a question: a permission request waits on the user.
+      cli.push({
+        'type': 'control_request',
+        'request_id': 'q1',
+        'request': {
+          'subtype': 'can_use_tool',
+          'tool_name': 'AskUserQuestion',
+          'input': {
+            'questions': [
+              {
+                'question': 'Red or blue?',
+                'header': 'Color',
+                'options': [
+                  {'label': 'Red', 'description': ''},
+                  {'label': 'Blue', 'description': ''},
+                ],
+                'multiSelect': false,
+              },
+            ],
+          },
+        },
+      });
+      await pumpEventQueue();
+      expect(transcript.pendingInteraction, isA<QuestionRequest>());
+
+      // Even if the turn ends while the question is still open, the draft
+      // stays a draft.
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+
+      final plan = transcript.liveItems
+          .map((entry) => entry.$2)
+          .whereType<PlanItem>()
+          .single;
+      expect(plan.status, PlanStatus.drafting);
+      kernel.dispose();
+    });
+
     test('a plan sent rather than written, in plan mode the model entered '
         'from Agent, is put to the user all the same', () async {
       // As the CLI tells it: the plan in the call alone, no file named,
