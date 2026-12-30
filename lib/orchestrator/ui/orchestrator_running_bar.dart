@@ -7,6 +7,7 @@ import '../../base/give_way_row.dart';
 import '../../chat/panels/panel_card.dart' show DockBar, DockRadius;
 import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/kernel_switch_block.dart' show KernelSwitchEndpoint;
+import '../../chat/widgets/shimmer_text.dart';
 import '../../icons/brand_logos.dart' show BrandLogo, ClaudeColorLogo;
 import '../../kernel/plugins/kernel_plugin_manager.dart';
 import '../../kernel/plugins/plugin_icon.dart' show buildPluginIcon;
@@ -548,16 +549,15 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
           GiveWay(
             Padding(
               padding: EdgeInsetsDirectional.only(start: overflow > 0 ? 0 : 7),
-              child: Text(
+              child: ShimmerText(
                 l10n.orchestratorRunningCount(summary.runningCount),
                 key: const ValueKey('orchestrator-running-label'),
-                maxLines: 1,
-                softWrap: false,
-                style: TextStyle(
-                  color: AppColors.textPrimary,
+                ellipsis: false,
+                padding: EdgeInsets.zero,
+                style: const TextStyle(
                   fontSize: DockBar.fontSize,
                   fontWeight: FontWeight.w500,
-                  fontFeatures: const [FontFeature.tabularFigures()],
+                  fontFeatures: [FontFeature.tabularFigures()],
                 ),
               ),
             ),
