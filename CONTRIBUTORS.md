@@ -4,7 +4,7 @@
 
 Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-dev/baocode) are scored by **Value × Taste × Craftsmanship** — never by LOC or raw PR count. See [`docs/contributor-scoring.md`](docs/contributor-scoring.md) for the full rubric and anti-gaming rules.
 
-> **Snapshot (2026-12-30)**: **100** community contributors · **185** credited PRs · **175** accepted issues (**49** root-cause) · **13578.3** total points · Tiers: S=10, A=13, B=21, C=56
+> **Snapshot (2026-12-30)**: **100** community contributors · **186** credited PRs · **175** accepted issues (**49** root-cause) · **13626.3** total points · Tiers: S=10, A=14, B=20, C=56
 
 ## Community Leaderboard
 
@@ -33,14 +33,14 @@ Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-de
 | 21 | [@ATCG0and1](https://github.com/ATCG0and1) | **A** | **133.5** | 1 | 1 | 90 | 18 | 0% | `kernels` | [#1727](https://github.com/baocode-dev/baocode/pull/1727) fix(plugins): prevent ENOENT saving Antigravity… |
 | 22 | [@Michael-py001](https://github.com/Michael-py001) | **B** | **125.6** | 2 | 6 | 69 | 13 | 0% | `editor`, `l10n`, `settings` | [#1310](https://github.com/baocode-dev/baocode/pull/1310) feat(git): auto-fetch on an interval so behind … |
 | 23 | [@xzitzx](https://github.com/xzitzx) | **A** | **124.1** | 2 | 0 | 79.5 | 16 | 0% | `l10n`, `remote`, `settings` | [#1344](https://github.com/baocode-dev/baocode/pull/1344) fix(remote): prune old baocode-server builds |
-| 24 | [@Sxuan-Coder](https://github.com/Sxuan-Coder) | **A** | **114.8** | 2 | 0 | 76 | 14 | 50% | `chat`, `l10n`, `workbench` | [#528](https://github.com/baocode-dev/baocode/pull/528) /btw: ask on the side in a conversation of its … |
-| 25 | [@duzefu](https://github.com/duzefu) | **B** | **109.6** | 2 | 1 | 70.5 | 14 | 0% | `editor`, `l10n`, `chat` | [#1358](https://github.com/baocode-dev/baocode/pull/1358) fix(chat): resolve remote ~/ and support direct… |
-| 26 | [@wzh2545498854](https://github.com/wzh2545498854) | **B** | **105** | 0 | 21 | — | — | — | — | 21 accepted issues |
-| 27 | [@payAgain](https://github.com/payAgain) | **A** | **87** | 1 | 1 | 82 | 16 | 100% | — | [#1746](https://github.com/baocode-dev/baocode/pull/1746) feat(sidebar): import dropped folders as chat p… |
-| 28 | [@Jialeiv](https://github.com/Jialeiv) | **A** | **81** | 1 | 0 | 90 | 18 | 0% | `workbench`, `kernels` | [#1487](https://github.com/baocode-dev/baocode/pull/1487) fix(claude_code): preserve \[1m\] model launch, c… |
-| 29 | [@duyaofei](https://github.com/duyaofei) | **B** | **73.4** | 1 | 1 | 76 | 16 | 0% | — | [#1305](https://github.com/baocode-dev/baocode/pull/1305) fix(appearance): resolve Linux code fonts under… |
-| 30 | [@wangbingnan136](https://github.com/wangbingnan136) | **B** | **71.2** | 1 | 0 | 73 | 14 | 0% | `kernels` | [#1680](https://github.com/baocode-dev/baocode/pull/1680) fix(codex): restore native history and rewind p… |
-| 31 | [@lkfd246](https://github.com/lkfd246) | **B** | **69.8** | 1 | 1 | 72 | 14 | 0% | `l10n`, `workbench` | [#1703](https://github.com/baocode-dev/baocode/pull/1703) feat(sidebar): add an optional folder tree for … |
+| 24 | [@lkfd246](https://github.com/lkfd246) | **A** | **117.8** | 2 | 1 | 76 | 15 | 50% | `l10n`, `workbench` | [#1703](https://github.com/baocode-dev/baocode/pull/1703) feat(sidebar): add an optional folder tree for … |
+| 25 | [@Sxuan-Coder](https://github.com/Sxuan-Coder) | **A** | **114.8** | 2 | 0 | 76 | 14 | 50% | `chat`, `l10n`, `workbench` | [#528](https://github.com/baocode-dev/baocode/pull/528) /btw: ask on the side in a conversation of its … |
+| 26 | [@duzefu](https://github.com/duzefu) | **B** | **109.6** | 2 | 1 | 70.5 | 14 | 0% | `editor`, `l10n`, `chat` | [#1358](https://github.com/baocode-dev/baocode/pull/1358) fix(chat): resolve remote ~/ and support direct… |
+| 27 | [@wzh2545498854](https://github.com/wzh2545498854) | **B** | **105** | 0 | 21 | — | — | — | — | 21 accepted issues |
+| 28 | [@payAgain](https://github.com/payAgain) | **A** | **87** | 1 | 1 | 82 | 16 | 100% | — | [#1746](https://github.com/baocode-dev/baocode/pull/1746) feat(sidebar): import dropped folders as chat p… |
+| 29 | [@Jialeiv](https://github.com/Jialeiv) | **A** | **81** | 1 | 0 | 90 | 18 | 0% | `workbench`, `kernels` | [#1487](https://github.com/baocode-dev/baocode/pull/1487) fix(claude_code): preserve \[1m\] model launch, c… |
+| 30 | [@duyaofei](https://github.com/duyaofei) | **B** | **73.4** | 1 | 1 | 76 | 16 | 0% | — | [#1305](https://github.com/baocode-dev/baocode/pull/1305) fix(appearance): resolve Linux code fonts under… |
+| 31 | [@wangbingnan136](https://github.com/wangbingnan136) | **B** | **71.2** | 1 | 0 | 73 | 14 | 0% | `kernels` | [#1680](https://github.com/baocode-dev/baocode/pull/1680) fix(codex): restore native history and rewind p… |
 | 32 | [@VietHann](https://github.com/VietHann) | **B** | **60.4** | 1 | 2 | 56 | 13 | 0% | — | [#1239](https://github.com/baocode-dev/baocode/pull/1239) feat(l10n): add complete Vietnamese localization |
 | 33 | [@Acteryth](https://github.com/Acteryth) | **B** | **58.4** | 1 | 1 | 89 | 19 | 100% | — | [#1938](https://github.com/baocode-dev/baocode/pull/1938) fix(codex): use exhausted windows for the quota… |
 | 34 | [@AllinProgram](https://github.com/AllinProgram) | **B** | **54.8** | 2 | 0 | 66.5 | 13.5 | 50% | `kernels`, `ci-tooling` | [#1335](https://github.com/baocode-dev/baocode/pull/1335) fix(models): update catalog, prices, bundled sk… |

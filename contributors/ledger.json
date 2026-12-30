@@ -5,19 +5,19 @@
     "leookun",
     "kun6687"
   ],
-  "updatedAt": "2026-12-30T07:12:06.708Z",
+  "updatedAt": "2026-12-30T07:48:22.224Z",
   "summary": {
     "totalContributors": 100,
-    "totalContributions": 360,
-    "totalPrs": 185,
-    "totalMergedPrs": 185,
+    "totalContributions": 361,
+    "totalPrs": 186,
+    "totalMergedPrs": 186,
     "totalIssues": 175,
     "totalRootCauseIssues": 49,
-    "totalPoints": 13578.3,
+    "totalPoints": 13626.3,
     "tiers": {
       "S": 10,
-      "A": 13,
-      "B": 21,
+      "A": 14,
+      "B": 20,
       "C": 56
     }
   },
@@ -1142,6 +1142,48 @@
       ]
     },
     {
+      "login": "lkfd246",
+      "tier": "A",
+      "totalPoints": 117.8,
+      "prPoints": 112.8,
+      "issuePoints": 5,
+      "prCount": 2,
+      "mergedPrCount": 2,
+      "supersededPrCount": 0,
+      "issueCount": 1,
+      "rootCauseIssueCount": 0,
+      "avgQuality": 76,
+      "avgDesign": 15,
+      "cleanMergeRate": 0.5,
+      "specialties": [
+        "l10n",
+        "workbench"
+      ],
+      "lastActiveAt": "2026-12-30T07:47:24Z",
+      "highlights": [
+        {
+          "id": "pr#1703",
+          "number": 1703,
+          "title": "feat(sidebar): add an optional folder tree for local projects",
+          "points": 64.8,
+          "quality": 72,
+          "tier": "standard",
+          "polish": "minor",
+          "summary": "侧栏可选本地项目文件夹树，路径归一化干净且361行测试；树态禁拖拽。"
+        },
+        {
+          "id": "pr#1961",
+          "number": 1961,
+          "title": "fix(sidebar): align sibling folder and project labels in tree view",
+          "points": 48,
+          "quality": 80,
+          "tier": "small",
+          "polish": "clean",
+          "summary": "对齐文件夹树同级目录与项目图标槽位、字形缩放及标签样式，单点克制改动且补齐折叠前后位置与样式回归断言，无返工直接合入。"
+        }
+      ]
+    },
+    {
       "login": "Sxuan-Coder",
       "tier": "A",
       "totalPoints": 114.8,
@@ -1363,38 +1405,6 @@
           "tier": "major",
           "polish": "major",
           "summary": "补Codex历史回放与分页回退及大量测试；因冲突与叠加PR被#1778重移植替代。"
-        }
-      ]
-    },
-    {
-      "login": "lkfd246",
-      "tier": "B",
-      "totalPoints": 69.8,
-      "prPoints": 64.8,
-      "issuePoints": 5,
-      "prCount": 1,
-      "mergedPrCount": 1,
-      "supersededPrCount": 0,
-      "issueCount": 1,
-      "rootCauseIssueCount": 0,
-      "avgQuality": 72,
-      "avgDesign": 14,
-      "cleanMergeRate": 0,
-      "specialties": [
-        "l10n",
-        "workbench"
-      ],
-      "lastActiveAt": "2026-12-25T13:53:51Z",
-      "highlights": [
-        {
-          "id": "pr#1703",
-          "number": 1703,
-          "title": "feat(sidebar): add an optional folder tree for local projects",
-          "points": 64.8,
-          "quality": 72,
-          "tier": "standard",
-          "polish": "minor",
-          "summary": "侧栏可选本地项目文件夹树，路径归一化干净且361行测试；树态禁拖拽。"
         }
       ]
     },
@@ -2820,6 +2830,43 @@
       "multiplier": 1,
       "polishFactor": 0.9,
       "points": 71.1
+    },
+    {
+      "id": "pr#1961",
+      "kind": "pr",
+      "number": 1961,
+      "author": "lkfd246",
+      "title": "fix(sidebar): align sibling folder and project labels in tree view",
+      "state": "merged",
+      "mergedAt": "2026-12-30T07:47:24Z",
+      "mergeSha": "ebc28c3f3019",
+      "filesChanged": 2,
+      "additions": 28,
+      "deletions": 11,
+      "testFilesCount": 1,
+      "files": [
+        "lib/sidebar/sidebar.dart",
+        "test/sidebar_test.dart"
+      ],
+      "linkedIssues": [
+        1702
+      ],
+      "rubric": {
+        "impact": 12,
+        "design": 16,
+        "craft": 16,
+        "verification": 17,
+        "scope": 19
+      },
+      "tier": "small",
+      "polish": "clean",
+      "scoringMode": "ai",
+      "scoredBy": "neon+deepseek",
+      "summary": "对齐文件夹树同级目录与项目图标槽位、字形缩放及标签样式，单点克制改动且补齐折叠前后位置与样式回归断言，无返工直接合入。",
+      "quality": 80,
+      "multiplier": 0.6,
+      "polishFactor": 1,
+      "points": 48
     },
     {
       "id": "pr#1948",
