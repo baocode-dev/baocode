@@ -1029,63 +1029,53 @@ class _HandedRow extends StatelessWidget {
           child: LayoutBuilder(
             builder: (context, constraints) {
               final hasStop = !waiting && onStop != null;
-              final trailingReserve = hasStop ? 22.0 : 0.0;
+              final trailingReserve = hasStop
+                  ? (ThemeSurfaceStyle.current != null ? 26.0 : 22.0)
+                  : 0.0;
               final bodyWidth = (constraints.maxWidth - trailingReserve).clamp(
                 0.0,
                 double.infinity,
               );
-              final statusMaxWidth = (bodyWidth - 8).clamp(0.0, double.infinity) * 0.5;
+              final statusMaxWidth =
+                  (bodyWidth - 8).clamp(0.0, double.infinity) * 0.5;
               return Row(
                 children: [
                   Expanded(
                     child: LayoutBuilder(
-                      builder: (context, titleConstraints) => Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              conversation.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: AppColors.text,
-                                fontSize: DockBar.fontSize,
+                      builder: (context, titleConstraints) {
+                        final noteMaxWidth = titleConstraints.maxWidth / 2;
+                        return Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                conversation.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  color: AppColors.text,
+                                  fontSize: DockBar.fontSize,
+                                ),
                               ),
                             ),
-                          ),
-                          // At most half of it, the title having the rest —
-                          // matching [_TaskRow].
-                          if (model != null || detail != null)
-                            ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxWidth: titleConstraints.maxWidth / 2,
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.only(left: 6),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    // The model it works on, faint: what the
-                                    // user follows.
-                                    if (model case final model?)
-                                      Flexible(
-                                        child: Text(
-                                          '· $model',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            color: AppColors.textFaint,
-                                            fontSize: DockBar.fontSize,
-                                          ),
-                                        ),
-                                      ),
-                                    if (model != null && detail != null)
-                                      const SizedBox(width: 6),
-                                    if (detail case final detail?)
-                                      Flexible(
-                                        child: FlipSwitcher(
+                            // At most half of it, the title having the rest —
+                            // matching [_TaskRow].
+                            if ((model != null || detail != null) &&
+                                noteMaxWidth > 24)
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxWidth: noteMaxWidth,
+                                ),
+                                child: Padding(
+                                  padding: const EdgeInsets.only(left: 6),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      // The model it works on, faint: what the
+                                      // user follows.
+                                      if (model case final model?)
+                                        Flexible(
                                           child: Text(
-                                            '· $detail',
-                                            key: ValueKey(detail),
+                                            '· $model',
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
@@ -1094,13 +1084,30 @@ class _HandedRow extends StatelessWidget {
                                             ),
                                           ),
                                         ),
-                                      ),
-                                  ],
+                                      if (model != null && detail != null)
+                                        const SizedBox(width: 6),
+                                      if (detail case final detail?)
+                                        Flexible(
+                                          child: FlipSwitcher(
+                                            child: Text(
+                                              '· $detail',
+                                              key: ValueKey(detail),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                color: AppColors.textFaint,
+                                                fontSize: DockBar.fontSize,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
                                 ),
                               ),
-                            ),
-                        ],
-                      ),
+                          ],
+                        );
+                      },
                     ),
                   ),
                   const SizedBox(width: 8),

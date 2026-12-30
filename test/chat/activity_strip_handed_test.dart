@@ -4,6 +4,8 @@ import 'package:baocode/chat/session_links.dart';
 import 'package:baocode/ide/ide_menu.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/app_localizations.dart';
+import 'package:baocode/theme/theme_surface_style.dart';
+import 'package:baocode/theme/workbench_theme.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -584,6 +586,51 @@ void main() {
         onStopHanded: (_) {},
       );
       expect(tester.takeException(), isNull, reason: 'locale=$locale');
+    }
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('running handed row with ThemeSurfaceStyle never overflows in '
+      'narrow and ultra-narrow panes across locales', (tester) async {
+    final previous = WorkbenchThemeService.instance;
+    final themes = WorkbenchThemeService()
+      ..restore(setting: ThemeSettingDefaults.colorThemeObsidianIndigo);
+    WorkbenchThemeService.instance = themes;
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      WorkbenchThemeService.instance = previous;
+      themes.dispose();
+    });
+    await tester.runAsync(themes.initialize);
+    expect(ThemeSurfaceStyle.current, isNotNull);
+
+    const solo = [
+      HandedConversation(
+        id: 'r1',
+        title: 'Very long sub-conversation title about refactoring auth flow',
+        status: HandedStatus.running,
+        model: 'Claude Sonnet 4.5 Extended',
+        detail: 'Editing lib/chat/panels/very_long_activity_strip_file.dart',
+      ),
+    ];
+
+    for (final width in const [240.0, 140.0]) {
+      for (final locale in const [Locale('en'), Locale('vi'), Locale('zh')]) {
+        await pumpStrip(
+          tester,
+          solo,
+          width: width,
+          locale: locale,
+          onOpenHanded: (_) {},
+          onStopHanded: (_) {},
+        );
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'optical width=$width locale=$locale',
+        );
+      }
     }
 
     await tester.pumpWidget(const SizedBox());
