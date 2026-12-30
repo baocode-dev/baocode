@@ -1012,6 +1012,10 @@ void main() {
       expect(panel.isShown, isTrue);
       expect(panel.tabsOf(session).section, SidePanelSection.orchestrator);
       expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
       expect(
         find.byKey(const ValueKey('orchestrator-member-backend')),
         findsOneWidget,
@@ -1211,12 +1215,20 @@ void main() {
         await tester.pump(const Duration(milliseconds: 60));
       }
 
-      // Open the right Orchestrator side panel.
-      await tester.tap(find.byKey(const ValueKey('orchestrator-running-bar')));
-      for (var i = 0; i < 6; i++) {
-        await tester.pump(const Duration(milliseconds: 60));
+      // Ensure the right Orchestrator side panel is open and switch to Agents.
+      if (find.byType(OrchestratorSidePanel).evaluate().isEmpty) {
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-running-bar')),
+        );
+        for (var i = 0; i < 6; i++) {
+          await tester.pump(const Duration(milliseconds: 60));
+        }
       }
       expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
 
       final coordChatFinder = find.byWidgetPredicate(
         (w) => w is ChatScreen && identical(w.session, coordSession),
@@ -1569,12 +1581,20 @@ void main() {
         await tester.pump(const Duration(milliseconds: 60));
       }
 
-      // Open Orchestrator side panel.
-      await tester.tap(find.byKey(const ValueKey('orchestrator-running-bar')));
-      for (var i = 0; i < 6; i++) {
-        await tester.pump(const Duration(milliseconds: 60));
+      // Ensure the Orchestrator side panel is open and switch to Agents.
+      if (find.byType(OrchestratorSidePanel).evaluate().isEmpty) {
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-running-bar')),
+        );
+        for (var i = 0; i < 6; i++) {
+          await tester.pump(const Duration(milliseconds: 60));
+        }
       }
       expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
       expect(coordSession.selected(KernelChoiceKind.model), 'claude-opus-4-6');
 
       // 1. Switch to rev-neon-b3 (plugin model on claude-code) -> composer
