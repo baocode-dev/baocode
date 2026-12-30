@@ -3194,7 +3194,7 @@ void main() {
       // Overflow cliff check: when totalMemberCount exceeds cap, "+N" width
       // is accounted for so the row doesn't spill past availableWidth.
       final capWithoutOverflow = computeOrchestratorVisibleIconCap(
-        availableWidth: 350,
+        availableWidth: 330,
         candidateCount: 5,
         totalMemberCount: 5,
         hasTitle: true,
@@ -3202,7 +3202,7 @@ void main() {
         interactive: true,
       );
       final capWithOverflow = computeOrchestratorVisibleIconCap(
-        availableWidth: 350,
+        availableWidth: 330,
         candidateCount: 5,
         totalMemberCount: 6,
         hasTitle: true,
@@ -3211,6 +3211,51 @@ void main() {
       );
       expect(capWithoutOverflow, 5);
       expect(capWithOverflow, lessThan(capWithoutOverflow));
+
+      // Higher textScale and multi-digit counts tighten or hide the badge stack
+      // so the left ticker and right count never get squeezed.
+      final capAt1x = computeOrchestratorVisibleIconCap(
+        availableWidth: 300,
+        candidateCount: 5,
+        totalMemberCount: 8,
+        runningCount: 2,
+        hasTitle: true,
+        hasWarning: false,
+        interactive: true,
+        textScale: 1.0,
+      );
+      final capAt2x = computeOrchestratorVisibleIconCap(
+        availableWidth: 300,
+        candidateCount: 5,
+        totalMemberCount: 8,
+        runningCount: 2,
+        hasTitle: true,
+        hasWarning: false,
+        interactive: true,
+        textScale: 2.0,
+      );
+      expect(capAt1x, greaterThan(0));
+      expect(capAt2x, 0);
+
+      final capSingleDigit = computeOrchestratorVisibleIconCap(
+        availableWidth: 300,
+        candidateCount: 5,
+        totalMemberCount: 8,
+        runningCount: 2,
+        hasTitle: true,
+        hasWarning: false,
+        interactive: true,
+      );
+      final capThreeDigits = computeOrchestratorVisibleIconCap(
+        availableWidth: 300,
+        candidateCount: 5,
+        totalMemberCount: 104,
+        runningCount: 104,
+        hasTitle: true,
+        hasWarning: false,
+        interactive: true,
+      );
+      expect(capThreeDigits, lessThan(capSingleDigit));
 
       // Warning and ticker tighten the icon budget on mid-width containers.
       final capPlain = computeOrchestratorVisibleIconCap(

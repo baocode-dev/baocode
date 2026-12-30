@@ -235,6 +235,9 @@ class _RunningTickerTracker {
   int _lastSeenBoardSeq = 0;
   bool _initialized = false;
   _RunningTicker? _current;
+  int _resetGeneration = 0;
+
+  int get resetGeneration => _resetGeneration;
 
   void reset() {
     _lastActivities.clear();
@@ -250,13 +253,29 @@ class _RunningTickerTracker {
     }
 
     final messages = snapshot.messages;
-    final latestSeq = messages.isEmpty ? 0 : messages.last.seq;
+    // Scan all messages for the true max seq rather than assuming ascending
+    // order (OrchestratorEventFolder._messagesSortedBySeq can be false).
+    var maxSeq = 0;
+    for (final msg in messages) {
+      if (msg.seq > maxSeq) maxSeq = msg.seq;
+    }
+
+    if (maxSeq < _lastSeenBoardSeq) {
+      // Board was cleared, reloaded, or replaced with an earlier sequence:
+      // discard all prior activities and pinned ticker before any early exit
+      // so stale state never leaks across boards or swallows new low-seq posts.
+      _lastActivities.clear();
+      _current = null;
+      _initialized = false;
+      _lastSeenBoardSeq = maxSeq;
+      _resetGeneration++;
+    }
 
     if (snapshot.runningCount <= 0) {
       _lastActivities.clear();
       _current = null;
-      if (latestSeq > _lastSeenBoardSeq) {
-        _lastSeenBoardSeq = latestSeq;
+      if (maxSeq > _lastSeenBoardSeq) {
+        _lastSeenBoardSeq = maxSeq;
       }
       _initialized = false;
       return null;
@@ -271,17 +290,19 @@ class _RunningTickerTracker {
       }
     }
 
-    // 1. Scan only newly appended board messages since _lastSeenBoardSeq.
+    // 1. Scan all messages above _lastSeenBoardSeq without assuming sorted
+    //    order, picking the highest-seq non-brief post from a working worker.
     _RunningTicker? freshBoardTicker;
-    if (latestSeq > _lastSeenBoardSeq) {
-      for (var i = messages.length - 1; i >= 0; i--) {
-        final msg = messages[i];
-        if (msg.seq <= _lastSeenBoardSeq) break;
+    if (maxSeq > _lastSeenBoardSeq) {
+      var bestFreshSeq = _lastSeenBoardSeq;
+      for (final msg in messages) {
+        if (msg.seq <= _lastSeenBoardSeq || msg.seq < bestFreshSeq) continue;
         if (msg.isBrief) continue;
         final member = workingByLower[msg.from.toLowerCase()];
         if (member == null) continue;
         final summary = _cleanBoardPostSummary(msg.text);
         if (summary.isEmpty) continue;
+        bestFreshSeq = msg.seq;
         freshBoardTicker = _RunningTicker(
           kernelId: resolveOrchestratorAgentKernelId(
             agent: member.agent,
@@ -292,12 +313,8 @@ class _RunningTickerTracker {
           kind: _RunningTickerKind.boardMessage,
           boardSeq: msg.seq,
         );
-        break;
       }
-      _lastSeenBoardSeq = latestSeq;
-    } else if (latestSeq < _lastSeenBoardSeq) {
-      // Board was cleared / reset.
-      _lastSeenBoardSeq = latestSeq;
+      _lastSeenBoardSeq = maxSeq;
     }
 
     // 2. Detect newly changed non-empty currentActivity on any working worker.
@@ -422,14 +439,16 @@ class _RunningTickerTracker {
       }
     }
 
-    for (var i = messages.length - 1; i >= 0; i--) {
-      final msg = messages[i];
-      if (msg.isBrief) continue;
+    _RunningTicker? latestBoardFallback;
+    var bestFallbackSeq = -1;
+    for (final msg in messages) {
+      if (msg.isBrief || msg.seq < bestFallbackSeq) continue;
       final member = workingByLower[msg.from.toLowerCase()];
       if (member == null) continue;
       final summary = _cleanBoardPostSummary(msg.text);
       if (summary.isEmpty) continue;
-      return _current = _RunningTicker(
+      bestFallbackSeq = msg.seq;
+      latestBoardFallback = _RunningTicker(
         kernelId: resolveOrchestratorAgentKernelId(
           agent: member.agent,
           model: member.model,
@@ -439,6 +458,9 @@ class _RunningTickerTracker {
         kind: _RunningTickerKind.boardMessage,
         boardSeq: msg.seq,
       );
+    }
+    if (latestBoardFallback != null) {
+      return _current = latestBoardFallback;
     }
 
     for (final m in workingMembers) {
@@ -651,6 +673,8 @@ _RunningBarSummary _computeRunningBarSummary(
 /// The cap stays within `[0, OrchestratorRunningBar.maxVisibleIcons]` when
 /// [candidateCount] > 0 (or `0` when [candidateCount] <= 0), balancing:
 /// - generous reading room for the left 3D-flipping live activity ticker,
+/// - [textScale]-scaled text reserves (including multi-digit count and `+N`
+///   widths),
 /// - a restrained visual share (~28% of inner width, matching
 ///   [StepWebIcons.defaultMax] = 5 icons at normal chat widths), and
 /// - never squeezing the fixed right-side running count or the left ticker on
@@ -661,9 +685,11 @@ int computeOrchestratorVisibleIconCap({
   required double availableWidth,
   required int candidateCount,
   required int totalMemberCount,
+  int? runningCount,
   required bool hasTitle,
   required bool hasWarning,
   required bool interactive,
+  double textScale = 1.0,
 }) {
   if (candidateCount <= 0) return 0;
   final maxCap = math.min(
@@ -673,24 +699,36 @@ int computeOrchestratorVisibleIconCap({
   if (!availableWidth.isFinite) return maxCap;
   if (availableWidth <= 0) return 0;
 
+  final scale = textScale.isFinite && textScale > 1.0 ? textScale : 1.0;
   const badgeSize = _KernelBadgeStack.badgeSize;
   const step = _KernelBadgeStack.step;
-  const countLabelReserve = 78.0;
-  const overflowReserve = 30.0;
-  const tickerReserve = 148.0;
-  const warningReserve = 82.0;
+  final countDigits = math.max(
+    1,
+    math.max(0, runningCount ?? totalMemberCount).toString().length,
+  );
+  final countLabelReserve = (70.0 + math.max(0, countDigits - 1) * 7.5) * scale;
+  final minTickerReserve = 76.0 * scale;
+  final maxTickerReserve = 148.0 * scale;
+  final warningReserve = 15.0 + 67.0 * scale;
   const chevronReserve = 22.0;
   const clusterGapReserve = 14.0;
   const maxStackWidthRatio = 0.28;
 
+  double overflowWidth(int k) {
+    final hidden = totalMemberCount - k;
+    if (hidden <= 0) return 0.0;
+    final digits = hidden.toString().length;
+    return 5.0 + (11.0 + digits * 7.5) * scale;
+  }
+
   double occupiedWidth(int k) {
     final stackWidth = badgeSize + (k - 1) * step;
-    return stackWidth + (k < totalMemberCount ? overflowReserve : 0.0);
+    return stackWidth + overflowWidth(k);
   }
 
   // Never shrink to a smaller cap whose "+N" overflow tag makes the
   // icon+overflow cluster wider than simply rendering all candidate badges
-  // (e.g., 1 badge + "+1" = 52px vs. 2 badges = 37px, or 3 badges = 52px).
+  // (e.g., 1 badge + "+1" vs. 2 or 3 badges without "+N").
   var narrowestCap = 1;
   var narrowestWidth = occupiedWidth(1);
   for (var k = 2; k <= maxCap; k++) {
@@ -704,7 +742,10 @@ int computeOrchestratorVisibleIconCap({
   // Reserve room for the left 3D-flipping ticker (indicated by [hasTitle])
   // without starving either the ticker or the fixed right-side running count.
   final effectiveTickerReserve = hasTitle
-      ? math.min(tickerReserve, math.max(76.0, availableWidth * 0.36))
+      ? math.min(
+          maxTickerReserve,
+          math.max(minTickerReserve, availableWidth * 0.36),
+        )
       : 0.0;
   final fixedReserve =
       countLabelReserve +
@@ -757,7 +798,9 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
   final _RunningTickerTracker _tickerTracker = _RunningTickerTracker();
   _RunningBarSummary _summary = _RunningBarSummary.hidden;
   OrchestratorSnapshot? _lastSnapshot;
+  String? _lastBoardKey;
   bool _lastEnabled = false;
+  int _boardGeneration = 0;
 
   @override
   void initState() {
@@ -769,28 +812,49 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
     if (runtime == null) {
       _tickerTracker.reset();
       _lastSnapshot = null;
+      _lastBoardKey = null;
       _lastEnabled = false;
       _summary = _RunningBarSummary.hidden;
       return;
     }
+    final boardKey = runtime.boardKey;
+    final boardChanged = _lastBoardKey != null && boardKey != _lastBoardKey;
+    if (boardChanged) {
+      _tickerTracker.reset();
+      _boardGeneration++;
+    }
+    _lastBoardKey = boardKey;
     final snapshot = runtime.snapshot;
     final enabled = runtime.isEnabled;
-    if (identical(snapshot, _lastSnapshot) && enabled == _lastEnabled) {
+    if (!boardChanged &&
+        identical(snapshot, _lastSnapshot) &&
+        enabled == _lastEnabled) {
       return;
     }
     _lastSnapshot = snapshot;
     _lastEnabled = enabled;
+    final prevResetGen = _tickerTracker.resetGeneration;
     _summary = _computeRunningBarSummary(
       snapshot,
       enabled: enabled,
       tickerTracker: _tickerTracker,
     );
+    if (!boardChanged && _tickerTracker.resetGeneration != prevResetGen) {
+      _boardGeneration++;
+    }
   }
 
-  void _attachRuntime(OrchestratorRuntime? runtime) {
+  void _attachRuntime(
+    OrchestratorRuntime? runtime, {
+    bool bumpGeneration = false,
+  }) {
+    if (bumpGeneration) {
+      _boardGeneration++;
+    }
     _tickerTracker.reset();
     runtime?.addListener(_onRuntimeChanged);
     _lastSnapshot = null;
+    _lastBoardKey = runtime?.boardKey;
     _syncSummaryFrom(runtime);
   }
 
@@ -798,19 +862,33 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
     if (!mounted) return;
     final runtime = widget.runtime;
     if (runtime == null) return;
+    final boardKey = runtime.boardKey;
+    final boardChanged = _lastBoardKey != null && boardKey != _lastBoardKey;
+    if (boardChanged) {
+      _tickerTracker.reset();
+      _boardGeneration++;
+    }
+    _lastBoardKey = boardKey;
     final snapshot = runtime.snapshot;
     final enabled = runtime.isEnabled;
-    if (identical(snapshot, _lastSnapshot) && enabled == _lastEnabled) {
+    if (!boardChanged &&
+        identical(snapshot, _lastSnapshot) &&
+        enabled == _lastEnabled) {
       return;
     }
     _lastSnapshot = snapshot;
     _lastEnabled = enabled;
+    final prevResetGen = _tickerTracker.resetGeneration;
     final next = _computeRunningBarSummary(
       snapshot,
       enabled: enabled,
       tickerTracker: _tickerTracker,
     );
-    if (next == _summary) return;
+    final trackerReset = _tickerTracker.resetGeneration != prevResetGen;
+    if (trackerReset && !boardChanged) {
+      _boardGeneration++;
+    }
+    if (!boardChanged && !trackerReset && next == _summary) return;
     setState(() => _summary = next);
   }
 
@@ -819,7 +897,7 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.runtime, widget.runtime)) {
       oldWidget.runtime?.removeListener(_onRuntimeChanged);
-      _attachRuntime(widget.runtime);
+      _attachRuntime(widget.runtime, bumpGeneration: true);
     } else {
       _syncSummaryFrom(widget.runtime);
     }
@@ -958,14 +1036,21 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
   }) {
     final hasRunning = summary.runningCount > 0;
     final ticker = summary.ticker;
+    final textScale = math.max(
+      1.0,
+      MediaQuery.textScalerOf(context).scale(DockBar.fontSize) /
+          DockBar.fontSize,
+    );
     final visibleCap = hasRunning
         ? computeOrchestratorVisibleIconCap(
             availableWidth: availableWidth,
             candidateCount: summary.visibleWorkers.length,
             totalMemberCount: summary.totalMemberCount,
+            runningCount: summary.runningCount,
             hasTitle: ticker != null,
             hasWarning: warningText != null,
             interactive: interactive,
+            textScale: textScale,
           )
         : 0;
     final displayedWorkers = visibleCap <= 0
@@ -978,20 +1063,55 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
         ? math.max(0, summary.totalMemberCount - displayedWorkers.length)
         : 0;
 
+    final double tickerMinWidth = ticker != null ? 24.0 : 0.0;
+    final double stackClusterWidth = showBadgeStack
+        ? 10.0 +
+              _KernelBadgeStack.badgeSize +
+              (displayedWorkers.length - 1) * _KernelBadgeStack.step +
+              (overflow > 0
+                  ? 5.0 + (11.0 + overflow.toString().length * 7.5) * textScale
+                  : 0.0)
+        : 0.0;
+    final double labelStartPad = overflow > 0
+        ? 8.0
+        : (showBadgeStack ? 7.0 : 0.0);
+    final double compactWarningReserve = hasRunning && warningText != null
+        ? 18.0
+        : 0.0;
+    final double maxLabelWidth = availableWidth.isFinite
+        ? math.max(
+            48.0,
+            availableWidth -
+                tickerMinWidth -
+                stackClusterWidth -
+                labelStartPad -
+                compactWarningReserve,
+          )
+        : double.infinity;
+
     final Widget tickerSlot = ticker == null
         ? const SizedBox.shrink()
         : LayoutBuilder(
             builder: (context, constraints) {
-              if (constraints.maxWidth < 20) return const SizedBox.shrink();
-              final showText = constraints.maxWidth >= 36;
-              return Align(
-                alignment: AlignmentDirectional.centerStart,
-                child: FlipSwitcher(
-                  key: const ValueKey('orchestrator-running-ticker'),
-                  child: _RunningTickerLine(
-                    key: ValueKey(ticker.flipKey),
-                    ticker: ticker,
-                    showText: showText,
+              if (constraints.maxWidth < 24) return const SizedBox.shrink();
+              final trailingGap = !showBadgeStack && constraints.maxWidth >= 44
+                  ? 8.0
+                  : 0.0;
+              final showText = constraints.maxWidth - trailingGap >= 36;
+              return Padding(
+                padding: EdgeInsetsDirectional.only(end: trailingGap),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: KeyedSubtree(
+                    key: ValueKey(_boardGeneration),
+                    child: FlipSwitcher(
+                      key: const ValueKey('orchestrator-running-ticker'),
+                      child: _RunningTickerLine(
+                        key: ValueKey(ticker.flipKey),
+                        ticker: ticker,
+                        showText: showText,
+                      ),
+                    ),
                   ),
                 ),
               );
@@ -1023,10 +1143,22 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
             },
           );
 
+    final Widget countLabel = ShimmerText(
+      l10n.orchestratorRunningCount(summary.runningCount),
+      key: const ValueKey('orchestrator-running-label'),
+      ellipsis: false,
+      padding: EdgeInsets.zero,
+      style: const TextStyle(
+        fontSize: DockBar.fontSize,
+        fontWeight: FontWeight.w500,
+        fontFeatures: [FontFeature.tabularFigures()],
+      ),
+    );
+
     return GiveWayRow(
       children: [
         if (hasRunning) ...[
-          GiveWay.fill(tickerSlot),
+          GiveWay.fill(tickerSlot, minWidth: tickerMinWidth),
           if (showBadgeStack)
             GiveWay(
               Padding(
@@ -1056,18 +1188,13 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
             ),
           GiveWay(
             Padding(
-              padding: EdgeInsetsDirectional.only(
-                start: overflow > 0 ? 8 : (showBadgeStack ? 7 : 10),
-              ),
-              child: ShimmerText(
-                l10n.orchestratorRunningCount(summary.runningCount),
-                key: const ValueKey('orchestrator-running-label'),
-                ellipsis: false,
-                padding: EdgeInsets.zero,
-                style: const TextStyle(
-                  fontSize: DockBar.fontSize,
-                  fontWeight: FontWeight.w500,
-                  fontFeatures: [FontFeature.tabularFigures()],
+              padding: EdgeInsetsDirectional.only(start: labelStartPad),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: maxLabelWidth),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: countLabel,
                 ),
               ),
             ),
