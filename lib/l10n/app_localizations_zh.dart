@@ -16131,4 +16131,187 @@ class AppLocalizationsZh extends AppLocalizations {
   String orchestratorStatusErrors(int count) {
     return '$count 异常';
   }
+
+  @override
+  String get webhookEnabled => 'Webhook / 推送通知';
+
+  @override
+  String get webhookEnabledDescription => '向外部端点或推送应用发送仅含状态的通知，独立于本地系统弹窗。';
+
+  @override
+  String get webhookPreset => '通道预设';
+
+  @override
+  String webhookPresetLabel(String name) {
+    return 'Webhook 通道：$name';
+  }
+
+  @override
+  String get webhookPresetGeneric => '通用 Webhook';
+
+  @override
+  String get webhookPresetNtfy => 'ntfy';
+
+  @override
+  String get webhookPresetServerChan => 'Server酱';
+
+  @override
+  String get webhookPresetBark => 'Bark';
+
+  @override
+  String get webhookPresetGotify => 'Gotify';
+
+  @override
+  String get webhookUrl => 'Endpoint URL';
+
+  @override
+  String get webhookUrlDescription => '仅存于系统钥匙串，绝不写入 settings.json。';
+
+  @override
+  String get webhookUrlHint => 'https://ntfy.sh/your-topic';
+
+  @override
+  String get webhookToken => 'Auth Token';
+
+  @override
+  String get webhookTokenDescription => '可选鉴权令牌，仅存于系统钥匙串。';
+
+  @override
+  String get webhookTokenHint => '可选';
+
+  @override
+  String get webhookTokenShow => '显示令牌';
+
+  @override
+  String get webhookTokenHide => '隐藏令牌';
+
+  @override
+  String get webhookWhen => '触发时机';
+
+  @override
+  String webhookWhenLabel(String name) {
+    return '发送时机：$name';
+  }
+
+  @override
+  String get webhookEventInteraction => '审批与输入';
+
+  @override
+  String get webhookEventInteractionDetail => '对话停下来等待提问、权限或计划确认时。';
+
+  @override
+  String get webhookEventTurn => '回合完成与异常';
+
+  @override
+  String get webhookEventTurnDetail => '普通回合完成或异常中断时（忽略手动停止）。';
+
+  @override
+  String get webhookEventSwarm => '编排 / 蜂群';
+
+  @override
+  String get webhookEventSwarmDetail => '协作蜂群完成或因待确认、异常而阻塞时。';
+
+  @override
+  String get webhookEventSchedule => '定时任务';
+
+  @override
+  String get webhookEventScheduleDetail => '内置定时任务派发成功或失败时。';
+
+  @override
+  String get webhookIncludeTitle => '包含会话 / 任务标题';
+
+  @override
+  String get webhookIncludeTitleDescription =>
+      '默认关闭以保护隐私。开启后将脱敏常见密钥并截断为最多 80 字符。';
+
+  @override
+  String get webhookAllowPrivateNetwork => '允许局域网自托管地址';
+
+  @override
+  String get webhookAllowPrivateNetworkDescription =>
+      '允许访问 RFC1918 / ULA / CGNAT 内网地址（如自托管 ntfy 或 Gotify）；回环与云元数据仍永久拦截。';
+
+  @override
+  String get webhookTest => '测试发送';
+
+  @override
+  String get webhookTestButton => '发送测试通知';
+
+  @override
+  String get webhookTestSummary => '来自 BaoCode 的测试通知';
+
+  @override
+  String webhookTestSuccess(int status) {
+    return '已发送（HTTP $status）。';
+  }
+
+  @override
+  String webhookTestFailedHttp(int status) {
+    return '发送失败（HTTP $status）。';
+  }
+
+  @override
+  String webhookTestFailedRedirect(int status) {
+    return '已拦截重定向（HTTP $status）。';
+  }
+
+  @override
+  String get webhookTestFailedTimeout => '请求超时。';
+
+  @override
+  String get webhookTestFailedNetwork => '网络错误。';
+
+  @override
+  String get webhookTestFailedMissingUrl => '请先填写 Endpoint URL。';
+
+  @override
+  String get webhookErrorKeychain => '系统钥匙串不可用，凭据未写入 settings.json。';
+
+  @override
+  String get webhookErrorInvalidUrl => '请输入有效的 http:// 或 https:// URL。';
+
+  @override
+  String get webhookErrorControlChars => '内容不能包含控制字符。';
+
+  @override
+  String get webhookErrorUnsupportedScheme => '仅支持 http:// 与 https:// 协议。';
+
+  @override
+  String get webhookErrorUserInfo => 'URL 不能包含用户名或密码。';
+
+  @override
+  String get webhookErrorHttpsRequired => '公网地址必须使用 HTTPS。';
+
+  @override
+  String get webhookErrorLoopback => '回环地址（localhost、127.0.0.0/8、::1）永久拦截。';
+
+  @override
+  String get webhookErrorMetadata => '链路本地与云元数据地址永久拦截。';
+
+  @override
+  String get webhookErrorReserved => '未指定、组播或保留地址已拦截。';
+
+  @override
+  String get webhookErrorPrivateNetwork => '未开启局域网访问时拦截内网地址。';
+
+  @override
+  String get webhookSummaryInteractionRequired => '等待审批/输入';
+
+  @override
+  String get webhookSummaryTurnDone => '回合已完成';
+
+  @override
+  String get webhookSummaryTurnError => '回合异常中断';
+
+  @override
+  String get webhookSummarySwarmDone => '蜂群任务已完成';
+
+  @override
+  String get webhookSummarySwarmBlocked => '蜂群任务阻塞';
+
+  @override
+  String get webhookSummaryScheduleDone => '定时任务已派发';
+
+  @override
+  String get webhookSummaryScheduleFailed => '定时任务执行失败';
 }

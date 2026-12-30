@@ -4,13 +4,20 @@ import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 
 import '../../ide/ide_button.dart';
+import '../../ide/ide_input.dart';
 import '../../ide/ide_menu.dart';
 import '../../l10n/l10n.dart';
+import '../../models/secret_store.dart';
 import '../../notifications/attention_host.dart';
 import '../../notifications/attention_settings.dart';
 import '../../notifications/notification_sound.dart';
+import '../../notifications/webhook_dispatcher.dart';
+import '../../notifications/webhook_security.dart';
+import '../../notifications/webhook_settings.dart';
+import '../../notifications/webhook_transport.dart';
 import '../../platform/app_platform.dart';
 import '../../theme/codicons.dart';
+import '../../theme/workbench_theme.dart' show themeColors;
 import '../user_settings.dart';
 import 'settings_dropdown.dart';
 import 'settings_widgets.dart';
@@ -19,7 +26,13 @@ import 'settings_widgets.dart';
 /// tray icon (see [AttentionSettings] for the settings.json keys). A choice
 /// is written at once; a default is not written.
 class NotificationsSettingsPage extends StatefulWidget {
-  const NotificationsSettingsPage({super.key, this.settings, this.host});
+  const NotificationsSettingsPage({
+    super.key,
+    this.settings,
+    this.host,
+    this.secrets,
+    this.webhookTransport,
+  });
 
   /// settings.json; none under test, where choices are not kept.
   final UserSettings? settings;
@@ -27,6 +40,23 @@ class NotificationsSettingsPage extends StatefulWidget {
   /// Plays a sound to hear it, and picks a sound file; the app's by
   /// default.
   final AttentionHost? host;
+
+  /// System keychain backing webhook URL and auth token; [SecretStore.instance]
+  /// by default.
+  final SecretStore? secrets;
+
+  /// HTTP transport used by the "Send test notification" button; platform
+  /// default when omitted.
+  final WebhookTransport? webhookTransport;
+
+  static String presetName(BuildContext context, WebhookPreset preset) =>
+      switch (preset) {
+        WebhookPreset.generic => context.l10n.webhookPresetGeneric,
+        WebhookPreset.ntfy => context.l10n.webhookPresetNtfy,
+        WebhookPreset.serverchan => context.l10n.webhookPresetServerChan,
+        WebhookPreset.bark => context.l10n.webhookPresetBark,
+        WebhookPreset.gotify => context.l10n.webhookPresetGotify,
+      };
 
   static String whenName(BuildContext context, NotifyWhen when) =>
       switch (when) {
@@ -59,20 +89,341 @@ class NotificationsSettingsPage extends StatefulWidget {
 }
 
 class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
+  static const double _webhookFieldWidth = 260;
+
   AttentionHost get _host => widget.host ?? ChannelAttentionHost.instance;
+  SecretStore get _secrets => widget.secrets ?? SecretStore.instance;
 
   /// The system's sounds, once listed.
   Map<String, String> _systemSounds = const {};
 
+  final _urlController = TextEditingController();
+  final _urlFocus = FocusNode();
+  final _tokenController = TextEditingController();
+  final _tokenFocus = FocusNode();
+
+  bool _secretsLoaded = false;
+  bool _secretsLoading = false;
+  bool _showToken = false;
+  bool _testingWebhook = false;
+  String? _savedUrl;
+  String? _savedToken;
+  String? _urlError;
+  String? _tokenError;
+  String? _secretStoreError;
+  String? _testStatus;
+  bool _testFailed = false;
+
   @override
   void initState() {
     super.initState();
+    _urlFocus.addListener(_urlFocusChanged);
+    _tokenFocus.addListener(_tokenFocusChanged);
     unawaited(
       NotificationSound.systemSounds().then((sounds) {
         if (mounted) setState(() => _systemSounds = sounds);
       }),
     );
+    final initialWebhook = WebhookSettings.parse(
+      widget.settings?.values ?? const {},
+    );
+    if (initialWebhook.enabled) {
+      unawaited(_loadWebhookSecrets());
+    }
   }
+
+  @override
+  void dispose() {
+    _urlFocus.removeListener(_urlFocusChanged);
+    _urlFocus.dispose();
+    _urlController.dispose();
+    _tokenFocus.removeListener(_tokenFocusChanged);
+    _tokenFocus.dispose();
+    _tokenController.dispose();
+    super.dispose();
+  }
+
+  void _urlFocusChanged() {
+    if (!_urlFocus.hasFocus) {
+      unawaited(_commitWebhookUrl(_urlController.text));
+    }
+  }
+
+  void _tokenFocusChanged() {
+    if (!_tokenFocus.hasFocus) {
+      unawaited(_commitWebhookToken(_tokenController.text));
+    }
+  }
+
+  Future<void> _loadWebhookSecrets() async {
+    if (_secretsLoaded || _secretsLoading) return;
+    _secretsLoading = true;
+    try {
+      final url = await _secrets.read(WebhookSettings.urlSecretKey);
+      final token = await _secrets.read(WebhookSettings.tokenSecretKey);
+      if (!mounted) return;
+      setState(() {
+        _secretsLoaded = true;
+        _secretsLoading = false;
+        _secretStoreError = null;
+        _savedUrl = url;
+        _savedToken = token;
+        if (!_urlFocus.hasFocus) _urlController.text = url ?? '';
+        if (!_tokenFocus.hasFocus) _tokenController.text = token ?? '';
+      });
+    } on SecretStoreException {
+      if (!mounted) return;
+      setState(() {
+        _secretsLoaded = true;
+        _secretsLoading = false;
+        _secretStoreError = context.l10n.webhookErrorKeychain;
+      });
+    }
+  }
+
+  WebhookSettings _currentWebhook() =>
+      WebhookSettings.parse(widget.settings?.values ?? const {});
+
+  String _localizedUrlError(AppLocalizations l10n, WebhookUrlError error) =>
+      switch (error) {
+        WebhookUrlError.empty ||
+        WebhookUrlError.invalidUrl ||
+        WebhookUrlError.missingHost => l10n.webhookErrorInvalidUrl,
+        WebhookUrlError.controlCharacters => l10n.webhookErrorControlChars,
+        WebhookUrlError.unsupportedScheme => l10n.webhookErrorUnsupportedScheme,
+        WebhookUrlError.userInfoNotAllowed => l10n.webhookErrorUserInfo,
+        WebhookUrlError.httpsRequired => l10n.webhookErrorHttpsRequired,
+        WebhookUrlError.loopbackBlocked => l10n.webhookErrorLoopback,
+        WebhookUrlError.linkLocalOrMetadataBlocked => l10n.webhookErrorMetadata,
+        WebhookUrlError.reservedOrMulticastBlocked => l10n.webhookErrorReserved,
+        WebhookUrlError.privateNetworkBlocked =>
+          l10n.webhookErrorPrivateNetwork,
+      };
+
+  Future<bool> _commitWebhookUrl(
+    String raw, {
+    bool? allowPrivateNetworkOverride,
+  }) async {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      if (_urlError != null && mounted) setState(() => _urlError = null);
+      if ((_savedUrl ?? '').isEmpty) return true;
+      try {
+        await _secrets.delete(WebhookSettings.urlSecretKey);
+        if (!mounted) return true;
+        setState(() {
+          _savedUrl = null;
+          _urlError = null;
+          _secretStoreError = null;
+        });
+        return true;
+      } on SecretStoreException {
+        if (!mounted) return false;
+        setState(() => _secretStoreError = context.l10n.webhookErrorKeychain);
+        return false;
+      }
+    }
+
+    final allowPrivate =
+        allowPrivateNetworkOverride ?? _currentWebhook().allowPrivateNetwork;
+    try {
+      WebhookSecurity.validateWebhookUri(
+        raw,
+        allowPrivateNetwork: allowPrivate,
+      );
+    } on WebhookValidationException catch (error) {
+      if (!mounted) return false;
+      setState(() {
+        _urlError = _localizedUrlError(context.l10n, error.error);
+      });
+      return false;
+    }
+
+    if (trimmed == (_savedUrl ?? '')) {
+      if (_urlError != null && mounted) setState(() => _urlError = null);
+      return true;
+    }
+
+    try {
+      await _secrets.write(WebhookSettings.urlSecretKey, trimmed);
+      if (!mounted) return true;
+      setState(() {
+        _savedUrl = trimmed;
+        _urlError = null;
+        _secretStoreError = null;
+      });
+      return true;
+    } on SecretStoreException {
+      if (!mounted) return false;
+      setState(() {
+        _secretStoreError = context.l10n.webhookErrorKeychain;
+      });
+      return false;
+    }
+  }
+
+  Future<bool> _commitWebhookToken(String raw) async {
+    final String? validated;
+    try {
+      validated = WebhookSecurity.validateToken(raw);
+    } on WebhookValidationException catch (error) {
+      if (!mounted) return false;
+      setState(() {
+        _tokenError = _localizedUrlError(context.l10n, error.error);
+      });
+      return false;
+    }
+
+    if (validated == null) {
+      if (_tokenError != null && mounted) setState(() => _tokenError = null);
+      if ((_savedToken ?? '').isEmpty) return true;
+      try {
+        await _secrets.delete(WebhookSettings.tokenSecretKey);
+        if (!mounted) return true;
+        setState(() {
+          _savedToken = null;
+          _tokenError = null;
+          _secretStoreError = null;
+        });
+        return true;
+      } on SecretStoreException {
+        if (!mounted) return false;
+        setState(() => _secretStoreError = context.l10n.webhookErrorKeychain);
+        return false;
+      }
+    }
+
+    if (validated == (_savedToken ?? '')) {
+      if (_tokenError != null && mounted) setState(() => _tokenError = null);
+      return true;
+    }
+
+    try {
+      await _secrets.write(WebhookSettings.tokenSecretKey, validated);
+      if (!mounted) return true;
+      setState(() {
+        _savedToken = validated;
+        _tokenError = null;
+        _secretStoreError = null;
+      });
+      return true;
+    } on SecretStoreException {
+      if (!mounted) return false;
+      setState(() {
+        _secretStoreError = context.l10n.webhookErrorKeychain;
+      });
+      return false;
+    }
+  }
+
+  void _revalidateUrlForPolicy(bool allowPrivateNetwork) {
+    final text = _urlController.text;
+    if (text.trim().isEmpty) {
+      if (_urlError != null && mounted) setState(() => _urlError = null);
+      return;
+    }
+    try {
+      WebhookSecurity.validateWebhookUri(
+        text,
+        allowPrivateNetwork: allowPrivateNetwork,
+      );
+      if (_urlError != null && mounted) setState(() => _urlError = null);
+    } on WebhookValidationException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _urlError = _localizedUrlError(context.l10n, error.error);
+      });
+    }
+  }
+
+  Future<void> _sendWebhookTest(WebhookSettings webhook) async {
+    if (_testingWebhook) return;
+    final l10n = context.l10n;
+    final urlText = _urlController.text;
+    if (urlText.trim().isNotEmpty) {
+      final urlOk = await _commitWebhookUrl(
+        urlText,
+        allowPrivateNetworkOverride: webhook.allowPrivateNetwork,
+      );
+      if (!urlOk) {
+        if (!mounted) return;
+        setState(() {
+          _testFailed = true;
+          _testStatus = _secretStoreError ?? _urlError;
+        });
+        return;
+      }
+    }
+    if (webhook.preset.supportsAuthToken && _tokenController.text.isNotEmpty) {
+      final tokenOk = await _commitWebhookToken(_tokenController.text);
+      if (!tokenOk) {
+        if (!mounted) return;
+        setState(() {
+          _testFailed = true;
+          _testStatus = _secretStoreError ?? _tokenError;
+        });
+        return;
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _testingWebhook = true;
+      _testStatus = null;
+      _testFailed = false;
+    });
+    final dispatcher = WebhookDispatcher(
+      settings: () => webhook,
+      secrets: _secrets,
+      transport: widget.webhookTransport,
+    );
+    try {
+      final result = await dispatcher.sendTest(
+        summary: l10n.webhookTestSummary,
+        presetOverride: webhook.preset,
+        urlOverride: urlText.trim().isNotEmpty ? urlText.trim() : null,
+        tokenOverride:
+            webhook.preset.supportsAuthToken &&
+                _tokenController.text.trim().isNotEmpty
+            ? _tokenController.text.trim()
+            : null,
+        allowPrivateNetworkOverride: webhook.allowPrivateNetwork,
+      );
+      if (!mounted) return;
+      final message = result.ok
+          ? l10n.webhookTestSuccess(result.statusCode ?? 200)
+          : _localizedTestFailure(l10n, result);
+      setState(() {
+        _testingWebhook = false;
+        _testFailed = !result.ok;
+        _testStatus = message;
+      });
+    } finally {
+      dispatcher.dispose();
+    }
+  }
+
+  String _localizedTestFailure(
+    AppLocalizations l10n,
+    WebhookDeliveryResult result,
+  ) => switch (result.failureKind) {
+    WebhookDeliveryFailureKind.missingUrl => l10n.webhookTestFailedMissingUrl,
+    WebhookDeliveryFailureKind.secretStoreUnavailable =>
+      l10n.webhookErrorKeychain,
+    WebhookDeliveryFailureKind.invalidUrl ||
+    WebhookDeliveryFailureKind.invalidToken =>
+      result.validationError != null
+          ? _localizedUrlError(l10n, result.validationError!)
+          : l10n.webhookErrorInvalidUrl,
+    WebhookDeliveryFailureKind.redirectBlocked =>
+      l10n.webhookTestFailedRedirect(result.statusCode ?? 302),
+    WebhookDeliveryFailureKind.httpStatus => l10n.webhookTestFailedHttp(
+      result.statusCode ?? 0,
+    ),
+    WebhookDeliveryFailureKind.timeout => l10n.webhookTestFailedTimeout,
+    WebhookDeliveryFailureKind.disabled ||
+    WebhookDeliveryFailureKind.networkError ||
+    null => l10n.webhookTestFailedNetwork,
+  };
 
   void _write(String key, Object? value) {
     final settings = widget.settings;
@@ -104,12 +455,22 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
     final settings = widget.settings;
     return ListenableBuilder(
       listenable: settings ?? Listenable.merge(const []),
-      builder: (context, _) =>
-          _page(context, AttentionSettings.parse(settings?.values ?? const {})),
+      builder: (context, _) {
+        final values = settings?.values ?? const {};
+        return _page(
+          context,
+          AttentionSettings.parse(values),
+          WebhookSettings.parse(values),
+        );
+      },
     );
   }
 
-  Widget _page(BuildContext context, AttentionSettings current) {
+  Widget _page(
+    BuildContext context,
+    AttentionSettings current,
+    WebhookSettings webhook,
+  ) {
     final l10n = context.l10n;
     final whenName = NotificationsSettingsPage.whenName(context, current.when);
     final soundName = NotificationsSettingsPage.soundName(
@@ -205,6 +566,7 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
             ),
           ],
         ),
+        _webhookSection(context, webhook),
         if (AppPlatform.isMacOS || AppPlatform.isWindows)
           SettingsGroup(
             title: l10n.traySettings,
@@ -220,6 +582,219 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
               ),
             ],
           ),
+      ],
+    );
+  }
+
+  Widget _webhookSection(BuildContext context, WebhookSettings webhook) {
+    final l10n = context.l10n;
+    final presetName = NotificationsSettingsPage.presetName(
+      context,
+      webhook.preset,
+    );
+    final whenName = NotificationsSettingsPage.whenName(context, webhook.when);
+    final errorColor = themeColors['errorForeground'];
+
+    Widget eventGroupRow({
+      required String label,
+      required String detail,
+      required List<WebhookEvent> events,
+    }) {
+      final enabled = events.every(webhook.events.contains);
+      return SettingsSwitchRow(
+        label: label,
+        description: detail,
+        value: enabled,
+        onChanged: (value) {
+          final next = {...webhook.events};
+          if (value) {
+            next.addAll(events);
+          } else {
+            next.removeAll(events);
+          }
+          _write(WebhookSettings.eventsKey, WebhookSettings.encodeEvents(next));
+        },
+      );
+    }
+
+    return SettingsCard(
+      children: [
+        SettingsSwitchRow(
+          label: l10n.webhookEnabled,
+          description: l10n.webhookEnabledDescription,
+          value: webhook.enabled,
+          onChanged: (value) {
+            _write(WebhookSettings.enabledKey, value ? true : null);
+            if (value) {
+              unawaited(_loadWebhookSecrets());
+            } else if (_testStatus != null) {
+              setState(() => _testStatus = null);
+            }
+          },
+        ),
+        if (webhook.enabled) ...[
+          SettingsRow(
+            label: l10n.webhookPreset,
+            trailing: SettingsDropdown(
+              current: presetName,
+              semanticLabel: l10n.webhookPresetLabel(presetName),
+              entries: () => [
+                for (final preset in WebhookPreset.values)
+                  IdeMenuAction(
+                    NotificationsSettingsPage.presetName(context, preset),
+                    checked: preset == webhook.preset,
+                    onSelected: () => _write(
+                      WebhookSettings.presetKey,
+                      preset == WebhookSettings.defaults.preset
+                          ? null
+                          : preset.name,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          SettingsRow(
+            label: l10n.webhookUrl,
+            description: l10n.webhookUrlDescription,
+            below: [
+              if (_secretStoreError ?? _urlError case final message?)
+                Text(
+                  message,
+                  style: SettingsText.description.copyWith(color: errorColor),
+                ),
+            ],
+            trailing: SizedBox(
+              width: _webhookFieldWidth,
+              child: IdeInputBox(
+                controller: _urlController,
+                focusNode: _urlFocus,
+                placeholder: l10n.webhookUrlHint,
+                semanticsLabel: l10n.webhookUrl,
+                onChanged: (_) {
+                  if (_urlError != null) setState(() => _urlError = null);
+                },
+                onSubmitted: (text) => unawaited(_commitWebhookUrl(text)),
+              ),
+            ),
+          ),
+          if (webhook.preset.supportsAuthToken)
+            SettingsRow(
+              label: l10n.webhookToken,
+              description: l10n.webhookTokenDescription,
+              below: [
+                if (_tokenError case final message?)
+                  Text(
+                    message,
+                    style: SettingsText.description.copyWith(color: errorColor),
+                  ),
+              ],
+              trailing: SizedBox(
+                width: _webhookFieldWidth,
+                child: IdeInputBox(
+                  controller: _tokenController,
+                  focusNode: _tokenFocus,
+                  placeholder: l10n.webhookTokenHint,
+                  semanticsLabel: l10n.webhookToken,
+                  obscureText: !_showToken,
+                  toggles: [
+                    IdeInputToggle(
+                      icon: _showToken ? Codicons.eyeClosed : Codicons.eye,
+                      tooltip: _showToken
+                          ? l10n.webhookTokenHide
+                          : l10n.webhookTokenShow,
+                      checked: false,
+                      onChanged: (_) =>
+                          setState(() => _showToken = !_showToken),
+                    ),
+                  ],
+                  onChanged: (_) {
+                    if (_tokenError != null) setState(() => _tokenError = null);
+                  },
+                  onSubmitted: (text) => unawaited(_commitWebhookToken(text)),
+                ),
+              ),
+            ),
+          SettingsRow(
+            label: l10n.webhookWhen,
+            trailing: SettingsDropdown(
+              current: whenName,
+              semanticLabel: l10n.webhookWhenLabel(whenName),
+              entries: () => [
+                for (final when in NotifyWhen.values)
+                  IdeMenuAction(
+                    NotificationsSettingsPage.whenName(context, when),
+                    checked: when == webhook.when,
+                    onSelected: () => _write(
+                      WebhookSettings.whenKey,
+                      when == WebhookSettings.defaults.when ? null : when.name,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          eventGroupRow(
+            label: l10n.webhookEventInteraction,
+            detail: l10n.webhookEventInteractionDetail,
+            events: const [WebhookEvent.interactionRequired],
+          ),
+          eventGroupRow(
+            label: l10n.webhookEventTurn,
+            detail: l10n.webhookEventTurnDetail,
+            events: const [WebhookEvent.turnDone, WebhookEvent.turnError],
+          ),
+          eventGroupRow(
+            label: l10n.webhookEventSwarm,
+            detail: l10n.webhookEventSwarmDetail,
+            events: const [WebhookEvent.swarmDone, WebhookEvent.swarmBlocked],
+          ),
+          eventGroupRow(
+            label: l10n.webhookEventSchedule,
+            detail: l10n.webhookEventScheduleDetail,
+            events: const [
+              WebhookEvent.scheduleDone,
+              WebhookEvent.scheduleFailed,
+            ],
+          ),
+          SettingsSwitchRow(
+            label: l10n.webhookIncludeTitle,
+            description: l10n.webhookIncludeTitleDescription,
+            value: webhook.includeTitle,
+            onChanged: (value) =>
+                _write(WebhookSettings.includeTitleKey, value ? true : null),
+          ),
+          SettingsSwitchRow(
+            label: l10n.webhookAllowPrivateNetwork,
+            description: l10n.webhookAllowPrivateNetworkDescription,
+            value: webhook.allowPrivateNetwork,
+            onChanged: (value) {
+              _write(
+                WebhookSettings.allowPrivateNetworkKey,
+                value ? true : null,
+              );
+              _revalidateUrlForPolicy(value);
+            },
+          ),
+          SettingsRow(
+            label: l10n.webhookTest,
+            description: _testFailed ? null : _testStatus,
+            below: [
+              if (_testFailed && _testStatus != null)
+                Text(
+                  _testStatus!,
+                  style: SettingsText.description.copyWith(color: errorColor),
+                ),
+            ],
+            trailing: IdeButton(
+              label: l10n.webhookTestButton,
+              icon: Codicons.send,
+              secondary: true,
+              spinning: _testingWebhook,
+              onPressed: _testingWebhook
+                  ? null
+                  : () => unawaited(_sendWebhookTest(webhook)),
+            ),
+          ),
+        ],
       ],
     );
   }

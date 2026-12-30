@@ -17120,4 +17120,203 @@ class AppLocalizationsVi extends AppLocalizations {
   String orchestratorStatusErrors(int count) {
     return '$count lỗi';
   }
+
+  @override
+  String get webhookEnabled => 'Webhook / Thông báo đẩy';
+
+  @override
+  String get webhookEnabledDescription =>
+      'Gửi cảnh báo chỉ gồm trạng thái tới điểm cuối bên ngoài, độc lập với thông báo hệ thống.';
+
+  @override
+  String get webhookPreset => 'Kênh';
+
+  @override
+  String webhookPresetLabel(String name) {
+    return 'Kênh webhook: $name';
+  }
+
+  @override
+  String get webhookPresetGeneric => 'Webhook chung';
+
+  @override
+  String get webhookPresetNtfy => 'ntfy';
+
+  @override
+  String get webhookPresetServerChan => 'ServerChan';
+
+  @override
+  String get webhookPresetBark => 'Bark';
+
+  @override
+  String get webhookPresetGotify => 'Gotify';
+
+  @override
+  String get webhookUrl => 'Endpoint URL';
+
+  @override
+  String get webhookUrlDescription =>
+      'Chỉ lưu trong keychain hệ thống, không lưu trong settings.json.';
+
+  @override
+  String get webhookUrlHint => 'https://ntfy.sh/your-topic';
+
+  @override
+  String get webhookToken => 'Auth Token';
+
+  @override
+  String get webhookTokenDescription =>
+      'Token tùy chọn, lưu trong keychain hệ thống.';
+
+  @override
+  String get webhookTokenHint => 'Tùy chọn';
+
+  @override
+  String get webhookTokenShow => 'Hiện token';
+
+  @override
+  String get webhookTokenHide => 'Ẩn token';
+
+  @override
+  String get webhookWhen => 'Khi nào';
+
+  @override
+  String webhookWhenLabel(String name) {
+    return 'Gửi webhook: $name';
+  }
+
+  @override
+  String get webhookEventInteraction => 'Phê duyệt & nhập liệu';
+
+  @override
+  String get webhookEventInteractionDetail =>
+      'Khi cuộc trò chuyện chờ câu hỏi, quyền hoặc phê duyệt kế hoạch.';
+
+  @override
+  String get webhookEventTurn => 'Hoàn tất & lỗi lượt';
+
+  @override
+  String get webhookEventTurnDetail =>
+      'Khi lượt thường hoàn tất hoặc dừng do lỗi (bỏ qua khi dừng thủ công).';
+
+  @override
+  String get webhookEventSwarm => 'Điều phối / Swarm';
+
+  @override
+  String get webhookEventSwarmDetail =>
+      'Khi swarm hoàn tất hoặc bị chặn chờ xử lý.';
+
+  @override
+  String get webhookEventSchedule => 'Tác vụ hẹn giờ';
+
+  @override
+  String get webhookEventScheduleDetail =>
+      'Khi tác vụ hẹn giờ được gửi hoặc thất bại.';
+
+  @override
+  String get webhookIncludeTitle => 'Kèm tiêu đề phiên / tác vụ';
+
+  @override
+  String get webhookIncludeTitleDescription =>
+      'Mặc định tắt để bảo mật. Khi bật, tiêu đề sẽ che khóa bí mật và cắt còn 80 ký tự.';
+
+  @override
+  String get webhookAllowPrivateNetwork => 'Cho phép địa chỉ mạng LAN tự host';
+
+  @override
+  String get webhookAllowPrivateNetworkDescription =>
+      'Cho phép RFC1918 / ULA / CGNAT (vd. ntfy hoặc Gotify tự host). Địa chỉ loopback và metadata đám mây vẫn bị chặn.';
+
+  @override
+  String get webhookTest => 'Gửi thử';
+
+  @override
+  String get webhookTestButton => 'Gửi thông báo thử';
+
+  @override
+  String get webhookTestSummary => 'Thông báo thử từ BaoCode';
+
+  @override
+  String webhookTestSuccess(int status) {
+    return 'Đã gửi (HTTP $status).';
+  }
+
+  @override
+  String webhookTestFailedHttp(int status) {
+    return 'Thất bại (HTTP $status).';
+  }
+
+  @override
+  String webhookTestFailedRedirect(int status) {
+    return 'Đã chặn chuyển hướng (HTTP $status).';
+  }
+
+  @override
+  String get webhookTestFailedTimeout => 'Hết thời gian chờ.';
+
+  @override
+  String get webhookTestFailedNetwork => 'Lỗi mạng.';
+
+  @override
+  String get webhookTestFailedMissingUrl => 'Vui lòng nhập Endpoint URL trước.';
+
+  @override
+  String get webhookErrorKeychain =>
+      'Keychain hệ thống không khả dụng. Thông tin xác thực chưa được lưu vào settings.json.';
+
+  @override
+  String get webhookErrorInvalidUrl => 'Nhập URL http:// hoặc https:// hợp lệ.';
+
+  @override
+  String get webhookErrorControlChars =>
+      'Giá trị không được chứa ký tự điều khiển.';
+
+  @override
+  String get webhookErrorUnsupportedScheme => 'Chỉ hỗ trợ http:// và https://.';
+
+  @override
+  String get webhookErrorUserInfo =>
+      'URL không được chứa tên người dùng hoặc mật khẩu.';
+
+  @override
+  String get webhookErrorHttpsRequired =>
+      'Địa chỉ công khai bắt buộc dùng HTTPS.';
+
+  @override
+  String get webhookErrorLoopback =>
+      'Địa chỉ loopback (localhost, 127.0.0.0/8, ::1) luôn bị chặn.';
+
+  @override
+  String get webhookErrorMetadata =>
+      'Địa chỉ link-local và metadata đám mây luôn bị chặn.';
+
+  @override
+  String get webhookErrorReserved =>
+      'Địa chỉ chưa chỉ định, multicast hoặc dự phòng bị chặn.';
+
+  @override
+  String get webhookErrorPrivateNetwork =>
+      'Địa chỉ mạng nội bộ bị chặn khi chưa bật truy cập LAN.';
+
+  @override
+  String get webhookSummaryInteractionRequired =>
+      'Đang chờ phê duyệt hoặc nhập liệu';
+
+  @override
+  String get webhookSummaryTurnDone => 'Lượt đã hoàn tất';
+
+  @override
+  String get webhookSummaryTurnError => 'Lượt dừng do lỗi';
+
+  @override
+  String get webhookSummarySwarmDone => 'Swarm đã hoàn tất';
+
+  @override
+  String get webhookSummarySwarmBlocked => 'Swarm bị chặn';
+
+  @override
+  String get webhookSummaryScheduleDone => 'Tác vụ hẹn giờ đã gửi';
+
+  @override
+  String get webhookSummaryScheduleFailed => 'Tác vụ hẹn giờ thất bại';
 }

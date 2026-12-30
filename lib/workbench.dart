@@ -117,6 +117,8 @@ import 'link/screen_host_service.dart';
 import 'notifications/attention_host.dart';
 import 'notifications/attention_service.dart';
 import 'notifications/attention_settings.dart';
+import 'notifications/webhook_dispatcher.dart';
+import 'notifications/webhook_settings.dart';
 import 'platform/data_dir.dart' show DataDirectory;
 import 'platform/event_log.dart' show appEvent;
 import 'platform/local_paths.dart'
@@ -744,6 +746,14 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// looking at their files every so often.
   Timer? _sessionScan;
 
+  late final WebhookDispatcher? _webhook = _main
+      ? WebhookDispatcher(
+          settings: () => WebhookSettings.parse(
+            widget.settings?.files?.settings.values ?? const {},
+          ),
+        )
+      : null;
+
   /// Notifies of the agents that want the user, keeps the count on the
   /// app's icon and the tray icon (see lib/notifications/): the main
   /// window's, once for the app. One picked shows in the IDE window it is
@@ -758,6 +768,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           settingsChanges: widget.settings?.files?.settings,
           l10n: () => context.l10n,
           shown: _workspace.isShown,
+          webhook: _webhook,
+          scheduler: _effectiveScheduler,
           onOpen: (thread) => _windows != null
               ? _windows!.showAgent(thread)
               : _openNotifiedAgent(thread),
@@ -1403,6 +1415,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _lifecycle?.dispose();
     _sessionScan?.cancel();
     _attention?.dispose();
+    _webhook?.dispose();
     _starPrompt?.dispose();
     _stopUpdateOffers?.call();
     if (_tipsPresenter case final presenter?) {

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/models/secret_store.dart';
+import 'package:baocode/notifications/webhook_settings.dart';
 import 'package:baocode/settings/jsonc_file.dart';
 import 'package:baocode/platform/data_dir.dart';
 import 'package:baocode/settings/settings_transfer.dart';
@@ -38,11 +39,15 @@ void main() {
     () async {
       final secrets = MemorySecretStore({
         ModelProvider.keyRefFor('gw'): 'sk-gw',
+        WebhookSettings.urlSecretKey: 'https://sctapi.ftqq.com/SCT_SECRET.send',
+        WebhookSettings.tokenSecretKey: 'wh_token_secret_123',
       });
       final here = computer('here', secrets: secrets);
       await here.settings.load();
       await here.settings.update('workbench.colorTheme', 'Bao Light');
       await here.settings.update('claudeCode.path', '/opt/claude');
+      await here.settings.update(WebhookSettings.enabledKey, true);
+      await here.settings.update(WebhookSettings.allowPrivateNetworkKey, true);
       await here.settings.update(ModelProviders.providersKey, [
         const ModelProvider(
           id: 'gw',
@@ -64,6 +69,9 @@ void main() {
       );
       expect(without, isNot(contains('sk-gw')));
       expect(without, isNot(contains('/opt/claude')));
+      expect(without, isNot(contains('SCT_SECRET')));
+      expect(without, isNot(contains('wh_token_secret_123')));
+      expect(without, isNot(contains(WebhookSettings.allowPrivateNetworkKey)));
       final text = await SettingsTransfer.export(
         settings: here.settings,
         keybindings: here.keybindings,
@@ -71,6 +79,9 @@ void main() {
         keys: true,
       );
       expect(jsonDecode(text)['keys'], {'gw': 'sk-gw'});
+      expect(text, isNot(contains('SCT_SECRET')));
+      expect(text, isNot(contains('wh_token_secret_123')));
+      expect(text, isNot(contains(WebhookSettings.allowPrivateNetworkKey)));
 
       final thereSecrets = MemorySecretStore();
       final there = computer('there', secrets: thereSecrets);

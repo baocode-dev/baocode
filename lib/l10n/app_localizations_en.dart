@@ -17131,4 +17131,204 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0';
   }
+
+  @override
+  String get webhookEnabled => 'Webhook / Push Notifications';
+
+  @override
+  String get webhookEnabledDescription =>
+      'Send status-only alerts to an external endpoint or push app. Independent of local system notifications.';
+
+  @override
+  String get webhookPreset => 'Channel';
+
+  @override
+  String webhookPresetLabel(String name) {
+    return 'Webhook channel: $name';
+  }
+
+  @override
+  String get webhookPresetGeneric => 'Generic Webhook';
+
+  @override
+  String get webhookPresetNtfy => 'ntfy';
+
+  @override
+  String get webhookPresetServerChan => 'ServerChan';
+
+  @override
+  String get webhookPresetBark => 'Bark';
+
+  @override
+  String get webhookPresetGotify => 'Gotify';
+
+  @override
+  String get webhookUrl => 'Endpoint URL';
+
+  @override
+  String get webhookUrlDescription =>
+      'Stored in the system keychain, never in settings.json.';
+
+  @override
+  String get webhookUrlHint => 'https://ntfy.sh/your-topic';
+
+  @override
+  String get webhookToken => 'Auth Token';
+
+  @override
+  String get webhookTokenDescription =>
+      'Optional token stored in the system keychain.';
+
+  @override
+  String get webhookTokenHint => 'Optional';
+
+  @override
+  String get webhookTokenShow => 'Show token';
+
+  @override
+  String get webhookTokenHide => 'Hide token';
+
+  @override
+  String get webhookWhen => 'When';
+
+  @override
+  String webhookWhenLabel(String name) {
+    return 'Send webhook: $name';
+  }
+
+  @override
+  String get webhookEventInteraction => 'Approval & input';
+
+  @override
+  String get webhookEventInteractionDetail =>
+      'A conversation pauses for a question, permission, or plan approval.';
+
+  @override
+  String get webhookEventTurn => 'Turn finished & error';
+
+  @override
+  String get webhookEventTurnDetail =>
+      'A regular turn completes or stops unexpectedly (manual stops are skipped).';
+
+  @override
+  String get webhookEventSwarm => 'Orchestrator / Swarm';
+
+  @override
+  String get webhookEventSwarmDetail =>
+      'A swarm completes or is blocked waiting for input or recovery.';
+
+  @override
+  String get webhookEventSchedule => 'Scheduled tasks';
+
+  @override
+  String get webhookEventScheduleDetail =>
+      'A built-in scheduled task dispatches or fails.';
+
+  @override
+  String get webhookIncludeTitle => 'Include conversation / task title';
+
+  @override
+  String get webhookIncludeTitleDescription =>
+      'Off by default for privacy. When on, titles are secret-redacted and truncated to 80 characters.';
+
+  @override
+  String get webhookAllowPrivateNetwork => 'Allow LAN self-hosted endpoints';
+
+  @override
+  String get webhookAllowPrivateNetworkDescription =>
+      'Allows http(s) to RFC1918 / ULA / CGNAT addresses (e.g. self-hosted ntfy or Gotify). Loopback and cloud metadata remain blocked.';
+
+  @override
+  String get webhookTest => 'Test Delivery';
+
+  @override
+  String get webhookTestButton => 'Send test notification';
+
+  @override
+  String get webhookTestSummary => 'Test notification from BaoCode';
+
+  @override
+  String webhookTestSuccess(int status) {
+    return 'Sent (HTTP $status).';
+  }
+
+  @override
+  String webhookTestFailedHttp(int status) {
+    return 'Failed (HTTP $status).';
+  }
+
+  @override
+  String webhookTestFailedRedirect(int status) {
+    return 'Blocked redirect (HTTP $status).';
+  }
+
+  @override
+  String get webhookTestFailedTimeout => 'Timed out.';
+
+  @override
+  String get webhookTestFailedNetwork => 'Network error.';
+
+  @override
+  String get webhookTestFailedMissingUrl => 'Enter an endpoint URL first.';
+
+  @override
+  String get webhookErrorKeychain =>
+      'System keychain is unavailable. Credentials were not saved to settings.json.';
+
+  @override
+  String get webhookErrorInvalidUrl => 'Enter a valid http:// or https:// URL.';
+
+  @override
+  String get webhookErrorControlChars =>
+      'Value must not contain control characters.';
+
+  @override
+  String get webhookErrorUnsupportedScheme =>
+      'Only http:// and https:// URLs are allowed.';
+
+  @override
+  String get webhookErrorUserInfo =>
+      'URL must not include username or password.';
+
+  @override
+  String get webhookErrorHttpsRequired =>
+      'HTTPS is required for public endpoints.';
+
+  @override
+  String get webhookErrorLoopback =>
+      'Loopback addresses (localhost, 127.0.0.0/8, ::1) are always blocked.';
+
+  @override
+  String get webhookErrorMetadata =>
+      'Link-local and cloud metadata addresses are always blocked.';
+
+  @override
+  String get webhookErrorReserved =>
+      'Unspecified, multicast, or reserved addresses are blocked.';
+
+  @override
+  String get webhookErrorPrivateNetwork =>
+      'Private network addresses are blocked unless LAN access is enabled.';
+
+  @override
+  String get webhookSummaryInteractionRequired =>
+      'Waiting for approval or input';
+
+  @override
+  String get webhookSummaryTurnDone => 'Turn completed';
+
+  @override
+  String get webhookSummaryTurnError => 'Turn stopped with an error';
+
+  @override
+  String get webhookSummarySwarmDone => 'Swarm completed';
+
+  @override
+  String get webhookSummarySwarmBlocked => 'Swarm blocked';
+
+  @override
+  String get webhookSummaryScheduleDone => 'Scheduled task delivered';
+
+  @override
+  String get webhookSummaryScheduleFailed => 'Scheduled task failed';
 }

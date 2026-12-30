@@ -10804,5 +10804,97 @@
         "type": "int"
       }
     }
-  }
+  },
+  "webhookEnabled": "Webhook / Push Notifications",
+  "webhookEnabledDescription": "Send status-only alerts to an external endpoint or push app. Independent of local system notifications.",
+  "webhookPreset": "Channel",
+  "webhookPresetLabel": "Webhook channel: {name}",
+  "@webhookPresetLabel": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "webhookPresetGeneric": "Generic Webhook",
+  "webhookPresetNtfy": "ntfy",
+  "webhookPresetServerChan": "ServerChan",
+  "webhookPresetBark": "Bark",
+  "webhookPresetGotify": "Gotify",
+  "webhookUrl": "Endpoint URL",
+  "webhookUrlDescription": "Stored in the system keychain, never in settings.json.",
+  "webhookUrlHint": "https://ntfy.sh/your-topic",
+  "webhookToken": "Auth Token",
+  "webhookTokenDescription": "Optional token stored in the system keychain.",
+  "webhookTokenHint": "Optional",
+  "webhookTokenShow": "Show token",
+  "webhookTokenHide": "Hide token",
+  "webhookWhen": "When",
+  "webhookWhenLabel": "Send webhook: {name}",
+  "@webhookWhenLabel": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "webhookEventInteraction": "Approval & input",
+  "webhookEventInteractionDetail": "A conversation pauses for a question, permission, or plan approval.",
+  "webhookEventTurn": "Turn finished & error",
+  "webhookEventTurnDetail": "A regular turn completes or stops unexpectedly (manual stops are skipped).",
+  "webhookEventSwarm": "Orchestrator / Swarm",
+  "webhookEventSwarmDetail": "A swarm completes or is blocked waiting for input or recovery.",
+  "webhookEventSchedule": "Scheduled tasks",
+  "webhookEventScheduleDetail": "A built-in scheduled task dispatches or fails.",
+  "webhookIncludeTitle": "Include conversation / task title",
+  "webhookIncludeTitleDescription": "Off by default for privacy. When on, titles are secret-redacted and truncated to 80 characters.",
+  "webhookAllowPrivateNetwork": "Allow LAN self-hosted endpoints",
+  "webhookAllowPrivateNetworkDescription": "Allows http(s) to RFC1918 / ULA / CGNAT addresses (e.g. self-hosted ntfy or Gotify). Loopback and cloud metadata remain blocked.",
+  "webhookTest": "Test Delivery",
+  "webhookTestButton": "Send test notification",
+  "webhookTestSummary": "Test notification from BaoCode",
+  "webhookTestSuccess": "Sent (HTTP {status}).",
+  "@webhookTestSuccess": {
+    "placeholders": {
+      "status": {
+        "type": "int"
+      }
+    }
+  },
+  "webhookTestFailedHttp": "Failed (HTTP {status}).",
+  "@webhookTestFailedHttp": {
+    "placeholders": {
+      "status": {
+        "type": "int"
+      }
+    }
+  },
+  "webhookTestFailedRedirect": "Blocked redirect (HTTP {status}).",
+  "@webhookTestFailedRedirect": {
+    "placeholders": {
+      "status": {
+        "type": "int"
+      }
+    }
+  },
+  "webhookTestFailedTimeout": "Timed out.",
+  "webhookTestFailedNetwork": "Network error.",
+  "webhookTestFailedMissingUrl": "Enter an endpoint URL first.",
+  "webhookErrorKeychain": "System keychain is unavailable. Credentials were not saved to settings.json.",
+  "webhookErrorInvalidUrl": "Enter a valid http:// or https:// URL.",
+  "webhookErrorControlChars": "Value must not contain control characters.",
+  "webhookErrorUnsupportedScheme": "Only http:// and https:// URLs are allowed.",
+  "webhookErrorUserInfo": "URL must not include username or password.",
+  "webhookErrorHttpsRequired": "HTTPS is required for public endpoints.",
+  "webhookErrorLoopback": "Loopback addresses (localhost, 127.0.0.0/8, ::1) are always blocked.",
+  "webhookErrorMetadata": "Link-local and cloud metadata addresses are always blocked.",
+  "webhookErrorReserved": "Unspecified, multicast, or reserved addresses are blocked.",
+  "webhookErrorPrivateNetwork": "Private network addresses are blocked unless LAN access is enabled.",
+  "webhookSummaryInteractionRequired": "Waiting for approval or input",
+  "webhookSummaryTurnDone": "Turn completed",
+  "webhookSummaryTurnError": "Turn stopped with an error",
+  "webhookSummarySwarmDone": "Swarm completed",
+  "webhookSummarySwarmBlocked": "Swarm blocked",
+  "webhookSummaryScheduleDone": "Scheduled task delivered",
+  "webhookSummaryScheduleFailed": "Scheduled task failed"
 }

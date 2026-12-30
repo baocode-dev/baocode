@@ -3,12 +3,39 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:baocode/ide/ide_input.dart';
+import 'package:baocode/models/secret_store.dart';
 import 'package:baocode/notifications/attention_host.dart';
 import 'package:baocode/notifications/attention_settings.dart';
+import 'package:baocode/notifications/webhook_settings.dart';
+import 'package:baocode/notifications/webhook_transport.dart';
 import 'package:baocode/settings/pages/notifications_page.dart';
 import 'package:baocode/settings/pages/settings_dropdown.dart';
 import 'package:baocode/settings/user_settings.dart';
 import 'package:path/path.dart' as p;
+
+class _FakeWebhookTransport implements WebhookTransport {
+  final List<WebhookRequest> requests = [];
+  WebhookResponse response = const WebhookResponse(statusCode: 200);
+
+  @override
+  Future<WebhookResponse> post(WebhookRequest request) async {
+    requests.add(request);
+    return response;
+  }
+}
+
+class _FailingSecretStore implements SecretStore {
+  @override
+  Future<String?> read(String id) async => null;
+
+  @override
+  Future<void> write(String id, String value) =>
+      Future.error(const SecretStoreException('keychain unavailable'));
+
+  @override
+  Future<void> delete(String id) async {}
+}
 
 class _FakeHost implements AttentionHost {
   final List<Object> sounds = [];
@@ -191,4 +218,130 @@ void main() {
     await tester.tap(find.text('Show the icon in the menu bar'));
     await settle(tester, () => settings[AttentionSettings.trayKey] == false);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('webhook section collapses when off, stores credentials in '
+      'SecretStore only, validates URLs, and sends test notifications', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    final secrets = MemorySecretStore();
+    final transport = _FakeWebhookTransport();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: NotificationsSettingsPage(
+            settings: settings,
+            host: host,
+            secrets: secrets,
+            webhookTransport: transport,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // Collapsed by default: no URL/Token/Test controls shown.
+    expect(find.text('Webhook / Push Notifications'), findsOneWidget);
+    expect(find.text('Endpoint URL'), findsNothing);
+    expect(find.text('Auth Token'), findsNothing);
+    expect(find.text('Send test notification'), findsNothing);
+
+    // Enable webhook -> expands controls.
+    await tester.tap(find.text('Webhook / Push Notifications'));
+    await settle(tester, () => settings[WebhookSettings.enabledKey] == true);
+    await tester.pumpAndSettle();
+    expect(find.text('Endpoint URL'), findsOneWidget);
+    expect(find.text('Auth Token'), findsOneWidget);
+    expect(find.text('Send test notification'), findsOneWidget);
+
+    final inputs = find.byType(IdeInputBox);
+    expect(inputs, findsNWidgets(2));
+
+    // Invalid loopback URL rejected with clear message and NOT persisted.
+    final urlField = find.descendant(
+      of: inputs.first,
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(urlField, 'http://127.0.0.1:8080/hook');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Loopback addresses (localhost, 127.0.0.0/8, ::1) are always blocked.',
+      ),
+      findsOneWidget,
+    );
+    expect(await secrets.read(WebhookSettings.urlSecretKey), isNull);
+
+    // Valid HTTPS URL & token stored in SecretStore ONLY (never settings.json).
+    const secretUrl = 'https://hooks.example.com/secret-path-123';
+    const secretToken = 'tok_keep_out_of_json';
+    await tester.enterText(urlField, secretUrl);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
+    final tokenField = find.descendant(
+      of: inputs.last,
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(tokenField, secretToken);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
+    expect(await secrets.read(WebhookSettings.urlSecretKey), secretUrl);
+    expect(await secrets.read(WebhookSettings.tokenSecretKey), secretToken);
+
+    final rawSettingsJson = File(p.join(data.path, 'settings.json'))
+        .readAsStringSync();
+    expect(rawSettingsJson, isNot(contains(secretUrl)));
+    expect(rawSettingsJson, isNot(contains(secretToken)));
+    expect(rawSettingsJson, isNot(contains(WebhookSettings.urlSecretKey)));
+    expect(rawSettingsJson, isNot(contains(WebhookSettings.tokenSecretKey)));
+
+    // Send test notification -> delivers and reports sanitized status.
+    await tester.tap(find.text('Send test notification'));
+    await tester.pumpAndSettle();
+    expect(transport.requests, hasLength(1));
+    expect(find.text('Sent (HTTP 200).'), findsOneWidget);
+    for (final text in tester.widgetList<Text>(find.byType(Text))) {
+      final content = text.data ?? text.textSpan?.toPlainText() ?? '';
+      expect(content, isNot(contains('secret-path-123')));
+      expect(content, isNot(contains(secretToken)));
+    }
+
+    // SecretStore failure surfaces explicit error and never degrades to JSON.
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: NotificationsSettingsPage(
+            key: const ValueKey('failing-store'),
+            settings: settings,
+            host: host,
+            secrets: _FailingSecretStore(),
+            webhookTransport: transport,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final urlField2 = find.descendant(
+      of: find.byType(IdeInputBox).first,
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(urlField2, 'https://hooks.example.com/other');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'System keychain is unavailable. Credentials were not saved to settings.json.',
+      ),
+      findsOneWidget,
+    );
+    final rawAfterError = File(p.join(data.path, 'settings.json'))
+        .readAsStringSync();
+    expect(rawAfterError, isNot(contains('hooks.example.com/other')));
+  });
 }
