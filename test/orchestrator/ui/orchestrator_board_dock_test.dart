@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/chat/panels/panel_card.dart' show DockBar;
 import 'package:baocode/chat/session_links.dart';
 import 'package:baocode/chat/widgets/agent_message_block.dart'
     show ChatKernelAvatar;
@@ -2814,6 +2815,13 @@ void main() {
         expect(opacityOf(waitingBadge), lessThan(0.6));
         expect(opacityOf(stoppedNewBadge), lessThan(0.6));
         expect(opacityOf(stoppedOldBadge), lessThan(0.6));
+
+        // Right-side title typography matches ActivityStrip's running status.
+        final titleText = tester.widget<Text>(
+          find.byKey(const ValueKey('orchestrator-running-title')),
+        );
+        expect(titleText.style?.fontSize, DockBar.fontSize);
+        expect(titleText.style?.color, AppColors.textMuted);
       },
     );
   });

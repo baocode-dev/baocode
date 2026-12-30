@@ -535,8 +535,8 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.end,
                     style: TextStyle(
-                      color: AppColors.textFaint,
-                      fontSize: 11.5,
+                      color: AppColors.textMuted,
+                      fontSize: DockBar.fontSize,
                     ),
                   ),
                 ),
@@ -640,7 +640,7 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
                     softWrap: false,
                     style: TextStyle(
                       color: AppColors.caution,
-                      fontSize: 11.5,
+                      fontSize: DockBar.fontSize,
                       fontWeight: FontWeight.w500,
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
@@ -666,7 +666,7 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
               child: Icon(
                 Codicons.chevronRight,
                 size: 13.5,
-                color: hovered ? AppColors.textMuted : AppColors.textFaint,
+                color: hovered ? AppColors.text : AppColors.textMuted,
               ),
             ),
             priority: 0,
