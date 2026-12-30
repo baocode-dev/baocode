@@ -5,16 +5,20 @@ import 'package:flutter/material.dart' show Colors, SelectableText;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
 
+import '../base/smooth_scroll.dart';
 import '../chat/chat_session.dart';
 import '../chat/composer/session_model_picker.dart';
 import '../chat/floating/floating_placement.dart';
 import '../chat/floating/floating_registry.dart';
 import '../chat/widgets/hover_builder.dart';
+import '../chat/widgets/scroll_edge_fade.dart';
+import '../ide/ide_back_button.dart';
 import '../ide/ide_button.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_input.dart';
 import '../ide/ide_menu.dart';
-import '../ide/ide_modal.dart';
+import '../ide/ide_spinning.dart';
+import '../ide/ide_switch.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../l10n/l10n.dart';
 import '../remote/remote_location.dart';
@@ -34,54 +38,54 @@ import '../theme/theme_surface_style.dart'
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
+import '../workspace/workspace_page_header.dart' show WorkspaceWidthBuilder;
 import 'cron_expression.dart';
 import 'schedule_formatter.dart';
 import 'scheduled_task.dart';
 import 'task_scheduler_service.dart';
 
-/// Opens the create / edit scheduled task modal bound directly to [scheduler].
-///
-/// Returns the created or updated [ScheduledTask], or `null` if cancelled.
-Future<ScheduledTask?> showScheduleEditorModal(
-  BuildContext context, {
-  required TaskSchedulerService scheduler,
-  required Workspace workspace,
-  ScheduledTask? initial,
-  DateTime Function()? clock,
-  Future<String?> Function()? pickDirectory,
-}) => showIdeModal<ScheduledTask>(
-  context,
-  builder: (context) => ScheduleEditorModal(
-    scheduler: scheduler,
-    workspace: workspace,
-    initial: initial,
-    clock: clock,
-    pickDirectory: pickDirectory,
-  ),
-);
-
-/// Modal dialog for creating a new [ScheduledTask] or editing an existing one.
-class ScheduleEditorModal extends StatefulWidget {
-  const ScheduleEditorModal({
+/// Native in-place secondary page for creating a new [ScheduledTask] or
+/// inspecting and editing an existing one inside `SchedulesView`.
+class ScheduleEditorPage extends StatefulWidget {
+  const ScheduleEditorPage({
     super.key,
     required this.scheduler,
     required this.workspace,
+    required this.onBack,
+    required this.onSaved,
     this.initial,
     this.clock,
     this.pickDirectory,
+    this.running = false,
+    this.toggling = false,
+    this.onToggleEnabled,
+    this.onRunNow,
+    this.onDelete,
+    this.onOpenAgent,
+    this.onSubmittingChanged,
   });
 
   final TaskSchedulerService scheduler;
   final Workspace workspace;
+  final VoidCallback onBack;
+  final ValueChanged<ScheduledTask> onSaved;
   final ScheduledTask? initial;
   final DateTime Function()? clock;
   final Future<String?> Function()? pickDirectory;
+  final bool running;
+  final bool toggling;
+  final ValueChanged<bool>? onToggleEnabled;
+  final VoidCallback? onRunNow;
+  final VoidCallback? onDelete;
+  final ValueChanged<AgentThread>? onOpenAgent;
+  final ValueChanged<bool>? onSubmittingChanged;
 
   @override
-  State<ScheduleEditorModal> createState() => _ScheduleEditorModalState();
+  State<ScheduleEditorPage> createState() => _ScheduleEditorPageState();
 }
 
-class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
+class _ScheduleEditorPageState extends State<ScheduleEditorPage> {
+  final SmoothScrollController _scroll = SmoothScrollController();
   late final TextEditingController _name;
   late final TextEditingController _prompt;
   late final TextEditingController _cron;
@@ -97,11 +101,19 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
   String? _selectedModel;
   String? _selectedEffort;
   int? _selectedOncePreset;
+  bool _scrolled = false;
   bool _submitting = false;
   String? _submitError;
 
   bool get _isEditing => widget.initial != null;
   DateTime get _now => (widget.clock ?? DateTime.now)().toLocal();
+
+  /// Live snapshot of the edited task from [TaskSchedulerService], falling back
+  /// to [widget.initial] while the page animates out after deletion.
+  ScheduledTask? get _liveTask => switch (widget.initial) {
+    final initial? => widget.scheduler.getTask(initial.id) ?? initial,
+    null => null,
+  };
 
   bool get _isRunAtUnchanged =>
       widget.initial != null &&
@@ -189,24 +201,34 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
       _cwd = TextEditingController(text: defaultCwd);
     }
 
-    widget.workspace.addListener(_onWorkspaceChanged);
+    _scroll.addListener(_onScroll);
+    widget.scheduler.addListener(_onExternalChanged);
+    widget.workspace.addListener(_onExternalChanged);
     for (final ctrl in [_name, _prompt, _cron, _maxRuns, _runAt, _cwd]) {
       ctrl.addListener(_onFieldChanged);
     }
   }
 
   @override
-  void didUpdateWidget(covariant ScheduleEditorModal oldWidget) {
+  void didUpdateWidget(covariant ScheduleEditorPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.scheduler, widget.scheduler)) {
+      oldWidget.scheduler.removeListener(_onExternalChanged);
+      widget.scheduler.addListener(_onExternalChanged);
+    }
     if (!identical(oldWidget.workspace, widget.workspace)) {
-      oldWidget.workspace.removeListener(_onWorkspaceChanged);
-      widget.workspace.addListener(_onWorkspaceChanged);
+      oldWidget.workspace.removeListener(_onExternalChanged);
+      widget.workspace.addListener(_onExternalChanged);
     }
   }
 
   @override
   void dispose() {
-    widget.workspace.removeListener(_onWorkspaceChanged);
+    widget.scheduler.removeListener(_onExternalChanged);
+    widget.workspace.removeListener(_onExternalChanged);
+    _scroll
+      ..removeListener(_onScroll)
+      ..dispose();
     _modelPickerFocus.dispose();
     for (final ctrl in [_name, _prompt, _cron, _maxRuns, _runAt, _cwd]) {
       ctrl
@@ -216,7 +238,14 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
     super.dispose();
   }
 
-  void _onWorkspaceChanged() {
+  void _onScroll() {
+    final next = _scroll.hasClients && _scroll.offset > 6;
+    if (next != _scrolled && mounted) {
+      setState(() => _scrolled = next);
+    }
+  }
+
+  void _onExternalChanged() {
     if (!mounted) return;
     setState(() {});
   }
@@ -224,6 +253,11 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
   void _onFieldChanged() {
     if (!mounted) return;
     setState(() => _submitError = null);
+  }
+
+  void _setSubmitting(bool value) {
+    _submitting = value;
+    widget.onSubmittingChanged?.call(value);
   }
 
   ({CronExpression? expr, List<DateTime> nextRuns, String? error})
@@ -313,17 +347,18 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
     final l10n = context.l10n;
     if (!_canSubmit(l10n)) return;
     setState(() {
-      _submitting = true;
+      _setSubmitting(true);
       _submitError = null;
     });
 
     try {
       final prompt = _prompt.text.trim();
       final name = _name.text.trim().isEmpty ? null : _name.text.trim();
+      final existing = _liveTask;
       final cwd = _newChat
           ? _cwd.text.trim()
           : (_sessionForId(_selectedSessionId)?.project.path ??
-                widget.initial?.cwd ??
+                existing?.cwd ??
                 '');
       final sessionId = _newChat ? null : _selectedSessionId?.trim();
       final model = _newChat ? _selectedModel : null;
@@ -343,7 +378,7 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
       }
 
       final ScheduledTask saved;
-      if (widget.initial case final existing?) {
+      if (existing != null) {
         // Re-enable automatically only when the user explicitly rescheduled a
         // paused/completed one-shot task to a new future time.
         final shouldReenable =
@@ -380,17 +415,18 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
         );
       }
       if (!mounted) return;
-      Navigator.of(context).pop(saved);
+      _setSubmitting(false);
+      widget.onSaved(saved);
     } on ScheduleException catch (error) {
       if (!mounted) return;
       setState(() {
-        _submitting = false;
+        _setSubmitting(false);
         _submitError = error.message;
       });
     } on Object catch (error) {
       if (!mounted) return;
       setState(() {
-        _submitting = false;
+        _setSubmitting(false);
         _submitError = '$error';
       });
     }
@@ -413,38 +449,324 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
     };
   }
 
+  void _handleBack() {
+    if (_submitting) return;
+    widget.onBack();
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final canSubmit = _canSubmit(l10n);
-    final lastError = widget.initial?.lastError;
+    final liveTask = _liveTask;
+    final lastError = liveTask?.lastError;
 
-    return IdeModal(
-      title: _isEditing
-          ? l10n.schedulesEditorEditTitle
-          : l10n.schedulesEditorCreateTitle,
-      width: 540,
-      maxHeight: 720,
-      closeEnabled: !_submitting,
-      handleEscape: !_submitting,
-      footerLeading: _submitError == null
-          ? null
-          : Expanded(
-              child: Text(
-                _submitError!,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: SettingsText.description.copyWith(
-                  color: themeColors['errorForeground'],
-                ),
+    return WorkspaceWidthBuilder(
+      builder: (context, side, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildTopBar(l10n, side: side, liveTask: liveTask),
+          Expanded(
+            child: ScrollEdgeFade(
+              fadeLength: 24,
+              repaint: _scroll,
+              child: ListView(
+                controller: _scroll,
+                padding: EdgeInsets.fromLTRB(side, 12, side, 28),
+                children: [
+                  if (liveTask != null) ...[
+                    _buildOverviewStrip(l10n, liveTask),
+                    const SizedBox(height: 12),
+                  ],
+                  if (lastError != null) ...[
+                    _buildLastErrorCard(l10n, lastError),
+                    const SizedBox(height: 10),
+                  ],
+                  _buildContentCard(l10n),
+                  const SizedBox(height: 10),
+                  _buildScheduleCard(l10n),
+                  const SizedBox(height: 10),
+                  _buildTargetCard(l10n),
+                ],
               ),
             ),
-      actions: [
+          ),
+          _buildFooterBar(l10n, side: side, canSubmit: canSubmit),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTopBar(
+    AppLocalizations l10n, {
+    required double side,
+    required ScheduledTask? liveTask,
+  }) {
+    final leftInset = (side - 10).clamp(0.0, double.infinity);
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 140),
+      height: 52,
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(
+            color: _scrolled ? SettingsColors.divider : Colors.transparent,
+          ),
+        ),
+      ),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(leftInset, 0, side, 0),
+        child: Row(
+          children: [
+            IdeBackButton(label: l10n.sidebarSchedules, onTap: _handleBack),
+            const SizedBox(width: 4),
+            Text(
+              '/',
+              style: TextStyle(
+                fontSize: 13,
+                color: SettingsColors.textQuaternary,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                _isEditing
+                    ? l10n.schedulesEditorEditTitle
+                    : l10n.schedulesEditorCreateTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: SettingsText.label.copyWith(fontWeight: FontWeight.w600),
+              ),
+            ),
+            if (liveTask != null) ...[
+              const SizedBox(width: 8),
+              _buildTopBarActions(l10n, liveTask),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopBarActions(AppLocalizations l10n, ScheduledTask task) {
+    final canToggle =
+        !widget.toggling &&
+        widget.onToggleEnabled != null &&
+        (task.enabled || canResumeSchedule(task, now: _now));
+    final toggleControl = IdeSwitch(
+      value: task.enabled,
+      enabled: canToggle,
+      height: 18,
+      semanticLabel: l10n.schedulesToggleSemantic(task.name),
+      onChanged: (enabled) => widget.onToggleEnabled?.call(enabled),
+    );
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (canToggle || widget.toggling || widget.onToggleEnabled == null)
+          toggleControl
+        else
+          IdeHover(
+            message: l10n.schedulesCannotResumeTooltip,
+            child: toggleControl,
+          ),
+        if (widget.onRunNow != null) ...[
+          const SizedBox(width: 8),
+          IdeActionButton(
+            icon: Codicons.play,
+            tooltip: l10n.schedulesRunNow,
+            size: 26,
+            iconSize: 13.5,
+            iconWidget: widget.running
+                ? IdeSpinning(
+                    Icon(Codicons.sync, size: 13.5, color: AppColors.accent),
+                  )
+                : null,
+            onPressed: widget.running ? null : widget.onRunNow,
+          ),
+        ],
+        if (widget.onDelete != null) ...[
+          const SizedBox(width: 2),
+          _DeletePageButton(
+            tooltip: l10n.schedulesDelete,
+            onPressed: _submitting ? null : widget.onDelete,
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildOverviewStrip(AppLocalizations l10n, ScheduledTask task) {
+    final now = _now;
+    final boundThread = !task.newChat ? _sessionForId(task.sessionId) : null;
+    final summaryLine = _buildOverviewScheduleLine(l10n, task, now);
+    final metaItems = <Widget>[
+      if (task.lastRunAt case final lastRun?)
+        Text(
+          l10n.schedulesLastRun(formatScheduleTime(lastRun, l10n, now: now)),
+          style: _overviewMetaStyle,
+        ),
+      if (task.maxRuns case final cap?)
+        Text(
+          l10n.schedulesRunCountCapped(task.runCount, cap),
+          style: _overviewMetaStyle,
+        )
+      else if (task.runCount > 0)
+        Text(l10n.schedulesRunCount(task.runCount), style: _overviewMetaStyle),
+      if (!task.newChat && task.sessionId != null)
+        if (boundThread != null && widget.onOpenAgent != null)
+          _OverviewSessionLink(
+            label: boundThread.localizedTitle(l10n),
+            tooltip: l10n.schedulesOpenSession,
+            onTap: () => widget.onOpenAgent!(boundThread),
+          )
+        else
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Codicons.commentDiscussion,
+                size: 11.5,
+                color: SettingsColors.textQuaternary,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                l10n.schedulesSessionMissing(_shortId(task.sessionId!)),
+                style: _overviewMetaStyle.copyWith(
+                  color: SettingsColors.textQuaternary,
+                ),
+              ),
+            ],
+          ),
+      Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('${l10n.schedulesDetailId}: ', style: _overviewMetaStyle),
+          SelectableText(
+            task.id,
+            style: _overviewMetaStyle.copyWith(
+              fontFamily: AppFonts.mono,
+              fontFamilyFallback: AppFonts.monoFallbacks,
+              color: SettingsColors.textSecondary,
+            ),
+          ),
+        ],
+      ),
+    ];
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Codicons.clock,
+                size: 12.5,
+                color: SettingsColors.textTertiary,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  summaryLine,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: SettingsText.description.copyWith(
+                    color: SettingsColors.textPrimary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 14,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: metaItems,
+          ),
+        ],
+      ),
+    );
+  }
+
+  TextStyle get _overviewMetaStyle => TextStyle(
+    fontSize: 11.5,
+    height: 1.4,
+    color: SettingsColors.textTertiary,
+    fontFeatures: const [FontFeature.tabularFigures()],
+  );
+
+  String _buildOverviewScheduleLine(
+    AppLocalizations l10n,
+    ScheduledTask task,
+    DateTime now,
+  ) {
+    if (task.kind == ScheduleKind.once) {
+      if (task.enabled) {
+        final next = task.nextRunAt;
+        if (next != null) {
+          if (!next.isAfter(now)) {
+            return '${l10n.schedulesKindOnce} · ${l10n.schedulesDueSoon}';
+          }
+          return l10n.schedulesHumanOnce(
+            formatScheduleTime(next, l10n, now: now),
+          );
+        }
+      }
+      final base = describeSchedule(task, l10n, now: now);
+      return task.isExhausted ? '$base · ${l10n.schedulesCompleted}' : base;
+    }
+
+    final cadence = describeCron(task.cron!, l10n);
+    final parts = <String>[cadence];
+    if (task.enabled) {
+      final next = task.nextRunAt;
+      if (next != null) {
+        parts.add(
+          !next.isAfter(now)
+              ? l10n.schedulesDueSoon
+              : l10n.schedulesNextRun(formatScheduleTime(next, l10n, now: now)),
+        );
+      }
+    } else if (task.isExhausted) {
+      parts.add(l10n.schedulesCompleted);
+    }
+    return parts.join(' · ');
+  }
+
+  Widget _buildFooterBar(
+    AppLocalizations l10n, {
+    required double side,
+    required bool canSubmit,
+  }) => Container(
+    padding: EdgeInsets.fromLTRB(side, 10, side, 12),
+    decoration: BoxDecoration(
+      border: Border(top: BorderSide(color: SettingsColors.divider)),
+    ),
+    child: Row(
+      children: [
+        Expanded(
+          child: _submitError == null
+              ? const SizedBox.shrink()
+              : Text(
+                  _submitError!,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: SettingsText.description.copyWith(
+                    color: themeColors['errorForeground'],
+                  ),
+                ),
+        ),
+        const SizedBox(width: 12),
         IdeButton(
           label: l10n.commonCancel,
           secondary: true,
-          onPressed: _submitting ? null : () => Navigator.of(context).pop(),
+          onPressed: _submitting ? null : _handleBack,
         ),
+        const SizedBox(width: 8),
         IdeButton(
           label: _isEditing
               ? l10n.schedulesEditorSave
@@ -452,24 +774,8 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
           onPressed: canSubmit ? () => unawaited(_submit()) : null,
         ),
       ],
-      child: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _buildContentCard(l10n),
-            const SizedBox(height: 10),
-            _buildScheduleCard(l10n),
-            const SizedBox(height: 10),
-            _buildTargetCard(l10n),
-            if (lastError != null) ...[
-              const SizedBox(height: 10),
-              _buildLastErrorCard(l10n, lastError),
-            ],
-          ],
-        ),
-      ),
-    );
-  }
+    ),
+  );
 
   Widget _buildContentCard(AppLocalizations l10n) {
     final shortcuts = _submitShortcuts();
@@ -488,7 +794,7 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
                 placeholder: l10n.schedulesFieldPromptPlaceholder,
                 semanticsLabel: l10n.schedulesFieldPrompt,
                 minLines: 2,
-                maxLines: 4,
+                maxLines: 5,
                 fontSize: 12.5,
                 lineHeight: 18,
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
@@ -645,37 +951,33 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
               ),
             )
           else
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: [
-                if (showHuman) ...[
-                  Text(
-                    human,
-                    style: SettingsText.description.copyWith(
-                      color: SettingsColors.textPrimary,
-                      fontWeight: FontWeight.w500,
-                      fontSize: 11.5,
-                    ),
-                  ),
-                  Text(
-                    '  ·  ',
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      color: SettingsColors.textQuaternary,
-                    ),
-                  ),
-                ],
-                Text(
-                  '${l10n.schedulesNextRunsLabel}: ',
-                  style: SettingsText.description.copyWith(
-                    color: SettingsColors.textTertiary,
-                    fontSize: 11.5,
-                  ),
+            Text.rich(
+              TextSpan(
+                style: SettingsText.description.copyWith(
+                  color: SettingsColors.textSecondary,
+                  fontSize: 11.5,
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
-                Expanded(
-                  child: Text(
-                    eval.nextRuns
+                children: [
+                  if (showHuman) ...[
+                    TextSpan(
+                      text: human,
+                      style: TextStyle(
+                        color: SettingsColors.textPrimary,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    TextSpan(
+                      text: '  ·  ',
+                      style: TextStyle(color: SettingsColors.textQuaternary),
+                    ),
+                  ],
+                  TextSpan(
+                    text: '${l10n.schedulesNextRunsLabel}: ',
+                    style: TextStyle(color: SettingsColors.textTertiary),
+                  ),
+                  TextSpan(
+                    text: eval.nextRuns
                         .map(
                           (dt) => formatScheduleTime(
                             dt,
@@ -685,16 +987,11 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
                           ),
                         )
                         .join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: SettingsText.description.copyWith(
-                      color: SettingsColors.textSecondary,
-                      fontSize: 11.5,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
         ],
       ),
@@ -808,10 +1105,13 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
                     Expanded(
                       child: Text(
                         l10n.schedulesFieldDirectory,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: SettingsText.heading,
                       ),
                     ),
-                    if (projects.isNotEmpty)
+                    if (projects.isNotEmpty) ...[
+                      const SizedBox(width: 8),
                       SettingsDropdown(
                         current: _selectedProjectLabel(l10n, projects),
                         semanticLabel: l10n.schedulesFieldDirectory,
@@ -830,6 +1130,7 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
                             ),
                         ],
                       ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -1077,6 +1378,92 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
 
   static String _shortId(String id) =>
       id.length <= 12 ? id : '${id.substring(0, 12)}…';
+}
+
+class _OverviewSessionLink extends StatelessWidget {
+  const _OverviewSessionLink({
+    required this.label,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final String label;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => IdeHover(
+    message: tooltip,
+    child: Semantics(
+      button: true,
+      label: '$tooltip: $label',
+      child: HoverBuilder(
+        cursor: SystemMouseCursors.click,
+        builder: (context, hovered) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Codicons.commentDiscussion,
+                size: 11.5,
+                color: hovered ? AppColors.accent : SettingsColors.textTertiary,
+              ),
+              const SizedBox(width: 4),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 220),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.4,
+                    color: hovered
+                        ? AppColors.accent
+                        : SettingsColors.textSecondary,
+                    decoration: hovered
+                        ? TextDecoration.underline
+                        : TextDecoration.none,
+                    decorationColor: AppColors.accent,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _DeletePageButton extends StatefulWidget {
+  const _DeletePageButton({required this.tooltip, required this.onPressed});
+
+  final String tooltip;
+  final VoidCallback? onPressed;
+
+  @override
+  State<_DeletePageButton> createState() => _DeletePageButtonState();
+}
+
+class _DeletePageButtonState extends State<_DeletePageButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    onEnter: (_) => setState(() => _hovered = true),
+    onExit: (_) => setState(() => _hovered = false),
+    child: IdeActionButton(
+      icon: Codicons.trash,
+      tooltip: widget.tooltip,
+      size: 26,
+      iconSize: 13.5,
+      color: _hovered && widget.onPressed != null ? AppColors.removed : null,
+      onPressed: widget.onPressed,
+    ),
+  );
 }
 
 /// Settings-row trigger button matching [SettingsDropdown]'s visual language

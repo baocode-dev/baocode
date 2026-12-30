@@ -5,7 +5,9 @@ import 'package:flutter/services.dart'
     show HardwareKeyboard, KeyDownEvent, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
 
+import '../base/mouse_navigation.dart';
 import '../base/smooth_scroll.dart';
+import '../chat/agent_view.dart' show ConversationLayer;
 import '../chat/chat_session.dart';
 import '../chat/floating/floating_registry.dart';
 import '../chat/widgets/hover_builder.dart';
@@ -90,16 +92,38 @@ class SchedulesView extends StatefulWidget {
   State<SchedulesView> createState() => SchedulesViewState();
 }
 
-class SchedulesViewState extends State<SchedulesView> {
+class _ScheduleEditorRoute {
+  const _ScheduleEditorRoute({required this.id, this.task});
+
+  final int id;
+  final ScheduledTask? task;
+
+  String? get taskId => task?.id;
+}
+
+class SchedulesViewState extends State<SchedulesView>
+    with SingleTickerProviderStateMixin {
   final TextEditingController _query = TextEditingController();
   final FocusNode _searchFocus = FocusNode();
   late final SearchQueryDebouncer _search;
   final SmoothScrollController _scroll = SmoothScrollController();
+  late final AnimationController _layerController = AnimationController(
+    vsync: this,
+    duration: ConversationLayer.duration,
+  );
+  late final CurvedAnimation _layerAnimation = ConversationLayer.curve(
+    _layerController,
+  );
 
   ScheduleFilterTab _filter = ScheduleFilterTab.all;
   bool _scrolled = false;
   final Set<String> _runningIds = {};
   final Set<String> _togglingIds = {};
+
+  _ScheduleEditorRoute? _activeRoute;
+  _ScheduleEditorRoute? _leavingRoute;
+  int _routeSeq = 0;
+  bool _editorSubmitting = false;
 
   Timer? _clockTimer;
   Timer? _toastTimer;
@@ -119,6 +143,7 @@ class SchedulesViewState extends State<SchedulesView> {
         if (mounted) setState(() {});
       },
     );
+    _layerController.addStatusListener(_onLayerStatus);
     _scroll.addListener(_onScroll);
     widget.scheduler.addListener(_onExternalChange);
     widget.workspace.addListener(_onExternalChange);
@@ -151,6 +176,9 @@ class SchedulesViewState extends State<SchedulesView> {
     widget.workspace.removeListener(_onExternalChange);
     _clockTimer?.cancel();
     _toastTimer?.cancel();
+    _layerController.removeStatusListener(_onLayerStatus);
+    _layerAnimation.dispose();
+    _layerController.dispose();
     _scroll
       ..removeListener(_onScroll)
       ..dispose();
@@ -160,8 +188,23 @@ class SchedulesViewState extends State<SchedulesView> {
     super.dispose();
   }
 
+  void _onLayerStatus(AnimationStatus status) {
+    if (!mounted) return;
+    if (status == AnimationStatus.dismissed && _leavingRoute != null) {
+      setState(() => _leavingRoute = null);
+    } else if (status == AnimationStatus.completed && _activeRoute != null) {
+      setState(() {});
+    }
+  }
+
   void _onExternalChange() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (_activeRoute?.taskId case final id?
+        when widget.scheduler.getTask(id) == null) {
+      _closeEditor();
+      return;
+    }
+    setState(() {});
   }
 
   void _onScroll() {
@@ -175,6 +218,16 @@ class SchedulesViewState extends State<SchedulesView> {
     if (!mounted || event is! KeyDownEvent) return false;
     if (FloatingRegistry.isPopoverOpen) return false;
     if (ModalRoute.of(context)?.isCurrent == false) return false;
+
+    if (_activeRoute != null) {
+      if (event.logicalKey == LogicalKeyboardKey.escape) {
+        if (!_editorSubmitting) {
+          _closeEditor();
+        }
+        return true;
+      }
+      return false;
+    }
 
     if (event.logicalKey == LogicalKeyboardKey.escape) {
       if (_searchFocus.hasFocus) {
@@ -286,15 +339,27 @@ class SchedulesViewState extends State<SchedulesView> {
     return null;
   }
 
-  Future<void> _openEditor([ScheduledTask? task]) async {
-    await showScheduleEditorModal(
-      context,
-      scheduler: widget.scheduler,
-      workspace: widget.workspace,
-      initial: task,
-      clock: widget.clock,
-      pickDirectory: widget.pickDirectory,
-    );
+  void _openEditor([ScheduledTask? task]) {
+    FloatingRegistry.dismissPopover();
+    _searchFocus.unfocus();
+    setState(() {
+      _leavingRoute = null;
+      _editorSubmitting = false;
+      _activeRoute = _ScheduleEditorRoute(id: ++_routeSeq, task: task);
+    });
+    unawaited(_layerController.forward(from: 0));
+  }
+
+  void _closeEditor() {
+    if (_activeRoute == null || _editorSubmitting) return;
+    FloatingRegistry.dismissPopover();
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _leavingRoute = _activeRoute;
+      _activeRoute = null;
+      _editorSubmitting = false;
+    });
+    unawaited(_layerController.reverse());
   }
 
   Future<void> _toggleEnabled(ScheduledTask task, bool enabled) async {
@@ -342,7 +407,7 @@ class SchedulesViewState extends State<SchedulesView> {
     }
   }
 
-  Future<void> _confirmDelete(ScheduledTask task) async {
+  Future<bool> _confirmDelete(ScheduledTask task) async {
     final l10n = context.l10n;
     final confirmed = await showIdeModal<bool>(
       context,
@@ -366,11 +431,13 @@ class SchedulesViewState extends State<SchedulesView> {
         ),
       ),
     );
-    if (confirmed != true || !mounted) return;
+    if (confirmed != true || !mounted) return false;
     try {
       await widget.scheduler.deleteTask(task.id);
+      return true;
     } on ScheduleException catch (error) {
       if (mounted) _showToast(error.message, isError: true);
+      return false;
     }
   }
 
@@ -378,6 +445,39 @@ class SchedulesViewState extends State<SchedulesView> {
     final color? => Island(color: color, child: child),
     null => child,
   };
+
+  Widget _buildEditorLayer(_ScheduleEditorRoute route) {
+    final task = route.task;
+    final liveTask = task == null
+        ? null
+        : (widget.scheduler.getTask(task.id) ?? task);
+    return ScheduleEditorPage(
+      key: ValueKey('schedule-editor-${route.id}'),
+      scheduler: widget.scheduler,
+      workspace: widget.workspace,
+      initial: task,
+      clock: widget.clock,
+      pickDirectory: widget.pickDirectory,
+      running: liveTask != null && _runningIds.contains(liveTask.id),
+      toggling: liveTask != null && _togglingIds.contains(liveTask.id),
+      onBack: _closeEditor,
+      onSaved: (_) => _closeEditor(),
+      onSubmittingChanged: (submitting) => _editorSubmitting = submitting,
+      onOpenAgent: widget.onOpenAgent,
+      onToggleEnabled: liveTask == null
+          ? null
+          : (enabled) => unawaited(_toggleEnabled(liveTask, enabled)),
+      onRunNow: liveTask == null ? null : () => unawaited(_runNow(liveTask)),
+      onDelete: liveTask == null
+          ? null
+          : () => unawaited(() async {
+              final deleted = await _confirmDelete(liveTask);
+              if (deleted && mounted && _activeRoute?.taskId == liveTask.id) {
+                _closeEditor();
+              }
+            }()),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -389,50 +489,76 @@ class SchedulesViewState extends State<SchedulesView> {
     final visible = hasAnyTasks
         ? _visibleTasks(referenceSession: referenceSession, locale: locale)
         : const <ScheduledTask>[];
+    final secondaryRoute = _activeRoute ?? _leavingRoute;
+    final listCovered = _activeRoute != null && _layerController.isCompleted;
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (widget.showTitleBar) _buildTitleBar(l10n),
-        Expanded(
-          child: _onIsland(
-            Stack(
-              children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _buildHeader(context, hasAnyTasks: hasAnyTasks),
-                    Expanded(
-                      child: !hasAnyTasks
-                          ? _buildEmptyWelcome(l10n)
-                          : visible.isEmpty
-                          ? _buildNoMatches(l10n)
-                          : _buildGrid(
-                              context,
-                              visible,
-                              referenceSession: referenceSession,
-                              locale: locale,
-                            ),
-                    ),
-                  ],
-                ),
-                if (_toast case final toast?)
-                  Positioned(
-                    left: 20,
-                    right: 20,
-                    bottom: 18,
-                    child: Center(
-                      child: _ScheduleToast(
-                        message: toast.message,
-                        isError: toast.isError,
+    return MouseNavigation(
+      onBack: () {
+        if (_activeRoute == null) return false;
+        if (_editorSubmitting) return true;
+        if (FloatingRegistry.dismissPopover()) return true;
+        _closeEditor();
+        return true;
+      },
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (widget.showTitleBar) _buildTitleBar(l10n),
+          Expanded(
+            child: _onIsland(
+              Stack(
+                fit: StackFit.expand,
+                children: [
+                  Offstage(
+                    offstage: listCovered,
+                    child: ConversationLayer(
+                      entrance: kAlwaysCompleteAnimation,
+                      cover: secondaryRoute == null ? null : _layerAnimation,
+                      interactive: _activeRoute == null,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildHeader(context, hasAnyTasks: hasAnyTasks),
+                          Expanded(
+                            child: !hasAnyTasks
+                                ? _buildEmptyWelcome(l10n)
+                                : visible.isEmpty
+                                ? _buildNoMatches(l10n)
+                                : _buildGrid(
+                                    context,
+                                    visible,
+                                    referenceSession: referenceSession,
+                                    locale: locale,
+                                  ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
-              ],
+                  if (secondaryRoute != null)
+                    ConversationLayer(
+                      entrance: _layerAnimation,
+                      interactive: _activeRoute != null,
+                      child: _buildEditorLayer(secondaryRoute),
+                    ),
+                  if (_toast case final toast?)
+                    Positioned(
+                      left: 20,
+                      right: 20,
+                      bottom: _activeRoute != null ? 64 : 18,
+                      child: Center(
+                        child: _ScheduleToast(
+                          message: toast.message,
+                          isError: toast.isError,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -512,7 +638,7 @@ class SchedulesViewState extends State<SchedulesView> {
                 label: l10n.schedulesNewButton,
                 icon: Codicons.add,
                 primary: true,
-                onTap: () => unawaited(_openEditor()),
+                onTap: () => _openEditor(),
               )
             : null;
 
@@ -656,7 +782,7 @@ class SchedulesViewState extends State<SchedulesView> {
                 label: l10n.schedulesNewButton,
                 icon: Codicons.add,
                 primary: true,
-                onTap: () => unawaited(_openEditor()),
+                onTap: () => _openEditor(),
               ),
             ],
           ),
@@ -719,7 +845,7 @@ class SchedulesViewState extends State<SchedulesView> {
                     modelLabel: modelLabel,
                     running: _runningIds.contains(task.id),
                     toggling: _togglingIds.contains(task.id),
-                    onTap: () => unawaited(_openEditor(task)),
+                    onTap: () => _openEditor(task),
                     onOpenThread: widget.onOpenAgent,
                     onToggleEnabled: (enabled) =>
                         unawaited(_toggleEnabled(task, enabled)),

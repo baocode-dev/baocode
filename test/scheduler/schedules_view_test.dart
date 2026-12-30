@@ -1,6 +1,8 @@
 import 'package:baocode/chat/chat_session.dart' show ComposerMessage;
 import 'package:baocode/chat/composer/session_model_picker.dart';
 import 'package:baocode/customize/customization_store.dart';
+import 'package:baocode/ide/ide_back_button.dart';
+import 'package:baocode/ide/ide_modal.dart';
 import 'package:baocode/ide/ide_switch.dart';
 import 'package:baocode/kernel/agent_kernel.dart' show SessionRecord;
 import 'package:baocode/l10n/app_localizations.dart';
@@ -15,7 +17,7 @@ import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/workbench_theme.dart';
 import 'package:baocode/workbench.dart';
 import 'package:baocode/workspace/workspace.dart';
-import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kBackMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
@@ -172,19 +174,22 @@ void main() {
         );
 
         // Clicking bound session jumps directly to that thread without opening
-        // the edit modal.
+        // the secondary editor page.
         await tester.tap(find.text('Release Pipeline Audit'));
         await tester.pump();
         expect(openedThread?.id, 'sess-alpha-001');
-        expect(find.byType(ScheduleEditorModal), findsNothing);
+        expect(find.byType(ScheduleEditorPage), findsNothing);
 
-        // Clicking the card opens the edit modal directly.
+        // Clicking the card opens the native secondary detail/edit page (no modal dialog).
         await tester.tap(find.text('Nightly Check'));
         await tester.pumpAndSettle();
-        expect(find.byType(ScheduleEditorModal), findsOneWidget);
-        await tester.tap(find.text('Cancel'));
+        expect(find.byType(ScheduleEditorPage), findsOneWidget);
+        expect(find.byType(Dialog), findsNothing);
+        expect(find.byType(IdeModal), findsNothing);
+        expect(find.byType(IdeBackButton), findsOneWidget);
+        await tester.tap(find.byType(IdeBackButton));
         await tester.pumpAndSettle();
-        expect(find.byType(ScheduleEditorModal), findsNothing);
+        expect(find.byType(ScheduleEditorPage), findsNothing);
 
         // Filter to Paused only.
         await tester.tap(find.text('Paused'));
@@ -268,14 +273,15 @@ void main() {
       await tester.tapAt(hiddenTrashCenter);
       await tester.pumpAndSettle();
       expect(find.text('Delete schedule'), findsNothing);
-      expect(find.byType(ScheduleEditorModal), findsOneWidget);
+      expect(find.byType(ScheduleEditorPage), findsOneWidget);
+      expect(find.byType(Dialog), findsNothing);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
 
       await tester.tapAt(hiddenPlayCenter);
       await tester.pumpAndSettle();
       expect(dispatchCount, 0);
-      expect(find.byType(ScheduleEditorModal), findsOneWidget);
+      expect(find.byType(ScheduleEditorPage), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
 
@@ -322,8 +328,9 @@ void main() {
     });
 
     testWidgets(
-      'create modal reuses SessionModelPicker in non-mutating draft mode, '
-      'validates cron live, and edit modal prefills existing values accurately',
+      'create secondary page reuses SessionModelPicker in non-mutating draft '
+      'mode, validates cron live, and edit page prefills existing values '
+      'accurately',
       (tester) async {
         tester.view.physicalSize = const Size(1100, 820);
         tester.view.devicePixelRatio = 1;
@@ -374,17 +381,20 @@ void main() {
           (o) => o.id != initialLiveModelId,
         );
 
-        // Open create modal from empty state.
+        // Open create secondary page from empty state (no modal dialog).
         await tester.tap(find.text('New Schedule'));
         await tester.pumpAndSettle();
-        expect(find.byType(ScheduleEditorModal), findsOneWidget);
+        expect(find.byType(ScheduleEditorPage), findsOneWidget);
+        expect(find.byType(Dialog), findsNothing);
+        expect(find.byType(IdeModal), findsNothing);
+        expect(find.byType(IdeBackButton), findsOneWidget);
 
         // New tasks default to New chat and Workspace default (not pinned).
         expect(find.byType(SessionModelPicker), findsOneWidget);
         expect(find.text('Workspace default'), findsOneWidget);
 
         // Open the reused model picker, verify Esc dismisses the popover first
-        // without closing the editor modal.
+        // without leaving the secondary page.
         await tester.ensureVisible(find.byType(SessionModelPicker));
         await tester.pumpAndSettle();
         await tester.tap(find.byType(SessionModelPicker));
@@ -393,7 +403,7 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
         expect(find.text(alternateModel.label), findsNothing);
-        expect(find.byType(ScheduleEditorModal), findsOneWidget);
+        expect(find.byType(ScheduleEditorPage), findsOneWidget);
 
         // Re-open model picker and pick an alternate model in draft mode.
         await tester.tap(find.byType(SessionModelPicker));
@@ -422,17 +432,17 @@ void main() {
         expect(find.textContaining('01-01 09:00'), findsOneWidget);
         expect(find.textContaining('01-04 09:00'), findsOneWidget);
 
-        // Fill prompt (0) & name (1) inside the modal.
-        final modalFields = find.descendant(
-          of: find.byType(ScheduleEditorModal),
+        // Fill prompt (0) & name (1) inside the secondary page.
+        final editorFields = find.descendant(
+          of: find.byType(ScheduleEditorPage),
           matching: find.byType(TextField),
         );
-        await tester.enterText(modalFields.at(0), 'Verify latency metrics');
-        await tester.enterText(modalFields.at(1), 'Metrics Sweep');
+        await tester.enterText(editorFields.at(0), 'Verify latency metrics');
+        await tester.enterText(editorFields.at(1), 'Metrics Sweep');
         await tester.pump();
 
         // Invalid cron (2) shows inline error and disables Create.
-        await tester.enterText(modalFields.at(2), 'invalid cron');
+        await tester.enterText(editorFields.at(2), 'invalid cron');
         await tester.pump();
         expect(find.textContaining('expected 5 fields'), findsOneWidget);
 
@@ -443,9 +453,10 @@ void main() {
         expect(find.textContaining('Today 11:45'), findsOneWidget);
         expect(find.textContaining('Today 12:00'), findsOneWidget);
 
-        // Submit creates task with persisted draft model and renders it on card.
+        // Submit creates task with persisted draft model and returns to list.
         await tester.tap(find.text('Create'));
         await tester.pumpAndSettle();
+        expect(find.byType(ScheduleEditorPage), findsNothing);
         expect(service.tasks, hasLength(1));
         final created = service.tasks.single;
         expect(created.name, 'Metrics Sweep');
@@ -457,17 +468,19 @@ void main() {
         // Tap card directly to edit existing task: fields prefill accurately.
         await tester.tap(find.text('Metrics Sweep'));
         await tester.pumpAndSettle();
+        expect(find.byType(ScheduleEditorPage), findsOneWidget);
+        expect(find.byType(Dialog), findsNothing);
         expect(find.text('Edit Schedule'), findsOneWidget);
         expect(
           find.descendant(
-            of: find.byType(ScheduleEditorModal),
+            of: find.byType(ScheduleEditorPage),
             matching: find.text('Metrics Sweep'),
           ),
           findsOneWidget,
         );
         expect(
           find.descendant(
-            of: find.byType(ScheduleEditorModal),
+            of: find.byType(ScheduleEditorPage),
             matching: find.text('Verify latency metrics'),
           ),
           findsOneWidget,
@@ -481,7 +494,7 @@ void main() {
 
         // Verify SSH path rejection on directory field.
         final editFields = find.descendant(
-          of: find.byType(ScheduleEditorModal),
+          of: find.byType(ScheduleEditorPage),
           matching: find.byType(TextField),
         );
         // Prompt(0), Name(1), RunAt(2), Directory(3)
@@ -573,12 +586,12 @@ void main() {
           findsNothing,
         );
 
-        final modalFields = find.descendant(
-          of: find.byType(ScheduleEditorModal),
+        final editorFields = find.descendant(
+          of: find.byType(ScheduleEditorPage),
           matching: find.byType(TextField),
         );
-        await tester.enterText(modalFields.at(0), 'Updated expired prompt');
-        await tester.enterText(modalFields.at(1), 'Completed Once Renamed');
+        await tester.enterText(editorFields.at(0), 'Updated expired prompt');
+        await tester.enterText(editorFields.at(1), 'Completed Once Renamed');
         await tester.pump();
 
         await tester.tap(find.text('Save'));
@@ -598,7 +611,7 @@ void main() {
 
         expect(find.text('2026-12-30 14:30:42'), findsOneWidget);
         final pausedFields = find.descendant(
-          of: find.byType(ScheduleEditorModal),
+          of: find.byType(ScheduleEditorPage),
           matching: find.byType(TextField),
         );
         await tester.enterText(pausedFields.at(1), 'Paused Future Renamed');
@@ -686,7 +699,7 @@ void main() {
         await tester.tap(find.text('New Schedule'));
         await tester.pumpAndSettle();
         final createFields = find.descendant(
-          of: find.byType(ScheduleEditorModal),
+          of: find.byType(ScheduleEditorPage),
           matching: find.byType(TextField),
         );
         await tester.enterText(createFields.at(0), 'Default model run');
@@ -705,7 +718,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           find.descendant(
-            of: find.byType(ScheduleEditorModal),
+            of: find.byType(ScheduleEditorPage),
             matching: find.text('Workspace default · High'),
           ),
           findsOneWidget,
@@ -779,6 +792,251 @@ void main() {
       await tester.pump();
       expect(closed, 1);
     });
+
+    testWidgets(
+      'secondary pages return via IdeBackButton, Esc, and mouse back while '
+      'preserving list filter and scroll offset',
+      (tester) async {
+        tester.view.physicalSize = const Size(900, 560);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final service = TaskSchedulerService(
+          store: MemoryScheduleStore(),
+          clock: () => fixedNow,
+        );
+        addTearDown(service.dispose);
+        await service.load();
+        for (var i = 1; i <= 18; i++) {
+          final task = await service.createTask(
+            cron: '0 9 * * *',
+            prompt: 'Scheduled check number $i',
+            name: 'Task ${i.toString().padLeft(2, '0')}',
+            newChat: true,
+            cwd: '/tmp/baocode-app',
+          );
+          if (i == 18) {
+            await service.pauseTask(task.id);
+          }
+        }
+        final workspace = makeWorkspaceWithSession();
+        addTearDown(workspace.dispose);
+
+        var closed = 0;
+        await tester.pumpWidget(
+          wrap(
+            SchedulesView(
+              scheduler: service,
+              workspace: workspace,
+              onClose: () => closed++,
+              clock: () => fixedNow,
+              showTitleBar: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Filter to Active and scroll list down.
+        await tester.tap(find.text('Active'));
+        await tester.pumpAndSettle();
+        final scrollable = tester.state<ScrollableState>(
+          find.descendant(
+            of: find.byType(CustomScrollView),
+            matching: find.byType(Scrollable),
+          ),
+        );
+        scrollable.position.jumpTo(220);
+        await tester.pumpAndSettle();
+        expect(scrollable.position.pixels, closeTo(220, 1.0));
+
+        // 1. Open New Schedule secondary page -> Esc returns to list without closing view.
+        await tester.tap(find.text('New Schedule'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ScheduleEditorPage), findsOneWidget);
+        expect(find.byType(Dialog), findsNothing);
+        expect(find.byType(IdeModal), findsNothing);
+        expect(find.text('New Schedule'), findsOneWidget);
+        expect(find.byType(IdeBackButton), findsOneWidget);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.byType(ScheduleEditorPage), findsNothing);
+        expect(closed, 0);
+        expect(scrollable.position.pixels, closeTo(220, 1.0));
+
+        // 2. Open an existing scrolled card -> mouse back side button returns to list.
+        final visibleCard = find.text('Task 10');
+        expect(visibleCard, findsOneWidget);
+        await tester.tap(visibleCard);
+        await tester.pumpAndSettle();
+        expect(find.byType(ScheduleEditorPage), findsOneWidget);
+        expect(find.byType(Dialog), findsNothing);
+        expect(find.text('Edit Schedule'), findsOneWidget);
+
+        final center = tester.getCenter(find.byType(ScheduleEditorPage));
+        final mouse = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+          buttons: kBackMouseButton,
+        );
+        addTearDown(mouse.removePointer);
+        await mouse.down(center);
+        await mouse.up();
+        await tester.pumpAndSettle();
+
+        expect(find.byType(ScheduleEditorPage), findsNothing);
+        expect(closed, 0);
+        expect(scrollable.position.pixels, closeTo(220, 1.0));
+        // Active filter stayed intact (paused Task 18 remains excluded).
+        expect(find.text('Task 18'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'detail/edit secondary page supports live toggle, run now, bound session '
+      'jump, save without clobbering toggle, and delete back to list',
+      (tester) async {
+        tester.view.physicalSize = const Size(1100, 760);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        var dispatchCount = 0;
+        final service = TaskSchedulerService(
+          store: MemoryScheduleStore(),
+          clock: () => fixedNow,
+          dispatcher: (_, _) async {
+            dispatchCount++;
+            return (outcome: ScheduleDispatchOutcome.delivered, error: null);
+          },
+        );
+        addTearDown(service.dispose);
+        await service.load();
+
+        final workspace = makeWorkspaceWithSession(
+          sessionId: 'sess-alpha-001',
+          title: 'Release Pipeline Audit',
+          projectPath: '/tmp/baocode-app',
+        );
+        addTearDown(workspace.dispose);
+
+        final task = await service.createTask(
+          cron: '0 9 * * 1-5',
+          prompt: 'Audit release branch status',
+          name: 'Release Audit',
+          sessionId: 'sess-alpha-001',
+          cwd: '/tmp/baocode-app',
+        );
+
+        AgentThread? openedThread;
+        await tester.pumpWidget(
+          wrap(
+            SchedulesView(
+              scheduler: service,
+              workspace: workspace,
+              onClose: () {},
+              onOpenAgent: (thread) => openedThread = thread,
+              clock: () => fixedNow,
+              showTitleBar: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Enter detail/edit secondary page.
+        await tester.tap(find.text('Release Audit'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ScheduleEditorPage), findsOneWidget);
+        expect(find.byType(Dialog), findsNothing);
+        expect(find.text(task.id), findsOneWidget);
+
+        // Jump to bound session right from detail overview.
+        await tester.tap(
+          find.descendant(
+            of: find.byType(ScheduleEditorPage),
+            matching: find.text('Release Pipeline Audit'),
+          ),
+        );
+        await tester.pump();
+        expect(openedThread?.id, 'sess-alpha-001');
+
+        // Run now from secondary page top bar -> updates live run count & toast.
+        await tester.tap(
+          find.descendant(
+            of: find.byType(ScheduleEditorPage),
+            matching: find.byIcon(Codicons.play),
+          ),
+        );
+        await tester.pump();
+        expect(dispatchCount, 1);
+        expect(service.getTask(task.id)!.runCount, 1);
+        expect(find.text('Sent "Release Audit" to chat'), findsOneWidget);
+        expect(find.text('1 runs'), findsOneWidget);
+
+        // Toggle pause inside detail page, then edit name and save -> paused
+        // state must be preserved rather than overwritten by stale snapshot.
+        await tester.tap(
+          find.descendant(
+            of: find.byType(ScheduleEditorPage),
+            matching: find.byType(IdeSwitch),
+          ),
+        );
+        await tester.pump();
+        expect(service.getTask(task.id)!.enabled, isFalse);
+
+        final fields = find.descendant(
+          of: find.byType(ScheduleEditorPage),
+          matching: find.byType(TextField),
+        );
+        await tester.enterText(fields.at(1), 'Release Audit Renamed');
+        await tester.pump();
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+
+        expect(find.byType(ScheduleEditorPage), findsNothing);
+        final updated = service.getTask(task.id)!;
+        expect(updated.name, 'Release Audit Renamed');
+        expect(updated.enabled, isFalse);
+
+        // Re-open detail page and delete from top bar -> returns to list.
+        await tester.tap(find.text('Release Audit Renamed'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ScheduleEditorPage), findsOneWidget);
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(ScheduleEditorPage),
+            matching: find.byIcon(Codicons.trash),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Delete schedule'), findsOneWidget);
+        await tester.tap(find.text('Delete'));
+        await tester.pumpAndSettle();
+
+        expect(service.tasks, isEmpty);
+        expect(find.byType(ScheduleEditorPage), findsNothing);
+        expect(find.text('No scheduled tasks'), findsOneWidget);
+
+        // External deletion while viewing a task smoothly returns to the list.
+        final externalTask = await service.createTask(
+          cron: '0 10 * * *',
+          prompt: 'External check',
+          name: 'External Task',
+          newChat: true,
+          cwd: '/tmp/baocode-app',
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('External Task'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ScheduleEditorPage), findsOneWidget);
+
+        await service.deleteTask(externalTask.id);
+        await tester.pumpAndSettle();
+        expect(find.byType(ScheduleEditorPage), findsNothing);
+        expect(find.text('No scheduled tasks'), findsOneWidget);
+
+        await tester.pump(const Duration(seconds: 4));
+      },
+    );
   });
 
   group('Workbench & Sidebar integration', () {
@@ -1005,27 +1263,44 @@ void main() {
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
 
-          // 2. Tap failed task card -> edit modal surfaces full error cleanly.
+          // 2. Tap failed task card -> secondary detail/edit page surfaces full
+          // error cleanly with no dialog and zero overflow (wide & narrow).
           await tester.tap(find.text('工作日早报'));
           await tester.pumpAndSettle();
-          expect(find.byType(ScheduleEditorModal), findsOneWidget);
+          expect(find.byType(ScheduleEditorPage), findsOneWidget);
+          expect(find.byType(Dialog), findsNothing);
+          expect(find.byType(IdeModal), findsNothing);
+          expect(find.byType(IdeBackButton), findsOneWidget);
           expect(tester.takeException(), isNull);
-          await tester.tap(find.text('取消'));
+          tester.view.physicalSize = const Size(460, 720);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          tester.view.physicalSize = const Size(1120, 720);
+          await tester.pumpAndSettle();
+          await tester.tap(find.byType(IdeBackButton));
           await tester.pumpAndSettle();
 
-          // 3. Create modal with reused conversation SessionModelPicker open.
+          // 3. Create secondary page with reused conversation SessionModelPicker
+          // open (wide & narrow, zero overflow).
           await tester.tap(find.text('新建任务'));
           await tester.pumpAndSettle();
+          expect(find.byType(ScheduleEditorPage), findsOneWidget);
+          expect(find.byType(Dialog), findsNothing);
           expect(find.byType(SessionModelPicker), findsOneWidget);
           await tester.tap(find.byType(SessionModelPicker));
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
           await tester.sendKeyEvent(LogicalKeyboardKey.escape);
           await tester.pumpAndSettle();
+          tester.view.physicalSize = const Size(460, 720);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          tester.view.physicalSize = const Size(1120, 720);
+          await tester.pumpAndSettle();
           await tester.tap(find.text('取消'));
           await tester.pumpAndSettle();
 
-          // 4. Narrow viewport check (no overflow at 460px width).
+          // 4. Narrow viewport check on list view (no overflow at 460px width).
           tester.view.physicalSize = const Size(460, 720);
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
