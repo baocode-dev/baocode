@@ -374,9 +374,9 @@ class WorkspaceBridge {
         null => id,
       };
 
-  /// The index of [thread]'s user message that [params] names by its
-  /// `index` (counted from the phone's first item, as its updates are).
-  int _messageAt(AgentThread thread, Map<String, Object?> params) {
+  /// Captures the prompt in the phone's window. Recheck its position after
+  /// each await as the desktop may have loaded earlier turns meanwhile.
+  int Function() _editTarget(AgentThread thread, Map<String, Object?> params) {
     final session = thread.session;
     if (!session.canEditMessages) {
       throw const LinkRemoteException(
@@ -384,14 +384,32 @@ class WorkspaceBridge {
         'This agent cannot go back',
       );
     }
-    final index =
-        (_follows[idOf(thread)]?.from ?? 0) + (params['index'] as int? ?? -1);
-    if (index < 0 ||
-        index >= session.itemCount ||
-        session.itemAt(index) is! UserMessageItem) {
-      throw const LinkRemoteException(LinkErrors.notFound, 'No message there');
-    }
-    return index;
+    const missing = LinkRemoteException(
+      LinkErrors.notFound,
+      'No message there',
+    );
+    final offset = params['index'];
+    if (offset is! int || offset < 0) throw missing;
+    final index = (_follows[idOf(thread)]?.from ?? 0) + offset;
+    bool isPrompt(int at) =>
+        at >= 0 &&
+        at < session.itemCount &&
+        session.itemAt(at) is UserMessageItem;
+    if (!isPrompt(index)) throw missing;
+    final id = session.itemIdAt(index);
+    return () {
+      if (session.isDisposed ||
+          !identical(thread.session, session) ||
+          !workspace.threads.contains(thread)) {
+        throw missing;
+      }
+      // Only the fixed history prefix uses a position in place of an ID.
+      final at = id == null ? index : session.indexOfItem(id);
+      if (at == null || !isPrompt(at) || session.itemIdAt(at) != id) {
+        throw missing;
+      }
+      return at;
+    };
   }
 
   AgentThread _thread(Object? id) {
@@ -861,8 +879,9 @@ class WorkspaceBridge {
         }
       case LinkMethods.edit:
         final thread = _thread(params['session']);
-        final index = _messageAt(thread, params);
+        final requireIndex = _editTarget(thread, params);
         final images = await _compacted(params['images']);
+        final index = requireIndex();
         final message = _message(thread, params, images);
         if (message.isEmpty) return null;
         _follows[idOf(thread)]?.activate();
@@ -875,9 +894,10 @@ class WorkspaceBridge {
         return null;
       case LinkMethods.rewindPlan:
         final thread = _thread(params['session']);
+        final requireIndex = _editTarget(thread, params);
         await thread.session.ensureReview();
-        final index = _messageAt(thread, params);
-        final files = await thread.session.rewindPlanAt(index);
+        final files = await thread.session.rewindPlanAt(requireIndex());
+        requireIndex(); // The prompt must still exist when the plan arrives.
         return {
           'files': [
             for (final file in files)
