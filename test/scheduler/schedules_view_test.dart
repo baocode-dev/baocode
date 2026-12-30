@@ -15,6 +15,7 @@ import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/workbench_theme.dart';
 import 'package:baocode/workbench.dart';
 import 'package:baocode/workspace/workspace.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
@@ -260,6 +261,30 @@ void main() {
       await tester.pump();
       expect(service.getTask(task.id)!.enabled, isTrue);
 
+      // Without hovering, tapping the hidden Run / Delete corner must NOT
+      // trigger hidden actions (it opens the card editor instead).
+      final hiddenPlayCenter = tester.getCenter(find.byIcon(Codicons.play));
+      final hiddenTrashCenter = tester.getCenter(find.byIcon(Codicons.trash));
+      await tester.tapAt(hiddenTrashCenter);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete schedule'), findsNothing);
+      expect(find.byType(ScheduleEditorModal), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      await tester.tapAt(hiddenPlayCenter);
+      await tester.pumpAndSettle();
+      expect(dispatchCount, 0);
+      expect(find.byType(ScheduleEditorModal), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      // Hover the card to reveal Run / Delete actions.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: tester.getCenter(find.text('CI Watch')));
+      await tester.pumpAndSettle();
+
       // Run now succeeds -> increments runCount & shows toast.
       await tester.tap(find.byIcon(Codicons.play));
       await tester.pump();
@@ -282,7 +307,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(service.tasks, hasLength(1));
 
-      // Confirm deletion removes task immediately.
+      // Re-hover card and confirm deletion removes task immediately.
+      await mouse.moveTo(tester.getCenter(find.text('CI Watch')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byIcon(Codicons.trash));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Delete'));
@@ -352,9 +379,9 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(ScheduleEditorModal), findsOneWidget);
 
-        // New tasks default to New chat and expose the reused conversation
-        // SessionModelPicker right away.
+        // New tasks default to New chat and Workspace default (not pinned).
         expect(find.byType(SessionModelPicker), findsOneWidget);
+        expect(find.text('Workspace default'), findsOneWidget);
 
         // Open the reused model picker, verify Esc dismisses the popover first
         // without closing the editor modal.
@@ -365,6 +392,7 @@ void main() {
         expect(find.text(alternateModel.label), findsOneWidget);
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
+        expect(find.text(alternateModel.label), findsNothing);
         expect(find.byType(ScheduleEditorModal), findsOneWidget);
 
         // Re-open model picker and pick an alternate model in draft mode.
@@ -375,6 +403,19 @@ void main() {
 
         // Live ChatSession model must NOT have been mutated!
         expect(liveSession.models!.selected.id, initialLiveModelId);
+
+        // Switching back to Workspace default clears draft model & effort.
+        await tester.tap(find.byType(SessionModelPicker));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Workspace default').last);
+        await tester.pumpAndSettle();
+        expect(find.text('Workspace default'), findsOneWidget);
+
+        // Pick alternate model again so the created task persists it.
+        await tester.tap(find.byType(SessionModelPicker));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(alternateModel.label).last);
+        await tester.pumpAndSettle();
 
         // Default preset (Weekdays 09:00) previews 3 upcoming runs.
         expect(find.textContaining('Tomorrow 09:00'), findsOneWidget);
@@ -571,6 +612,132 @@ void main() {
         expect(savedPaused.runAt, pausedFutureRunAt);
         expect(savedPaused.enabled, isFalse);
         expect(savedPaused.runCount, 0);
+      },
+    );
+
+    testWidgets(
+      'preserves Workspace default, effort-only legacy tasks, and unknown '
+      'draftModelId without spoofing live session model',
+      (tester) async {
+        tester.view.physicalSize = const Size(1100, 820);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final service = TaskSchedulerService(
+          store: MemoryScheduleStore([
+            ScheduledTask(
+              id: 'sch_effortonly',
+              name: 'Effort Only Legacy',
+              prompt: 'Run with effort only',
+              cwd: '/tmp/baocode-app',
+              newChat: true,
+              model: null,
+              effort: 'high',
+              spec: ScheduleSpec.cron('0 9 * * *'),
+              enabled: true,
+              createdAt: DateTime(2026, 12, 30, 9, 0),
+            ),
+            ScheduledTask(
+              id: 'sch_ghostmodel',
+              name: 'Disabled Plugin Model',
+              prompt: 'Run with removed plugin model',
+              cwd: '/tmp/baocode-app',
+              newChat: true,
+              model: '@plugin:removed/ghost-model',
+              effort: 'xhigh',
+              spec: ScheduleSpec.cron('0 10 * * *'),
+              enabled: true,
+              createdAt: DateTime(2026, 12, 30, 9, 5),
+            ),
+          ]),
+          clock: () => fixedNow,
+        );
+        addTearDown(service.dispose);
+        await service.load();
+
+        final workspace = makeWorkspaceWithSession();
+        addTearDown(workspace.dispose);
+        final active = workspace.startAgent(
+          workspace.projectAt('/tmp/baocode-app'),
+        );
+        final liveSession = active.session;
+        liveSession.send(const ComposerMessage(text: 'init'));
+        for (var i = 0; i < 40 && liveSession.models!.options.length < 2; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        liveSession.stop();
+        await tester.pump(const Duration(milliseconds: 100));
+        final liveModelLabel = liveSession.models!.selected.label;
+
+        await tester.pumpWidget(
+          wrap(
+            SchedulesView(
+              scheduler: service,
+              workspace: workspace,
+              onClose: () {},
+              clock: () => fixedNow,
+              showTitleBar: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Create without touching model picker keeps model == null, effort == null.
+        await tester.tap(find.text('New Schedule'));
+        await tester.pumpAndSettle();
+        final createFields = find.descendant(
+          of: find.byType(ScheduleEditorModal),
+          matching: find.byType(TextField),
+        );
+        await tester.enterText(createFields.at(0), 'Default model run');
+        await tester.enterText(createFields.at(1), 'Default Task');
+        await tester.pump();
+        await tester.tap(find.text('Create'));
+        await tester.pumpAndSettle();
+        final defaultCreated = service.tasks.firstWhere(
+          (t) => t.name == 'Default Task',
+        );
+        expect(defaultCreated.model, isNull);
+        expect(defaultCreated.effort, isNull);
+
+        // 2. Edit legacy effort-only task -> shows "Workspace default · High" and preserves both.
+        await tester.tap(find.text('Effort Only Legacy'));
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(ScheduleEditorModal),
+            matching: find.text('Workspace default · High'),
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+        final savedEffortOnly = service.getTask('sch_effortonly')!;
+        expect(savedEffortOnly.model, isNull);
+        expect(savedEffortOnly.effort, 'high');
+
+        // 3. Edit task with unknown model -> trigger preserves raw draftModelId instead of live model.
+        await tester.tap(find.text('Disabled Plugin Model'));
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(SessionModelPicker),
+            matching: find.text('@plugin:removed/ghost-model · XHigh'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(SessionModelPicker),
+            matching: find.textContaining(liveModelLabel),
+          ),
+          findsNothing,
+        );
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+        final savedGhost = service.getTask('sch_ghostmodel')!;
+        expect(savedGhost.model, '@plugin:removed/ghost-model');
+        expect(savedGhost.effort, 'xhigh');
       },
     );
 

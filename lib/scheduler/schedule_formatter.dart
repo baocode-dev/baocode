@@ -8,6 +8,7 @@ import '../l10n/l10n.dart';
 import '../models/model_display_name.dart' show resolveModelDisplayName;
 import '../models/model_provider.dart' show parseModelRef;
 import '../models/model_providers.dart';
+import '../remote/remote_location.dart';
 import '../workspace/workspace.dart' show Workspace;
 import 'cron_expression.dart';
 import 'scheduled_task.dart';
@@ -284,12 +285,13 @@ String compactDirectoryLabel(String cwd) {
 /// Picks the best live [ChatSession] in [workspace] to source available models
 /// and effort labels for new-chat schedules.
 ///
-/// Prefers sessions running on the workspace's primary kernel (which
-/// `Workspace.startAgent` uses when dispatching new-chat tasks), keeping
-/// `workspace.current` on ties while upgrading to any primary-kernel session
-/// that already has a populated model catalog.
+/// Prefers already-open local sessions running on [Workspace.preferredKernel]
+/// (which `Workspace.startAgent` uses when dispatching new-chat tasks),
+/// keeping `workspace.current` on ties while upgrading to any primary-kernel
+/// session that already has a populated model catalog. Never lazy-opens closed
+/// historical or remote SSH threads.
 ChatSession? resolveScheduleReferenceSession(Workspace workspace) {
-  final primaryKernelId = workspace.kernels.firstOrNull?.id;
+  final primaryKernelId = workspace.preferredKernel.id;
   ChatSession? bestPrimary;
   ChatSession? bestAny;
 
@@ -297,8 +299,7 @@ ChatSession? resolveScheduleReferenceSession(Workspace workspace) {
     if (session == null || session.isDisposed) return;
     final options = session.models?.options;
     if (options == null || options.isEmpty) return;
-    final isPrimary =
-        primaryKernelId == null || session.kernel.id == primaryKernelId;
+    final isPrimary = session.kernel.id == primaryKernelId;
     if (isPrimary) {
       if (bestPrimary == null ||
           options.length > bestPrimary!.models!.options.length) {
@@ -310,8 +311,16 @@ ChatSession? resolveScheduleReferenceSession(Workspace workspace) {
     }
   }
 
-  consider(workspace.current?.session);
+  final current = workspace.current;
+  if (current != null &&
+      current.isOpen &&
+      !RemoteLocation.isRemote(current.project.path)) {
+    consider(current.session);
+  }
   for (final thread in workspace.threads) {
+    if (!thread.isOpen || RemoteLocation.isRemote(thread.project.path)) {
+      continue;
+    }
     consider(thread.session);
   }
   return bestPrimary ?? bestAny;

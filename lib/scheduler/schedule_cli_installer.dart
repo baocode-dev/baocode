@@ -349,7 +349,17 @@ function formatTaskDetail(task) {
     `Last run:   ${task.lastRunAt || "-"}`,
     `Runs:       ${task.maxRuns ? `${task.runCount}/${task.maxRuns}` : `${task.runCount}`}`,
     `Target:     ${task.newChat ? "new-chat" : task.sessionId || "(auto)"}`,
-    ...(task.model ? [`Model:      ${task.effort ? `${task.model} (${task.effort})` : task.model}`] : []),
+    ...(task.model || task.effort
+      ? [
+          `Model:      ${
+            task.model
+              ? task.effort
+                ? `${task.model} (${task.effort})`
+                : task.model
+              : `(default) (${task.effort})`
+          }`,
+        ]
+      : []),
     `CWD:        ${task.cwd || "-"}`,
     `Created:    ${task.createdAt || "-"}`,
   ];

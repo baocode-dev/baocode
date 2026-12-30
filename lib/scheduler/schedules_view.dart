@@ -898,8 +898,8 @@ class _ScheduleCardState extends State<_ScheduleCard> {
                 const SizedBox(height: 6),
 
                 // Footer: target / model on left, hover actions on right.
-                SizedBox(
-                  height: 24,
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 24),
                   child: Row(
                     children: [
                       Expanded(
@@ -909,39 +909,42 @@ class _ScheduleCardState extends State<_ScheduleCard> {
                         ),
                       ),
                       const SizedBox(width: 6),
-                      GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () {},
-                        child: AnimatedOpacity(
-                          duration: const Duration(milliseconds: 120),
-                          opacity: showActions ? 1 : 0,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IdeActionButton(
-                                icon: Codicons.play,
-                                tooltip: l10n.schedulesRunNow,
-                                size: 24,
-                                iconSize: 13,
-                                iconWidget: widget.running
-                                    ? IdeSpinning(
-                                        Icon(
-                                          Codicons.sync,
-                                          size: 13,
-                                          color: AppColors.accent,
-                                        ),
-                                      )
-                                    : null,
-                                onPressed: widget.running
-                                    ? null
-                                    : widget.onRunNow,
-                              ),
-                              const SizedBox(width: 2),
-                              _DeleteCardButton(
-                                tooltip: l10n.schedulesDelete,
-                                onPressed: widget.onDelete,
-                              ),
-                            ],
+                      IgnorePointer(
+                        ignoring: !showActions,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () {},
+                          child: AnimatedOpacity(
+                            duration: const Duration(milliseconds: 120),
+                            opacity: showActions ? 1 : 0,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IdeActionButton(
+                                  icon: Codicons.play,
+                                  tooltip: l10n.schedulesRunNow,
+                                  size: 24,
+                                  iconSize: 13,
+                                  iconWidget: widget.running
+                                      ? IdeSpinning(
+                                          Icon(
+                                            Codicons.sync,
+                                            size: 13,
+                                            color: AppColors.accent,
+                                          ),
+                                        )
+                                      : null,
+                                  onPressed: widget.running
+                                      ? null
+                                      : widget.onRunNow,
+                                ),
+                                const SizedBox(width: 2),
+                                _DeleteCardButton(
+                                  tooltip: l10n.schedulesDelete,
+                                  onPressed: widget.onDelete,
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),

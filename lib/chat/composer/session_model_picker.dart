@@ -123,7 +123,7 @@ class SessionModelPicker extends StatefulWidget {
   /// Draft selection state for non-mutating reuse (e.g. schedule creation).
   final String? draftModelId;
   final String? draftEffortId;
-  final void Function(String modelId, String? effortId)? onDraftSelected;
+  final void Function(String? modelId, String? effortId)? onDraftSelected;
 
   /// Optional custom trigger widget replacing the compact composer pill.
   final SessionModelTriggerBuilder? triggerBuilder;
@@ -137,6 +137,7 @@ class SessionModelPicker extends StatefulWidget {
 
 class _SessionModelPickerState extends State<SessionModelPicker> {
   static const _builtinRailId = '_builtin';
+  static const _draftDefaultOptionId = '__baocode_draft_default__';
 
   bool _menuOpen = false;
   String? _viewedRailId;
@@ -269,34 +270,69 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
 
   bool get _isDraft => widget.onDraftSelected != null;
 
-  KernelOption _effectiveSelected(KernelChoice model) {
+  KernelOption _draftDefaultOption(AppLocalizations l10n) => KernelOption(
+    _draftDefaultOptionId,
+    l10n.schedulesModelDefault,
+    Codicons.sparkle,
+    '',
+  );
+
+  static String _humanizeDraftEffort(String raw) {
+    final lower = raw.trim().toLowerCase();
+    return switch (lower) {
+      'xhigh' => 'XHigh',
+      'low' => 'Low',
+      'medium' => 'Medium',
+      'high' => 'High',
+      'max' => 'Max',
+      _ => raw.isEmpty ? '' : '${raw[0].toUpperCase()}${raw.substring(1)}',
+    };
+  }
+
+  /// Resolves the selected option in live or draft mode.
+  ///
+  /// In draft mode:
+  /// - `draftModelId == null` (or blank) selects the synthetic workspace
+  ///   default option rather than the live session's current model.
+  /// - A non-empty `draftModelId` missing from [model.options] returns a
+  ///   synthetic option preserving the exact saved ID instead of spoofing the
+  ///   live session's selected model.
+  KernelOption _effectiveSelected(KernelChoice model, AppLocalizations l10n) {
     if (!_isDraft) return model.selected;
     final wanted = widget.draftModelId?.trim() ?? '';
-    if (wanted.isEmpty) return model.selected;
+    if (wanted.isEmpty) return _draftDefaultOption(l10n);
     final lower = wanted.toLowerCase();
     return model.options.where((o) => o.id == wanted).firstOrNull ??
         model.options.where((o) => o.id.toLowerCase() == lower).firstOrNull ??
-        model.selected;
+        KernelOption(wanted, wanted, Icons.help_outline_rounded, '');
+  }
+
+  bool _isKnownDraftModel(KernelChoice model, String modelId) {
+    if (modelId == _draftDefaultOptionId) return false;
+    final lower = modelId.toLowerCase();
+    return model.options.any((o) => o.id.toLowerCase() == lower);
   }
 
   List<ModelSettingChoice> _draftSettingsFor(
     String modelId,
     KernelOption activeSelected,
   ) {
+    if (modelId == _draftDefaultOptionId) return const [];
     final onDraft = widget.onDraftSelected!;
     final draftEffort = widget.draftEffortId?.trim().toLowerCase();
+    final isActive =
+        activeSelected.id != _draftDefaultOptionId &&
+        modelId.toLowerCase() == activeSelected.id.toLowerCase();
     final out = <ModelSettingChoice>[];
     for (final setting in _session.modelSettings(modelId)) {
       if (setting.kind != KernelChoiceKind.effort) continue;
-      KernelOption? selected = setting.selected;
-      if (modelId == activeSelected.id &&
-          draftEffort != null &&
-          draftEffort.isNotEmpty) {
-        selected =
-            setting.options
-                .where((o) => o.id.toLowerCase() == draftEffort)
-                .firstOrNull ??
-            setting.selected;
+      // Never masquerade the live session's current effort as the draft's
+      // persisted effort when draftEffortId is unset or unmatched.
+      KernelOption? selected;
+      if (isActive && draftEffort != null && draftEffort.isNotEmpty) {
+        selected = setting.options
+            .where((o) => o.id.toLowerCase() == draftEffort)
+            .firstOrNull;
       }
       out.add(
         ModelSettingChoice(
@@ -313,6 +349,10 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
 
   void _selectDraftModel(KernelOption option) {
     final onDraft = widget.onDraftSelected!;
+    if (option.id == _draftDefaultOptionId) {
+      onDraft(null, null);
+      return;
+    }
     final effortSetting = _session
         .modelSettings(option.id)
         .where((s) => s.kind == KernelChoiceKind.effort)
@@ -325,7 +365,7 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
           : effortSetting.options
                 .where((o) => o.id.toLowerCase() == current)
                 .firstOrNull;
-      nextEffort = (preserved ?? effortSetting.selected)?.id;
+      nextEffort = preserved?.id;
     }
     onDraft(option.id, nextEffort);
   }
@@ -333,10 +373,17 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
   /// The model's non-default settings joined by ` · ` (empty when none).
   List<String> _settingLabels(String modelId, {KernelOption? activeSelected}) {
     if (_isDraft && activeSelected != null) {
-      return [
-        for (final setting in _draftSettingsFor(modelId, activeSelected))
-          if (setting.selected case final selected?) selected.label,
-      ];
+      final rawEffort = widget.draftEffortId?.trim() ?? '';
+      if (rawEffort.isEmpty) return const [];
+      if (modelId == _draftDefaultOptionId) {
+        return [_humanizeDraftEffort(rawEffort)];
+      }
+      final matched = _draftSettingsFor(
+        modelId,
+        activeSelected,
+      ).map((s) => s.selected?.label).whereType<String>().toList();
+      if (matched.isNotEmpty) return matched;
+      return [_humanizeDraftEffort(rawEffort)];
     }
     return [
       for (final setting in _session.modelSettings(modelId))
@@ -509,9 +556,19 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
     final hasRail = railItems.length >= 2;
     final railIds = partition.railIds;
 
-    final selectedOption = _effectiveSelected(model);
-    final selectedRef = parsePluginModelRef(selectedOption.id);
-    final activeRailId = selectedRef?.pluginId ?? _builtinRailId;
+    final selectedOption = _effectiveSelected(model, l10n);
+    final isDraftDefault =
+        _isDraft && selectedOption.id == _draftDefaultOptionId;
+    final isUnknownDraftModel =
+        _isDraft &&
+        !isDraftDefault &&
+        !_isKnownDraftModel(model, selectedOption.id);
+    final selectedRef = isDraftDefault || isUnknownDraftModel
+        ? null
+        : parsePluginModelRef(selectedOption.id);
+    final activeRailId = isDraftDefault || isUnknownDraftModel
+        ? _builtinRailId
+        : (selectedRef?.pluginId ?? _builtinRailId);
     final fallbackRailId = railIds.contains(activeRailId)
         ? activeRailId
         : (railItems.firstOrNull?.id ?? _builtinRailId);
@@ -526,7 +583,13 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
 
     final String pillLabel;
     Widget Function(double size, Color color)? pillIconBuilder;
-    if (selectedRef != null) {
+    if (isDraftDefault || isUnknownDraftModel) {
+      pillLabel = [
+        selectedOption.label,
+        ..._settingLabels(selectedOption.id, activeSelected: selectedOption),
+      ].join(' · ');
+      pillIconBuilder = null;
+    } else if (selectedRef != null) {
       final plugin = manager?.installedById(selectedRef.pluginId);
       if (selectedRef.modelId == pluginDefaultModelId) {
         final pluginLabel =
@@ -669,10 +732,14 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
                 ),
           ];
 
+    final effectivePaneOptions = _isDraft
+        ? [_draftDefaultOption(l10n), ...paneOptions]
+        : paneOptions;
+
     return ComposerPicker(
       key: widget.pickerKey,
       resetScope: widget.session,
-      options: paneOptions,
+      options: effectivePaneOptions,
       selected: selectedOption,
       label: pillLabel,
       pillIconBuilder: pillIconBuilder,
@@ -696,7 +763,9 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
           : (context, hovered, open) => widget.triggerBuilder!(
               context,
               pillLabel,
-              pillIconBuilder ?? selectedOption.iconBuilder,
+              isDraftDefault || isUnknownDraftModel
+                  ? null
+                  : (pillIconBuilder ?? selectedOption.iconBuilder),
               hovered,
               open,
             ),
@@ -717,7 +786,7 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
       alwaysShowGroups: alwaysShowGroups,
       footers: footers,
       railItems: hasRail ? railItems : const [],
-      activeRailId: hasRail && railIds.contains(activeRailId)
+      activeRailId: hasRail && !_isDraft && railIds.contains(activeRailId)
           ? activeRailId
           : null,
       viewedRailId: hasRail ? viewedRailId : null,
@@ -731,7 +800,7 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
               _maybeRefreshPlugin(id);
             }
           : null,
-      onRailReordered: hasRail
+      onRailReordered: hasRail && !_isDraft
           ? (visibleIds) {
               final saved = ModelPickerRailOrderSetting.current();
               final merged = ModelPickerRailOrderSetting.merge(

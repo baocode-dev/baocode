@@ -92,6 +92,7 @@ class ScheduledTask {
   static const maxTasks = 200;
   static const maxPromptLength = 16384;
   static const maxNameLength = 120;
+  static const maxModelOptionLength = 160;
 
   static const _unset = Object();
 

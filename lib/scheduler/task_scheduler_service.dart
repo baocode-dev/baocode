@@ -194,6 +194,10 @@ class TaskSchedulerService extends ChangeNotifier {
     }
   }
 
+  /// Sentinel distinguishing an omitted optional parameter from an explicit
+  /// `null` clear in [updateTask].
+  static const unset = Object();
+
   /// Creates, validates, persists, and schedules a new task.
   Future<ScheduledTask> createTask({
     String? cron,
@@ -292,8 +296,15 @@ class TaskSchedulerService extends ChangeNotifier {
 
     final cleanName = _sanitizeName(name, trimmedPrompt);
     final cleanSessionId = newChat ? null : _nonEmptyTrimmed(sessionId);
-    final cleanModel = newChat ? _nonEmptyTrimmed(model) : null;
-    final cleanEffort = newChat ? _nonEmptyTrimmed(effort) : null;
+    final cleanModel = _validateModelOption(model, '--model');
+    final cleanEffort = _validateModelOption(effort, '--effort');
+    if (!newChat && (cleanModel != null || cleanEffort != null)) {
+      throw const ScheduleException(
+        '--model and --effort are only supported with --new-chat. Pass '
+        '--new-chat to start a fresh chat with a custom model or effort, or '
+        'omit --model/--effort.',
+      );
+    }
     if (!newChat && cleanSessionId == null) {
       throw const ScheduleException(
         'Could not determine the target BaoCode session ID. Pass '
@@ -327,6 +338,10 @@ class TaskSchedulerService extends ChangeNotifier {
 
   /// Updates an existing scheduled task in place, preserving its [id],
   /// [ScheduledTask.createdAt], and [ScheduledTask.lastRunAt].
+  ///
+  /// Pass `model: null` / `effort: null` to explicitly clear overrides back to
+  /// the workspace default; omit them (leaving [unset]) to keep the existing
+  /// values.
   Future<ScheduledTask> updateTask(
     String id, {
     String? cron,
@@ -338,8 +353,8 @@ class TaskSchedulerService extends ChangeNotifier {
     required bool newChat,
     String cwd = '',
     String? sessionId,
-    String? model,
-    String? effort,
+    Object? model = unset,
+    Object? effort = unset,
     bool? enabled,
   }) async {
     if (_disposed) {
@@ -433,8 +448,25 @@ class TaskSchedulerService extends ChangeNotifier {
 
     final cleanName = _sanitizeName(name, trimmedPrompt);
     final cleanSessionId = newChat ? null : _nonEmptyTrimmed(sessionId);
-    final cleanModel = newChat ? _nonEmptyTrimmed(model) : null;
-    final cleanEffort = newChat ? _nonEmptyTrimmed(effort) : null;
+    final modelProvided = !identical(model, unset);
+    final effortProvided = !identical(effort, unset);
+    final parsedModel = modelProvided
+        ? _validateModelOptionArg(model, '--model')
+        : existing.model;
+    final parsedEffort = effortProvided
+        ? _validateModelOptionArg(effort, '--effort')
+        : existing.effort;
+    if (!newChat &&
+        ((modelProvided && parsedModel != null) ||
+            (effortProvided && parsedEffort != null))) {
+      throw const ScheduleException(
+        '--model and --effort are only supported with --new-chat. Pass '
+        '--new-chat to start a fresh chat with a custom model or effort, or '
+        'omit --model/--effort.',
+      );
+    }
+    final cleanModel = newChat ? parsedModel : null;
+    final cleanEffort = newChat ? parsedEffort : null;
     if (!newChat && cleanSessionId == null) {
       throw const ScheduleException(
         'Could not determine the target BaoCode session ID. Pass '
@@ -946,6 +978,34 @@ class TaskSchedulerService extends ChangeNotifier {
   static String? _nonEmptyTrimmed(String? value) {
     final trimmed = value?.trim();
     return trimmed == null || trimmed.isEmpty ? null : trimmed;
+  }
+
+  static final _controlCharPattern = RegExp(r'[\x00-\x1f\x7f]');
+
+  static String? _validateModelOptionArg(Object? raw, String flagName) {
+    if (raw == null) return null;
+    if (raw is! String) {
+      throw ScheduleException('Invalid $flagName value: expected a string.');
+    }
+    return _validateModelOption(raw, flagName);
+  }
+
+  static String? _validateModelOption(String? raw, String flagName) {
+    if (raw == null) return null;
+    if (_controlCharPattern.hasMatch(raw)) {
+      throw ScheduleException(
+        'Invalid $flagName value: control characters are not allowed.',
+      );
+    }
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.length > ScheduledTask.maxModelOptionLength) {
+      throw ScheduleException(
+        'Invalid $flagName value: length ${trimmed.length} exceeds maximum '
+        '${ScheduledTask.maxModelOptionLength} characters.',
+      );
+    }
+    return trimmed;
   }
 
   int _revisionOf(String id) => _taskRevisions[id] ?? 0;

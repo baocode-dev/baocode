@@ -131,23 +131,6 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
   ChatSession? get _referenceSession =>
       resolveScheduleReferenceSession(widget.workspace);
 
-  ({String? modelId, String? effortId}) _defaultModelFromSession(
-    ChatSession? session,
-  ) {
-    final choice = session?.models;
-    if (session == null || choice == null) {
-      return (modelId: null, effortId: null);
-    }
-    final selectedModelId = choice.selected.id;
-    final effort = session
-        .modelSettings(selectedModelId)
-        .where((s) => s.kind == KernelChoiceKind.effort)
-        .firstOrNull
-        ?.selected
-        ?.id;
-    return (modelId: selectedModelId, effortId: effort);
-  }
-
   @override
   void initState() {
     super.initState();
@@ -155,8 +138,6 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
     final sessions = _localSessions;
     final projects = _localProjects;
     final now = _now;
-    final refSession = _referenceSession;
-    final defaultModel = _defaultModelFromSession(refSession);
 
     _name = TextEditingController(text: initial?.name ?? '');
     _prompt = TextEditingController(text: initial?.prompt ?? '');
@@ -186,10 +167,8 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
       _newChat = initial.newChat || initial.sessionId == null;
       _selectedSessionId =
           initial.sessionId ?? currentId ?? sessions.firstOrNull?.id?.trim();
-      _selectedModel = initial.model ?? defaultModel.modelId;
-      _selectedEffort = initial.model != null
-          ? initial.effort
-          : defaultModel.effortId;
+      _selectedModel = initial.model;
+      _selectedEffort = initial.effort;
       _cwd = TextEditingController(text: initial.cwd);
     } else {
       _kind = ScheduleKind.cron;
@@ -198,8 +177,10 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
       // surface the model selector.
       _newChat = true;
       _selectedSessionId = currentId ?? sessions.firstOrNull?.id?.trim();
-      _selectedModel = defaultModel.modelId;
-      _selectedEffort = defaultModel.effortId;
+      // Keep new schedules on Workspace default (null) instead of pinning the
+      // currently open session's model/effort.
+      _selectedModel = null;
+      _selectedEffort = null;
       final defaultCwd =
           currentThread != null &&
               !RemoteLocation.isRemote(currentThread.project.path)
@@ -208,13 +189,24 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
       _cwd = TextEditingController(text: defaultCwd);
     }
 
+    widget.workspace.addListener(_onWorkspaceChanged);
     for (final ctrl in [_name, _prompt, _cron, _maxRuns, _runAt, _cwd]) {
       ctrl.addListener(_onFieldChanged);
     }
   }
 
   @override
+  void didUpdateWidget(covariant ScheduleEditorModal oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.workspace, widget.workspace)) {
+      oldWidget.workspace.removeListener(_onWorkspaceChanged);
+      widget.workspace.addListener(_onWorkspaceChanged);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.workspace.removeListener(_onWorkspaceChanged);
     _modelPickerFocus.dispose();
     for (final ctrl in [_name, _prompt, _cron, _maxRuns, _runAt, _cwd]) {
       ctrl
@@ -222,6 +214,11 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
         ..dispose();
     }
     super.dispose();
+  }
+
+  void _onWorkspaceChanged() {
+    if (!mounted) return;
+    setState(() {});
   }
 
   void _onFieldChanged() {
@@ -888,7 +885,7 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
     final locale =
         Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
 
-    if (refSession == null) {
+    Widget buildStaticFallback() {
       final fallbackLabel =
           formatScheduleModelLabel(
             _selectedModel,
@@ -896,16 +893,20 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
             locale: locale,
           ) ??
           l10n.schedulesModelDefault;
+      return Text(
+        fallbackLabel,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: SettingsText.description.copyWith(
+          color: SettingsColors.textSecondary,
+        ),
+      );
+    }
+
+    if (refSession == null || refSession.isDisposed) {
       return SettingsRow(
         label: l10n.schedulesFieldModel,
-        trailing: Text(
-          fallbackLabel,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: SettingsText.description.copyWith(
-            color: SettingsColors.textSecondary,
-          ),
-        ),
+        trailing: buildStaticFallback(),
       );
     }
 
@@ -913,34 +914,37 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
       label: l10n.schedulesFieldModel,
       trailing: ListenableBuilder(
         listenable: refSession,
-        builder: (context, _) => Focus(
-          focusNode: _modelPickerFocus,
-          onKeyEvent: (_, event) =>
-              FloatingRegistry.handleKey(event) ?? KeyEventResult.ignored,
-          child: SessionModelPicker(
-            session: refSession,
+        builder: (context, _) {
+          if (refSession.isDisposed) return buildStaticFallback();
+          return Focus(
             focusNode: _modelPickerFocus,
-            draftModelId: _selectedModel,
-            draftEffortId: _selectedEffort,
-            onDraftSelected: (modelId, effortId) => setState(() {
-              _selectedModel = modelId;
-              _selectedEffort = effortId;
-              _submitError = null;
-            }),
-            menuPlacement: const (
-              side: FloatingSide.bottom,
-              align: FloatingAlign.end,
+            onKeyEvent: (_, event) =>
+                FloatingRegistry.handleKey(event) ?? KeyEventResult.ignored,
+            child: SessionModelPicker(
+              session: refSession,
+              focusNode: _modelPickerFocus,
+              draftModelId: _selectedModel,
+              draftEffortId: _selectedEffort,
+              onDraftSelected: (modelId, effortId) => setState(() {
+                _selectedModel = modelId;
+                _selectedEffort = effortId;
+                _submitError = null;
+              }),
+              menuPlacement: const (
+                side: FloatingSide.bottom,
+                align: FloatingAlign.end,
+              ),
+              triggerBuilder: (context, label, iconBuilder, hovered, open) =>
+                  _ModelPickerTrigger(
+                    label: label,
+                    semanticLabel: '${l10n.schedulesFieldModel}: $label',
+                    iconBuilder: iconBuilder,
+                    hovered: hovered,
+                    open: open,
+                  ),
             ),
-            triggerBuilder: (context, label, iconBuilder, hovered, open) =>
-                _ModelPickerTrigger(
-                  label: label,
-                  semanticLabel: '${l10n.schedulesFieldModel}: $label',
-                  iconBuilder: iconBuilder,
-                  hovered: hovered,
-                  open: open,
-                ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -967,7 +971,8 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
         ? l10n.schedulesSessionMissing(_shortId(selectedId))
         : l10n.schedulesNoSessions;
 
-    final boundModelLabel = matched != null && !matched.session.isDisposed
+    final boundModelLabel =
+        matched != null && matched.isOpen && !matched.session.isDisposed
         ? _boundSessionModelHint(matched.session)
         : null;
 

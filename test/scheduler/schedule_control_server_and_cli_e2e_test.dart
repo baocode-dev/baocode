@@ -208,6 +208,35 @@ void main() {
       expect(errMsg, isNot(contains('#0')));
       expect(errMsg, isNot(contains('package:')));
 
+      // Passing model/effort without newChat returns actionable 400 (never silently dropped).
+      final modelWithoutNewChat = await _httpJson(
+        'POST',
+        Uri.parse('${server.baseUrl}/v1/schedules'),
+        authorization: auth,
+        body: {
+          'in': '10m',
+          'prompt': 'bad model flag',
+          'sessionId': 'sess-a',
+          'model': 'opus',
+        },
+      );
+      expect(modelWithoutNewChat.statusCode, 400);
+      expect(modelWithoutNewChat.body['error'], contains('--new-chat'));
+
+      // Control characters in model return 400.
+      final controlModel = await _httpJson(
+        'POST',
+        Uri.parse('${server.baseUrl}/v1/schedules'),
+        authorization: auth,
+        body: {
+          'in': '10m',
+          'prompt': 'bad control char',
+          'newChat': true,
+          'model': 'opus\n\r',
+        },
+      );
+      expect(controlModel.statusCode, 400);
+
       // Missing ID returns actionable 404.
       final missing = await _httpJson(
         'GET',

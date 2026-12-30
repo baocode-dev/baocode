@@ -311,17 +311,32 @@ class IdeModal extends StatelessWidget {
     }
   }
 
+  static bool _isImeComposing() {
+    final focusContext = FocusManager.instance.primaryFocus?.context;
+    if (focusContext == null) return false;
+    final state = focusContext is StatefulElement
+        ? focusContext.state
+        : focusContext.findAncestorStateOfType<EditableTextState>();
+    if (state is! EditableTextState) return false;
+    final composing = state.textEditingValue.composing;
+    return composing.isValid && !composing.isCollapsed;
+  }
+
   void _handleEscape(BuildContext context) {
+    if (_isImeComposing()) return;
+    const esc = KeyDownEvent(
+      physicalKey: PhysicalKeyboardKey.escape,
+      logicalKey: LogicalKeyboardKey.escape,
+      timeStamp: Duration.zero,
+    );
     if (FloatingRegistry.isPopoverOpen) {
-      final result = FloatingRegistry.handleKey(
-        const KeyDownEvent(
-          physicalKey: PhysicalKeyboardKey.escape,
-          logicalKey: LogicalKeyboardKey.escape,
-          timeStamp: Duration.zero,
-        ),
-      );
+      final result = FloatingRegistry.handleKey(esc);
       if (result == KeyEventResult.handled ||
           FloatingRegistry.dismissPopover()) {
+        return;
+      }
+    } else if (FloatingRegistry.isTooltipOpen) {
+      if (FloatingRegistry.handleKey(esc) == KeyEventResult.handled) {
         return;
       }
     }
