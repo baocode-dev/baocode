@@ -1466,6 +1466,12 @@
   "imagePickTitle": "Pick the model to generate it with",
   "imagePickGenerate": "Generate",
   "imagePickDecline": "Skip",
+  "imageRetryReferences": "Retrying will send these reference images to {provider}:",
+  "@imageRetryReferences": {
+    "placeholders": {
+      "provider": {"type": "String"}
+    }
+  },
   "imageSetDefault": "Set as default",
   "imageDefaultSet": "Set as default image model",
   "imageCopyPrompt": "Copy prompt",

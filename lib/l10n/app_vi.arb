@@ -749,6 +749,7 @@
   "imagePickTitle": "Chọn mô hình để tạo nó với",
   "imagePickGenerate": "Phát ra",
   "imagePickDecline": "Nhảy",
+  "imageRetryReferences": "Khi thử lại, các ảnh tham chiếu sau sẽ được gửi đến {provider}:",
   "imageSetDefault": "Đặt làm mặc định",
   "imageDefaultSet": "Đặt làm mẫu hình ảnh mặc định",
   "imageCopyPrompt": "Sao chép lời nhắc",

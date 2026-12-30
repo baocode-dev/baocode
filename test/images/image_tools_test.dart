@@ -7,6 +7,7 @@ import 'package:baocode/chat/composer/composer_picker.dart';
 import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/widgets/content_image.dart';
 import 'package:baocode/chat/widgets/copy_button.dart';
+import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/images/image_picks.dart';
 import 'package:baocode/images/image_steps.dart';
 import 'package:baocode/images/image_tools.dart';
@@ -778,8 +779,93 @@ void main() {
       },
     );
 
+    void expectSourceHover(String label) {
+      expect(find.text(label), findsNothing);
+      expect(
+        find.byWidgetPredicate((w) => w is IdeHover && w.message == label),
+        findsOneWidget,
+      );
+    }
+
     testWidgets(
-      'shows channel and model while generating and after completion for API upstreams',
+      'the source icon changes future defaults, not the recorded run',
+      (tester) async {
+        final providers = ModelProviders.current = ModelProviders.memory(
+          providers: const [
+            ModelProvider(
+              id: 'a',
+              name: 'First',
+              protocol: ProviderProtocol.openaiChat,
+              baseUrl: 'https://a.example/v1',
+              models: [ProviderModel(id: 'gpt-image-2', label: 'Original')],
+            ),
+            ModelProvider(
+              id: 'b',
+              name: 'Second',
+              protocol: ProviderProtocol.openaiChat,
+              baseUrl: 'https://b.example/v1',
+              models: [ProviderModel(id: 'gpt-image-2', label: 'Alternative')],
+            ),
+          ],
+        );
+        await providers.setImageModel('@a/gpt-image-2');
+        var toggled = false;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ImageStep(
+                item: const ToolCallItem(
+                  kind: ToolKind.image,
+                  target: 'a fox',
+                  callId: 'previous',
+                  input: {'prompt': 'a fox'},
+                  status: ToolStatus.failed,
+                  output: 'First · Original (@a/gpt-image-2) failed: HTTP 400',
+                ),
+                onToggle: () => toggled = true,
+              ),
+            ),
+          ),
+        );
+        const source = 'First · Original';
+        expectSourceHover(source);
+        final trigger = find.byType(ComposerPicker);
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer(location: const Offset(500, 500));
+        expect(trigger.hitTestable(), findsNothing);
+        await mouse.moveTo(tester.getCenter(trigger));
+        await tester.pump();
+        expect(trigger.hitTestable(), findsOneWidget);
+        await mouse.moveBy(const Offset(1, 0));
+        await tester.pump(ideHoverDelay);
+        await tester.pumpAndSettle();
+        expect(find.text(source), findsOneWidget);
+        await mouse.moveTo(tester.getCenter(find.byType(ImageStep)));
+        await tester.pumpAndSettle();
+        await tester.tap(trigger);
+        await tester.pumpAndSettle();
+        expect(find.text('Second'), findsOneWidget);
+        await tester.tap(find.text('Alternative'));
+        await tester.pumpAndSettle();
+        expect(providers.imageModel, '@b/gpt-image-2');
+        expectSourceHover(source);
+        expect(toggled, isFalse);
+        expect(ImagePicks.instance.answered('previous'), isFalse);
+        await tester.tap(trigger);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Ask each time'));
+        await tester.pumpAndSettle();
+        expect(providers.imageModel, isNull);
+        await mouse.removePointer();
+        await tester.pumpAndSettle();
+        expect(trigger.hitTestable(), findsNothing);
+        expectSourceHover(source);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+
+    testWidgets(
+      'offers source hover while generating and after completion for API upstreams',
       (tester) async {
         const openrouter = ModelProvider(
           id: 'or',
@@ -804,7 +890,7 @@ void main() {
           ),
         );
 
-        // Generating: displays channel · model above placeholder.
+        // Generating: the channel and model are only in the hover.
         await show(
           const ToolCallItem(
             kind: ToolKind.image,
@@ -814,8 +900,24 @@ void main() {
             input: {'prompt': 'a fox'},
           ),
         );
-        expect(find.text('OpenRouter · Nano Banana'), findsOneWidget);
+        expectSourceHover('OpenRouter · Nano Banana');
         expect(find.byType(ContentImagePlaceholder), findsOneWidget);
+
+        // Switching back to Ask each time cannot interrupt an active request.
+        ImagePicks.instance.noteRun(
+          'api-1',
+          const ImageRunSource(
+            providerName: 'OpenRouter',
+            modelName: 'Nano Banana',
+            providerId: 'or',
+            modelRef: '@or/google/gemini-2.5-flash-image',
+          ),
+        );
+        await ModelProviders.current.setImageModel(null);
+        await tester.pump();
+        expectSourceHover('OpenRouter · Nano Banana');
+        expect(find.byType(ContentImagePlaceholder), findsOneWidget);
+        expect(find.text('Pick the model to generate it with'), findsNothing);
 
         // Reloaded from transcript output after app restart: still displays it.
         ImagePicks.instance.clear();
@@ -846,7 +948,7 @@ void main() {
             imageFiles: const ['/p/fox.png'],
           ),
         );
-        expect(find.text('OpenRouter · Nano Banana'), findsOneWidget);
+        expectSourceHover('OpenRouter · Nano Banana');
         expect(find.byType(ContentImage), findsOneWidget);
         await tester.pumpWidget(const SizedBox());
       },
@@ -919,10 +1021,7 @@ void main() {
         // while generating.
         await tester.tap(find.text('Generate'));
         await tester.pump();
-        expect(
-          find.text('Codex · GPT Image 2 · ca***ng@openai.com'),
-          findsOneWidget,
-        );
+        expectSourceHover('Codex · GPT Image 2 · ca***ng@openai.com');
         expect(find.byType(ContentImagePlaceholder), findsOneWidget);
 
         // 3. Live failover to another account updates the step immediately.
@@ -938,10 +1037,7 @@ void main() {
           ),
         );
         await tester.pump();
-        expect(
-          find.text('Codex · GPT Image 2 · al***th@gmail.com'),
-          findsOneWidget,
-        );
+        expectSourceHover('Codex · GPT Image 2 · al***th@gmail.com');
         expect(find.textContaining('alice.smith@gmail.com'), findsNothing);
 
         // 4. Reloaded finished and failed subscription steps preserve
@@ -976,9 +1072,8 @@ void main() {
             ],
           ),
         );
-        expect(
-          find.text('Antigravity · Gemini 3 Pro Image · bo***es@gmail.com'),
-          findsOneWidget,
+        expectSourceHover(
+          'Antigravity · Gemini 3 Pro Image · bo***es@gmail.com',
         );
         expect(find.textContaining('bob.jones@gmail.com'), findsNothing);
 
@@ -994,9 +1089,8 @@ void main() {
                 '(@agy/gemini-3-pro-image) failed: HTTP 429: quota exceeded',
           ),
         );
-        expect(
-          find.text('Antigravity · Gemini 3 Pro Image · bo***es@gmail.com'),
-          findsOneWidget,
+        expectSourceHover(
+          'Antigravity · Gemini 3 Pro Image · bo***es@gmail.com',
         );
         await tester.pumpWidget(const SizedBox());
       },
