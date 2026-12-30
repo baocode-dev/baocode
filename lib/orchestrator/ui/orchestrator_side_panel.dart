@@ -726,6 +726,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
     return switch (_activeTab) {
       _OrchestratorPanelTab.overview => OrchestratorGraphView(
         key: const ValueKey('orchestrator-graph-tab-view'),
+        boardKey: widget.runtime,
         snapshot: snapshot,
         onTapNode: (name) => _openByName(context, name),
         coordinatorAgent: coordDefaults?.agentId,

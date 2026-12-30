@@ -1,0 +1,815 @@
+import 'dart:math' as math;
+
+import 'package:baocode/orchestrator/orchestrator_board.dart';
+import 'package:baocode/orchestrator/ui/orchestrator_graph_view.dart';
+import 'package:baocode/theme/app_theme.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+Rect _unionRects(Iterable<Rect> rects) {
+  var minX = double.infinity;
+  var minY = double.infinity;
+  var maxX = double.negativeInfinity;
+  var maxY = double.negativeInfinity;
+  for (final r in rects) {
+    if (r.left < minX) minX = r.left;
+    if (r.top < minY) minY = r.top;
+    if (r.right > maxX) maxX = r.right;
+    if (r.bottom > maxY) maxY = r.bottom;
+  }
+  return Rect.fromLTRB(minX, minY, maxX, maxY);
+}
+
+void _expectZeroNodeOverlaps(Map<String, Rect> rects) {
+  final entries = rects.entries.toList();
+  for (var i = 0; i < entries.length; i++) {
+    for (var j = i + 1; j < entries.length; j++) {
+      final a = entries[i];
+      final b = entries[j];
+      expect(
+        a.value.overlaps(b.value),
+        isFalse,
+        reason:
+            'Nodes ${a.key} (${a.value}) and ${b.key} (${b.value}) overlap!',
+      );
+    }
+  }
+}
+
+Widget _wrapGraph(
+  OrchestratorSnapshot snapshot, {
+  double width = 580,
+  double height = 520,
+  bool fillHeight = true,
+  Object? boardKey,
+  ValueChanged<String>? onTapNode,
+}) {
+  return MaterialApp(
+    theme: buildAppTheme(),
+    home: Scaffold(
+      body: SizedBox(
+        width: width,
+        height: height,
+        child: OrchestratorGraphView(
+          snapshot: snapshot,
+          fillHeight: fillHeight,
+          boardKey: boardKey,
+          onTapNode: onTapNode,
+          coordinatorAgent: 'antigravity',
+          coordinatorModel: '@plugin:antigravity/gemini-4-neon',
+          coordinatorEffort: 'xhigh',
+          coordinatorStreaming: snapshot.runningCount > 0,
+        ),
+      ),
+    ),
+  );
+}
+
+Future<void> _pumpFrames(WidgetTester tester, [int count = 5]) async {
+  for (var i = 0; i < count; i++) {
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+}
+
+/// Builds a realistic 302-worker + 625-edge snapshot matching the production
+/// board screenshot (`3 working · 4 waiting · 295 historical`).
+OrchestratorSnapshot _buildScreenshotScaleSnapshot() {
+  final baseTs = DateTime.utc(2026, 12, 30, 10, 0, 0);
+  final members = <OrchestratorMemberView>[];
+  final messages = <OrchestratorBoardMessage>[];
+  final edges = <OrchestratorEdge>[];
+
+  // 295 historical workers (stopped, paused, done, or killed).
+  for (var i = 1; i <= 295; i++) {
+    final name = 'hist-${i.toString().padLeft(3, '0')}';
+    final isPaused = i % 11 == 0;
+    final isKilled = i % 7 == 0;
+    final status = isKilled
+        ? OrchestratorLiveStatus.killed
+        : (isPaused
+              ? OrchestratorLiveStatus.waiting
+              : OrchestratorLiveStatus.stopped);
+    members.add(
+      OrchestratorMemberView(
+        name: name,
+        sessionId: 'sid-$name',
+        agent: i.isEven ? 'antigravity' : 'codex',
+        agentLabel: i.isEven ? 'Antigravity' : 'Codex',
+        model: i.isEven ? 'gemini-4-neon' : 'gpt-5.4-codex',
+        effort: 'high',
+        status: status,
+        paused: isPaused,
+        taskDone: !isPaused,
+        postsCount: 2,
+        lastPostSeq: i * 2,
+      ),
+    );
+    messages.add(
+      OrchestratorBoardMessage(
+        seq: i * 2 - 1,
+        ts: baseTs.add(Duration(seconds: i * 2 - 1)),
+        from: orchestratorCoordinatorName,
+        text: '@$name brief $i',
+        mentions: [name],
+        isBrief: true,
+      ),
+    );
+    messages.add(
+      OrchestratorBoardMessage(
+        seq: i * 2,
+        ts: baseTs.add(Duration(seconds: i * 2)),
+        from: name,
+        text: '@指挥官 [done] finished $i',
+        mentions: const [orchestratorCoordinatorName],
+        isDone: true,
+      ),
+    );
+    // Coordinator <-> historical worker edges (590 edges total).
+    edges.add(
+      OrchestratorEdge(
+        from: orchestratorCoordinatorName,
+        to: name,
+        directCount: 1,
+      ),
+    );
+    edges.add(
+      OrchestratorEdge(
+        from: name,
+        to: orchestratorCoordinatorName,
+        directCount: 1,
+      ),
+    );
+  }
+
+  // Add 15 historical peer-to-peer edges (same-batch pairs).
+  for (var i = 1; i <= 15; i++) {
+    final a = 'hist-${(i * 10).toString().padLeft(3, '0')}';
+    final b = 'hist-${(i * 10 + 1).toString().padLeft(3, '0')}';
+    edges.add(OrchestratorEdge(from: a, to: b, directCount: 2));
+  }
+
+  // 3 working + 4 waiting = 7 active workers.
+  const activeNames = [
+    'opt-orch-graph',
+    'comm-ui',
+    'comm-core',
+    'rev-client-neon',
+    'rev-client-ds',
+    'rev-infra-neon',
+    'rev-infra-ds',
+  ];
+  var seq = 600;
+  for (var i = 0; i < activeNames.length; i++) {
+    final name = activeNames[i];
+    final working = i < 3;
+    members.add(
+      OrchestratorMemberView(
+        name: name,
+        sessionId: 'sid-$name',
+        agent: working ? 'antigravity' : 'codex',
+        agentLabel: working ? 'Antigravity' : 'Codex',
+        model: working ? 'gemini-4-neon' : 'gpt-5.4-codex',
+        effort: 'xhigh',
+        status: working
+            ? OrchestratorLiveStatus.working
+            : OrchestratorLiveStatus.waiting,
+        postsCount: 3,
+        lastPostSeq: ++seq,
+      ),
+    );
+    messages.add(
+      OrchestratorBoardMessage(
+        seq: seq,
+        ts: baseTs.add(Duration(seconds: seq)),
+        from: orchestratorCoordinatorName,
+        text: '@$name active brief',
+        mentions: [name],
+        isBrief: true,
+      ),
+    );
+    edges.add(
+      OrchestratorEdge(
+        from: orchestratorCoordinatorName,
+        to: name,
+        directCount: 2,
+      ),
+    );
+    edges.add(
+      OrchestratorEdge(
+        from: name,
+        to: orchestratorCoordinatorName,
+        directCount: 1,
+      ),
+    );
+  }
+  // 6 active peer edges -> total 590 + 15 + 14 + 6 = 625 edges!
+  edges.addAll(const [
+    OrchestratorEdge(from: 'comm-ui', to: 'rev-client-neon', directCount: 2),
+    OrchestratorEdge(from: 'comm-ui', to: 'rev-client-ds', directCount: 2),
+    OrchestratorEdge(from: 'comm-core', to: 'rev-infra-neon', directCount: 1),
+    OrchestratorEdge(from: 'comm-core', to: 'rev-infra-ds', directCount: 1),
+    OrchestratorEdge(from: 'opt-orch-graph', to: 'comm-ui', directCount: 1),
+    OrchestratorEdge(from: 'rev-client-neon', to: 'comm-ui', directCount: 1),
+  ]);
+
+  assert(members.length == 302);
+  assert(edges.length == 625);
+
+  return OrchestratorSnapshot(
+    title: '社区插件市场：官网代理+302',
+    head: seq,
+    members: members,
+    messages: messages,
+    edges: edges,
+  );
+}
+
+void main() {
+  group('OrchestratorGraphView smart multi-scale layout', () {
+    testWidgets(
+      'small graph (3 workers) lays out cleanly top-down with downstream sink, zero overlaps, and no scope toggle',
+      (tester) async {
+        final ts = DateTime.utc(2026, 12, 30, 9, 0);
+        final snap = OrchestratorSnapshot(
+          title: '小团队拓扑',
+          head: 3,
+          members: [
+            OrchestratorMemberView(
+              name: 'core-bus',
+              agent: 'claude-code',
+              agentLabel: 'Claude Code',
+              model: 'claude-opus-4-6',
+              status: OrchestratorLiveStatus.working,
+            ),
+            OrchestratorMemberView(
+              name: 'dock-ui',
+              agent: 'codex',
+              agentLabel: 'Codex',
+              model: 'gpt-5.4-codex',
+              status: OrchestratorLiveStatus.waiting,
+            ),
+            OrchestratorMemberView(
+              name: 'verifier',
+              agent: 'antigravity',
+              agentLabel: 'Antigravity',
+              model: 'gemini-4-neon',
+              status: OrchestratorLiveStatus.waiting,
+            ),
+          ],
+          messages: [
+            OrchestratorBoardMessage(
+              seq: 1,
+              ts: ts,
+              from: orchestratorCoordinatorName,
+              text: '@core-bus @dock-ui 启动',
+              mentions: const ['core-bus', 'dock-ui'],
+            ),
+            OrchestratorBoardMessage(
+              seq: 2,
+              ts: ts.add(const Duration(seconds: 5)),
+              from: 'core-bus',
+              text: '@dock-ui 接口就绪',
+              mentions: const ['dock-ui'],
+            ),
+            OrchestratorBoardMessage(
+              seq: 3,
+              ts: ts.add(const Duration(seconds: 10)),
+              from: 'dock-ui',
+              text: '@verifier 请验收',
+              mentions: const ['verifier'],
+            ),
+          ],
+          edges: const [
+            OrchestratorEdge(
+              from: orchestratorCoordinatorName,
+              to: 'core-bus',
+              directCount: 1,
+            ),
+            OrchestratorEdge(
+              from: orchestratorCoordinatorName,
+              to: 'dock-ui',
+              directCount: 1,
+            ),
+            OrchestratorEdge(from: 'core-bus', to: 'dock-ui', directCount: 1),
+            OrchestratorEdge(from: 'dock-ui', to: 'verifier', directCount: 1),
+          ],
+        );
+
+        await tester.pumpWidget(_wrapGraph(snap, width: 560, height: 500));
+        await _pumpFrames(tester);
+        expect(tester.takeException(), isNull);
+
+        final state = tester.state(find.byType(OrchestratorGraphView));
+        final rects = OrchestratorGraphView.debugNodeRectsFor(state);
+        expect(rects.length, 4);
+        _expectZeroNodeOverlaps(rects);
+
+        // No historical workers -> scope toggle is hidden.
+        expect(find.byKey(const ValueKey('graph-scope-toggle')), findsNothing);
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isFalse);
+
+        // Top-down tier geometry: coordinator -> primary workers -> downstream verifier.
+        final coord = rects['coordinator']!;
+        final coreBus = rects['core-bus']!;
+        final dockUi = rects['dock-ui']!;
+        final verifier = rects['verifier']!;
+        expect(coreBus.top, greaterThan(coord.bottom));
+        expect(coreBus.top - coord.bottom, lessThanOrEqualTo(64.0));
+        expect(dockUi.top, closeTo(coreBus.top, 0.5));
+        expect(verifier.top, greaterThan(coreBus.bottom));
+
+        // High readable scale (100% at 560x500).
+        expect(
+          OrchestratorGraphView.debugFitScaleFor(state),
+          closeTo(1.0, 0.01),
+        );
+
+        // Also check short wide bounded dock (`fillHeight: false`) keeps zero overlaps.
+        await tester.pumpWidget(
+          _wrapGraph(snap, width: 520, height: 208, fillHeight: false),
+        );
+        await _pumpFrames(tester);
+        expect(tester.takeException(), isNull);
+        final wideRects = OrchestratorGraphView.debugNodeRectsFor(state);
+        expect(wideRects.length, 4);
+        _expectZeroNodeOverlaps(wideRects);
+        // Compact left-to-right flow puts coordinator to the left of primary workers.
+        expect(
+          wideRects['coordinator']!.right,
+          lessThan(wideRects['core-bus']!.left),
+        );
+      },
+    );
+
+    testWidgets(
+      'medium graph (16 workers: 4 active + 12 historical) auto-focuses active cluster, expands cleanly to balanced grid, and clusters communicating peers',
+      (tester) async {
+        final ts = DateTime.utc(2026, 12, 30, 10, 0);
+        final members = <OrchestratorMemberView>[];
+        final edges = <OrchestratorEdge>[];
+        final messages = <OrchestratorBoardMessage>[];
+
+        for (var i = 1; i <= 12; i++) {
+          final name = 'old-${i.toString().padLeft(2, '0')}';
+          members.add(
+            OrchestratorMemberView(
+              name: name,
+              agent: 'codex',
+              agentLabel: 'Codex',
+              status: OrchestratorLiveStatus.stopped,
+              taskDone: true,
+              lastPostSeq: i,
+            ),
+          );
+          edges.add(
+            OrchestratorEdge(
+              from: orchestratorCoordinatorName,
+              to: name,
+              directCount: 1,
+            ),
+          );
+        }
+        // Strong peer chat between old-02 and old-11 (far apart by spawn order).
+        edges.add(
+          const OrchestratorEdge(from: 'old-02', to: 'old-11', directCount: 5),
+        );
+        edges.add(
+          const OrchestratorEdge(from: 'old-11', to: 'old-02', directCount: 4),
+        );
+
+        for (var i = 1; i <= 4; i++) {
+          final name = 'live-$i';
+          members.add(
+            OrchestratorMemberView(
+              name: name,
+              agent: 'antigravity',
+              agentLabel: 'Antigravity',
+              status: i <= 2
+                  ? OrchestratorLiveStatus.working
+                  : OrchestratorLiveStatus.waiting,
+              lastPostSeq: 20 + i,
+            ),
+          );
+          messages.add(
+            OrchestratorBoardMessage(
+              seq: 20 + i,
+              ts: ts.add(Duration(seconds: i)),
+              from: orchestratorCoordinatorName,
+              text: '@$name go',
+              mentions: [name],
+            ),
+          );
+          edges.add(
+            OrchestratorEdge(
+              from: orchestratorCoordinatorName,
+              to: name,
+              directCount: 2,
+            ),
+          );
+        }
+
+        final snap = OrchestratorSnapshot(
+          title: '中规模 16 节点',
+          head: 24,
+          members: members,
+          messages: messages,
+          edges: edges,
+        );
+
+        await tester.pumpWidget(_wrapGraph(snap, width: 580, height: 520));
+        await _pumpFrames(tester);
+        expect(tester.takeException(), isNull);
+
+        final state = tester.state(find.byType(OrchestratorGraphView));
+        // Auto-focuses active cluster because historicalWorkerCount == 12 >= threshold.
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isTrue);
+        expect(
+          find.byKey(const ValueKey('graph-scope-toggle')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('graph-node-coordinator')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('graph-node-live-1')), findsOneWidget);
+        expect(find.byKey(const ValueKey('graph-node-old-01')), findsNothing);
+
+        final focusedRects = OrchestratorGraphView.debugNodeRectsFor(state);
+        expect(focusedRects.length, 5); // coordinator + 4 active
+        _expectZeroNodeOverlaps(focusedRects);
+
+        // Toggle to "全部 16" -> all 17 nodes laid out cleanly with balanced ratio.
+        await tester.tap(find.byKey(const ValueKey('graph-scope-all')));
+        await _pumpFrames(tester);
+
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isFalse);
+        final allRects = OrchestratorGraphView.debugNodeRectsFor(state);
+        expect(allRects.length, 17);
+        _expectZeroNodeOverlaps(allRects);
+
+        final bounds = _unionRects(allRects.values);
+        final aspect = bounds.width / bounds.height;
+        expect(aspect, greaterThan(0.5));
+        expect(aspect, lessThan(2.2));
+
+        // Active tier sits strictly between coordinator and historical tier.
+        final coord = allRects['coordinator']!;
+        final activeBottom = [
+          for (var i = 1; i <= 4; i++) allRects['live-$i']!.bottom,
+        ].reduce(math.max);
+        final activeTop = [
+          for (var i = 1; i <= 4; i++) allRects['live-$i']!.top,
+        ].reduce(math.min);
+        final histTop = [
+          for (var i = 1; i <= 12; i++)
+            allRects['old-${i.toString().padLeft(2, '0')}']!.top,
+        ].reduce(math.min);
+        expect(activeTop - coord.bottom, lessThanOrEqualTo(64.0));
+        expect(histTop, greaterThan(activeBottom));
+
+        // Strongly chatting historical peers old-02 & old-11 land adjacent.
+        final peerDist =
+            (allRects['old-02']!.center - allRects['old-11']!.center).distance;
+        expect(peerDist, lessThan(260.0));
+      },
+    );
+
+    testWidgets(
+      'mega graph (302 workers + 625 edges: 3 working, 4 waiting, 295 historical) focuses active cluster by default, eliminates 3x100 ribbon & sky-high arches in All mode, supports overview fit/reset and hover spotlight',
+      (tester) async {
+        final snap = _buildScreenshotScaleSnapshot();
+        OrchestratorGraphView.debugLayoutComputeCount = 0;
+
+        await tester.pumpWidget(_wrapGraph(snap, width: 580, height: 520));
+        await _pumpFrames(tester);
+        expect(tester.takeException(), isNull);
+
+        final state = tester.state(find.byType(OrchestratorGraphView));
+        final viewportRect = tester.getRect(find.byType(InteractiveViewer));
+
+        // 1. Default view MUST auto-focus the 7 active workers + coordinator.
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isTrue);
+        expect(
+          find.byKey(const ValueKey('graph-scope-active')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('graph-scope-all')), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('graph-scope-active')),
+            matching: find.text('7'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('graph-scope-all')),
+            matching: find.text('302'),
+          ),
+          findsOneWidget,
+        );
+
+        final activeRects = OrchestratorGraphView.debugNodeRectsFor(state);
+        expect(activeRects.length, 8);
+        _expectZeroNodeOverlaps(activeRects);
+        expect(
+          OrchestratorGraphView.debugFitScaleFor(state),
+          greaterThanOrEqualTo(0.70),
+        );
+
+        // Coordinator and all 7 active nodes are immediately visible on screen.
+        expect(
+          find.byKey(const ValueKey('graph-node-coordinator')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('graph-node-opt-orch-graph')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('graph-node-rev-infra-ds')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('graph-node-hist-001')), findsNothing);
+
+        // 2. Switch to "全部 302" -> balanced 2D layout, ZERO 3x100 ribbon,
+        //    ZERO black-hole gap, ZERO sky-high arches, smart top focus!
+        await tester.tap(find.byKey(const ValueKey('graph-scope-all')));
+        await _pumpFrames(tester);
+        expect(tester.takeException(), isNull);
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isFalse);
+
+        final allRects = OrchestratorGraphView.debugNodeRectsFor(state);
+        expect(allRects.length, 303);
+        _expectZeroNodeOverlaps(allRects);
+
+        // Aspect ratio MUST be near-square / balanced (old layout was ~125:1!).
+        final graphBounds = _unionRects(allRects.values);
+        final aspectRatio = graphBounds.width / graphBounds.height;
+        expect(aspectRatio, greaterThan(0.55));
+        expect(aspectRatio, lessThan(1.85));
+
+        // Coordinator sits right above the active cluster (no vertical black hole).
+        final coordRect = allRects['coordinator']!;
+        final activeCluster = [
+          allRects['opt-orch-graph']!,
+          allRects['comm-ui']!,
+          allRects['comm-core']!,
+          allRects['rev-client-neon']!,
+          allRects['rev-client-ds']!,
+          allRects['rev-infra-neon']!,
+          allRects['rev-infra-ds']!,
+        ];
+        final activeMinY = activeCluster.map((r) => r.top).reduce(math.min);
+        final activeMaxY = activeCluster.map((r) => r.bottom).reduce(math.max);
+        final histMinY = [
+          for (var i = 1; i <= 295; i++)
+            allRects['hist-${i.toString().padLeft(3, '0')}']!.top,
+        ].reduce(math.min);
+
+        expect(activeMinY - coordRect.bottom, greaterThan(20.0));
+        expect(activeMinY - coordRect.bottom, lessThanOrEqualTo(64.0));
+        expect(histMinY, greaterThan(activeMaxY));
+
+        // All 625 edges are prepared and bounded (no 2200px sky-high arches!).
+        expect(OrchestratorGraphView.debugPreparedEdgeCountFor(state), 625);
+        final edgeBounds = OrchestratorGraphView.debugPreparedEdgeBoundsFor(
+          state,
+        );
+        final minEdgeTop = edgeBounds.map((r) => r.top).reduce(math.min);
+        expect(
+          coordRect.top - minEdgeTop,
+          lessThan(145.0),
+          reason: 'Edges must not shoot sky-high above the coordinator!',
+        );
+
+        // Smart first-frame focus in All mode: readable scale (>= 0.80),
+        // coordinator + active nodes visible inside viewport, and viewport
+        // culling keeps mounted widgets bounded (< 45).
+        expect(
+          OrchestratorGraphView.debugFitScaleFor(state),
+          greaterThanOrEqualTo(0.80),
+        );
+        final coordScreen = tester.getRect(
+          find.byKey(const ValueKey('graph-node-coordinator')),
+        );
+        expect(coordScreen.top, greaterThanOrEqualTo(viewportRect.top));
+        expect(coordScreen.bottom, lessThanOrEqualTo(viewportRect.bottom));
+        expect(
+          find.byKey(const ValueKey('graph-node-opt-orch-graph')),
+          findsOneWidget,
+        );
+
+        final mountedCount = find
+            .byWidgetPredicate(
+              (w) =>
+                  w.key is ValueKey<String> &&
+                  (w.key! as ValueKey<String>).value.startsWith('graph-node-'),
+            )
+            .evaluate()
+            .length;
+        expect(mountedCount, greaterThan(4));
+        expect(mountedCount, lessThan(45));
+
+        // 3. Hovering a node updates hovered state with ZERO layout recomputes.
+        final layoutBeforeHover = OrchestratorGraphView.debugLayoutComputeCount;
+        final activeCard = find.byKey(
+          const ValueKey('graph-node-opt-orch-graph'),
+        );
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(mouse.removePointer);
+        await mouse.addPointer(location: Offset.zero);
+        await mouse.moveTo(tester.getCenter(activeCard));
+        await tester.pump();
+        expect(
+          OrchestratorGraphView.debugHoveredNodeFor(state),
+          'opt-orch-graph',
+        );
+        expect(
+          OrchestratorGraphView.debugLayoutComputeCount,
+          layoutBeforeHover,
+        );
+
+        // 4. Overview Fit button zooms out to full 302-node overview, then
+        //    Reset restores smart focus cleanly.
+        expect(
+          find.byKey(const ValueKey('canvas-zoom-fit-btn')),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await _pumpFrames(tester);
+        expect(
+          find.byKey(const ValueKey('canvas-zoom-reset-btn')),
+          findsOneWidget,
+        );
+        expect(
+          OrchestratorGraphView.debugLayoutComputeCount,
+          layoutBeforeHover,
+        );
+
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await _pumpFrames(tester);
+        expect(
+          find.byKey(const ValueKey('canvas-zoom-reset-btn')),
+          findsNothing,
+        );
+        expect(
+          OrchestratorGraphView.debugLayoutComputeCount,
+          layoutBeforeHover,
+        );
+
+        // 5. Toggling back to Active clears hover cleanly if hovered node leaves.
+        await mouse.moveTo(Offset.zero);
+        await tester.pump();
+        expect(OrchestratorGraphView.debugHoveredNodeFor(state), isNull);
+        await tester.tap(find.byKey(const ValueKey('graph-scope-active')));
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isTrue);
+      },
+    );
+
+    testWidgets(
+      'historical-only board (36 stopped workers, 0 active) shows all nodes without empty active trap, and working<->waiting transition triggers zero layout recomputes',
+      (tester) async {
+        final members = [
+          for (var i = 1; i <= 36; i++)
+            OrchestratorMemberView(
+              name: 'w-${i.toString().padLeft(2, '0')}',
+              agent: 'codex',
+              agentLabel: 'Codex',
+              status: OrchestratorLiveStatus.stopped,
+              taskDone: true,
+              lastPostSeq: i,
+            ),
+        ];
+        final histOnlySnap = OrchestratorSnapshot(
+          title: '纯历史回看',
+          head: 36,
+          members: members,
+        );
+
+        await tester.pumpWidget(
+          _wrapGraph(histOnlySnap, boardKey: const Object()),
+        );
+        await _pumpFrames(tester);
+
+        final state = tester.state(find.byType(OrchestratorGraphView));
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isFalse);
+        expect(find.byKey(const ValueKey('graph-scope-toggle')), findsNothing);
+        final rects = OrchestratorGraphView.debugNodeRectsFor(state);
+        expect(rects.length, 37);
+        _expectZeroNodeOverlaps(rects);
+        final bounds = _unionRects(rects.values);
+        expect(bounds.width / bounds.height, lessThan(2.0));
+
+        // Now verify working <-> waiting on active nodes produces ZERO layout
+        // recomputes and preserves exact coordinates.
+        final sharedKey = Object();
+        OrchestratorSnapshot makeActiveSnap({required bool w1Working}) =>
+            OrchestratorSnapshot(
+              title: '稳定性守卫',
+              head: 2,
+              members: [
+                OrchestratorMemberView(
+                  name: 'w1',
+                  agent: 'codex',
+                  agentLabel: 'Codex',
+                  status: w1Working
+                      ? OrchestratorLiveStatus.working
+                      : OrchestratorLiveStatus.waiting,
+                ),
+                OrchestratorMemberView(
+                  name: 'w2',
+                  agent: 'antigravity',
+                  agentLabel: 'Antigravity',
+                  status: OrchestratorLiveStatus.waiting,
+                ),
+              ],
+            );
+
+        OrchestratorGraphView.debugLayoutComputeCount = 0;
+        await tester.pumpWidget(
+          _wrapGraph(makeActiveSnap(w1Working: true), boardKey: sharedKey),
+        );
+        await _pumpFrames(tester);
+        final countAfterInit = OrchestratorGraphView.debugLayoutComputeCount;
+        final rectsBefore = OrchestratorGraphView.debugNodeRectsFor(state);
+
+        await tester.pumpWidget(
+          _wrapGraph(makeActiveSnap(w1Working: false), boardKey: sharedKey),
+        );
+        await tester.pump();
+        expect(OrchestratorGraphView.debugLayoutComputeCount, countAfterInit);
+        expect(
+          OrchestratorGraphView.debugNodeRectsFor(state),
+          equals(rectsBefore),
+        );
+      },
+    );
+
+    testWidgets(
+      'falls back to All automatically when the last active worker stops and resets scope override when boardKey changes',
+      (tester) async {
+        final boardA = Object();
+        final boardB = Object();
+
+        OrchestratorSnapshot buildMixed({required bool activeAlive}) =>
+            OrchestratorSnapshot(
+              title: '动态回退测试',
+              head: 20,
+              members: [
+                for (var i = 1; i <= 14; i++)
+                  OrchestratorMemberView(
+                    name: 'h-$i',
+                    agent: 'codex',
+                    agentLabel: 'Codex',
+                    status: OrchestratorLiveStatus.stopped,
+                    taskDone: true,
+                    lastPostSeq: i,
+                  ),
+                OrchestratorMemberView(
+                  name: 'solo-live',
+                  agent: 'antigravity',
+                  agentLabel: 'Antigravity',
+                  status: activeAlive
+                      ? OrchestratorLiveStatus.working
+                      : OrchestratorLiveStatus.stopped,
+                  lastPostSeq: 20,
+                ),
+              ],
+            );
+
+        await tester.pumpWidget(
+          _wrapGraph(buildMixed(activeAlive: true), boardKey: boardA),
+        );
+        await _pumpFrames(tester);
+        final state = tester.state(find.byType(OrchestratorGraphView));
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isTrue);
+        expect(OrchestratorGraphView.debugNodeRectsFor(state).length, 2);
+
+        // User switches explicitly to All on boardA.
+        await tester.tap(find.byKey(const ValueKey('graph-scope-all')));
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isFalse);
+
+        // Switching to a different boardKey resets the manual All override ->
+        // auto-focuses Active again on boardB!
+        await tester.pumpWidget(
+          _wrapGraph(buildMixed(activeAlive: true), boardKey: boardB),
+        );
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isTrue);
+
+        // Last active worker stops -> immediately falls back to showing all 16
+        // nodes instead of trapping the user with a lone coordinator.
+        await tester.pumpWidget(
+          _wrapGraph(buildMixed(activeAlive: false), boardKey: boardB),
+        );
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isFalse);
+        expect(OrchestratorGraphView.debugNodeRectsFor(state).length, 16);
+      },
+    );
+  });
+}

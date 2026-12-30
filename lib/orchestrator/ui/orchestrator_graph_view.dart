@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
-    show ValueListenable, listEquals, mapEquals, visibleForTesting;
+    show ValueListenable, listEquals, mapEquals, setEquals, visibleForTesting;
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, PointerScrollEvent;
 import 'package:flutter/material.dart';
@@ -49,19 +49,18 @@ String? _resolveKernelId({required String agent, required String model}) {
   return a.isNotEmpty ? a : null;
 }
 
-/// Cardinal attachment port on a graph node card, matching BaoCode v2's
-/// optical canvas port dots and normal-aligned Bézier curves.
+/// Cardinal attachment port on a graph node card.
 enum _PortSide {
   top,
   right,
   bottom,
   left;
 
-  Offset pointOn(Rect rect) => switch (this) {
-    top => Offset(rect.center.dx, rect.top),
-    right => Offset(rect.right, rect.center.dy),
-    bottom => Offset(rect.center.dx, rect.bottom),
-    left => Offset(rect.left, rect.center.dy),
+  Offset pointOn(Rect rect, {double alongOffset = 0.0}) => switch (this) {
+    top => Offset(rect.center.dx + alongOffset, rect.top),
+    right => Offset(rect.right, rect.center.dy + alongOffset),
+    bottom => Offset(rect.center.dx + alongOffset, rect.bottom),
+    left => Offset(rect.left, rect.center.dy + alongOffset),
   };
 
   Offset get normal => switch (this) {
@@ -72,14 +71,38 @@ enum _PortSide {
   };
 }
 
-/// Interactive live communication topology graph for the Orchestrator side
-/// panel's `总览` tab.
+/// Whether a member node belongs to the live active tier (Tier 1) rather than
+/// the historical/archived tier (Tier 2).
 ///
-/// Restores BaoCode v2's refined canvas craft — dot-grid backdrop synced to the
-/// camera, optical glass node cards with [ThicknessBorderDecoration] &
-/// [OpticalRunningBorder], cardinal port dots, normal-aligned cubic Bézier
-/// directional edges with open-V arrowheads, pan/zoom/node-drag — driven
-/// natively by v3's [OrchestratorSnapshot].
+/// Crucially, `working` and non-paused `waiting` both classify as active so
+/// routine `working <-> waiting` transitions never alter topology membership or
+/// trigger full layout recomputation.
+bool _isActiveMemberView(OrchestratorMemberView? member) {
+  if (member == null) return false;
+  if (member.status == OrchestratorLiveStatus.killed) return false;
+  if (member.status == OrchestratorLiveStatus.working) return true;
+  if (member.status == OrchestratorLiveStatus.waiting && !member.paused) {
+    return true;
+  }
+  if (member.failure != null && member.failure!.trim().isNotEmpty) {
+    return true;
+  }
+  return false;
+}
+
+/// Interactive multi-scale topology graph for the Orchestrator side panel's
+/// `总览` tab.
+///
+/// Features:
+/// - Tiered smart layout across 1..300+ agents: coordinator anchored at top
+///   center, active cluster immediately beneath, and aspect-balanced grids for
+///   medium/large historical archives (eliminating ultra-wide 3x100 ribbons).
+/// - Automatic active focus when active agents coexist with large history,
+///   paired with a compact glass toggle (`活跃` / `全部`) and `总览` / `复位`
+///   camera controls.
+/// - Non-tangling port routing with port spreading, bounded arches, lane
+///   dispersion, density-aware background edge attenuation, and instant
+///   hover spotlighting.
 class OrchestratorGraphView extends StatefulWidget {
   const OrchestratorGraphView({
     super.key,
@@ -90,6 +113,7 @@ class OrchestratorGraphView extends StatefulWidget {
     this.coordinatorEffort,
     this.coordinatorStreaming = false,
     this.fillHeight = false,
+    this.boardKey,
   });
 
   final OrchestratorSnapshot snapshot;
@@ -104,6 +128,10 @@ class OrchestratorGraphView extends StatefulWidget {
   /// at [_preferredCanvasHeight].
   final bool fillHeight;
 
+  /// Optional identity key for the hosting board/runtime; changing it resets
+  /// manual camera pans, drag offsets, and scope filter overrides.
+  final Object? boardKey;
+
   /// Incremented when full graph layout runs; exposed for regression tests.
   @visibleForTesting
   static int debugLayoutComputeCount = 0;
@@ -112,6 +140,48 @@ class OrchestratorGraphView extends StatefulWidget {
   @visibleForTesting
   static String? debugHoveredNodeFor(State state) =>
       (state as _OrchestratorGraphViewState)._hoveredNodeNotifier.value;
+
+  /// Current laid-out node rectangles in scene space.
+  @visibleForTesting
+  static Map<String, Rect> debugNodeRectsFor(State state) => Map.unmodifiable(
+    (state as _OrchestratorGraphViewState)._cachedLayout?.rects ?? const {},
+  );
+
+  /// Whether the canvas is currently showing only the active tier.
+  @visibleForTesting
+  static bool debugIsActiveOnlyFor(State state) =>
+      (state as _OrchestratorGraphViewState)._lastEffectiveActiveOnly;
+
+  /// Current default focus scale (applied when camera is identity).
+  @visibleForTesting
+  static double debugFitScaleFor(State state) =>
+      (state as _OrchestratorGraphViewState)._cachedLayout?.fitScale ?? 1.0;
+
+  /// Scale required to fit the entire laid-out graph inside the viewport.
+  @visibleForTesting
+  static double debugOverviewScaleFor(State state) =>
+      (state as _OrchestratorGraphViewState)._cachedLayout?.overviewFitScale ??
+      1.0;
+
+  /// Bounding rects of all prepared edges in scene space.
+  @visibleForTesting
+  static List<Rect> debugPreparedEdgeBoundsFor(State state) => [
+    for (final pe
+        in (state as _OrchestratorGraphViewState)
+                ._cachedLayout
+                ?.preparedEdges ??
+            const <_PreparedEdge>[])
+      pe.bounds,
+  ];
+
+  /// Number of prepared edges in the current view.
+  @visibleForTesting
+  static int debugPreparedEdgeCountFor(State state) =>
+      (state as _OrchestratorGraphViewState)
+          ._cachedLayout
+          ?.preparedEdges
+          .length ??
+      0;
 
   @override
   State<OrchestratorGraphView> createState() => _OrchestratorGraphViewState();
@@ -123,10 +193,22 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   static const double _nodeHeight = 52.0;
   static const double _scenePad = 64.0;
   static const double _panMargin = 240.0;
-  static const double _minUserScale = 0.6;
+  static const double _baseMinUserScale = 0.6;
   static const double _maxUserScale = 2.4;
-  static const double _nodeCullMarginX = 120.0;
-  static const double _nodeCullMarginY = 64.0;
+  static const double _nodeCullMarginX = 48.0;
+  static const double _nodeCullMarginY = 32.0;
+
+  /// When at least one active worker exists AND historical workers exceed this
+  /// threshold, default to the focused Active-only view until the user toggles.
+  static const int _autoFocusHistoricalThreshold = 12;
+
+  /// Minimum scale at which the full graph fits comfortably in one screen
+  /// without triggering top/active-cluster smart focus.
+  static const double _comfortableFullFitScale = 0.62;
+
+  /// Readable default zoom when focusing on the top coordinator + active
+  /// cluster of a large graph.
+  static const double _largeGraphFocusScale = 0.85;
 
   static final ValueNotifier<Matrix4> _identityMatrix = ValueNotifier<Matrix4>(
     Matrix4.identity(),
@@ -159,6 +241,11 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   Matrix4 _lastFitMatrix = Matrix4.identity();
   Size _lastViewportSize = Size.zero;
 
+  /// Explicit user choice for Active-only (`true`) vs All (`false`), or `null`
+  /// to follow automatic multi-scale focus.
+  bool? _userActiveOnlyOverride;
+  bool _lastEffectiveActiveOnly = false;
+
   _GraphModel? _cachedModel;
   OrchestratorSnapshot? _cachedSnapshot;
   List<OrchestratorBoardMessage>? _cachedMessagesRef;
@@ -166,14 +253,16 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   int _nextTopologyKey = 1;
   int _nextEdgesKey = 1;
 
-  // Two-tier layout cache: base column placement (depends only on topology +
+  // Two-tier layout cache: base placement (depends on topology + scope +
   // viewport) and drag-shifted geometry + prepared edges.
   int _cachedBaseTopologyKey = -1;
+  bool _cachedBaseActiveOnly = false;
   Size? _cachedBaseViewport;
   _GraphBaseLayout? _cachedBaseLayout;
 
   int _cachedLayoutTopologyKey = -1;
   int _cachedLayoutEdgesKey = -1;
+  bool _cachedLayoutActiveOnly = false;
   Size? _cachedLayoutViewport;
   int _cachedLayoutDragRevision = -1;
   _GraphLayout? _cachedLayout;
@@ -189,6 +278,21 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   }
 
   @override
+  void didUpdateWidget(covariant OrchestratorGraphView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.boardKey, widget.boardKey)) {
+      _userActiveOnlyOverride = null;
+      _dragOffsets.clear();
+      _draggingNodeCanonical = null;
+      _dragStartScenePos = null;
+      _dragInitialOffset = Offset.zero;
+      _dragRevision += 1;
+      _camera.value = Matrix4.identity();
+      _hoveredNodeNotifier.value = null;
+    }
+  }
+
+  @override
   void dispose() {
     _camera.removeListener(_onCameraChanged);
     _camera.dispose();
@@ -198,12 +302,34 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     super.dispose();
   }
 
+  bool _resolveActiveOnly(_GraphModel model) {
+    if (model.activeWorkerCount == 0 || model.historicalWorkerCount == 0) {
+      return false;
+    }
+    if (_userActiveOnlyOverride case final explicit?) {
+      return explicit;
+    }
+    return model.historicalWorkerCount >= _autoFocusHistoricalThreshold;
+  }
+
+  void _setActiveOnly(bool activeOnly) {
+    if (_lastEffectiveActiveOnly == activeOnly &&
+        _userActiveOnlyOverride == activeOnly) {
+      return;
+    }
+    _camera.value = Matrix4.identity();
+    _hoveredNodeNotifier.value = null;
+    setState(() {
+      _userActiveOnlyOverride = activeOnly;
+    });
+  }
+
   void _onCameraChanged() {
     final model = _cachedModel;
     final layout = _cachedLayout;
     final viewport = _lastViewportSize;
     if (model == null || layout == null || viewport == Size.zero) return;
-    final next = _computeVisibleNodeCanonicals(model, layout, viewport);
+    final next = _computeVisibleNodeCanonicals(layout, viewport);
     if (!listEquals(next, _visibleNodeCanonicals)) {
       _visibleNodeCanonicals = next;
       final hovered = _hoveredNodeNotifier.value;
@@ -215,7 +341,6 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   }
 
   List<String> _computeVisibleNodeCanonicals(
-    _GraphModel model,
     _GraphLayout layout,
     Size viewport,
   ) {
@@ -228,7 +353,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       viewport,
     );
     if (visRect == null) {
-      return [for (final n in model.nodes) n.canonicalId];
+      return [for (final entry in sorted) entry.id];
     }
 
     final minLeft = visRect.left - _nodeCullMarginX;
@@ -236,8 +361,6 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     final minTop = visRect.top - _nodeCullMarginY;
     final maxBottom = visRect.bottom + _nodeCullMarginY;
 
-    // Binary search sorted-by-centerX list for candidate nodes whose rect can
-    // overlap [minLeft, maxRight].
     final minCenterX = minLeft - _nodeWidth * 0.5;
     final maxCenterX = maxRight + _nodeWidth * 0.5;
     var lo = 0;
@@ -274,14 +397,19 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     return result;
   }
 
+  double _minUserScaleFor(_GraphLayout layout) {
+    if (layout.fitScale <= 0) return _baseMinUserScale;
+    final overviewRatio = layout.overviewFitScale / layout.fitScale;
+    return math.min(_baseMinUserScale, overviewRatio * 0.92).clamp(0.12, 0.6);
+  }
+
   void _zoomBy(double factor) {
-    if (_lastViewportSize == Size.zero) return;
+    final layout = _cachedLayout;
+    if (_lastViewportSize == Size.zero || layout == null) return;
+    final minScale = _minUserScaleFor(layout);
     final current = _camera.value;
-    final oldScale = current.getMaxScaleOnAxis().clamp(
-      _minUserScale,
-      _maxUserScale,
-    );
-    final nextScale = (oldScale * factor).clamp(_minUserScale, _maxUserScale);
+    final oldScale = current.getMaxScaleOnAxis().clamp(minScale, _maxUserScale);
+    final nextScale = (oldScale * factor).clamp(minScale, _maxUserScale);
     if ((nextScale - oldScale).abs() < 0.001) return;
     final cx = _lastViewportSize.width / 2;
     final cy = _lastViewportSize.height / 2;
@@ -296,6 +424,22 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
           0,
         ) *
         Matrix4.diagonal3Values(nextScale, nextScale, nextScale);
+  }
+
+  bool _isNearOverviewCamera(Matrix4 cam, _GraphLayout layout) {
+    final target = layout.overviewCameraMatrix;
+    return (cam.getMaxScaleOnAxis() - target.getMaxScaleOnAxis()).abs() <
+            0.025 &&
+        (cam.storage[12] - target.storage[12]).abs() < 4.0 &&
+        (cam.storage[13] - target.storage[13]).abs() < 4.0;
+  }
+
+  void _toggleOverviewFit(_GraphLayout layout) {
+    if (_isNearOverviewCamera(_camera.value, layout)) {
+      _camera.value = Matrix4.identity();
+    } else {
+      _camera.value = layout.overviewCameraMatrix.clone();
+    }
   }
 
   void _resetView() {
@@ -345,7 +489,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     }
     if (details.delta == Offset.zero) return;
     final scale = (_camera.value * _lastFitMatrix).getMaxScaleOnAxis().clamp(
-      0.25,
+      0.15,
       4.0,
     );
     setState(() {
@@ -404,9 +548,10 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       return cached;
     }
 
-    // Fast path: messages and edges did not change (e.g. a live probe update on
-    // a worker). Refresh only member view attachments on nodes and preserve
-    // topologyKey/edgesKey so layout and edge painting are completely skipped.
+    // Fast path: messages and edges did not change (e.g. live streaming ticks
+    // or `working <-> waiting` transitions). Refresh only member view
+    // attachments while preserving `topologyKey` / `edgesKey` whenever the
+    // node set and active-tier membership are unchanged.
     if (cached != null &&
         _sameMessages(_cachedMessagesRef, snapshot.messages) &&
         _sameEdges(_cachedEdgesRef, snapshot.edges)) {
@@ -414,8 +559,6 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       for (final m in snapshot.members) {
         membersByCanonical[m.name.toLowerCase()] = m;
       }
-      // Verify the set of member-contributed nodes didn't change (e.g. a new
-      // unposted member spawned, removed, or an unposted member killed).
       final existingCanonicals = cached.nodeByCanonical.keys;
       var nodeSetChanged = false;
       for (final m in snapshot.members) {
@@ -446,18 +589,40 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         nodeSetChanged = true;
       }
       if (!nodeSetChanged) {
-        final updatedNodes = <_GraphNodeData>[
-          for (final n in cached.nodes)
+        var activeTierChanged = false;
+        var activeWorkerCount = 0;
+        var historicalWorkerCount = 0;
+        final updatedActiveWorkerIds = <String>{};
+        final updatedNodes = <_GraphNodeData>[];
+        for (final n in cached.nodes) {
+          final member = membersByCanonical[n.canonicalId];
+          final isActive = n.isCoordinator || _isActiveMemberView(member);
+          if (!n.isCoordinator) {
+            if (isActive) {
+              activeWorkerCount += 1;
+              updatedActiveWorkerIds.add(n.canonicalId);
+            } else {
+              historicalWorkerCount += 1;
+            }
+          }
+          if (isActive != n.isActiveTier) {
+            activeTierChanged = true;
+          }
+          updatedNodes.add(
             _GraphNodeData(
               id: n.id,
               canonicalId: n.canonicalId,
               displayName: n.displayName,
               isCoordinator: n.isCoordinator,
-              member: membersByCanonical[n.canonicalId],
+              isActiveTier: isActive,
+              member: member,
               allBroadcastCount: n.allBroadcastCount,
               postsCount: n.postsCount,
+              lastPostSeq: member?.lastPostSeq ?? n.lastPostSeq,
+              orderIndex: n.orderIndex,
             ),
-        ];
+          );
+        }
         final updatedByCanonical = <String, _GraphNodeData>{
           for (final n in updatedNodes) n.canonicalId: n,
         };
@@ -467,7 +632,14 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
           edges: cached.edges,
           topologyDirectPairs: cached.topologyDirectPairs,
           activePosters: cached.activePosters,
-          topologyKey: cached.topologyKey,
+          activeWorkerIds: activeTierChanged
+              ? Set.unmodifiable(updatedActiveWorkerIds)
+              : cached.activeWorkerIds,
+          activeWorkerCount: activeWorkerCount,
+          historicalWorkerCount: historicalWorkerCount,
+          topologyKey: activeTierChanged
+              ? _nextTopologyKey++
+              : cached.topologyKey,
           edgesKey: cached.edgesKey,
         );
         _cachedModel = refreshed;
@@ -506,14 +678,12 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       }
     }
 
-    // Single pass over messages to collect activePosters, coordinator
-    // reference, message participants, and (in Live mode) post/broadcast
-    // counts instead of 4 separate scans over 3,000 messages.
     final activePosters = <String>{};
     final msgParticipantOrder = <String>[];
     var coordReferenced = snapshot.members.isNotEmpty;
     final liveAllBroadcasts = <String, int>{};
     final livePostCounts = <String, int>{};
+    final liveLastPostSeq = <String, int>{};
 
     for (final m in messages) {
       final fromLower = m.from.toLowerCase();
@@ -523,12 +693,20 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       if (!isOrchestratorSystemName(m.from)) {
         msgParticipantOrder.add(m.from);
       }
+      final fromC = fromIsCoord ? 'coordinator' : m.from.trim().toLowerCase();
+      if (m.seq > (liveLastPostSeq[fromC] ?? 0)) {
+        liveLastPostSeq[fromC] = m.seq;
+      }
       for (final target in m.mentions) {
-        activePosters.add(target.toLowerCase());
+        final targetLower = target.toLowerCase();
+        activePosters.add(targetLower);
         if (_isCoordinatorName(target)) coordReferenced = true;
         msgParticipantOrder.add(target);
+        final targetC = _canonicalOf(target);
+        if (m.seq > (liveLastPostSeq[targetC] ?? 0)) {
+          liveLastPostSeq[targetC] = m.seq;
+        }
       }
-      final fromC = fromIsCoord ? 'coordinator' : m.from.trim().toLowerCase();
       livePostCounts[fromC] = (livePostCounts[fromC] ?? 0) + 1;
       if (m.isAll) {
         liveAllBroadcasts[fromC] = (liveAllBroadcasts[fromC] ?? 0) + 1;
@@ -630,18 +808,42 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         if (e.directCount > 0) (e.from, e.to),
     };
 
-    final nodes = <_GraphNodeData>[
-      for (final id in nodeIds)
+    var activeWorkerCount = 0;
+    var historicalWorkerCount = 0;
+    final activeWorkerIds = <String>{};
+    final nodes = <_GraphNodeData>[];
+    for (var i = 0; i < nodeIds.length; i++) {
+      final id = nodeIds[i];
+      final canon = _canonicalOf(id);
+      final isCoord = _isCoordinatorName(id);
+      final member = membersByCanonical[canon];
+      final isActive = isCoord || _isActiveMemberView(member);
+      if (!isCoord) {
+        if (isActive) {
+          activeWorkerCount += 1;
+          activeWorkerIds.add(canon);
+        } else {
+          historicalWorkerCount += 1;
+        }
+      }
+      nodes.add(
         _GraphNodeData(
           id: id,
-          canonicalId: _canonicalOf(id),
-          displayName: _isCoordinatorName(id) ? '指挥官' : id,
-          isCoordinator: _isCoordinatorName(id),
-          member: membersByCanonical[_canonicalOf(id)],
-          allBroadcastCount: liveAllBroadcasts[_canonicalOf(id)] ?? 0,
-          postsCount: livePostCounts[_canonicalOf(id)] ?? 0,
+          canonicalId: canon,
+          displayName: isCoord ? '指挥官' : id,
+          isCoordinator: isCoord,
+          isActiveTier: isActive,
+          member: member,
+          allBroadcastCount: liveAllBroadcasts[canon] ?? 0,
+          postsCount: livePostCounts[canon] ?? 0,
+          lastPostSeq: math.max(
+            member?.lastPostSeq ?? 0,
+            liveLastPostSeq[canon] ?? 0,
+          ),
+          orderIndex: i,
         ),
-    ];
+      );
+    }
     final nodeByCanonical = <String, _GraphNodeData>{
       for (final n in nodes) n.canonicalId: n,
     };
@@ -660,7 +862,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     final int topologyKey;
     if (previous != null &&
         previous.nodes.length == nodes.length &&
-        _sameNodeOrder(previous.nodes, nodes) &&
+        _sameNodeOrderAndTier(previous.nodes, nodes) &&
         _sameStringPairSets(
           previous.topologyDirectPairs,
           topologyDirectPairs,
@@ -683,122 +885,344 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       edges: edges,
       topologyDirectPairs: topologyDirectPairs,
       activePosters: activePosters,
+      activeWorkerIds:
+          previous != null &&
+              setEquals(previous.activeWorkerIds, activeWorkerIds)
+          ? previous.activeWorkerIds
+          : Set.unmodifiable(activeWorkerIds),
+      activeWorkerCount: activeWorkerCount,
+      historicalWorkerCount: historicalWorkerCount,
       topologyKey: topologyKey,
       edgesKey: edgesKey,
     );
   }
 
-  static bool _sameNodeOrder(List<_GraphNodeData> a, List<_GraphNodeData> b) {
+  static bool _sameNodeOrderAndTier(
+    List<_GraphNodeData> a,
+    List<_GraphNodeData> b,
+  ) {
     for (var i = 0; i < a.length; i++) {
-      if (a[i].canonicalId != b[i].canonicalId) return false;
+      if (a[i].canonicalId != b[i].canonicalId ||
+          a[i].isActiveTier != b[i].isActiveTier) {
+        return false;
+      }
     }
     return true;
   }
 
-  _GraphLayout _getLayout(_GraphModel model, Size viewport) {
+  _GraphLayout _getLayout(
+    _GraphModel model,
+    Size viewport, {
+    required bool activeOnly,
+  }) {
     final cached = _cachedLayout;
     if (cached != null &&
         _cachedLayoutTopologyKey == model.topologyKey &&
         _cachedLayoutEdgesKey == model.edgesKey &&
+        _cachedLayoutActiveOnly == activeOnly &&
         _cachedLayoutViewport == viewport &&
         _cachedLayoutDragRevision == _dragRevision) {
       return cached;
     }
-    final built = _computeLayout(model, viewport);
+    final built = _computeLayout(model, viewport, activeOnly: activeOnly);
     _cachedLayoutTopologyKey = model.topologyKey;
     _cachedLayoutEdgesKey = model.edgesKey;
+    _cachedLayoutActiveOnly = activeOnly;
     _cachedLayoutViewport = viewport;
     _cachedLayoutDragRevision = _dragRevision;
     _cachedLayout = built;
     return built;
   }
 
-  _GraphBaseLayout _getBaseLayout(_GraphModel model, Size viewport) {
+  _GraphBaseLayout _getBaseLayout(
+    _GraphModel model,
+    Size viewport, {
+    required bool activeOnly,
+  }) {
     final cached = _cachedBaseLayout;
     if (cached != null &&
         _cachedBaseTopologyKey == model.topologyKey &&
+        _cachedBaseActiveOnly == activeOnly &&
         _cachedBaseViewport == viewport) {
       return cached;
     }
-    final built = _computeBaseLayout(model, viewport);
+    final built = _computeBaseLayout(model, viewport, activeOnly: activeOnly);
     _cachedBaseTopologyKey = model.topologyKey;
+    _cachedBaseActiveOnly = activeOnly;
     _cachedBaseViewport = viewport;
     _cachedBaseLayout = built;
     return built;
   }
 
-  _GraphBaseLayout _computeBaseLayout(_GraphModel model, Size viewport) {
-    final nodes = model.nodes;
-    if (nodes.isEmpty) {
+  /// Orders [group] so directly communicating peer workers sit adjacent while
+  /// prioritizing recency (when [newestFirst] is true) so recent batches sit
+  /// closest to the active core cluster.
+  List<_GraphNodeData> _orderByPeerAffinity(
+    List<_GraphNodeData> group,
+    _GraphModel model, {
+    required bool newestFirst,
+  }) {
+    if (group.length <= 2) return List<_GraphNodeData>.of(group);
+
+    final byId = <String, _GraphNodeData>{
+      for (final n in group) n.canonicalId: n,
+    };
+    final adj = <String, Map<String, int>>{};
+    for (final e in model.edges) {
+      if (e.directCount <= 0) continue;
+      if (!byId.containsKey(e.fromCanonical) ||
+          !byId.containsKey(e.toCanonical)) {
+        continue;
+      }
+      final w = e.directCount;
+      final mA = adj[e.fromCanonical] ??= <String, int>{};
+      mA[e.toCanonical] = (mA[e.toCanonical] ?? 0) + w;
+      final mB = adj[e.toCanonical] ??= <String, int>{};
+      mB[e.fromCanonical] = (mB[e.fromCanonical] ?? 0) + w;
+    }
+
+    int compareRecency(_GraphNodeData a, _GraphNodeData b) {
+      if (newestFirst) {
+        final byPost = b.lastPostSeq.compareTo(a.lastPostSeq);
+        if (byPost != 0) return byPost;
+        return b.orderIndex.compareTo(a.orderIndex);
+      }
+      return a.orderIndex.compareTo(b.orderIndex);
+    }
+
+    // Fast path when no direct peer-to-peer links exist inside this tier.
+    if (adj.isEmpty) {
+      final copy = List<_GraphNodeData>.of(group)..sort(compareRecency);
+      return copy;
+    }
+
+    // Extract connected components over direct peer links.
+    final visited = <String>{};
+    final components =
+        <({int keyPost, int keyOrder, List<_GraphNodeData> nodes})>[];
+
+    for (final seed in group) {
+      if (!visited.add(seed.canonicalId)) continue;
+      final members = <_GraphNodeData>[];
+      final queue = <String>[seed.canonicalId];
+      for (var qi = 0; qi < queue.length; qi++) {
+        final cur = queue[qi];
+        final node = byId[cur]!;
+        members.add(node);
+        final neighbors = adj[cur];
+        if (neighbors != null) {
+          for (final next in neighbors.keys) {
+            if (visited.add(next)) {
+              queue.add(next);
+            }
+          }
+        }
+      }
+
+      // Order nodes inside each multi-node component using a greedy maximum-
+      // weight neighbor chain so heavily chatting pairs land side-by-side.
+      members.sort(compareRecency);
+      final ordered = members.length <= 2
+          ? members
+          : _orderComponentGreedy(members, adj, compareRecency);
+
+      var keyPost = ordered.first.lastPostSeq;
+      var keyOrder = ordered.first.orderIndex;
+      for (final n in ordered) {
+        if (newestFirst) {
+          if (n.lastPostSeq > keyPost) keyPost = n.lastPostSeq;
+          if (n.orderIndex > keyOrder) keyOrder = n.orderIndex;
+        } else {
+          if (n.orderIndex < keyOrder) keyOrder = n.orderIndex;
+        }
+      }
+      components.add((keyPost: keyPost, keyOrder: keyOrder, nodes: ordered));
+    }
+
+    components.sort((a, b) {
+      if (newestFirst) {
+        final byPost = b.keyPost.compareTo(a.keyPost);
+        if (byPost != 0) return byPost;
+        return b.keyOrder.compareTo(a.keyOrder);
+      }
+      return a.keyOrder.compareTo(b.keyOrder);
+    });
+
+    return [for (final c in components) ...c.nodes];
+  }
+
+  List<_GraphNodeData> _orderComponentGreedy(
+    List<_GraphNodeData> members,
+    Map<String, Map<String, int>> adj,
+    Comparator<_GraphNodeData> tieBreak,
+  ) {
+    final remaining = <String, _GraphNodeData>{
+      for (final m in members) m.canonicalId: m,
+    };
+    final result = <_GraphNodeData>[];
+    var current = members.first;
+    result.add(current);
+    remaining.remove(current.canonicalId);
+
+    while (remaining.isNotEmpty) {
+      final neighbors = adj[current.canonicalId];
+      _GraphNodeData? best;
+      var bestWeight = -1;
+      if (neighbors != null) {
+        for (final entry in neighbors.entries) {
+          final cand = remaining[entry.key];
+          if (cand == null) continue;
+          if (entry.value > bestWeight ||
+              (entry.value == bestWeight &&
+                  best != null &&
+                  tieBreak(cand, best) < 0)) {
+            best = cand;
+            bestWeight = entry.value;
+          }
+        }
+      }
+      if (best == null) {
+        for (final cand in remaining.values) {
+          if (best == null || tieBreak(cand, best) < 0) {
+            best = cand;
+          }
+        }
+      }
+      current = best!;
+      result.add(current);
+      remaining.remove(current.canonicalId);
+    }
+    return result;
+  }
+
+  /// Picks balanced column count for [count] cards so the grid's aspect ratio
+  /// harmonizes with [viewport] instead of forming ultra-wide ribbons.
+  int _pickBalancedColumns({
+    required int count,
+    required Size viewport,
+    required double colGap,
+    required double rowGap,
+    required bool isSmallTier,
+  }) {
+    if (count <= 1) return 1;
+    final cellW = _nodeWidth + colGap;
+    final cellH = _nodeHeight + rowGap;
+
+    if (isSmallTier && count <= 10) {
+      final padX = viewport.width < 420 ? 18.0 : 28.0;
+      final availW = math.max(180.0, viewport.width - padX * 2);
+      final availH = math.max(140.0, viewport.height - 120.0);
+      final maxCols = math.min(count, 4);
+      var bestCols = math.min(count, 2);
+      var bestScore = double.negativeInfinity;
+
+      for (var c = 1; c <= maxCols; c++) {
+        if (count >= 2 && c == 1 && availW >= _nodeWidth * 1.6) continue;
+        final rows = (count / c).ceil();
+        final gridW = c * _nodeWidth + math.max(0, c - 1) * colGap;
+        final gridH = rows * _nodeHeight + math.max(0, rows - 1) * rowGap;
+        final scale = math.min(1.0, math.min(availW / gridW, availH / gridH));
+        // Favor high readability scale first, then avoid tall skinny stacks or
+        // awkward single-item trailing rows when scales are nearly tied.
+        final rem = count % c;
+        final balanceBonus = rem == 0 ? 0.04 : (rem == 1 && c >= 3 ? -0.02 : 0);
+        final compactnessBonus = rows <= 3 ? 0.03 : 0.0;
+        final score = scale + balanceBonus + compactnessBonus;
+        if (score > bestScore) {
+          bestScore = score;
+          bestCols = c;
+        }
+      }
+      return bestCols;
+    }
+
+    final rawAspect = viewport.width / math.max(1.0, viewport.height);
+    // Keep medium/large grids balanced (accounting for the coordinator +
+    // active tiers stacked above) so neither ultra-wide ribbons nor tall
+    // narrow 2-column strips occur.
+    final targetAspect = rawAspect.clamp(1.26, 1.56);
+    final ideal = math.sqrt(count * targetAspect * (cellH / cellW));
+    final minCols = (count >= 9 && viewport.width >= 400) ? 3 : 2;
+    return ideal.round().clamp(minCols, math.min(count, 14));
+  }
+
+  _GraphBaseLayout _computeBaseLayout(
+    _GraphModel model,
+    Size viewport, {
+    required bool activeOnly,
+  }) {
+    final allNodes = model.nodes;
+    if (allNodes.isEmpty) {
       return _GraphBaseLayout(
         baseRects: const {},
         contentW: 0,
         contentH: 0,
         fitMatrix: Matrix4.identity(),
         fitScale: 1.0,
+        overviewFitMatrix: Matrix4.identity(),
+        overviewFitScale: 1.0,
         tx: 0,
         ty: 0,
+        isLeftToRight: false,
+        sectionDivider: null,
       );
     }
 
-    // Partition nodes into clean v2-style left-to-right layered columns:
-    // Col 0: Coordinator (if present)
-    // Middle col(s): Primary workers (capped to <= 3 rows per column so cards
-    // stay crisp and legible inside the bounded dock)
-    // Right col: Pure downstream peer sinks (workers that receive direct
-    // @mentions from peer workers without messaging back upstream)
-    final coord = nodes.where((n) => n.isCoordinator).firstOrNull;
-    final workers = nodes.where((n) => !n.isCoordinator).toList();
-
-    final peerInbound = <String, Set<String>>{};
-    final peerOutbound = <String, Set<String>>{};
-    for (final (from, to) in model.topologyDirectPairs) {
-      if (from == 'coordinator' || to == 'coordinator') continue;
-      (peerOutbound[from] ??= <String>{}).add(to);
-      (peerInbound[to] ??= <String>{}).add(from);
-    }
-
-    final downstream = <_GraphNodeData>[];
-    final primaryWorkers = <_GraphNodeData>[];
-    if (workers.length >= 3) {
-      for (final w in workers) {
-        final inPeers = peerInbound[w.canonicalId] ?? const <String>{};
-        final outPeers = peerOutbound[w.canonicalId] ?? const <String>{};
-        final isPureSink = inPeers.isNotEmpty && outPeers.isEmpty;
-        if (isPureSink) {
-          downstream.add(w);
-        } else {
-          primaryWorkers.add(w);
-        }
-      }
-      // Keep at least one worker in the primary column.
-      if (primaryWorkers.isEmpty) {
-        primaryWorkers.addAll(downstream);
-        downstream.clear();
-      }
-    } else {
-      primaryWorkers.addAll(workers);
-    }
-
-    List<List<_GraphNodeData>> chunkColumn(List<_GraphNodeData> items) {
-      if (items.isEmpty) return const [];
-      if (items.length <= 3) return [items];
-      final colCount = (items.length / 3).ceil();
-      final perCol = (items.length / colCount).ceil();
-      final result = <List<_GraphNodeData>>[];
-      for (var i = 0; i < items.length; i += perCol) {
-        result.add(items.sublist(i, math.min(i + perCol, items.length)));
-      }
-      return result;
-    }
-
-    final columns = <List<_GraphNodeData>>[
-      if (coord != null) [coord],
-      ...chunkColumn(primaryWorkers),
-      ...chunkColumn(downstream),
+    final coord = allNodes.where((n) => n.isCoordinator).firstOrNull;
+    final activeWorkers = <_GraphNodeData>[
+      for (final n in allNodes)
+        if (!n.isCoordinator && n.isActiveTier) n,
+    ];
+    final historicalWorkers = <_GraphNodeData>[
+      for (final n in allNodes)
+        if (!n.isCoordinator && !n.isActiveTier) n,
     ];
 
-    final colGap = columns.length <= 2 ? 86.0 : 66.0;
+    final visibleHistorical = activeOnly
+        ? const <_GraphNodeData>[]
+        : historicalWorkers;
+    final totalVisibleWorkers = activeWorkers.length + visibleHistorical.length;
+
+    // Compact wide-short canvas (e.g. bounded dock strip with <= 6 workers):
+    // preserve crisp left-to-right stage flow so cards stay near 100% scale.
+    final useLeftToRight =
+        totalVisibleWorkers <= 6 &&
+        viewport.height < 260.0 &&
+        viewport.width / math.max(1.0, viewport.height) >= 1.65;
+
+    if (useLeftToRight) {
+      return _computeCompactLeftToRightBaseLayout(
+        model: model,
+        coord: coord,
+        workers: [...activeWorkers, ...visibleHistorical],
+        viewport: viewport,
+      );
+    }
+
+    return _computeTopDownTieredBaseLayout(
+      model: model,
+      coord: coord,
+      activeWorkers: activeWorkers,
+      historicalWorkers: visibleHistorical,
+      viewport: viewport,
+    );
+  }
+
+  _GraphBaseLayout _computeCompactLeftToRightBaseLayout({
+    required _GraphModel model,
+    required _GraphNodeData? coord,
+    required List<_GraphNodeData> workers,
+    required Size viewport,
+  }) {
+    final (:primary, :downstream) = _splitPeerSinks(workers, model);
+    final columns = <List<_GraphNodeData>>[
+      if (coord != null) [coord],
+      if (primary.isNotEmpty) ..._chunkSmallColumns(primary, maxPerCol: 3),
+      if (downstream.isNotEmpty)
+        ..._chunkSmallColumns(downstream, maxPerCol: 3),
+    ];
+
+    final colGap = columns.length <= 2 ? 78.0 : 58.0;
     final maxRows = columns.fold<int>(1, (acc, c) => math.max(acc, c.length));
     final rowGap = maxRows <= 2 ? 24.0 : 16.0;
 
@@ -806,80 +1230,410 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       for (final col in columns)
         col.length * _nodeHeight + math.max(0, col.length - 1) * rowGap,
     ];
-    final contentW =
-        columns.length * _nodeWidth + math.max(0, columns.length - 1) * colGap;
     final contentH = colHeights.fold<double>(_nodeHeight, math.max);
 
     final baseRects = <String, Rect>{};
-    var minX = double.infinity;
-    var minY = double.infinity;
-    var maxX = double.negativeInfinity;
-    var maxY = double.negativeInfinity;
     for (var colIdx = 0; colIdx < columns.length; colIdx++) {
       final col = columns[colIdx];
       final x = _scenePad + colIdx * (_nodeWidth + colGap);
       var y = _scenePad + (contentH - colHeights[colIdx]) / 2;
       for (final node in col) {
-        final rect = Rect.fromLTWH(x, y, _nodeWidth, _nodeHeight);
-        baseRects[node.canonicalId] = rect;
-        minX = math.min(minX, rect.left);
-        minY = math.min(minY, rect.top);
-        maxX = math.max(maxX, rect.right);
-        maxY = math.max(maxY, rect.bottom);
+        baseRects[node.canonicalId] = Rect.fromLTWH(
+          x,
+          y,
+          _nodeWidth,
+          _nodeHeight,
+        );
         y += _nodeHeight + rowGap;
       }
     }
 
-    // Fit matrix uses the clean base bounds so dragging a single node never
-    // causes the entire camera to jitter underneath the cursor.
+    return _finalizeBaseLayout(
+      baseRects: baseRects,
+      focusIds: baseRects.keys,
+      viewport: viewport,
+      isLeftToRight: true,
+      sectionDivider: null,
+    );
+  }
+
+  ({List<_GraphNodeData> primary, List<_GraphNodeData> downstream})
+  _splitPeerSinks(List<_GraphNodeData> workers, _GraphModel model) {
+    if (workers.length < 3 || workers.length > 8) {
+      return (primary: workers, downstream: const []);
+    }
+    final workerSet = {for (final w in workers) w.canonicalId};
+    final peerInbound = <String, Set<String>>{};
+    final peerOutbound = <String, Set<String>>{};
+    for (final (from, to) in model.topologyDirectPairs) {
+      if (!workerSet.contains(from) || !workerSet.contains(to)) continue;
+      (peerOutbound[from] ??= <String>{}).add(to);
+      (peerInbound[to] ??= <String>{}).add(from);
+    }
+    final primary = <_GraphNodeData>[];
+    final downstream = <_GraphNodeData>[];
+    for (final w in workers) {
+      final inPeers = peerInbound[w.canonicalId] ?? const <String>{};
+      final outPeers = peerOutbound[w.canonicalId] ?? const <String>{};
+      if (inPeers.isNotEmpty && outPeers.isEmpty) {
+        downstream.add(w);
+      } else {
+        primary.add(w);
+      }
+    }
+    if (primary.isEmpty) {
+      return (primary: downstream, downstream: const []);
+    }
+    return (primary: primary, downstream: downstream);
+  }
+
+  List<List<_GraphNodeData>> _chunkSmallColumns(
+    List<_GraphNodeData> items, {
+    required int maxPerCol,
+  }) {
+    if (items.length <= maxPerCol) return [items];
+    final colCount = (items.length / maxPerCol).ceil();
+    final perCol = (items.length / colCount).ceil();
+    return [
+      for (var i = 0; i < items.length; i += perCol)
+        items.sublist(i, math.min(i + perCol, items.length)),
+    ];
+  }
+
+  _GraphBaseLayout _computeTopDownTieredBaseLayout({
+    required _GraphModel model,
+    required _GraphNodeData? coord,
+    required List<_GraphNodeData> activeWorkers,
+    required List<_GraphNodeData> historicalWorkers,
+    required Size viewport,
+  }) {
+    final totalWorkers = activeWorkers.length + historicalWorkers.length;
+    final colGap = totalWorkers <= 12 ? 28.0 : 26.0;
+    final rowGap = totalWorkers <= 12 ? 30.0 : 32.0;
+    const coordGap = 48.0;
+    const subTierGap = 44.0;
+    const archiveSectionGap = 62.0;
+
+    // Order active workers by peer affinity; order historical archive newest-
+    // first with peer affinity clustering so recent batches sit closest to top.
+    final orderedActive = _orderByPeerAffinity(
+      activeWorkers,
+      model,
+      newestFirst: false,
+    );
+    final orderedHistorical = _orderByPeerAffinity(
+      historicalWorkers,
+      model,
+      newestFirst: true,
+    );
+
+    // For small active teams (<= 8 workers), keep pure downstream peer sinks
+    // in a clean sub-row below primary workers so handoff flow reads top-down.
+    final activeSplit = _splitPeerSinks(orderedActive, model);
+    final hasSmallActiveSplit = activeSplit.downstream.isNotEmpty;
+
+    final activePrimaryCols = activeSplit.primary.isEmpty
+        ? 0
+        : _pickBalancedColumns(
+            count: activeSplit.primary.length,
+            viewport: viewport,
+            colGap: colGap,
+            rowGap: rowGap,
+            isSmallTier: activeSplit.primary.length <= 10,
+          );
+    final activeDownstreamCols = activeSplit.downstream.isEmpty
+        ? 0
+        : _pickBalancedColumns(
+            count: activeSplit.downstream.length,
+            viewport: viewport,
+            colGap: colGap,
+            rowGap: rowGap,
+            isSmallTier: true,
+          );
+
+    // When only historical nodes exist and the count is small (<= 8), also
+    // honor peer-sink sub-layering so small completed teams keep crisp flow.
+    final historicalSplit = orderedActive.isEmpty
+        ? _splitPeerSinks(orderedHistorical, model)
+        : (primary: orderedHistorical, downstream: const <_GraphNodeData>[]);
+
+    final histPrimaryCols = historicalSplit.primary.isEmpty
+        ? 0
+        : _pickBalancedColumns(
+            count: historicalSplit.primary.length,
+            viewport: viewport,
+            colGap: colGap,
+            rowGap: rowGap,
+            isSmallTier: historicalSplit.primary.length <= 10,
+          );
+    final histDownstreamCols = historicalSplit.downstream.isEmpty
+        ? 0
+        : _pickBalancedColumns(
+            count: historicalSplit.downstream.length,
+            viewport: viewport,
+            colGap: colGap,
+            rowGap: rowGap,
+            isSmallTier: true,
+          );
+
+    final maxCols = [
+      1,
+      activePrimaryCols,
+      activeDownstreamCols,
+      histPrimaryCols,
+      histDownstreamCols,
+    ].reduce(math.max);
+
+    final fullGridWidth =
+        maxCols * _nodeWidth + math.max(0, maxCols - 1) * colGap;
+    final centerX = _scenePad + fullGridWidth / 2;
+
+    final baseRects = <String, Rect>{};
+    var cursorY = _scenePad;
+
+    // Tier 0: Coordinator anchored dead-center at top.
+    if (coord != null) {
+      baseRects[coord.canonicalId] = Rect.fromLTWH(
+        centerX - _nodeWidth / 2,
+        cursorY,
+        _nodeWidth,
+        _nodeHeight,
+      );
+      cursorY += _nodeHeight + coordGap;
+    }
+
+    double placeGrid({
+      required List<_GraphNodeData> items,
+      required int cols,
+      required double startY,
+      required bool centerPartialRows,
+    }) {
+      if (items.isEmpty || cols <= 0) return startY;
+      final rowCount = (items.length / cols).ceil();
+      final blockWidth = cols * _nodeWidth + math.max(0, cols - 1) * colGap;
+      final blockLeft = centerX - blockWidth / 2;
+      var y = startY;
+      for (var r = 0; r < rowCount; r++) {
+        final startIdx = r * cols;
+        final endIdx = math.min(startIdx + cols, items.length);
+        final rowLen = endIdx - startIdx;
+        final rowWidth = rowLen * _nodeWidth + math.max(0, rowLen - 1) * colGap;
+        final rowLeft = centerPartialRows ? centerX - rowWidth / 2 : blockLeft;
+        for (var c = 0; c < rowLen; c++) {
+          final node = items[startIdx + c];
+          baseRects[node.canonicalId] = Rect.fromLTWH(
+            rowLeft + c * (_nodeWidth + colGap),
+            y,
+            _nodeWidth,
+            _nodeHeight,
+          );
+        }
+        y += _nodeHeight + (r < rowCount - 1 ? rowGap : 0);
+      }
+      return y;
+    }
+
+    // Tier 1: Active core cluster immediately beneath coordinator.
+    if (orderedActive.isNotEmpty) {
+      cursorY = placeGrid(
+        items: activeSplit.primary,
+        cols: activePrimaryCols,
+        startY: cursorY,
+        centerPartialRows: activeSplit.primary.length <= 12,
+      );
+      if (hasSmallActiveSplit) {
+        cursorY += subTierGap;
+        cursorY = placeGrid(
+          items: activeSplit.downstream,
+          cols: activeDownstreamCols,
+          startY: cursorY,
+          centerPartialRows: true,
+        );
+      }
+    }
+
+    // Optional subtle hairline section divider between Active and Historical.
+    _SectionDivider? sectionDivider;
+    if (orderedHistorical.isNotEmpty) {
+      if (orderedActive.isNotEmpty) {
+        final histBlockW =
+            histPrimaryCols * _nodeWidth +
+            math.max(0, histPrimaryCols - 1) * colGap;
+        final divLeft = centerX - histBlockW / 2;
+        sectionDivider = _SectionDivider(
+          y: cursorY + archiveSectionGap * 0.52,
+          left: divLeft,
+          right: divLeft + histBlockW,
+          label: '历史归档 · ${orderedHistorical.length}',
+        );
+        cursorY += archiveSectionGap;
+      }
+
+      cursorY = placeGrid(
+        items: historicalSplit.primary,
+        cols: histPrimaryCols,
+        startY: cursorY,
+        centerPartialRows: historicalSplit.primary.length <= 10,
+      );
+      if (historicalSplit.downstream.isNotEmpty) {
+        cursorY += subTierGap;
+        cursorY = placeGrid(
+          items: historicalSplit.downstream,
+          cols: histDownstreamCols,
+          startY: cursorY,
+          centerPartialRows: true,
+        );
+      }
+    }
+
+    // Focus set for initial camera framing: coordinator + active cluster when
+    // active workers exist (otherwise coordinator + leading historical rows).
+    final focusIds = <String>[
+      if (coord != null) coord.canonicalId,
+      if (orderedActive.isNotEmpty)
+        ...orderedActive.take(12).map((n) => n.canonicalId)
+      else
+        ...orderedHistorical.take(8).map((n) => n.canonicalId),
+    ];
+
+    return _finalizeBaseLayout(
+      baseRects: baseRects,
+      focusIds: focusIds,
+      viewport: viewport,
+      isLeftToRight: false,
+      sectionDivider: sectionDivider,
+    );
+  }
+
+  _GraphBaseLayout _finalizeBaseLayout({
+    required Map<String, Rect> baseRects,
+    required Iterable<String> focusIds,
+    required Size viewport,
+    required bool isLeftToRight,
+    required _SectionDivider? sectionDivider,
+  }) {
+    var minX = double.infinity;
+    var minY = double.infinity;
+    var maxX = double.negativeInfinity;
+    var maxY = double.negativeInfinity;
+    for (final rect in baseRects.values) {
+      if (rect.left < minX) minX = rect.left;
+      if (rect.top < minY) minY = rect.top;
+      if (rect.right > maxX) maxX = rect.right;
+      if (rect.bottom > maxY) maxY = rect.bottom;
+    }
+
     final graphW = math.max(1.0, maxX - minX);
     final graphH = math.max(1.0, maxY - minY);
     final padX = viewport.width < 420 ? 18.0 : 28.0;
-    final padY = viewport.height < 180 ? 14.0 : 20.0;
+    final padY = viewport.height < 180 ? 14.0 : 22.0;
     final availW = math.max(120.0, viewport.width - padX * 2);
     final availH = math.max(72.0, viewport.height - padY * 2);
-    final fitScale = math
+
+    final overviewFitScale = math
         .min(1.0, math.min(availW / graphW, availH / graphH))
-        .clamp(0.42, 1.0);
+        .clamp(0.14, 1.0);
     final graphCenterX = (minX + maxX) / 2;
     final graphCenterY = (minY + maxY) / 2;
-    final tx = viewport.width / 2 - graphCenterX * fitScale;
-    final ty = viewport.height / 2 - graphCenterY * fitScale;
+    final overviewTx = viewport.width / 2 - graphCenterX * overviewFitScale;
+    final overviewTy = viewport.height / 2 - graphCenterY * overviewFitScale;
+    final overviewFitMatrix =
+        Matrix4.translationValues(overviewTx, overviewTy, 0) *
+        Matrix4.diagonal3Values(
+          overviewFitScale,
+          overviewFitScale,
+          overviewFitScale,
+        );
+
+    final double fitScale;
+    final double tx;
+    final double ty;
+
+    if (overviewFitScale >= _comfortableFullFitScale) {
+      // Whole graph fits cleanly at a readable scale -> center the whole graph.
+      fitScale = overviewFitScale;
+      tx = overviewTx;
+      ty = overviewTy;
+    } else {
+      // Large graph: frame the coordinator + active core cluster at a crisp,
+      // readable scale anchored near the top so users immediately see live
+      // agents and the start of the graph instead of landing in empty space.
+      var focusMinX = double.infinity;
+      var focusMinY = double.infinity;
+      var focusMaxX = double.negativeInfinity;
+      var focusMaxY = double.negativeInfinity;
+      for (final id in focusIds) {
+        final r = baseRects[id];
+        if (r == null) continue;
+        if (r.left < focusMinX) focusMinX = r.left;
+        if (r.top < focusMinY) focusMinY = r.top;
+        if (r.right > focusMaxX) focusMaxX = r.right;
+        if (r.bottom > focusMaxY) focusMaxY = r.bottom;
+      }
+      if (!focusMinX.isFinite) {
+        focusMinX = minX;
+        focusMinY = minY;
+        focusMaxX = maxX;
+        focusMaxY = maxY;
+      }
+      final focusW = math.max(_nodeWidth, focusMaxX - focusMinX);
+      final focusH = math.max(_nodeHeight, focusMaxY - focusMinY);
+      final fitFocusScale = math.min(availW / focusW, availH / focusH);
+      fitScale = fitFocusScale.clamp(
+        _largeGraphFocusScale,
+        math.max(_largeGraphFocusScale, 0.96),
+      );
+      final focusCenterX = (focusMinX + focusMaxX) / 2;
+      tx = viewport.width / 2 - focusCenterX * fitScale;
+      const topInset = 34.0;
+      ty = topInset - focusMinY * fitScale;
+    }
+
     final fitMatrix =
         Matrix4.translationValues(tx, ty, 0) *
         Matrix4.diagonal3Values(fitScale, fitScale, fitScale);
 
     return _GraphBaseLayout(
       baseRects: baseRects,
-      contentW: contentW,
-      contentH: contentH,
+      contentW: graphW,
+      contentH: graphH,
       fitMatrix: fitMatrix,
       fitScale: fitScale,
+      overviewFitMatrix: overviewFitMatrix,
+      overviewFitScale: overviewFitScale,
       tx: tx,
       ty: ty,
+      isLeftToRight: isLeftToRight,
+      sectionDivider: sectionDivider,
     );
   }
 
-  _GraphLayout _computeLayout(_GraphModel model, Size viewport) {
+  _GraphLayout _computeLayout(
+    _GraphModel model,
+    Size viewport, {
+    required bool activeOnly,
+  }) {
     OrchestratorGraphView.debugLayoutComputeCount += 1;
     if (model.nodes.isEmpty) {
       return _GraphLayout(
         rects: const {},
         sortedNodesByX: const [],
-        portsByNode: const {},
         preparedEdges: const [],
+        visibleEdges: const [],
         sceneSize: viewport,
         fitMatrix: Matrix4.identity(),
         fitScale: 1.0,
+        overviewFitMatrix: Matrix4.identity(),
+        overviewFitScale: 1.0,
+        overviewCameraMatrix: Matrix4.identity(),
         boundaryMargin: const EdgeInsets.all(_panMargin),
+        sectionDivider: null,
+        hasActiveAndHistorical: false,
       );
     }
 
-    final base = _getBaseLayout(model, viewport);
+    final base = _getBaseLayout(model, viewport, activeOnly: activeOnly);
 
-    // Apply user drag offsets on top of base layout, tracking dragged bounds
-    // so sceneSize and pan boundaries follow moved nodes without jittering
-    // fitMatrix underneath the cursor.
     final rects = <String, Rect>{};
     final sortedNodesByX = <_IndexedNodeRect>[];
     var rectMinX = double.infinity;
@@ -898,10 +1652,10 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
           cy: rect.center.dy,
         ),
       );
-      rectMinX = math.min(rectMinX, rect.left);
-      rectMinY = math.min(rectMinY, rect.top);
-      rectMaxX = math.max(rectMaxX, rect.right);
-      rectMaxY = math.max(rectMaxY, rect.bottom);
+      if (rect.left < rectMinX) rectMinX = rect.left;
+      if (rect.top < rectMinY) rectMinY = rect.top;
+      if (rect.right > rectMaxX) rectMaxX = rect.right;
+      if (rect.bottom > rectMaxY) rectMaxY = rect.bottom;
     }
     sortedNodesByX.sort((a, b) => a.cx.compareTo(b.cx));
 
@@ -914,10 +1668,6 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       rectMaxY + _scenePad,
     );
 
-    // InteractiveViewer computes its pan boundary by inflating `0..sceneSize`
-    // with `boundaryMargin` in post-fitMatrix space. Derive asymmetric margins
-    // so the boundary covers viewport union fitted nodes (including drags)
-    // plus [_panMargin] breathing room on every side.
     final boundLeft =
         math.min(0.0, base.tx + rectMinX * base.fitScale) - _panMargin;
     final boundTop =
@@ -935,32 +1685,182 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       boundBottom - sceneH,
     );
 
-    // Precompute active port sides AND full Bézier edge geometry once per
-    // layout using spatial-indexed obstacle lookup (O(E log N) instead of
-    // O(E * N) on every paint!).
+    // Filter edges to those whose endpoints are present in the current scope.
+    final visibleEdges = <_GraphEdgeData>[
+      for (final edge in model.edges)
+        if (rects.containsKey(edge.fromCanonical) &&
+            rects.containsKey(edge.toCanonical))
+          edge,
+    ];
+
+    final preparedEdges = _prepareRoutedEdges(
+      edges: visibleEdges,
+      rects: rects,
+      sortedNodesByX: sortedNodesByX,
+      activeWorkerIds: model.activeWorkerIds,
+      isLeftToRight: base.isLeftToRight,
+    );
+
+    // Camera matrix that maps `fitMatrix` cleanly onto `overviewFitMatrix`:
+    // overviewCamera * fitMatrix == overviewFitMatrix.
+    final sRatio = base.fitScale > 1e-6
+        ? base.overviewFitScale / base.fitScale
+        : 1.0;
+    final ovTx = base.overviewFitMatrix.storage[12] - base.tx * sRatio;
+    final ovTy = base.overviewFitMatrix.storage[13] - base.ty * sRatio;
+    final overviewCameraMatrix =
+        Matrix4.translationValues(ovTx, ovTy, 0) *
+        Matrix4.diagonal3Values(sRatio, sRatio, sRatio);
+
+    return _GraphLayout(
+      rects: rects,
+      sortedNodesByX: sortedNodesByX,
+      preparedEdges: preparedEdges,
+      visibleEdges: visibleEdges,
+      sceneSize: Size(sceneW, sceneH),
+      fitMatrix: base.fitMatrix,
+      fitScale: base.fitScale,
+      overviewFitMatrix: base.overviewFitMatrix,
+      overviewFitScale: base.overviewFitScale,
+      overviewCameraMatrix: overviewCameraMatrix,
+      boundaryMargin: boundaryMargin,
+      sectionDivider: base.sectionDivider,
+      hasActiveAndHistorical:
+          !activeOnly &&
+          model.activeWorkerCount > 0 &&
+          model.historicalWorkerCount > 0,
+    );
+  }
+
+  /// Computes smart ports, fan-out port spreading, bounded arches, and lane
+  /// separation for every edge in [edges].
+  List<_PreparedEdge> _prepareRoutedEdges({
+    required List<_GraphEdgeData> edges,
+    required Map<String, Rect> rects,
+    required List<_IndexedNodeRect> sortedNodesByX,
+    required Set<String> activeWorkerIds,
+    required bool isLeftToRight,
+  }) {
+    if (edges.isEmpty) return const [];
+
     final pairSet = <(String, String)>{
-      for (final e in model.edges) (e.fromCanonical, e.toCanonical),
+      for (final e in edges) (e.fromCanonical, e.toCanonical),
     };
-    final portsByNode = <String, Set<_PortSide>>{};
-    final preparedEdges = <_PreparedEdge>[];
-    for (final edge in model.edges) {
-      final src = rects[edge.fromCanonical];
-      final dst = rects[edge.toCanonical];
-      if (src == null || dst == null) continue;
-      final (:fromSide, :toSide) = _pickSmartPortsIndexed(
+
+    // Pass 1: choose smart ports per edge using spatial obstacle lookup.
+    final chosenSides = <({_PortSide fromSide, _PortSide toSide})>[];
+    final portBuckets = <(String, _PortSide), List<int>>{};
+    final sameSideCorridors = <(_PortSide, int), List<int>>{};
+
+    for (var i = 0; i < edges.length; i++) {
+      final edge = edges[i];
+      final src = rects[edge.fromCanonical]!;
+      final dst = rects[edge.toCanonical]!;
+      final sides = _pickSmartPortsIndexed(
         src,
         dst,
         sortedByX: sortedNodesByX,
         fromId: edge.fromCanonical,
         toId: edge.toCanonical,
+        preferTopDown: !isLeftToRight,
+        edgeIndex: i,
       );
-      (portsByNode[edge.fromCanonical] ??= <_PortSide>{}).add(fromSide);
-      (portsByNode[edge.toCanonical] ??= <_PortSide>{}).add(toSide);
+      chosenSides.add(sides);
+      (portBuckets[(edge.fromCanonical, sides.fromSide)] ??= <int>[]).add(i);
+      (portBuckets[(edge.toCanonical, sides.toSide)] ??= <int>[]).add(i);
 
-      const sourceRimOffset = 3.5;
+      if (sides.fromSide == sides.toSide) {
+        final bandCoord =
+            (sides.fromSide == _PortSide.top ||
+                sides.fromSide == _PortSide.bottom)
+            ? ((src.center.dy + dst.center.dy) * 0.5 / 48.0).round()
+            : ((src.center.dx + dst.center.dx) * 0.5 / 96.0).round();
+        (sameSideCorridors[(sides.fromSide, bandCoord)] ??= <int>[]).add(i);
+      }
+    }
+
+    // Pass 2: compute fan-out anchor offsets along each node's port side so
+    // high-degree nodes (especially Coordinator) spread cleanly without
+    // tangling or collapsing onto one white dot.
+    final fromOffsets = List<double>.filled(edges.length, 0.0);
+    final toOffsets = List<double>.filled(edges.length, 0.0);
+
+    for (final entry in portBuckets.entries) {
+      final (nodeId, side) = entry.key;
+      final indices = entry.value;
+      if (indices.length <= 1) continue;
+
+      final isHorizontalEdge =
+          side == _PortSide.top || side == _PortSide.bottom;
+      double otherCoordFor(int edgeIdx) {
+        final e = edges[edgeIdx];
+        final otherId = e.fromCanonical == nodeId
+            ? e.toCanonical
+            : e.fromCanonical;
+        final otherRect = rects[otherId]!;
+        return isHorizontalEdge ? otherRect.center.dx : otherRect.center.dy;
+      }
+
+      indices.sort((a, b) {
+        final cmp = otherCoordFor(a).compareTo(otherCoordFor(b));
+        if (cmp != 0) return cmp;
+        return a.compareTo(b);
+      });
+
+      final count = indices.length;
+      final maxSpan = isHorizontalEdge
+          ? math.min(_nodeWidth * 0.66, (count - 1) * 14.0)
+          : math.min(_nodeHeight * 0.52, (count - 1) * 9.0);
+      for (var k = 0; k < count; k++) {
+        final edgeIdx = indices[k];
+        final t = (k / (count - 1)) - 0.5;
+        final offset = t * maxSpan;
+        final e = edges[edgeIdx];
+        if (e.fromCanonical == nodeId &&
+            chosenSides[edgeIdx].fromSide == side) {
+          fromOffsets[edgeIdx] = offset;
+        }
+        if (e.toCanonical == nodeId && chosenSides[edgeIdx].toSide == side) {
+          toOffsets[edgeIdx] = offset;
+        }
+      }
+    }
+
+    // Pass 3: rank same-side arches within each corridor by span so shorter
+    // arches hug closer and longer arches nest cleanly above/outside them.
+    final archLaneRank = List<int>.filled(edges.length, 0);
+    for (final indices in sameSideCorridors.values) {
+      if (indices.length <= 1) continue;
+      double spanOf(int idx) {
+        final e = edges[idx];
+        return (rects[e.fromCanonical]!.center - rects[e.toCanonical]!.center)
+            .distance;
+      }
+
+      indices.sort((a, b) {
+        final cmp = spanOf(a).compareTo(spanOf(b));
+        if (cmp != 0) return cmp;
+        return a.compareTo(b);
+      });
+      for (var k = 0; k < indices.length; k++) {
+        archLaneRank[indices[k]] = k;
+      }
+    }
+
+    // Pass 4: materialize cubic Bézier curves and tight culling bounds.
+    final prepared = <_PreparedEdge>[];
+    for (var i = 0; i < edges.length; i++) {
+      final edge = edges[i];
+      final src = rects[edge.fromCanonical]!;
+      final dst = rects[edge.toCanonical]!;
+      final (:fromSide, :toSide) = chosenSides[i];
+
+      const sourceRimOffset = 3.2;
       const targetRimOffset = 4.0;
-      final start = fromSide.pointOn(src) + fromSide.normal * sourceRimOffset;
-      final tip = toSide.pointOn(dst) + toSide.normal * targetRimOffset;
+      final sourceAnchor = fromSide.pointOn(src, alongOffset: fromOffsets[i]);
+      final targetAnchor = toSide.pointOn(dst, alongOffset: toOffsets[i]);
+      final start = sourceAnchor + fromSide.normal * sourceRimOffset;
+      final tip = targetAnchor + toSide.normal * targetRimOffset;
       final chord = tip - start;
       final dist = chord.distance;
       if (dist < 2) continue;
@@ -974,23 +1874,37 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       Offset c1;
       Offset c2;
       if (sameSideArch) {
-        final arch = math.max(36.0, dist * 0.22);
-        final laneSign = isBidirectional ? 1.0 : 0.0;
-        final extraArch = isBidirectional
-            ? (edge.fromCanonical.compareTo(edge.toCanonical) < 0 ? 12.0 : -8.0)
+        // Bounded sub-linear arch + corridor lane staggering: completely
+        // eliminates 2000px sky-high arches and overlapping white bands.
+        final laneStep = (archLaneRank[i] % 7) * 7.0;
+        final baseArch = (24.0 + math.sqrt(dist) * 2.1 + laneStep).clamp(
+          28.0,
+          108.0,
+        );
+        final biShift = isBidirectional
+            ? (edge.fromCanonical.compareTo(edge.toCanonical) < 0 ? 10.0 : -6.0)
             : 0.0;
-        final span = math.max(24.0, arch + extraArch * laneSign);
+        final span = (baseArch + biShift).clamp(24.0, 118.0);
         c1 = start + fromSide.normal * span;
         c2 = tip + toSide.normal * span;
       } else {
-        final handle = (dist * 0.42).clamp(24.0, 96.0);
+        final isVerticalFlow =
+            (fromSide == _PortSide.bottom && toSide == _PortSide.top) ||
+            (fromSide == _PortSide.top && toSide == _PortSide.bottom);
+        final double handle;
+        if (isVerticalFlow) {
+          final dyAbs = (tip.dy - start.dy).abs();
+          handle = math.min(math.max(12.0, dyAbs * 0.48), 96.0);
+        } else {
+          handle = (dist * 0.38).clamp(18.0, 88.0);
+        }
         c1 = start + fromSide.normal * handle;
         c2 = tip + toSide.normal * handle;
 
         if (isBidirectional) {
           final u = chord / dist;
           final perp = Offset(-u.dy, u.dx);
-          final laneOffset = (dist * 0.16).clamp(16.0, 28.0);
+          final laneOffset = (dist * 0.14).clamp(14.0, 24.0);
           c1 = c1 + perp * laneOffset;
           c2 = c2 + perp * laneOffset;
         }
@@ -1003,19 +1917,26 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       final mid = _cubicMidpoint(start, c1, c2, tip);
       final dashedOnly = edge.directCount == 0 && edge.viaAllCount > 0;
       final baseWeight = dashedOnly
-          ? 1.15
-          : 1.3 + math.min(edge.directCount - 1, 4) * 0.34;
+          ? 1.1
+          : 1.25 + math.min(edge.directCount - 1, 4) * 0.30;
 
-      // Convex hull of {start, c1, c2, tip} contains the entire cubic curve;
-      // inflate by 18px to cover glow stroke, arrowhead, and count pill.
+      final touchesActive =
+          activeWorkerIds.contains(edge.fromCanonical) ||
+          activeWorkerIds.contains(edge.toCanonical);
+      final isPeerEdge =
+          edge.fromCanonical != 'coordinator' &&
+          edge.toCanonical != 'coordinator';
+
       final bx0 = math.min(math.min(start.dx, tip.dx), math.min(c1.dx, c2.dx));
       final by0 = math.min(math.min(start.dy, tip.dy), math.min(c1.dy, c2.dy));
       final bx1 = math.max(math.max(start.dx, tip.dx), math.max(c1.dx, c2.dx));
       final by1 = math.max(math.max(start.dy, tip.dy), math.max(c1.dy, c2.dy));
 
-      preparedEdges.add(
+      prepared.add(
         _PreparedEdge(
           edge: edge,
+          sourceAnchor: sourceAnchor,
+          targetAnchor: targetAnchor,
           start: start,
           tip: tip,
           c1: c1,
@@ -1024,34 +1945,27 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
           arrowAngle: arrowAngle,
           dashedOnly: dashedOnly,
           baseWeight: baseWeight,
+          touchesActive: touchesActive,
+          isPeerEdge: isPeerEdge,
+          distance: dist,
           bounds: Rect.fromLTRB(bx0 - 18, by0 - 18, bx1 + 18, by1 + 18),
         ),
       );
     }
-
-    return _GraphLayout(
-      rects: rects,
-      sortedNodesByX: sortedNodesByX,
-      portsByNode: portsByNode,
-      preparedEdges: preparedEdges,
-      sceneSize: Size(sceneW, sceneH),
-      fitMatrix: base.fitMatrix,
-      fitScale: base.fitScale,
-      boundaryMargin: boundaryMargin,
-    );
+    return prepared;
   }
 
   @override
   Widget build(BuildContext context) {
     final model = _getModel();
+    final activeOnly = _resolveActiveOnly(model);
+    _lastEffectiveActiveOnly = activeOnly;
+    final showScopeToggle =
+        model.activeWorkerCount > 0 && model.historicalWorkerCount > 0;
+    final totalWorkerCount =
+        model.activeWorkerCount + model.historicalWorkerCount;
+
     final hovered = _hoveredNodeNotifier.value;
-    if (hovered != null && !model.nodeByCanonical.containsKey(hovered)) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _hoveredNodeNotifier.value == hovered) {
-          _hoveredNodeNotifier.value = null;
-        }
-      });
-    }
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final dotColor = AppColors.text.withValues(alpha: isDark ? 0.095 : 0.11);
     final accent = AppColors.accent;
@@ -1107,22 +2021,35 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                         ? math.max(96.0, constraints.maxHeight)
                         : boundedCanvasHeight,
                   );
-                  final layout = _getLayout(model, viewport);
+                  final layout = _getLayout(
+                    model,
+                    viewport,
+                    activeOnly: activeOnly,
+                  );
                   _lastViewportSize = viewport;
                   _lastFitMatrix = layout.fitMatrix;
                   _visibleNodeCanonicals = _computeVisibleNodeCanonicals(
-                    model,
                     layout,
                     viewport,
                   );
+
+                  if (hovered != null && !layout.rects.containsKey(hovered)) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted && _hoveredNodeNotifier.value == hovered) {
+                        _hoveredNodeNotifier.value = null;
+                      }
+                    });
+                  }
+
+                  final minUserScale = _minUserScaleFor(layout);
+                  final canToggleOverview =
+                      layout.overviewFitScale < layout.fitScale - 0.03;
 
                   return ClipRect(
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        // v2 dot-grid backdrop locked to live camera
-                        // via CustomPainter repaint listenable (zero
-                        // widget rebuilds on pan/zoom).
+                        // Dot-grid backdrop locked to live camera.
                         Positioned.fill(
                           child: IgnorePointer(
                             child: RepaintBoundary(
@@ -1137,11 +2064,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                           ),
                         ),
 
-                        // Viewport-sized, viewport-culled edge layer
-                        // isolated in its own RepaintBoundary so 60fps
-                        // PixelLoader / OpticalRunningBorder animations
-                        // never repaint edges and giant scenes never
-                        // allocate oversized offscreen textures.
+                        // Viewport-sized, viewport-culled edge & section layer.
                         Positioned.fill(
                           child: IgnorePointer(
                             child: RepaintBoundary(
@@ -1154,12 +2077,19 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                   camera: _camera,
                                   fitMatrix: layout.fitMatrix,
                                   rects: layout.rects,
-                                  edges: model.edges,
+                                  edges: layout.visibleEdges,
                                   preparedEdges: layout.preparedEdges,
+                                  sectionDivider: layout.sectionDivider,
+                                  activeWorkerIds: model.activeWorkerIds,
                                   hoveredNode: _hoveredNodeNotifier,
                                   isDark: isDark,
                                   accentColor: accent,
                                   edgeColor: edgeBase,
+                                  portFillColor: AppColors.bubbleFill,
+                                  dividerColor: AppColors.text.withValues(
+                                    alpha: isDark ? 0.09 : 0.10,
+                                  ),
+                                  dividerTextColor: AppColors.textFaint,
                                   labelBgColor: AppColors.surfaceRaised,
                                   labelBorderColor: AppColors.partBorder,
                                   labelTextColor: AppColors.textPrimary,
@@ -1172,7 +2102,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                         ),
 
                         // Interactive pan/zoom canvas with viewport-culled
-                        // v2 optical cards
+                        // optical glass node cards.
                         Listener(
                           onPointerSignal: (event) {
                             if (event is PointerScrollEvent &&
@@ -1201,7 +2131,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                             transformationController: _camera,
                             constrained: false,
                             boundaryMargin: layout.boundaryMargin,
-                            minScale: _minUserScale,
+                            minScale: minUserScale,
                             maxScale: _maxUserScale,
                             panEnabled: true,
                             scaleEnabled: true,
@@ -1279,6 +2209,11 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                                     coordinatorStreaming: widget
                                                         .coordinatorStreaming,
                                                     teamRunning: teamRunning,
+                                                    dimAsArchived:
+                                                        layout
+                                                            .hasActiveAndHistorical &&
+                                                        !node.isCoordinator &&
+                                                        !node.isActiveTier,
                                                     dragging:
                                                         _draggingNodeCanonical ==
                                                         node.canonicalId,
@@ -1286,10 +2221,6 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                                         !node.isCoordinator &&
                                                         widget.onTapNode !=
                                                             null,
-                                                    ports:
-                                                        layout.portsByNode[node
-                                                            .canonicalId] ??
-                                                        const {},
                                                     onHoverChanged: (hovered) {
                                                       if (hovered) {
                                                         if (_hoveredNodeNotifier
@@ -1319,17 +2250,31 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                           ),
                         ),
 
-                        // v2 borderless bottom-right zoom & reset indicator
+                        // Compact glass top-right scope pill (`活跃 N` / `全部 M`)
+                        // shown only when both active and historical agents exist.
+                        if (showScopeToggle)
+                          Positioned(
+                            top: 8,
+                            right: 10,
+                            child: _CanvasScopeToggle(
+                              activeOnly: activeOnly,
+                              activeCount: model.activeWorkerCount,
+                              totalCount: totalWorkerCount,
+                              onSelect: _setActiveOnly,
+                            ),
+                          ),
+
+                        // Bottom-right unobtrusive zoom, overview fit & reset controls.
                         Positioned(
                           right: 10,
-                          bottom: 5,
+                          bottom: 6,
                           child: ValueListenableBuilder<Matrix4>(
                             valueListenable: _camera,
                             builder: (context, cam, _) {
                               final userScale = cam.getMaxScaleOnAxis();
                               final effectiveScale =
                                   (layout.fitScale * userScale).clamp(
-                                    0.25,
+                                    0.12,
                                     3.0,
                                   );
                               final isDefaultCamera =
@@ -1337,9 +2282,16 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                   (userScale - 1.0).abs() < 0.01 &&
                                   cam.storage[12].abs() < 0.5 &&
                                   cam.storage[13].abs() < 0.5;
+                              final inOverview =
+                                  canToggleOverview &&
+                                  _isNearOverviewCamera(cam, layout);
                               return _CanvasZoomControls(
                                 scale: effectiveScale,
+                                showOverviewFit: canToggleOverview,
+                                inOverview: inOverview,
                                 showReset: !isDefaultCamera,
+                                onToggleOverview: () =>
+                                    _toggleOverviewFit(layout),
                                 onReset: _resetView,
                               );
                             },
@@ -1406,16 +2358,47 @@ class _IndexedNodeRect {
   final double cy;
 }
 
-/// Chooses non-tangling cardinal `(fromSide, toSide)` ports based on the live
-/// relative geometry of [fromRect] and [toRect], ported from BaoCode v2's
-/// `pickSmartOrchestratorPorts` with binary-searched spatial obstacle checks
-/// (O(log N) instead of O(N) per edge).
+class _SectionDivider {
+  const _SectionDivider({
+    required this.y,
+    required this.left,
+    required this.right,
+    required this.label,
+  });
+
+  final double y;
+  final double left;
+  final double right;
+  final String label;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _SectionDivider &&
+          other.y == y &&
+          other.left == left &&
+          other.right == right &&
+          other.label == label;
+
+  @override
+  int get hashCode => Object.hash(y, left, right, label);
+}
+
+/// Chooses non-tangling cardinal `(fromSide, toSide)` ports using binary-
+/// searched spatial obstacle detection (O(log N) per edge).
+///
+/// In Top-Down layouts ([preferTopDown] == true), vertical cross-row links
+/// route cleanly via `bottom -> top` / `top -> bottom` instead of slashing
+/// horizontally behind intermediate cards, while same-row skip links arch over
+/// or under intermediate cards cleanly.
 ({_PortSide fromSide, _PortSide toSide}) _pickSmartPortsIndexed(
   Rect fromRect,
   Rect toRect, {
   required List<_IndexedNodeRect> sortedByX,
   required String fromId,
   required String toId,
+  required bool preferTopDown,
+  required int edgeIndex,
 }) {
   final gapRight = toRect.left - fromRect.right;
   final gapLeft = fromRect.left - toRect.right;
@@ -1436,11 +2419,11 @@ class _IndexedNodeRect {
     return lo;
   }
 
-  // Same-column link jumping over an intermediate sibling arches cleanly on
-  // the outer right flank rather than slicing through the middle card.
+  // Same-column skip link jumping over an intermediate vertical card arches
+  // cleanly around the flank instead of cutting straight through it.
   if (gapRight < 16 &&
       gapLeft < 16 &&
-      (gapBottom > fromRect.height + 26 || gapTop > fromRect.height + 26)) {
+      (gapBottom > fromRect.height + 24 || gapTop > fromRect.height + 24)) {
     final minY = math.min(fromRect.center.dy, toRect.center.dy);
     final maxY = math.max(fromRect.center.dy, toRect.center.dy);
     final xBand = fromRect.width * 0.65;
@@ -1451,13 +2434,15 @@ class _IndexedNodeRect {
       if (entry.cx >= fromCx + xBand) break;
       if (entry.id == fromId || entry.id == toId) continue;
       if (entry.cy > minY + 4 && entry.cy < maxY - 4) {
-        return (fromSide: _PortSide.right, toSide: _PortSide.right);
+        final side = edgeIndex.isEven ? _PortSide.right : _PortSide.left;
+        return (fromSide: side, toSide: side);
       }
     }
   }
 
-  // Same-row skip link jumping over an intermediate column card arches
-  // overhead (`top -> top`) to keep forward stage lanes clean.
+  // Same-row link jumping over an intermediate column card arches overhead or
+  // underneath (`top -> top` / `bottom -> bottom`) to avoid horizontal bands
+  // cutting behind cards.
   if ((gapRight >= 16 || gapLeft >= 16) &&
       (fromRect.center.dy - toRect.center.dy).abs() < fromRect.height * 0.75) {
     final minX = math.min(fromRect.right, toRect.right);
@@ -1471,34 +2456,50 @@ class _IndexedNodeRect {
       if (entry.cx <= minX) continue;
       if (entry.id == fromId || entry.id == toId) continue;
       if ((entry.cy - midY).abs() < yBand) {
-        return (fromSide: _PortSide.top, toSide: _PortSide.top);
+        final side = edgeIndex.isEven ? _PortSide.top : _PortSide.bottom;
+        return (fromSide: side, toSide: side);
       }
     }
   }
 
-  if (gapRight >= 16) {
-    return (fromSide: _PortSide.right, toSide: _PortSide.left);
-  }
-  if (gapLeft >= 16) {
-    return (fromSide: _PortSide.left, toSide: _PortSide.right);
-  }
-  if (gapBottom >= 8) {
-    return (fromSide: _PortSide.bottom, toSide: _PortSide.top);
-  }
-  if (gapTop >= 8) {
-    return (fromSide: _PortSide.top, toSide: _PortSide.bottom);
+  if (preferTopDown) {
+    if (gapBottom >= 8) {
+      return (fromSide: _PortSide.bottom, toSide: _PortSide.top);
+    }
+    if (gapTop >= 8) {
+      return (fromSide: _PortSide.top, toSide: _PortSide.bottom);
+    }
+    if (gapRight >= 12) {
+      return (fromSide: _PortSide.right, toSide: _PortSide.left);
+    }
+    if (gapLeft >= 12) {
+      return (fromSide: _PortSide.left, toSide: _PortSide.right);
+    }
+  } else {
+    if (gapRight >= 16) {
+      return (fromSide: _PortSide.right, toSide: _PortSide.left);
+    }
+    if (gapLeft >= 16) {
+      return (fromSide: _PortSide.left, toSide: _PortSide.right);
+    }
+    if (gapBottom >= 8) {
+      return (fromSide: _PortSide.bottom, toSide: _PortSide.top);
+    }
+    if (gapTop >= 8) {
+      return (fromSide: _PortSide.top, toSide: _PortSide.bottom);
+    }
   }
 
   final dx = toRect.center.dx - fromRect.center.dx;
   final dy = toRect.center.dy - fromRect.center.dy;
-  if (dx.abs() >= dy.abs()) {
-    return dx >= 0
-        ? (fromSide: _PortSide.right, toSide: _PortSide.left)
-        : (fromSide: _PortSide.left, toSide: _PortSide.right);
+  if (preferTopDown ? dy.abs() >= dx.abs() * 0.45 : dx.abs() < dy.abs()) {
+    return dy >= 0
+        ? (fromSide: _PortSide.bottom, toSide: _PortSide.top)
+        : (fromSide: _PortSide.top, toSide: _PortSide.bottom);
   }
-  return dy >= 0
-      ? (fromSide: _PortSide.bottom, toSide: _PortSide.top)
-      : (fromSide: _PortSide.top, toSide: _PortSide.bottom);
+  return dx >= 0
+      ? (fromSide: _PortSide.right, toSide: _PortSide.left)
+      : (fromSide: _PortSide.left, toSide: _PortSide.right);
 }
 
 class _GraphModel {
@@ -1508,6 +2509,9 @@ class _GraphModel {
     required this.edges,
     required this.topologyDirectPairs,
     required this.activePosters,
+    required this.activeWorkerIds,
+    required this.activeWorkerCount,
+    required this.historicalWorkerCount,
     required this.topologyKey,
     required this.edgesKey,
   });
@@ -1517,6 +2521,9 @@ class _GraphModel {
   final List<_GraphEdgeData> edges;
   final Set<(String, String)> topologyDirectPairs;
   final Set<String> activePosters;
+  final Set<String> activeWorkerIds;
+  final int activeWorkerCount;
+  final int historicalWorkerCount;
   final int topologyKey;
   final int edgesKey;
 }
@@ -1528,8 +2535,12 @@ class _GraphBaseLayout {
     required this.contentH,
     required this.fitMatrix,
     required this.fitScale,
+    required this.overviewFitMatrix,
+    required this.overviewFitScale,
     required this.tx,
     required this.ty,
+    required this.isLeftToRight,
+    required this.sectionDivider,
   });
 
   final Map<String, Rect> baseRects;
@@ -1537,13 +2548,19 @@ class _GraphBaseLayout {
   final double contentH;
   final Matrix4 fitMatrix;
   final double fitScale;
+  final Matrix4 overviewFitMatrix;
+  final double overviewFitScale;
   final double tx;
   final double ty;
+  final bool isLeftToRight;
+  final _SectionDivider? sectionDivider;
 }
 
 class _PreparedEdge {
   _PreparedEdge({
     required this.edge,
+    required this.sourceAnchor,
+    required this.targetAnchor,
     required this.start,
     required this.tip,
     required this.c1,
@@ -1552,10 +2569,15 @@ class _PreparedEdge {
     required this.arrowAngle,
     required this.dashedOnly,
     required this.baseWeight,
+    required this.touchesActive,
+    required this.isPeerEdge,
+    required this.distance,
     required this.bounds,
   });
 
   final _GraphEdgeData edge;
+  final Offset sourceAnchor;
+  final Offset targetAnchor;
   final Offset start;
   final Offset tip;
   final Offset c1;
@@ -1564,6 +2586,9 @@ class _PreparedEdge {
   final double arrowAngle;
   final bool dashedOnly;
   final double baseWeight;
+  final bool touchesActive;
+  final bool isPeerEdge;
+  final double distance;
   final Rect bounds;
 
   Path? _solidPath;
@@ -1573,9 +2598,7 @@ class _PreparedEdge {
     ..moveTo(start.dx, start.dy)
     ..cubicTo(c1.dx, c1.dy, c2.dx, c2.dy, tip.dx, tip.dy));
 
-  /// Lazily extracted dashed path built at most once per visible dashed edge,
-  /// avoiding per-frame `Path.computeMetrics()` allocations and skipping
-  /// off-screen edges completely.
+  /// Lazily extracted dashed path built at most once per visible dashed edge.
   Path get dashedPath {
     final existing = _dashedPath;
     if (existing != null) return existing;
@@ -1598,34 +2621,48 @@ class _GraphLayout {
   const _GraphLayout({
     required this.rects,
     required this.sortedNodesByX,
-    required this.portsByNode,
     required this.preparedEdges,
+    required this.visibleEdges,
     required this.sceneSize,
     required this.fitMatrix,
     required this.fitScale,
+    required this.overviewFitMatrix,
+    required this.overviewFitScale,
+    required this.overviewCameraMatrix,
     required this.boundaryMargin,
+    required this.sectionDivider,
+    required this.hasActiveAndHistorical,
   });
 
   final Map<String, Rect> rects;
   final List<_IndexedNodeRect> sortedNodesByX;
-  final Map<String, Set<_PortSide>> portsByNode;
   final List<_PreparedEdge> preparedEdges;
+  final List<_GraphEdgeData> visibleEdges;
   final Size sceneSize;
   final Matrix4 fitMatrix;
   final double fitScale;
+  final Matrix4 overviewFitMatrix;
+  final double overviewFitScale;
+  final Matrix4 overviewCameraMatrix;
   final EdgeInsets boundaryMargin;
+  final _SectionDivider? sectionDivider;
+  final bool hasActiveAndHistorical;
 }
 
-/// Bounded LRU cache of laid-out [TextPainter] instances for edge count badges,
-/// eliminating per-frame `TextPainter.layout()` hotspots and properly disposing
-/// evicted/closed paragraphs.
+/// Bounded LRU cache of laid-out [TextPainter] instances for edge count badges
+/// and section headers.
 final class _EdgeCountTextCache {
   static const int _maxEntries = 128;
-  final Map<(String, int, int), TextPainter> _entries =
-      <(String, int, int), TextPainter>{};
+  final Map<(String, int, int, int), TextPainter> _entries =
+      <(String, int, int, int), TextPainter>{};
 
-  TextPainter get(String text, Color color, double fontSize) {
-    final key = (text, color.toARGB32(), (fontSize * 10).round());
+  TextPainter get(
+    String text,
+    Color color,
+    double fontSize, {
+    FontWeight weight = FontWeight.w600,
+  }) {
+    final key = (text, color.toARGB32(), (fontSize * 10).round(), weight.value);
     final hit = _entries.remove(key);
     if (hit != null) {
       _entries[key] = hit;
@@ -1641,7 +2678,7 @@ final class _EdgeCountTextCache {
         style: TextStyle(
           color: color,
           fontSize: fontSize,
-          fontWeight: FontWeight.w600,
+          fontWeight: weight,
           fontFeatures: const [FontFeature.tabularFigures()],
           height: 1.1,
         ),
@@ -1666,18 +2703,24 @@ class _GraphNodeData {
     required this.canonicalId,
     required this.displayName,
     required this.isCoordinator,
+    required this.isActiveTier,
     required this.member,
     required this.allBroadcastCount,
     required this.postsCount,
+    required this.lastPostSeq,
+    required this.orderIndex,
   });
 
   final String id;
   final String canonicalId;
   final String displayName;
   final bool isCoordinator;
+  final bool isActiveTier;
   final OrchestratorMemberView? member;
   final int allBroadcastCount;
   final int postsCount;
+  final int lastPostSeq;
+  final int orderIndex;
 }
 
 class _MutableEdge {
@@ -1717,10 +2760,8 @@ class _GraphEdgeData {
       Object.hash(fromCanonical, toCanonical, directCount, viaAllCount);
 }
 
-/// v2-styled optical glass node card (`OpticalControlSurface` +
-/// `ThicknessBorderDecoration.fromSurface` + `OpticalRunningBorder` + cardinal
-/// port dots) showing real kernel icon, name, model subtitle, and restrained
-/// live status without bee icons or strikethrough text.
+/// Compact optical glass node card showing real kernel avatar, name, model
+/// subtitle, and restrained live status.
 class _GraphNodeCard extends StatelessWidget {
   const _GraphNodeCard({
     super.key,
@@ -1730,9 +2771,9 @@ class _GraphNodeCard extends StatelessWidget {
     required this.coordinatorEffort,
     required this.coordinatorStreaming,
     required this.teamRunning,
+    required this.dimAsArchived,
     required this.dragging,
     required this.clickable,
-    required this.ports,
     required this.onHoverChanged,
   });
 
@@ -1742,9 +2783,9 @@ class _GraphNodeCard extends StatelessWidget {
   final String? coordinatorEffort;
   final bool coordinatorStreaming;
   final bool teamRunning;
+  final bool dimAsArchived;
   final bool dragging;
   final bool clickable;
-  final Set<_PortSide> ports;
   final ValueChanged<bool> onHoverChanged;
 
   @override
@@ -1854,18 +2895,6 @@ class _GraphNodeCard extends StatelessWidget {
           final secondaryFg = AppColors.textMuted;
           final faintFg = AppColors.textFaint;
 
-          final tint = statusBorderOverride;
-          final borderStrong = AppColors.borderStrong.a > 0
-              ? AppColors.borderStrong
-              : AppColors.text.withValues(alpha: isDark ? 0.18 : 0.20);
-          final portColor =
-              tint ??
-              ((isWorking || (node.isCoordinator && teamRunning))
-                  ? accent
-                  : hovered
-                  ? borderStrong
-                  : AppColors.partBorder);
-
           Widget? trailingStatus;
           if (isWorking) {
             trailingStatus = PixelLoader.subagent(size: 11.5, color: accent);
@@ -1892,7 +2921,7 @@ class _GraphNodeCard extends StatelessWidget {
               borderRadius: 11,
               isDark: isDark,
               emphasized: hovered,
-              tint: tint,
+              tint: statusBorderOverride,
               tintStrength: 0.65,
             ),
             child: Column(
@@ -2012,72 +3041,17 @@ class _GraphNodeCard extends StatelessWidget {
             ),
           );
 
-          Widget stacked = Stack(
-            clipBehavior: Clip.none,
-            alignment: Alignment.center,
-            children: [
-              card,
-              if (ports.contains(_PortSide.left))
-                Positioned(
-                  left: -3.5,
-                  child: _NodePortDot(
-                    color: portColor,
-                    fill: AppColors.bubbleFill,
-                  ),
-                ),
-              if (ports.contains(_PortSide.right))
-                Positioned(
-                  right: -3.5,
-                  child: _NodePortDot(
-                    color: portColor,
-                    fill: AppColors.bubbleFill,
-                  ),
-                ),
-              if (ports.contains(_PortSide.top))
-                Positioned(
-                  top: -3.5,
-                  child: _NodePortDot(
-                    color: portColor,
-                    fill: AppColors.bubbleFill,
-                  ),
-                ),
-              if (ports.contains(_PortSide.bottom))
-                Positioned(
-                  bottom: -3.5,
-                  child: _NodePortDot(
-                    color: portColor,
-                    fill: AppColors.bubbleFill,
-                  ),
-                ),
-            ],
-          );
-
           if (killed) {
-            stacked = Opacity(opacity: 0.48, child: stacked);
+            return Opacity(opacity: 0.48, child: card);
           }
-          return stacked;
+          if (dimAsArchived && !hovered) {
+            return Opacity(opacity: 0.78, child: card);
+          }
+          return card;
         },
       ),
     );
   }
-}
-
-class _NodePortDot extends StatelessWidget {
-  const _NodePortDot({required this.color, required this.fill});
-
-  final Color color;
-  final Color fill;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    width: 7,
-    height: 7,
-    decoration: BoxDecoration(
-      color: fill,
-      shape: BoxShape.circle,
-      border: Border.all(color: color, width: 1.2),
-    ),
-  );
 }
 
 class _DotGridPainter extends CustomPainter {
@@ -2094,7 +3068,7 @@ class _DotGridPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final matrix = camera.value * fitMatrix;
-    final scale = matrix.getMaxScaleOnAxis().clamp(0.25, 4.0);
+    final scale = matrix.getMaxScaleOnAxis().clamp(0.15, 4.0);
     var step = 22.0 * scale;
     while (step < 14) {
       step *= 2;
@@ -2134,10 +3108,15 @@ class _GraphEdgesPainter extends CustomPainter {
     required this.rects,
     required this.edges,
     required this.preparedEdges,
+    required this.sectionDivider,
+    required this.activeWorkerIds,
     required this.hoveredNode,
     required this.isDark,
     required this.accentColor,
     required this.edgeColor,
+    required this.portFillColor,
+    required this.dividerColor,
+    required this.dividerTextColor,
     required this.labelBgColor,
     required this.labelBorderColor,
     required this.labelTextColor,
@@ -2150,10 +3129,15 @@ class _GraphEdgesPainter extends CustomPainter {
   final Map<String, Rect> rects;
   final List<_GraphEdgeData> edges;
   final List<_PreparedEdge> preparedEdges;
+  final _SectionDivider? sectionDivider;
+  final Set<String> activeWorkerIds;
   final ValueListenable<String?> hoveredNode;
   final bool isDark;
   final Color accentColor;
   final Color edgeColor;
+  final Color portFillColor;
+  final Color dividerColor;
+  final Color dividerTextColor;
   final Color labelBgColor;
   final Color labelBorderColor;
   final Color labelTextColor;
@@ -2162,7 +3146,7 @@ class _GraphEdgesPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (preparedEdges.isEmpty || size.width <= 0 || size.height <= 0) return;
+    if (size.width <= 0 || size.height <= 0) return;
 
     final combined = camera.value * fitMatrix;
     final visRect = _computeVisibleSceneRect(
@@ -2170,56 +3154,133 @@ class _GraphEdgesPainter extends CustomPainter {
       fitMatrix,
       size,
     )?.inflate(48.0);
-    final hoveredCanonical = hoveredNode.value;
-    final hoverActive = hoveredCanonical != null;
-
-    bool isEdgeHighlighted(_GraphEdgeData e) {
-      if (hoverActive) {
-        return e.fromCanonical == hoveredCanonical ||
-            e.toCanonical == hoveredCanonical;
-      }
-      return false;
-    }
-
-    // Viewport-cull off-screen edges in O(1) per edge and separate inactive vs
-    // highlighted edges so highlighted edges paint cleanly on top.
-    final inactiveVisible = <_PreparedEdge>[];
-    final highlightedVisible = <_PreparedEdge>[];
-    for (final pe in preparedEdges) {
-      if (visRect != null && !pe.bounds.overlaps(visRect)) continue;
-      if (isEdgeHighlighted(pe.edge)) {
-        highlightedVisible.add(pe);
-      } else {
-        inactiveVisible.add(pe);
-      }
-    }
-    if (inactiveVisible.isEmpty && highlightedVisible.isEmpty) return;
 
     canvas.save();
     canvas.transform(combined.storage);
 
-    void paintEdge(_PreparedEdge pe, {required bool highlighted}) {
+    // Draw subtle archive section divider hairline when present in view.
+    if (sectionDivider case final div?) {
+      if (visRect == null ||
+          (div.y >= visRect.top - 24 && div.y <= visRect.bottom + 24)) {
+        _paintSectionDivider(canvas, div);
+      }
+    }
+
+    if (preparedEdges.isEmpty) {
+      canvas.restore();
+      return;
+    }
+
+    final hoveredCanonical = hoveredNode.value;
+    final hoverActive = hoveredCanonical != null;
+    final totalEdges = preparedEdges.length;
+    final denseGraph = totalEdges > 48;
+    final veryDenseGraph = totalEdges > 140;
+
+    bool isEdgeHighlighted(_GraphEdgeData e) {
+      if (!hoverActive) return false;
+      return e.fromCanonical == hoveredCanonical ||
+          e.toCanonical == hoveredCanonical;
+    }
+
+    final backgroundVisible = <_PreparedEdge>[];
+    final activeVisible = <_PreparedEdge>[];
+    final highlightedVisible = <_PreparedEdge>[];
+
+    for (final pe in preparedEdges) {
+      if (visRect != null && !pe.bounds.overlaps(visRect)) continue;
+      if (isEdgeHighlighted(pe.edge)) {
+        highlightedVisible.add(pe);
+        continue;
+      }
+      // On dense full-archive graphs (100..600+ edges), suppress low-signal
+      // historical `@all` broadcast webs unless hovered so cards stay crisp.
+      if (denseGraph && pe.dashedOnly && !pe.touchesActive && !hoverActive) {
+        continue;
+      }
+      if (pe.touchesActive) {
+        activeVisible.add(pe);
+      } else {
+        backgroundVisible.add(pe);
+      }
+    }
+
+    // Density-driven attenuation factor for historical background edges so
+    // 600+ edges render as subtle architectural hairlines instead of a solid
+    // white spaghetti band.
+    final double bgAlpha;
+    final double bgStrokeScale;
+    if (hoverActive) {
+      bgAlpha = denseGraph ? 0.05 : 0.13;
+      bgStrokeScale = denseGraph ? 0.72 : 0.95;
+    } else if (veryDenseGraph) {
+      bgAlpha = isDark ? 0.095 : 0.11;
+      bgStrokeScale = 0.72;
+    } else if (denseGraph) {
+      bgAlpha = isDark ? 0.18 : 0.20;
+      bgStrokeScale = 0.84;
+    } else {
+      bgAlpha = isDark ? 0.46 : 0.48;
+      bgStrokeScale = 1.0;
+    }
+
+    void paintPortAnchor(Offset center, Color strokeColor, double radius) {
+      canvas.drawCircle(center, radius, Paint()..color = portFillColor);
+      canvas.drawCircle(
+        center,
+        radius,
+        Paint()
+          ..color = strokeColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.15
+          ..isAntiAlias = true,
+      );
+    }
+
+    void paintEdge(
+      _PreparedEdge pe, {
+      required bool highlighted,
+      required bool activeBoost,
+    }) {
       final edge = pe.edge;
       final dashedOnly = pe.dashedOnly;
       final dimmed = hoverActive && !highlighted;
-      final strokeWidth = highlighted ? pe.baseWeight + 0.55 : pe.baseWeight;
-      final baseHue = highlighted ? accentColor : edgeColor;
 
+      final double strokeWidth;
+      final Color baseHue;
       final double alpha;
+
       if (highlighted) {
+        strokeWidth = pe.baseWeight + 0.55;
+        baseHue = accentColor;
         alpha = 0.92;
-      } else if (dimmed) {
-        alpha = 0.14;
-      } else if (dashedOnly) {
-        alpha = isDark ? 0.34 : 0.36;
+      } else if (activeBoost && !dimmed) {
+        strokeWidth = denseGraph ? pe.baseWeight + 0.15 : pe.baseWeight;
+        baseHue = denseGraph ? accentColor : edgeColor;
+        alpha = dashedOnly
+            ? (denseGraph ? 0.36 : (isDark ? 0.34 : 0.36))
+            : (denseGraph ? (isDark ? 0.58 : 0.56) : (isDark ? 0.48 : 0.50));
       } else {
-        alpha = isDark ? 0.48 : 0.50;
+        strokeWidth = math.max(0.75, pe.baseWeight * bgStrokeScale);
+        baseHue = edgeColor;
+        alpha = dashedOnly ? bgAlpha * 0.72 : bgAlpha;
+      }
+
+      // On very dense unhovered views, skip ultra-long historical coordinator
+      // spokes that span almost the full height of a 300-node archive; hover
+      // any node to illuminate 100% of its edges immediately.
+      if (!highlighted &&
+          !activeBoost &&
+          veryDenseGraph &&
+          !pe.isPeerEdge &&
+          pe.distance > 1100.0 &&
+          edge.directCount <= 1) {
+        return;
       }
 
       final color = baseHue.withValues(alpha: alpha);
       final drawPath = dashedOnly ? pe.dashedPath : pe.solidPath;
 
-      // Soft luminous under-stroke for active / hovered flow edges.
       if (highlighted) {
         final glowPaint = Paint()
           ..color = baseHue.withValues(alpha: isDark ? 0.22 : 0.16)
@@ -2239,45 +3300,93 @@ class _GraphEdgesPainter extends CustomPainter {
         ..isAntiAlias = true;
       canvas.drawPath(drawPath, paint);
 
-      // v2 crisp open-V arrowhead aligned dead-center with arrival tangent.
-      final headLen = highlighted ? 6.2 : 5.4;
-      const spread = 0.50;
-      final tip = pe.tip;
-      final angle = pe.arrowAngle;
-      final p1 = Offset(
-        tip.dx - headLen * math.cos(angle - spread),
-        tip.dy - headLen * math.sin(angle - spread),
-      );
-      final p2 = Offset(
-        tip.dx - headLen * math.cos(angle + spread),
-        tip.dy - headLen * math.sin(angle + spread),
-      );
-      final arrow = Path()
-        ..moveTo(p1.dx, p1.dy)
-        ..lineTo(tip.dx, tip.dy)
-        ..lineTo(p2.dx, p2.dy);
-      canvas.drawPath(arrow, paint);
+      // Draw crisp open-V arrowhead on highlighted, active, and non-dense edges
+      // (and compact arrows on dense peer edges).
+      final drawArrow =
+          highlighted || activeBoost || !veryDenseGraph || pe.isPeerEdge;
+      if (drawArrow) {
+        final headLen = highlighted
+            ? 6.2
+            : (veryDenseGraph && !activeBoost ? 4.2 : 5.4);
+        const spread = 0.50;
+        final tip = pe.tip;
+        final angle = pe.arrowAngle;
+        final p1 = Offset(
+          tip.dx - headLen * math.cos(angle - spread),
+          tip.dy - headLen * math.sin(angle - spread),
+        );
+        final p2 = Offset(
+          tip.dx - headLen * math.cos(angle + spread),
+          tip.dy - headLen * math.sin(angle + spread),
+        );
+        final arrow = Path()
+          ..moveTo(p1.dx, p1.dy)
+          ..lineTo(tip.dx, tip.dy)
+          ..lineTo(p2.dx, p2.dy);
+        canvas.drawPath(arrow, paint);
+      }
 
-      // Compact count badge at cubic midpoint B(0.5) when count > 1.
-      if (edge.totalCount > 1) {
+      // Draw precision optical port anchor dots at exact spread attachment
+      // points for clear edges so curves always meet card rims cleanly.
+      if (highlighted || activeBoost || !denseGraph) {
+        final portRadius = highlighted ? 3.2 : 2.8;
+        final portColor = highlighted
+            ? accentColor.withValues(alpha: 0.85)
+            : color.withValues(alpha: math.min(0.75, alpha + 0.14));
+        paintPortAnchor(pe.sourceAnchor, portColor, portRadius);
+        paintPortAnchor(pe.targetAnchor, portColor, portRadius);
+      }
+
+      // Count pill at cubic midpoint B(0.5): always shown on small/medium
+      // graphs, active edges, and hovered edges; suppressed on dense historical
+      // background webs to avoid pill clutter.
+      final showCountPill =
+          edge.totalCount > 1 &&
+          (highlighted || (!denseGraph && !dimmed) || (activeBoost && !dimmed));
+      if (showCountPill) {
         _drawCountLabel(
           canvas,
           pe.mid,
           '${edge.totalCount}',
-          highlightColor: highlighted ? baseHue : null,
+          highlightColor: highlighted
+              ? baseHue
+              : (activeBoost && denseGraph ? accentColor : null),
           dimmed: dimmed,
         );
       }
     }
 
-    for (final pe in inactiveVisible) {
-      paintEdge(pe, highlighted: false);
+    for (final pe in backgroundVisible) {
+      paintEdge(pe, highlighted: false, activeBoost: false);
+    }
+    for (final pe in activeVisible) {
+      paintEdge(pe, highlighted: false, activeBoost: true);
     }
     for (final pe in highlightedVisible) {
-      paintEdge(pe, highlighted: true);
+      paintEdge(pe, highlighted: true, activeBoost: false);
     }
 
     canvas.restore();
+  }
+
+  void _paintSectionDivider(Canvas canvas, _SectionDivider div) {
+    final tp = textCache.get(
+      div.label,
+      dividerTextColor.withValues(alpha: isDark ? 0.72 : 0.78),
+      10.5,
+      weight: FontWeight.w500,
+    );
+    tp.paint(canvas, Offset(div.left, div.y - tp.height / 2));
+    final lineStart = div.left + tp.width + 10.0;
+    if (div.right > lineStart + 12.0) {
+      canvas.drawLine(
+        Offset(lineStart, div.y),
+        Offset(div.right, div.y),
+        Paint()
+          ..color = dividerColor
+          ..strokeWidth = 0.85,
+      );
+    }
   }
 
   void _drawCountLabel(
@@ -2323,11 +3432,17 @@ class _GraphEdgesPainter extends CustomPainter {
     return oldDelegate.isDark != isDark ||
         oldDelegate.accentColor != accentColor ||
         oldDelegate.edgeColor != edgeColor ||
+        oldDelegate.portFillColor != portFillColor ||
+        oldDelegate.dividerColor != dividerColor ||
+        oldDelegate.dividerTextColor != dividerTextColor ||
         oldDelegate.labelBgColor != labelBgColor ||
         oldDelegate.labelBorderColor != labelBorderColor ||
         oldDelegate.labelTextColor != labelTextColor ||
         oldDelegate.countFontSize != countFontSize ||
         oldDelegate.fitMatrix != fitMatrix ||
+        oldDelegate.sectionDivider != sectionDivider ||
+        (!identical(oldDelegate.activeWorkerIds, activeWorkerIds) &&
+            !setEquals(oldDelegate.activeWorkerIds, activeWorkerIds)) ||
         (!identical(oldDelegate.edges, edges) &&
             !listEquals(oldDelegate.edges, edges)) ||
         (!identical(oldDelegate.rects, rects) &&
@@ -2335,17 +3450,151 @@ class _GraphEdgesPainter extends CustomPainter {
   }
 }
 
-/// Borderless bottom-right zoom percentage indicator + reset control matching
-/// BaoCode v2's unobtrusive canvas controls.
+/// Compact optical-glass segmented pill in the top-right corner for switching
+/// between focused Active agents and the full historical topology.
+class _CanvasScopeToggle extends StatelessWidget {
+  const _CanvasScopeToggle({
+    required this.activeOnly,
+    required this.activeCount,
+    required this.totalCount,
+    required this.onSelect,
+  });
+
+  final bool activeOnly;
+  final int activeCount;
+  final int totalCount;
+  final ValueChanged<bool> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    const radius = BorderRadius.all(Radius.circular(13));
+    return OpticalControlSurface(
+      key: const ValueKey('graph-scope-toggle'),
+      tier: OpticalControlTier.glass,
+      hovered: false,
+      selected: false,
+      borderRadius: radius,
+      padding: const EdgeInsets.all(2),
+      fallbackDecoration: ThicknessBorderDecoration.fromSurface(
+        color: AppColors.bubbleFill.withValues(alpha: isDark ? 0.90 : 0.94),
+        borderRadius: 13,
+        isDark: isDark,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _ScopeOption(
+            key: const ValueKey('graph-scope-active'),
+            label: '活跃',
+            count: activeCount,
+            selected: activeOnly,
+            onTap: () => onSelect(true),
+          ),
+          const SizedBox(width: 2),
+          _ScopeOption(
+            key: const ValueKey('graph-scope-all'),
+            label: '全部',
+            count: totalCount,
+            selected: !activeOnly,
+            onTap: () => onSelect(false),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ScopeOption extends StatelessWidget {
+  const _ScopeOption({
+    super.key,
+    required this.label,
+    required this.count,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final int count;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return HoverBuilder(
+      cursor: SystemMouseCursors.click,
+      builder: (context, hovered) {
+        final bg = selected
+            ? AppColors.text.withValues(alpha: isDark ? 0.12 : 0.09)
+            : hovered
+            ? AppColors.text.withValues(alpha: isDark ? 0.06 : 0.05)
+            : Colors.transparent;
+        final labelColor = selected || hovered
+            ? AppColors.textPrimary
+            : AppColors.textMuted;
+        final countColor = selected || hovered
+            ? AppColors.textMuted
+            : AppColors.textFaint;
+
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: onTap,
+          child: Container(
+            height: 20,
+            padding: const EdgeInsets.symmetric(horizontal: 7),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: labelColor,
+                    fontSize: 10.5,
+                    fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
+                    height: 1.0,
+                  ),
+                ),
+                const SizedBox(width: 3.5),
+                Text(
+                  '$count',
+                  style: TextStyle(
+                    color: countColor,
+                    fontSize: 10,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                    height: 1.0,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Compact bottom-right zoom indicator, overview fit toggle, and reset control.
 class _CanvasZoomControls extends StatelessWidget {
   const _CanvasZoomControls({
     required this.scale,
+    required this.showOverviewFit,
+    required this.inOverview,
     required this.showReset,
+    required this.onToggleOverview,
     required this.onReset,
   });
 
   final double scale;
+  final bool showOverviewFit;
+  final bool inOverview;
   final bool showReset;
+  final VoidCallback onToggleOverview;
   final VoidCallback onReset;
 
   @override
@@ -2365,6 +3614,45 @@ class _CanvasZoomControls extends StatelessWidget {
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
+        if (showOverviewFit) ...[
+          const SizedBox(width: 8),
+          HoverBuilder(
+            cursor: SystemMouseCursors.click,
+            builder: (context, hovered) => GestureDetector(
+              key: const ValueKey('canvas-zoom-fit-btn'),
+              behavior: HitTestBehavior.opaque,
+              onTap: onToggleOverview,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 1),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      inOverview
+                          ? Icons.center_focus_strong_rounded
+                          : Icons.fit_screen_rounded,
+                      size: 11.5,
+                      color: hovered
+                          ? AppColors.textPrimary
+                          : AppColors.textMuted,
+                    ),
+                    const SizedBox(width: 2.5),
+                    Text(
+                      inOverview ? '聚焦' : '全景',
+                      style: TextStyle(
+                        color: hovered
+                            ? AppColors.textPrimary
+                            : AppColors.textMuted,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
         if (showReset) ...[
           const SizedBox(width: 8),
           HoverBuilder(

@@ -1859,7 +1859,7 @@ void main() {
     );
 
     testWidgets(
-      'wide graph can pan to coordinator and rightmost worker and interact with off-screen nodes',
+      'large balanced graph focuses coordinator on first frame, pans to bottom off-screen workers, supports node drag & reset, and clamps pan bounds',
       (tester) async {
         final host = _TestHostDelegate();
         final runtime = _makeRuntime(host: host, sessionId: 'graph-wide-pan');
@@ -1892,40 +1892,33 @@ void main() {
         final coordFinder = find.byKey(
           const ValueKey('graph-node-coordinator'),
         );
-        final firstWorkerFinder = find.byKey(const ValueKey('graph-node-w-01'));
-        final lastWorkerFinder = find.byKey(const ValueKey('graph-node-w-36'));
+        // Historical archive orders newest-first in a balanced grid (4 cols x
+        // 9 rows for 36 workers), so `w-34` sits near the top center beneath
+        // the coordinator while earliest `w-01` sits at the bottom-right
+        // corner off-screen.
+        final centerTopWorkerFinder = find.byKey(
+          const ValueKey('graph-node-w-34'),
+        );
+        final earliestWorkerFinder = find.byKey(
+          const ValueKey('graph-node-w-01'),
+        );
 
         final viewport = tester.getRect(viewerFinder);
-        // Wide graph clamps at 42% and starts centered; far-left coordinator
-        // and far-right worker are viewport-culled while off-screen.
-        expect(find.text('42%'), findsOneWidget);
-        expect(coordFinder, findsNothing);
-        expect(lastWorkerFinder, findsNothing);
+        // Smart focus frames coordinator + top center rows at readable scale
+        // while viewport-culling bottom off-screen nodes.
+        expect(
+          find.byKey(const ValueKey('canvas-zoom-fit-btn')),
+          findsOneWidget,
+        );
+        final coordInit = tester.getRect(coordFinder);
+        expect(coordInit.top, greaterThanOrEqualTo(viewport.top));
+        expect(coordInit.bottom, lessThanOrEqualTo(viewport.bottom));
+        expect(centerTopWorkerFinder, findsOneWidget);
+        expect(earliestWorkerFinder, findsNothing);
 
-        // Drag the top background strip rightward to reveal the far-left
-        // coordinator and first worker column.
-        final panY = viewport.top + 12;
-        for (var i = 0; i < 3; i++) {
-          await tester.dragFrom(
-            Offset(viewport.left + 20, panY),
-            const Offset(360, 0),
-          );
-          await tester.pumpAndSettle();
-        }
-
-        final coordAfterPan = tester.getRect(coordFinder);
-        expect(coordAfterPan.left, greaterThanOrEqualTo(viewport.left));
-        expect(coordAfterPan.right, lessThanOrEqualTo(viewport.right));
-        expect(coordAfterPan.left - viewport.left, lessThanOrEqualTo(242.0));
-
-        final firstAfterPan = tester.getRect(firstWorkerFinder);
-        expect(firstAfterPan.left, greaterThanOrEqualTo(viewport.left));
-        expect(firstAfterPan.right, lessThanOrEqualTo(viewport.right));
-
-        // Nodes that started at negative x (outside the initial viewport) must
-        // remain tappable and draggable once panned into view.
+        // Dragging a visible node moves it cleanly and Reset clears the offset.
         final coordDrag = await tester.startGesture(
-          coordAfterPan.center,
+          coordInit.center,
           kind: PointerDeviceKind.mouse,
         );
         await coordDrag.moveBy(const Offset(0, 10));
@@ -1936,52 +1929,98 @@ void main() {
         await tester.pumpAndSettle();
         expect(
           tester.getRect(coordFinder).center.dy,
-          greaterThan(coordAfterPan.center.dy + 12),
+          greaterThan(coordInit.center.dy + 12),
         );
 
-        await tester.tapAt(firstAfterPan.center);
-        await tester.pump();
-        expect(opened.map((m) => m.name), ['w-01']);
-
-        // Reset restores the centered default view (culling far-left
-        // coordinator again) and clears node drag offsets.
         await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
         await tester.pumpAndSettle();
-        expect(coordFinder, findsNothing);
-
-        // Pan back left to verify coordinator's drag offset was cleared.
-        for (var i = 0; i < 3; i++) {
-          await tester.dragFrom(
-            Offset(viewport.left + 20, panY),
-            const Offset(360, 0),
-          );
-          await tester.pumpAndSettle();
-        }
         expect(
           tester.getRect(coordFinder).center.dy,
-          closeTo(coordAfterPan.center.dy, 0.5),
+          closeTo(coordInit.center.dy, 0.5),
         );
-        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
-        await tester.pumpAndSettle();
 
-        // Drag leftward past the far-right column to verify both reachability
-        // and tight right-hand clamping (no oversized blank space past it).
+        // Tap a top-tier worker to verify click-through opens its conversation.
+        await tester.tapAt(tester.getRect(centerTopWorkerFinder).center);
+        await tester.pump();
+        expect(opened.map((m) => m.name), ['w-34']);
+
+        // Pan toward the bottom-right corner from open canvas space (avoiding
+        // cards that scroll past the pointer) to reach earliest worker `w-01`
+        // and verify tight bottom pan clamping.
+        Offset findOpenCanvasPoint() {
+          final cardRects = [
+            for (final element
+                in find
+                    .byWidgetPredicate(
+                      (w) =>
+                          w.key is ValueKey<String> &&
+                          (w.key! as ValueKey<String>).value.startsWith(
+                            'graph-node-',
+                          ),
+                    )
+                    .evaluate())
+              tester.getRect(find.byWidget(element.widget)),
+          ];
+          for (var y = viewport.top + 10; y < viewport.bottom - 10; y += 16) {
+            for (var x = viewport.left + 10; x < viewport.right - 10; x += 24) {
+              final pt = Offset(x, y);
+              if (cardRects.every((r) => !r.inflate(4).contains(pt))) {
+                return pt;
+              }
+            }
+          }
+          return Offset(viewport.left + 8, viewport.top + 8);
+        }
+
         for (var i = 0; i < 4; i++) {
           await tester.dragFrom(
-            Offset(viewport.right - 20, panY),
-            const Offset(-360, 0),
+            findOpenCanvasPoint(),
+            const Offset(-100, -260),
           );
           await tester.pumpAndSettle();
         }
 
-        final lastAfterPan = tester.getRect(lastWorkerFinder);
-        expect(lastAfterPan.left, greaterThanOrEqualTo(viewport.left));
-        expect(lastAfterPan.right, lessThanOrEqualTo(viewport.right));
-        expect(viewport.right - lastAfterPan.right, lessThanOrEqualTo(242.0));
+        final earliestAfterPan = tester.getRect(earliestWorkerFinder);
+        expect(earliestAfterPan.left, greaterThanOrEqualTo(viewport.left));
+        expect(earliestAfterPan.right, lessThanOrEqualTo(viewport.right));
+        expect(earliestAfterPan.top, greaterThanOrEqualTo(viewport.top));
+        expect(earliestAfterPan.bottom, lessThanOrEqualTo(viewport.bottom));
+        expect(
+          viewport.bottom - earliestAfterPan.bottom,
+          lessThanOrEqualTo(242.0),
+        );
 
-        await tester.tapAt(lastAfterPan.center);
+        // Off-screen node panned into view must remain tappable & draggable.
+        final earlyDrag = await tester.startGesture(
+          earliestAfterPan.center,
+          kind: PointerDeviceKind.mouse,
+        );
+        await earlyDrag.moveBy(const Offset(10, 0));
         await tester.pump();
-        expect(opened.map((m) => m.name), ['w-01', 'w-36']);
+        await earlyDrag.moveBy(const Offset(24, 0));
+        await tester.pump();
+        await earlyDrag.up();
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(earliestWorkerFinder).center.dx,
+          greaterThan(earliestAfterPan.center.dx + 12),
+        );
+
+        await tester.tapAt(tester.getRect(earliestWorkerFinder).center);
+        await tester.pump();
+        expect(opened.map((m) => m.name), ['w-34', 'w-01']);
+
+        // Reset restores the top focused view (culling bottom w-01 again).
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await tester.pumpAndSettle();
+        expect(earliestWorkerFinder, findsNothing);
+        expect(coordFinder, findsOneWidget);
+
+        // Overview Fit button reveals both top coordinator and bottom w-01 at once.
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await tester.pumpAndSettle();
+        expect(coordFinder, findsOneWidget);
+        expect(earliestWorkerFinder, findsOneWidget);
       },
     );
 
