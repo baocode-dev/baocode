@@ -245,23 +245,40 @@ Widget webSiteFaviconBadge(IconImage image, {double size = 18}) {
 }
 
 /// Smoothly cross-fades and subtly scales when a site's favicon replaces the
-/// fallback globe icon.
+/// fallback globe icon; skips transitions when animations or tickers are
+/// disabled (e.g. reduced motion or offscreen image snapshots).
 Widget webIconSwitcher({
   required Widget child,
   Duration duration = const Duration(milliseconds: 200),
-}) => AnimatedSwitcher(
-  duration: duration,
-  switchInCurve: Curves.easeOutCubic,
-  switchOutCurve: Curves.easeIn,
-  transitionBuilder: (child, animation) => FadeTransition(
-    opacity: animation,
-    child: ScaleTransition(
-      scale: Tween<double>(begin: 0.85, end: 1.0).animate(animation),
+}) => _WebIconSwitcher(duration: duration, child: child);
+
+class _WebIconSwitcher extends StatelessWidget {
+  const _WebIconSwitcher({required this.duration, required this.child});
+
+  final Duration duration;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (MediaQuery.disableAnimationsOf(context) ||
+        !TickerMode.valuesOf(context).enabled) {
+      return child;
+    }
+    return AnimatedSwitcher(
+      duration: duration,
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeIn,
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.85, end: 1.0).animate(animation),
+          child: child,
+        ),
+      ),
       child: child,
-    ),
-  ),
-  child: child,
-);
+    );
+  }
+}
 
 /// A web icon collected from a fold's steps: a search globe, a browser mark,
 /// or a fetched/browsed site whose favicon shows once available.
@@ -389,13 +406,14 @@ class StepWebIcons extends StatelessWidget {
     super.key,
     required this.icons,
     this.shown = true,
-    this.max = 5,
+    this.max = defaultMax,
   });
 
   final List<FoldWebIcon> icons;
   final bool shown;
   final int max;
 
+  static const defaultMax = 5;
   static const badgeSize = 22.0;
   static const ringWidth = 1.0;
   static const innerSize = badgeSize - ringWidth * 2;
@@ -411,6 +429,9 @@ class StepWebIcons extends StatelessWidget {
         icons.take(visibleCount).any((icon) => icon is FoldWebSiteIcon);
 
     Widget buildContent(BuildContext context, Widget? _) {
+      final animate =
+          !MediaQuery.disableAnimationsOf(context) &&
+          TickerMode.valuesOf(context).enabled;
       final resolved = shown && visibleCount > 0
           ? <_ResolvedWebBadge>[
               for (var i = 0; i < visibleCount; i++)
@@ -426,21 +447,24 @@ class StepWebIcons extends StatelessWidget {
                 },
             ]
           : const <_ResolvedWebBadge>[];
+      final child = resolved.isNotEmpty
+          ? _row(resolved, rest, animate: animate)
+          : const SizedBox(key: ValueKey('none'), height: badgeSize);
       return ChatUnselectable(
-        child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 180),
-          switchInCurve: Curves.easeOutCubic,
-          switchOutCurve: Curves.easeIn,
-          transitionBuilder: (child, animation) => SizeTransition(
-            axis: Axis.horizontal,
-            alignment: AlignmentDirectional.centerStart,
-            sizeFactor: animation,
-            child: FadeTransition(opacity: animation, child: child),
-          ),
-          child: resolved.isNotEmpty
-              ? _row(resolved, rest)
-              : const SizedBox(key: ValueKey('none'), height: badgeSize),
-        ),
+        child: animate
+            ? AnimatedSwitcher(
+                duration: const Duration(milliseconds: 180),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeIn,
+                transitionBuilder: (child, animation) => SizeTransition(
+                  axis: Axis.horizontal,
+                  alignment: AlignmentDirectional.centerStart,
+                  sizeFactor: animation,
+                  child: FadeTransition(opacity: animation, child: child),
+                ),
+                child: child,
+              )
+            : child,
       );
     }
 
@@ -451,8 +475,52 @@ class StepWebIcons extends StatelessWidget {
     );
   }
 
-  Widget _row(List<_ResolvedWebBadge> visible, int rest) {
+  Widget _row(
+    List<_ResolvedWebBadge> visible,
+    int rest, {
+    required bool animate,
+  }) {
     final stackWidth = badgeSize + (visible.length - 1) * step;
+    final stack = Stack(
+      clipBehavior: Clip.none,
+      children: [
+        for (final (i, badge) in visible.indexed)
+          if (animate)
+            AnimatedPositioned(
+              key: ValueKey(badge.id),
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              left: i * step,
+              top: 0,
+              child: _AnimatedWebBadge(
+                index: i,
+                image: badge.image,
+                browserFallback: badge.browserFallback,
+              ),
+            )
+          else
+            Positioned(
+              key: ValueKey(badge.id),
+              left: i * step,
+              top: 0,
+              child: _AnimatedWebBadge(
+                index: i,
+                image: badge.image,
+                browserFallback: badge.browserFallback,
+              ),
+            ),
+      ],
+    );
+    final count = rest > 0
+        ? Padding(
+            key: ValueKey(rest),
+            padding: const EdgeInsetsDirectional.only(start: 5),
+            child: Text(
+              '+$rest',
+              style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+            ),
+          )
+        : const SizedBox.shrink(key: ValueKey(0));
     return Padding(
       key: const ValueKey('web_icons'),
       padding: const EdgeInsetsDirectional.only(start: gap),
@@ -463,49 +531,25 @@ class StepWebIcons extends StatelessWidget {
             // The line's glyphs sit a little below its box's middle (CJK
             // ideographs and lowercase Latin both): the badges follow.
             offset: const Offset(0, 0.5),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              curve: Curves.easeOutCubic,
-              width: stackWidth,
-              height: badgeSize,
-              child: Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  for (final (i, badge) in visible.indexed)
-                    AnimatedPositioned(
-                      key: ValueKey(badge.id),
-                      duration: const Duration(milliseconds: 200),
-                      curve: Curves.easeOutCubic,
-                      left: i * step,
-                      top: 0,
-                      child: _AnimatedWebBadge(
-                        index: i,
-                        image: badge.image,
-                        browserFallback: badge.browserFallback,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 180),
-            switchInCurve: Curves.easeOutCubic,
-            switchOutCurve: Curves.easeIn,
-            child: rest > 0
-                ? Padding(
-                    key: ValueKey(rest),
-                    padding: const EdgeInsetsDirectional.only(start: 5),
-                    child: Text(
-                      '+$rest',
-                      style: TextStyle(
-                        color: AppColors.textFaint,
-                        fontSize: 12,
-                      ),
-                    ),
+            child: animate
+                ? AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    curve: Curves.easeOutCubic,
+                    width: stackWidth,
+                    height: badgeSize,
+                    child: stack,
                   )
-                : const SizedBox.shrink(key: ValueKey(0)),
+                : SizedBox(width: stackWidth, height: badgeSize, child: stack),
           ),
+          if (animate)
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 180),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeIn,
+              child: count,
+            )
+          else
+            count,
         ],
       ),
     );
@@ -531,6 +575,7 @@ class _AnimatedWebBadgeState extends State<_AnimatedWebBadge>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
   late final Animation<double> _progress;
+  bool _started = false;
 
   @override
   void initState() {
@@ -546,7 +591,24 @@ class _AnimatedWebBadgeState extends State<_AnimatedWebBadge>
       parent: _controller,
       curve: Interval(delayMs / totalMs, 1.0, curve: Curves.easeOutCubic),
     );
-    _controller.forward();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final still =
+        MediaQuery.disableAnimationsOf(context) ||
+        !TickerMode.valuesOf(context).enabled;
+    if (!_started) {
+      _started = true;
+      if (still) {
+        _controller.value = 1.0;
+      } else {
+        _controller.forward();
+      }
+    } else if (still && !_controller.isCompleted) {
+      _controller.value = 1.0;
+    }
   }
 
   @override

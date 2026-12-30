@@ -41,8 +41,12 @@ class SiteIcons extends ChangeNotifier {
   /// Queued lookups waiting for an in-flight slot, so scrolling quickly past
   /// many turns does not burst dozens of concurrent favicon requests.
   final List<(Uri, String)> _queue = [];
+  final Map<String, Completer<void>> _pending = {};
   int _inFlight = 0;
   static const _maxConcurrent = 6;
+
+  /// Loads cached site icons from disk, once.
+  Future<void> load() => _library.load();
 
   /// [site]'s icon, kept from before or fetched since; null while it is
   /// not there (it is fetched then, once), or when the site has none.
@@ -58,8 +62,38 @@ class SiteIcons extends ChangeNotifier {
   void request(Uri site) {
     final host = site.host.toLowerCase();
     if (host.isEmpty || !_asked.add(host)) return;
+    _pending[host] = Completer<void>();
     _queue.add((site, host));
     _pump();
+  }
+
+  /// Ensures cached site icons are loaded from disk and waits up to [timeout]
+  /// for any requested [sites] that have not finished resolving yet.
+  Future<void> prewarm(
+    Iterable<Uri> sites, {
+    Duration timeout = const Duration(milliseconds: 400),
+  }) async {
+    await _library.load();
+    final pending = <Future<void>>[];
+    final seen = <String>{};
+    for (final site in sites) {
+      final host = site.host.toLowerCase();
+      if (host.isEmpty || !seen.add(host) || _kept(host) != null) continue;
+      request(site);
+      if (_pending[host] case final completer?) {
+        pending.add(completer.future);
+      }
+    }
+    if (pending.isEmpty || timeout <= Duration.zero) return;
+    final timerDone = Completer<void>();
+    final timer = Timer(timeout, () {
+      if (!timerDone.isCompleted) timerDone.complete();
+    });
+    try {
+      await Future.any([Future.wait(pending), timerDone.future]);
+    } finally {
+      timer.cancel();
+    }
   }
 
   void _pump() {
@@ -67,10 +101,14 @@ class SiteIcons extends ChangeNotifier {
       final (site, host) = _queue.removeAt(0);
       _inFlight++;
       unawaited(
-        _lookUp(site, host).whenComplete(() {
-          _inFlight--;
-          _pump();
-        }),
+        _lookUp(site, host).then<void>((_) {}, onError: (_, _) {}).whenComplete(
+          () {
+            _inFlight--;
+            final done = _pending.remove(host);
+            if (done != null && !done.isCompleted) done.complete();
+            _pump();
+          },
+        ),
       );
     }
   }

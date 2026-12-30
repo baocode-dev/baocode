@@ -2,12 +2,18 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:baocode/icons/icon_library.dart';
+import 'package:baocode/icons/icon_storage.dart';
 import 'package:baocode/icons/site_icons.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// A 1×1 GIF: kept as given, never decoded.
 final _gif = Uint8List.fromList([
   ...'GIF89a'.codeUnits, 1, 0, 1, 0, 0, 0, 0, 0x3b, //
+]);
+
+/// A second distinct 1×1 GIF (different SHA-256 so IconLibrary stores it separately).
+final _gif2 = Uint8List.fromList([
+  ...'GIF89a'.codeUnits, 2, 0, 2, 0, 0, 0, 0, 0x3b, //
 ]);
 
 void main() {
@@ -63,4 +69,39 @@ void main() {
     await pumpEventQueue();
     expect(fetched, 1);
   });
+
+  test(
+    'prewarm loads stored icons, waits for fast fetches, and bounds stalls',
+    () async {
+      final storage = MemoryIconStorage();
+      final seed = IconLibrary(storage: storage);
+      await seed.add(_gif, name: 'cached.example');
+
+      final fresh = SiteIcons(
+        library: IconLibrary(storage: storage),
+        fetch: (site, take) async {
+          if (site.host == 'fast.example') {
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            return take(_gif2);
+          }
+          return Completer<IconImage?>().future;
+        },
+      );
+
+      final cachedUri = Uri.parse('https://cached.example');
+      final fastUri = Uri.parse('https://fast.example');
+      final slowUri = Uri.parse('https://slow.example');
+
+      // Before prewarm, disk storage has not been loaded yet.
+      await fresh.prewarm([
+        cachedUri,
+        fastUri,
+        slowUri,
+      ], timeout: const Duration(milliseconds: 80));
+
+      expect(fresh.of(cachedUri)?.name, 'cached.example');
+      expect(fresh.of(fastUri)?.name, 'fast.example');
+      expect(fresh.of(slowUri), isNull);
+    },
+  );
 }

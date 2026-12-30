@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:baocode/chat/chat_feed.dart';
@@ -6,7 +7,9 @@ import 'package:baocode/chat/chat_history_view.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/composer/composer_draft.dart';
+import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/widgets/code_citation.dart';
+import 'package:baocode/chat/widgets/content_image.dart';
 import 'package:baocode/chat/widgets/copy_button.dart';
 import 'package:baocode/chat/widgets/mermaid_code_block.dart';
 import 'package:baocode/chat/widgets/reply_image.dart';
@@ -20,7 +23,9 @@ import 'package:baocode/settings/user_settings.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/workbench_theme.dart' show themeColors;
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 
 class _RecordingSettings extends UserSettings {
   _RecordingSettings() : super('/unused/settings.json');
@@ -506,6 +511,95 @@ flowchart LR
       );
       expect(image, isNull);
     });
+
+    testWidgets(
+      'waits for async FileExistence, FileIcon SVGs, FileImageChip, and ContentImage without shimmer freeze',
+      (tester) async {
+        Uint8List solidPng(int r, int g, int b) {
+          final pic = img.Image(width: 24, height: 24);
+          img.fill(pic, color: img.ColorRgba8(r, g, b, 255));
+          return Uint8List.fromList(img.encodePng(pic));
+        }
+
+        const chipColor = Color(0xFFFF00AA);
+        const inlineColor = Color(0xFF00EEFF);
+        final chipBytes = solidPng(255, 0, 170);
+        final inlineBytes = solidPng(0, 238, 255);
+
+        ChatFileImageCache.clear();
+        addTearDown(ChatFileImageCache.clear);
+
+        final existence = FileExistence((path) async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          return path.endsWith('/lib/main.dart');
+        });
+        addTearDown(existence.dispose);
+
+        late BuildContext captured;
+        await _pump(
+          tester,
+          FileOpenScope(
+            root: '/repo',
+            onOpen: (_) {},
+            existence: existence,
+            readBytes: (path) async {
+              await Future<void>.delayed(const Duration(milliseconds: 25));
+              if (path.endsWith('/chip.png')) return chipBytes;
+              if (path.endsWith('/inline.png')) return inlineBytes;
+              throw StateError('unexpected path: $path');
+            },
+            child: Builder(
+              builder: (context) {
+                captured = context;
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+
+        svg.cache.clear();
+        PaintingBinding.instance.imageCache.clear();
+
+        const markdown = '''
+Updated `lib/main.dart` and attached [shot](chip.png):
+
+![inline preview](inline.png)
+''';
+
+        final stats = await tester.runAsync(() async {
+          final rendered = await renderMarkdownReplyImage(
+            captured,
+            markdown,
+            contentWidth: 640,
+            branding: true,
+          );
+          expect(rendered, isNotNull);
+          return (
+            chip: await _inspectPng(rendered!, targetColor: chipColor),
+            inline: await _inspectPng(rendered, targetColor: inlineColor),
+          );
+        });
+
+        expect(
+          existence.known('/repo/lib/main.dart'),
+          isTrue,
+          reason: 'async FileExistence check must finish before snapshot',
+        );
+        expect(
+          stats!.chip.hasColor,
+          isTrue,
+          reason: 'FileImageChip thumbnail must render real image pixels',
+        );
+        expect(
+          stats.inline.hasColor,
+          isTrue,
+          reason:
+              'MarkdownImage ContentImage must paint image instead of shimmer',
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 
   group('TurnFooter copy-as-image button', () {

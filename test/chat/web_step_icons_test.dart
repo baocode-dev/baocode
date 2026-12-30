@@ -226,11 +226,7 @@ void main() {
       );
 
       final withSite = foldWebIcons(const [
-        ToolCallItem(
-          kind: ToolKind.browser,
-          tool: 'browser_tabs',
-          target: '',
-        ),
+        ToolCallItem(kind: ToolKind.browser, tool: 'browser_tabs', target: ''),
         ToolCallItem(
           kind: ToolKind.browser,
           tool: 'browser_open',
@@ -556,5 +552,54 @@ void main() {
       ]);
       expect(find.text('+5'), findsOneWidget);
     });
+
+    testWidgets(
+      'paints badges at full opacity immediately when TickerMode is disabled or animations are off',
+      (tester) async {
+        SiteIcons.current = await _siteIconsWith(tester, ['dart.dev']);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: TickerMode(
+              enabled: false,
+              child: Scaffold(
+                body: WorkFoldLine(
+                  worked: const Duration(seconds: 20),
+                  edits: (files: 0, added: 0, removed: 0),
+                  webIcons: [
+                    FoldWebSiteIcon(Uri.parse('https://dart.dev')),
+                    const FoldWebSearchIcon(),
+                  ],
+                  expanded: false,
+                  onToggle: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        // Single pump with TickerMode disabled (same as offscreen snapshot).
+        await tester.pump();
+
+        final fades = tester.widgetList<FadeTransition>(
+          find.descendant(
+            of: find.byType(StepWebIcons),
+            matching: find.byType(FadeTransition),
+          ),
+        );
+        expect(fades, hasLength(2));
+        for (final fade in fades) {
+          expect(fade.opacity.value, 1.0);
+        }
+        // AnimatedSwitcher is bypassed so updates cannot freeze at opacity 0.
+        expect(
+          find.descendant(
+            of: find.byType(StepWebIcons),
+            matching: find.byType(AnimatedSwitcher),
+          ),
+          findsNothing,
+        );
+      },
+    );
   });
 }

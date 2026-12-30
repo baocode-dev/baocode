@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart' show SynchronousFuture, listEquals;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
@@ -238,8 +238,19 @@ class FileExistence extends ChangeNotifier {
 
   final Map<String, bool> _known = {};
   final Set<String> _asking = {};
+  Completer<void>? _idle;
   bool _notifying = false;
   bool _disposed = false;
+
+  /// Whether any file-existence probes or listener notifications are in flight.
+  bool get hasPending => _asking.isNotEmpty || _notifying;
+
+  /// Completes once all currently in-flight probes (and any queued listener
+  /// notifications) have settled.
+  Future<void> waitForPending() {
+    if (!hasPending) return SynchronousFuture<void>(null);
+    return (_idle ??= Completer<void>()).future;
+  }
 
   /// Whether [path] exists: null until known, asked then.
   bool? known(String path) {
@@ -251,7 +262,11 @@ class FileExistence extends ChangeNotifier {
         check(path).then((found) => found, onError: (_) => false).then((found) {
           _asking.remove(path);
           _known[path] = found;
-          if (found) _notifySoon();
+          if (found) {
+            _notifySoon();
+          } else {
+            _completeIdleIfReady();
+          }
         }),
       );
     }
@@ -264,12 +279,24 @@ class FileExistence extends ChangeNotifier {
     scheduleMicrotask(() {
       _notifying = false;
       if (!_disposed) notifyListeners();
+      _completeIdleIfReady();
     });
+  }
+
+  void _completeIdleIfReady() {
+    if (!hasPending) {
+      final idle = _idle;
+      _idle = null;
+      if (idle != null && !idle.isCompleted) idle.complete();
+    }
   }
 
   @override
   void dispose() {
     _disposed = true;
+    _asking.clear();
+    _notifying = false;
+    _completeIdleIfReady();
     super.dispose();
   }
 }
