@@ -79,7 +79,7 @@ class _HistoryStubKernel implements AgentKernel, LoadsHistory {
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void dispose() {
@@ -87,9 +87,7 @@ class _HistoryStubKernel implements AgentKernel, LoadsHistory {
   }
 }
 
-(ChatSession, _HistoryStubKernel) _makeSession({
-  bool loadingHistory = false,
-}) {
+(ChatSession, _HistoryStubKernel) _makeSession({bool loadingHistory = false}) {
   late final _HistoryStubKernel kernel;
   late final KernelDescriptor descriptor;
   descriptor = KernelDescriptor(

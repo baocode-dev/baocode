@@ -120,6 +120,12 @@ abstract final class SessionTools {
   /// What was sent lately, by whom to whom: the same task not sent twice.
   static final Map<(String?, String), (String, DateTime)> _sent = {};
 
+  /// Delay before an idle background `session_new` conversation with no
+  /// attached UI view (`hasView == false`) automatically releases its kernel
+  /// runtime to reclaim memory and MCP child processes (overridable in tests).
+  @visibleForTesting
+  static Duration backgroundIdleReleaseDelay = const Duration(seconds: 60);
+
   /// Worktrees created via `session_new`, by thread, for `session_merge`.
   static final Map<AgentThread, ({String path, String branch})> _worktrees =
       Map.identity();
@@ -1152,6 +1158,7 @@ abstract final class SessionTools {
                 : '$worktreeNote\n\n$text',
             extraNote: handAsGoal ? worktreeNote : null,
           );
+          _reports?.trackBackgroundSession(thread);
           return [
             'Started: ${idOf(thread)} in ${project.name}'
                 '${switch (_modelOf(thread)) {
@@ -2268,10 +2275,83 @@ class _Reports {
   final List<(String, AgentThread, ({String text, String note}))> _undelivered =
       [];
 
+  /// Non-orchestrator background conversations spawned via `session_new` that
+  /// should release their idle kernel runtime once out of view.
+  final Set<AgentThread> _backgroundOwned = Set.identity();
+  final Map<AgentThread, Timer> _idleReleaseTimers = Map.identity();
+  bool _disposed = false;
+
   void follow(String by, AgentThread thread) {
     (mine[by] ??= {}).add(thread);
     (_told[thread] ??= {}).add(by);
     _was[thread] = _State.sent;
+    _cancelBackgroundRelease(thread);
+  }
+
+  void trackBackgroundSession(AgentThread thread) {
+    if (_disposed || workspace.isOrchestratorWorkerThread(thread)) return;
+    _backgroundOwned.add(thread);
+    _cancelBackgroundRelease(thread);
+    _syncBackgroundIdleRelease(thread, workspace.threads.toSet());
+  }
+
+  void _cancelBackgroundRelease(AgentThread thread) {
+    _idleReleaseTimers.remove(thread)?.cancel();
+  }
+
+  void _syncBackgroundIdleRelease(
+    AgentThread thread,
+    Set<AgentThread> liveThreads,
+  ) {
+    if (_disposed ||
+        !liveThreads.contains(thread) ||
+        thread.archived ||
+        workspace.isOrchestratorWorkerThread(thread) ||
+        !thread.isOpen ||
+        thread.session.isDisposed) {
+      _cancelBackgroundRelease(thread);
+      _backgroundOwned.remove(thread);
+      return;
+    }
+    final session = thread.session;
+    final state = SessionTools._stateOf(thread);
+    final busyOrViewed =
+        state == _State.running ||
+        state == _State.sent ||
+        state == _State.waiting ||
+        session.pendingInteraction != null ||
+        session.hasView;
+    if (busyOrViewed) {
+      _cancelBackgroundRelease(thread);
+      return;
+    }
+    if (_idleReleaseTimers.containsKey(thread)) return;
+    _idleReleaseTimers[thread] = Timer(
+      SessionTools.backgroundIdleReleaseDelay,
+      () {
+        _idleReleaseTimers.remove(thread);
+        if (_disposed) return;
+        if (!workspace.threads.contains(thread) || thread.archived) {
+          _backgroundOwned.remove(thread);
+          return;
+        }
+        if (!thread.isOpen || thread.session.isDisposed) {
+          _backgroundOwned.remove(thread);
+          return;
+        }
+        final currentSession = thread.session;
+        final currentState = SessionTools._stateOf(thread);
+        if (currentSession.hasView ||
+            currentSession.isStreaming ||
+            currentSession.pendingInteraction != null ||
+            currentState == _State.running ||
+            currentState == _State.sent ||
+            currentState == _State.waiting) {
+          return;
+        }
+        currentSession.release();
+      },
+    );
   }
 
   void unfollow(String by, AgentThread thread) {
@@ -2300,6 +2380,8 @@ class _Reports {
 
   void unwatch(AgentThread thread) {
     _forget(thread);
+    _cancelBackgroundRelease(thread);
+    _backgroundOwned.remove(thread);
     _undelivered.removeWhere((report) => identical(report.$2, thread));
     for (final set in mine.values) {
       set.remove(thread);
@@ -2341,6 +2423,12 @@ class _Reports {
       }
     }
     if (_told.isNotEmpty) _look();
+    if (_backgroundOwned.isNotEmpty) {
+      final liveThreads = workspace.threads.toSet();
+      for (final thread in List.of(_backgroundOwned)) {
+        _syncBackgroundIdleRelease(thread, liveThreads);
+      }
+    }
     if (_undelivered.isNotEmpty) scheduleMicrotask(_deliver);
   }
 
@@ -2416,7 +2504,15 @@ class _Reports {
     }
   }
 
-  void dispose() => workspace.removeListener(_changed);
+  void dispose() {
+    _disposed = true;
+    for (final timer in _idleReleaseTimers.values) {
+      timer.cancel();
+    }
+    _idleReleaseTimers.clear();
+    _backgroundOwned.clear();
+    workspace.removeListener(_changed);
+  }
 }
 
 enum _CallerMatch { none, exact, prefix }

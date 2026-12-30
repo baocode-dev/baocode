@@ -65,4 +65,12 @@ class ScheduledJobs {
 
   /// The CLI took up a prompt of its own: a loop's round come, if one was.
   void woke() => _wakeup = false;
+
+  /// Clears all in-process scheduled jobs and pending wakeups when the
+  /// underlying CLI process is torn down or exits.
+  void clear() {
+    _jobs.clear();
+    _calls.clear();
+    _wakeup = false;
+  }
 }

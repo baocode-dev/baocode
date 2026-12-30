@@ -158,7 +158,7 @@ class _FakePluginKernel
   void restart() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void dispose() {

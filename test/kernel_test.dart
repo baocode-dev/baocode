@@ -5857,6 +5857,244 @@ void main() {
       kernel.dispose();
     });
 
+    test('release(force: true) tears down immediately while busy, with '
+        'background tasks, scheduled jobs, or in-flight launch, and clears '
+        'scheduled jobs for subsequent graceful release', () async {
+      final clis = <FakeCli>[];
+      final kernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: '/p'),
+        start: (_) async {
+          final next = FakeCli();
+          clis.add(next);
+          return next;
+        },
+      );
+      addTearDown(kernel.dispose);
+      final transcript = Transcript();
+      kernel.events.listen(transcript.apply);
+
+      // Start a turn, register a background task AND a scheduled job, and keep
+      // the turn active (no `result` pushed yet).
+      kernel.send(const KernelTurn(id: 'u1', text: 'do work'));
+      await pumpEventQueue();
+      final cli = clis.single;
+      cli
+        ..push({
+          'type': 'system',
+          'subtype': 'task_started',
+          'task_id': 'bg-force-1',
+          'task_type': 'local_bash',
+          'description': 'Long server',
+          'is_backgrounded': true,
+        })
+        ..push({
+          'type': 'assistant',
+          'parent_tool_use_id': null,
+          'message': {
+            'id': 'msg-cron',
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'toolu_cron',
+                'name': 'CronCreate',
+                'input': {
+                  'cron': '0 23 * * *',
+                  'prompt': 'ping',
+                  'recurring': false,
+                },
+              },
+            ],
+          },
+        })
+        ..push({
+          'type': 'user',
+          'parent_tool_use_id': null,
+          'message': {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 'toolu_cron',
+                'content': 'ok',
+              },
+            ],
+          },
+          'tool_use_result': {'id': 'job-force-1'},
+        });
+      await pumpEventQueue();
+
+      // Graceful release defers because turn, background task, and cron are active.
+      kernel.release();
+      expect(cli.closed, isFalse);
+
+      // Forced release tears down immediately despite busy turn/tasks/cron.
+      kernel.release(force: true);
+      await pumpEventQueue();
+      expect(cli.closed, isTrue);
+      expect(transcript.activeTurn, isNull);
+      expect(kernel.health.status, KernelHealthStatus.idle);
+      expect(
+        transcript.tasks.single,
+        isA<KernelTask>()
+            .having((t) => t.id, 'id', 'bg-force-1')
+            .having((t) => t.status, 'status', CommandStatus.failed),
+      );
+
+      // Restarting on a new turn after force release must NOT be pinned alive
+      // by stale CronCreate state: graceful release tears down immediately.
+      kernel.send(const KernelTurn(id: 'u2', text: 'fresh turn'));
+      await pumpEventQueue();
+      expect(clis, hasLength(2));
+      clis.last.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+      });
+      await pumpEventQueue();
+      kernel.release();
+      expect(clis.last.closed, isTrue);
+
+      // In-flight launch cancelled by release(force: true): late transport is
+      // immediately closed and never leaves the kernel in `failed` health.
+      final launchGate = Completer<ClaudeCodeTransport>();
+      final launchingKernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: '/p'),
+        start: (_) => launchGate.future,
+      );
+      addTearDown(launchingKernel.dispose);
+
+      launchingKernel.send(const KernelTurn(id: 'u-start', text: 'boot'));
+      await pumpEventQueue();
+      launchingKernel.release(force: true);
+      expect(launchingKernel.health.status, KernelHealthStatus.idle);
+
+      final lateCli = FakeCli();
+      launchGate.complete(lateCli);
+      await pumpEventQueue();
+      expect(lateCli.closed, isTrue);
+      expect(launchingKernel.health.status, KernelHealthStatus.idle);
+    });
+
+    test('release(force: true) drains duringTurn and pendingWrites queued '
+        'prompts so _busy clears and later graceful release works', () async {
+      // Case A: prompt already written to old CLI in duringTurn queue.
+      final clis = <FakeCli>[];
+      final kernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: '/p'),
+        start: (_) async {
+          final next = FakeCli();
+          clis.add(next);
+          return next;
+        },
+      );
+      addTearDown(kernel.dispose);
+      final events = <KernelEvent>[];
+      kernel.events.listen(events.add);
+
+      kernel.send(const KernelTurn(id: 'u1', text: 'first'));
+      await pumpEventQueue();
+      // Queue a follow-up while u1 is active (written to CLI).
+      kernel.send(const KernelTurn(id: 'u2', text: 'queued during turn'));
+      await pumpEventQueue();
+
+      kernel.release(force: true);
+      await pumpEventQueue();
+      expect(clis.first.closed, isTrue);
+      expect(
+        events.whereType<ItemRemoved>().any(
+          (e) => e.id == 'u2' && e.hold != null,
+        ),
+        isTrue,
+      );
+
+      // Next turn finishes cleanly and graceful release MUST succeed (proving
+      // `_queued` was emptied and `_busy` is false).
+      kernel.send(const KernelTurn(id: 'u3', text: 'after force'));
+      await pumpEventQueue();
+      expect(clis, hasLength(2));
+      clis.last.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+      });
+      await pumpEventQueue();
+      kernel.release();
+      expect(clis.last.closed, isTrue);
+
+      // Case B: prompts still in `_pendingWrites` while launch is in flight.
+      final gate = Completer<ClaudeCodeTransport>();
+      final pendingClis = <FakeCli>[];
+      final pendingKernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(cwd: '/p'),
+        start: (_) async {
+          if (pendingClis.isEmpty) {
+            final first = await gate.future;
+            pendingClis.add(first as FakeCli);
+            return first;
+          }
+          final next = FakeCli();
+          pendingClis.add(next);
+          return next;
+        },
+      );
+      addTearDown(pendingKernel.dispose);
+      final pendingEvents = <KernelEvent>[];
+      pendingKernel.events.listen(pendingEvents.add);
+
+      pendingKernel.send(const KernelTurn(id: 'p1', text: 'boot turn'));
+      pendingKernel.send(const KernelTurn(id: 'p2', text: 'queued pending'));
+      await pumpEventQueue();
+
+      pendingKernel.release(force: true);
+      await pumpEventQueue();
+      expect(
+        pendingEvents.whereType<ItemRemoved>().any(
+          (e) => e.id == 'p2' && e.hold != null,
+        ),
+        isTrue,
+      );
+      final lateCli = FakeCli();
+      gate.complete(lateCli);
+      await pumpEventQueue();
+      expect(lateCli.closed, isTrue);
+
+      // Follow-up turn starts a fresh CLI and graceful release works cleanly.
+      pendingKernel.send(const KernelTurn(id: 'p3', text: 'fresh'));
+      await pumpEventQueue();
+      expect(pendingClis, hasLength(2));
+      pendingClis.last.push({
+        'type': 'result',
+        'subtype': 'success',
+        'is_error': false,
+      });
+      await pumpEventQueue();
+      pendingKernel.release();
+      expect(pendingClis.last.closed, isTrue);
+    });
+
+    test('deferred release triggers when turn ends even without '
+        'session_state_changed idle event', () async {
+      final cli = FakeCli();
+      final (:kernel, transcript: _, events: _) = claude(cli);
+      addTearDown(kernel.dispose);
+
+      kernel.send(const KernelTurn(id: 'u1', text: 'work'));
+      await pumpEventQueue();
+      // Busy turn -> graceful release sets _releaseWanted and waits.
+      kernel.release();
+      expect(cli.closed, isFalse);
+
+      // Turn ends via `result` without any `session_state_changed: idle`.
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await pumpEventQueue();
+      expect(cli.closed, isTrue);
+    });
+
     test(
       'renamed in the CLI (/rename): told; the names sent, not (#171)',
       () async {
@@ -10529,7 +10767,7 @@ class _FakeQueueKernel
   void restart() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void send(KernelTurn turn) {

@@ -494,7 +494,7 @@ class _FakeKernel
   @override
   void prepare() {}
   @override
-  void release() {}
+  void release({bool force = false}) {}
   @override
   void dispose() => closeEvents();
 }
@@ -552,9 +552,7 @@ _ShotPluginManager _buildPluginsViewManager(
       ),
     },
     configs: const {
-      'codex': {
-        'binaryPath': '/usr/local/bin/codex',
-      },
+      'codex': {'binaryPath': '/usr/local/bin/codex'},
     },
     healthCheck: (id) async => PluginHealthCheck(
       status: KernelHealthStatus.ready,

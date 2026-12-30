@@ -143,8 +143,11 @@ class _FakeKernel
   final _stopped = Completer<void>();
   final List<KernelTurn> receivedTurns = [];
   final List<(String, InteractionAnswer)> answers = [];
+  final List<bool> releaseCalls = [];
   int cancelCalls = 0;
   int _seq = 0;
+
+  int get forceReleaseCalls => releaseCalls.where((f) => f).length;
 
   @override
   Stream<KernelEvent> get events => _events.stream;
@@ -257,7 +260,10 @@ class _FakeKernel
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {
+    releaseCalls.add(force);
+    if (force) finishLastTurn();
+  }
 
   @override
   void dispose() {
@@ -369,6 +375,7 @@ void main() {
     void setupWorkspace({
       Duration stallDelay = const Duration(milliseconds: 40),
       Duration liveThrottleDuration = const Duration(milliseconds: 120),
+      Duration doneIdleReleaseDelay = const Duration(seconds: 15),
       String? coordInitialModel,
       String coordInitialEffort = 'high',
       Set<String> restartingModels = const {},
@@ -434,6 +441,7 @@ void main() {
         cwd: '/repo',
         stallDelay: stallDelay,
         liveThrottleDuration: liveThrottleDuration,
+        doneIdleReleaseDelay: doneIdleReleaseDelay,
       );
       runtime = OrchestratorRuntime(
         host: host,
@@ -2909,6 +2917,180 @@ void main() {
       await runtime.postMessage(from: '指挥官', text: 'reopen without mentions');
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(spawnedKernels.length, beforeCloseQueue);
+    });
+
+    test('recordKill force-releases both streaming and idle workers while '
+        'keeping transcript history open', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 30));
+      final project = workspace.projectAt('/repo');
+      final busyThread = workspace.startAgent(project, hideFromSidebar: true);
+      busyThread.session;
+      final busyKernel = spawnedKernels.last;
+      final idleThread = workspace.startAgent(project, hideFromSidebar: true);
+      idleThread.session;
+      final idleKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: 'busy-w',
+        sessionId: busyKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Busy work',
+      );
+      host.attachWorkerThread('busy-w', busyThread);
+      await runtime.recordSpawn(
+        name: 'idle-w',
+        sessionId: idleKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Idle work',
+      );
+      host.attachWorkerThread('idle-w', idleThread);
+
+      busyThread.session.send(const ComposerMessage(text: 'working'));
+      await Future<void>.delayed(Duration.zero);
+      expect(busyThread.session.isStreaming, isTrue);
+      expect(idleThread.session.isStreaming, isFalse);
+
+      await runtime.recordKill('busy-w', reason: 'done');
+      await runtime.recordKill('idle-w', reason: 'cleanup');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(busyKernel.cancelCalls, 1);
+      expect(busyKernel.forceReleaseCalls, 1);
+      expect(idleKernel.cancelCalls, 0);
+      expect(idleKernel.forceReleaseCalls, 1);
+      // Threads remain open so transcripts stay inspectable in the UI.
+      expect(busyThread.isOpen, isTrue);
+      expect(idleThread.isOpen, isTrue);
+    });
+
+    test('pause, stopAll, replacement, board close, and runtime dispose all '
+        'force-release live workers', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 30));
+      final project = workspace.projectAt('/repo');
+      final w1Thread = workspace.startAgent(project, hideFromSidebar: true);
+      w1Thread.session;
+      final w1Kernel = spawnedKernels.last;
+      final w2Thread = workspace.startAgent(project, hideFromSidebar: true);
+      w2Thread.session;
+      final w2Kernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: 'w1',
+        sessionId: w1Kernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'W1',
+      );
+      host.attachWorkerThread('w1', w1Thread);
+      await runtime.recordSpawn(
+        name: 'w2',
+        sessionId: w2Kernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'W2',
+      );
+      host.attachWorkerThread('w2', w2Thread);
+
+      // 1. pauseMember force-releases the worker even when idle.
+      await runtime.pauseMember('w1');
+      await Future<void>.delayed(Duration.zero);
+      expect(w1Kernel.forceReleaseCalls, 1);
+      expect(w1Thread.isOpen, isTrue);
+
+      // 2. stopAllMembers force-releases every attached worker.
+      host.stopAllMembers();
+      expect(w1Kernel.forceReleaseCalls, 2);
+      expect(w2Kernel.forceReleaseCalls, 1);
+
+      // 3. Cross-kernel replacement force-releases the replaced worker.
+      await host.switchMemberModel(
+        member: runtime.snapshot.memberByNameOrSession('w1')!,
+        agentId: 'codex',
+        modelId: 'gpt-5.4-codex',
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(w1Kernel.forceReleaseCalls, 3);
+      final w1Replacement = spawnedKernels.last;
+      expect(w1Replacement.forceReleaseCalls, 0);
+
+      // 4. Closing the board force-releases all live workers once.
+      await runtime.postMessage(from: '指挥官', text: '[done] wrap up');
+      await Future<void>.delayed(Duration.zero);
+      expect(w1Replacement.forceReleaseCalls, 1);
+      expect(w2Kernel.forceReleaseCalls, 2);
+
+      // Duplicate board-changed notification while still closed does not spam.
+      host.notifyBoardChanged();
+      expect(w1Replacement.forceReleaseCalls, 1);
+      expect(w2Kernel.forceReleaseCalls, 2);
+
+      // 5. Reopen board and verify runtime.dispose() (detachRuntime) releases.
+      await runtime.postMessage(from: '指挥官', text: 'reopen');
+      await Future<void>.delayed(Duration.zero);
+      runtime.dispose();
+      expect(w1Replacement.forceReleaseCalls, 2);
+      expect(w2Kernel.forceReleaseCalls, 3);
+    });
+
+    test('worker [done] schedules graceful idle auto-release and cancels when '
+        'viewed or woken', () async {
+      setupWorkspace(
+        stallDelay: const Duration(seconds: 30),
+        doneIdleReleaseDelay: const Duration(milliseconds: 40),
+      );
+      final project = workspace.projectAt('/repo');
+      final wAutoThread = workspace.startAgent(project, hideFromSidebar: true);
+      wAutoThread.session;
+      final wAutoKernel = spawnedKernels.last;
+      final wViewedThread = workspace.startAgent(
+        project,
+        hideFromSidebar: true,
+      );
+      wViewedThread.session;
+      final wViewedKernel = spawnedKernels.last;
+      final wWokenThread = workspace.startAgent(project, hideFromSidebar: true);
+      wWokenThread.session;
+      final wWokenKernel = spawnedKernels.last;
+
+      for (final entry in [
+        ('auto', wAutoThread, wAutoKernel),
+        ('viewed', wViewedThread, wViewedKernel),
+        ('woken', wWokenThread, wWokenKernel),
+      ]) {
+        await runtime.recordSpawn(
+          name: entry.$1,
+          sessionId: entry.$3.sessionId!,
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: entry.$1,
+        );
+        host.attachWorkerThread(entry.$1, entry.$2);
+      }
+
+      // Attach a UI view to `viewed` so it is not auto-released while open.
+      wViewedThread.session.attach();
+      addTearDown(wViewedThread.session.detach);
+
+      await runtime.postMessage(from: 'auto', text: '[done] finished');
+      await runtime.postMessage(from: 'viewed', text: '[done] finished');
+      await runtime.postMessage(from: 'woken', text: '[done] finished');
+
+      // Wake `woken` before the idle timer fires.
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await runtime.postMessage(from: '指挥官', text: '@woken follow up');
+
+      // Wait past doneIdleReleaseDelay.
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      // `auto` received graceful release(force: false).
+      expect(wAutoKernel.releaseCalls, [false]);
+      expect(wAutoKernel.forceReleaseCalls, 0);
+      // `viewed` has an attached UI view -> skipped.
+      expect(wViewedKernel.releaseCalls, isEmpty);
+      // `woken` is actively working again -> timer cancelled, not released.
+      expect(wWokenKernel.releaseCalls, isEmpty);
     });
   });
 }

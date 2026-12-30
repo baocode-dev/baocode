@@ -30,14 +30,38 @@ class StdioTransport extends McpTransport {
     this.arguments = const [],
     this.environment = const {},
     this.workingDirectory,
-  });
+    Future<Process> Function(
+      String executable,
+      List<String> arguments, {
+      String? workingDirectory,
+      Map<String, String>? environment,
+      bool includeParentEnvironment,
+      bool runInShell,
+    })?
+    startProcess,
+    WindowsChildJob? Function(int pid)? attachChildJob,
+  }) : _startProcess = startProcess ?? Process.start,
+       _attachChildJob = attachChildJob ?? WindowsChildJob.attach;
 
   final String command;
   final List<String> arguments;
   final Map<String, String> environment;
   final String? workingDirectory;
+  final Future<Process> Function(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+    bool includeParentEnvironment,
+    bool runInShell,
+  })
+  _startProcess;
+  final WindowsChildJob? Function(int pid) _attachChildJob;
 
   Process? _process;
+  WindowsChildJob? _childJob;
+  bool _closed = false;
+  Future<void>? _closing;
   final StreamController<Map<String, Object?>> _messages =
       StreamController.broadcast();
   final List<String> _stderr = [];
@@ -50,7 +74,8 @@ class StdioTransport extends McpTransport {
 
   @override
   Future<void> start() async {
-    final process = await Process.start(
+    if (_closed) throw const JsonRpcError('Transport closed');
+    final process = await _startProcess(
       command,
       arguments,
       environment: environment,
@@ -58,8 +83,37 @@ class StdioTransport extends McpTransport {
       workingDirectory: workingDirectory,
       runInShell: Platform.isWindows,
     );
+    final childJob = _attachChildJob(process.pid);
+    if (childJob == null) {
+      trackManagedChildProcess(process.pid);
+    }
+    if (_closed) {
+      // Closed while Process.start was in flight: snapshot descendants before
+      // closing stdin so a launcher (e.g. `npx`/`sh`) exiting on EOF cannot
+      // orphan grandchildren, terminate any Windows child job atomically, close
+      // stdin with a strict bound, and force-kill the process tree.
+      final snapshot = snapshotProcessTreeSync(process.pid);
+      childJob?.terminateAndClose();
+      try {
+        await process.stdin
+            .close()
+            .timeout(const Duration(milliseconds: 500))
+            .catchError((Object _) {});
+      } on Object {
+        // Gone already.
+      }
+      await killTree(
+        process.pid,
+        force: true,
+        exited: process.exitCode.then<void>((_) {}),
+        initialSnapshot: snapshot,
+        childJob: childJob,
+      );
+      if (!_messages.isClosed) unawaited(_messages.close());
+      throw const JsonRpcError('Transport closed');
+    }
     _process = process;
-    trackManagedChildProcess(process.pid);
+    _childJob = childJob;
     process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .transform(const LineSplitter())
@@ -90,6 +144,10 @@ class StdioTransport extends McpTransport {
     unawaited(
       process.exitCode.then((code) {
         if (code != 0) _note('Process exited with code $code');
+        if (identical(_childJob, childJob)) {
+          _childJob = null;
+          childJob?.close();
+        }
       }),
     );
   }
@@ -102,15 +160,26 @@ class StdioTransport extends McpTransport {
   @override
   Future<void> send(Map<String, Object?> message) async {
     final process = _process;
-    if (process == null) throw const JsonRpcError('Not started');
+    if (process == null || _closed) throw const JsonRpcError('Not started');
     process.stdin.writeln(jsonEncode(message));
   }
 
   @override
-  Future<void> close() async {
+  Future<void> close() {
+    _closed = true;
+    return _closing ??= _closeImpl();
+  }
+
+  Future<void> _closeImpl() async {
     final process = _process;
+    final childJob = _childJob;
     _process = null;
-    if (process == null) return;
+    _childJob = null;
+    if (process == null) {
+      childJob?.terminateAndClose();
+      if (!_messages.isClosed) unawaited(_messages.close());
+      return;
+    }
     // Snapshot descendants before closing stdin so an MCP launcher (e.g.
     // `npx` or `cmd.exe`) exiting quickly cannot orphan its `node` server.
     final snapshot = snapshotProcessTreeSync(process.pid);
@@ -123,13 +192,16 @@ class StdioTransport extends McpTransport {
       const Duration(seconds: 2),
       onTimeout: () => -1,
     );
+    childJob?.terminateAndClose();
     if (exited == -1 || !snapshot.isEmpty) {
       await killTree(
         process.pid,
         exited: process.exitCode.then<void>((_) {}),
         initialSnapshot: snapshot,
+        childJob: childJob,
       );
     }
+    if (!_messages.isClosed) unawaited(_messages.close());
   }
 }
 

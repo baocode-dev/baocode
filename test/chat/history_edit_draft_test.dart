@@ -966,7 +966,7 @@ class _AsyncFakeKernel
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   Future<void> get stopped => Future.value();

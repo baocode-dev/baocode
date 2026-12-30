@@ -953,16 +953,25 @@ class ClaudeCodeKernel
   QueuedMessages get _queuedMessages =>
       _workspace?.queuedMessages ?? QueuedMessages.current();
 
+  /// Monotonic generation incremented in [_teardown] so an in-flight [_launch]
+  /// cancelled by `release(force: true)` or [dispose] closes its late transport
+  /// and never attaches stale state or overwrites [KernelHealth.idle].
+  int _launchGeneration = 0;
+
   /// Starts the process, if not yet, and waits until it is ready.
   Future<void> _ensureStarted() {
     if (_disposed) return Future.error(StateError('disposed'));
     if (_running) return Future.value();
-    return _starting ??= _launch().whenComplete(() {
-      _starting = null;
+    if (_starting case final active?) return active;
+    final launchGen = _launchGeneration;
+    late final Future<void> run;
+    run = _launch(launchGen: launchGen).whenComplete(() {
+      if (identical(_starting, run)) _starting = null;
       // Out of view while it started: freed now, unless a message sent
       // meanwhile has it at work.
       if (_releaseWanted) release();
     });
+    return _starting = run;
   }
 
   /// What a process started now is on: the provider, the model as it is
@@ -1008,10 +1017,14 @@ class ClaudeCodeKernel
     );
   }
 
-  Future<void> _launch({int sdkToolsRetries = 0}) async {
+  Future<void> _launch({int sdkToolsRetries = 0, int? launchGen}) async {
+    final gen = launchGen ?? _launchGeneration;
+    bool stale() => _disposed || _launchGeneration != gen;
     await _history;
+    if (stale()) return;
     // One process at a time on a session: the last one, if restarted.
     await _stopped;
+    if (stale()) return;
     _setHealth(const KernelHealth(KernelHealthStatus.starting));
     try {
       final pluginManager = KernelPluginManager.current;
@@ -1024,7 +1037,7 @@ class ClaudeCodeKernel
                 _resolveCustom(picked) == null);
         if (wantsPlugin) {
           await pluginManager.ready;
-          if (_disposed) return;
+          if (stale()) return;
         }
       }
       // On a provider of the user's: its model as it is asked for, the
@@ -1055,6 +1068,7 @@ class ClaudeCodeKernel
             detail: '$error',
           );
         }
+        if (stale()) return;
       }
       final workspace = _workspace;
       final parentSessionId = workspace?.parentSessionId?.trim();
@@ -1159,7 +1173,7 @@ class ClaudeCodeKernel
           },
         ),
       );
-      if (_disposed) {
+      if (stale()) {
         transport.close();
         return;
       }
@@ -1246,6 +1260,7 @@ class ClaudeCodeKernel
             'hooks': _editHooks,
         }),
       );
+      if (stale() || !identical(_control, control)) return;
       String? lastInitMode;
       while (_mode != _cliMode && _mode != lastInitMode) {
         final targetMode = _mode;
@@ -1257,7 +1272,7 @@ class ClaudeCodeKernel
           final response = await control.request('set_permission_mode', {
             'mode': targetMode,
           });
-          if (!identical(_control, control) || _disposed) return;
+          if (!identical(_control, control) || stale()) return;
           if (epoch == _modeEpoch) {
             if (response['mode'] case final String reported) {
               _reported(reported);
@@ -1285,13 +1300,14 @@ class ClaudeCodeKernel
           sdkToolsRetries: sdkToolsDrifted
               ? sdkToolsRetries + 1
               : sdkToolsRetries,
+          launchGen: _launchGeneration,
         );
       }
       _setHealth(KernelHealth.ready);
       // Re-sync any mode switch that happened while startup completed.
       if (_mode != _cliMode) {
         await _enqueueModeSync();
-        if (!identical(_control, control) || _disposed) return;
+        if (!identical(_control, control) || stale()) return;
       }
       // Switched since it was started.
       _applySwitches();
@@ -1319,9 +1335,11 @@ class ClaudeCodeKernel
         await control
             .request('rename_session', {'title': title, 'source': 'host'})
             .catchError((_) => const <String, Object?>{});
+        if (stale() || !identical(_control, control)) return;
       }
       _syncContextWindow();
     } on ClaudeUnavailable catch (error) {
+      if (stale()) return;
       _fail(
         error.message,
         error.detail,
@@ -1333,11 +1351,13 @@ class ClaudeCodeKernel
       );
       rethrow;
     } on ControlError catch (error) {
+      if (stale()) return;
       // Too old: a newer one, if there is one, started in its place.
       if (_tooOldExit case (final executable, final stderr)?) {
         _tooOldExit = null;
-        if (!_disposed && await _rejectTooOld!(_cwd, executable)) {
-          return _launch();
+        if (!stale() && await _rejectTooOld!(_cwd, executable)) {
+          if (stale()) return;
+          return _launch(launchGen: _launchGeneration);
         }
         _failExit(stderr, executable);
       }
@@ -1378,7 +1398,11 @@ class ClaudeCodeKernel
     _cancelWatchdogTurnId = null;
   }
 
-  void _teardown() {
+  void _teardown({bool cancelLaunch = false}) {
+    if (cancelLaunch) {
+      _launchGeneration++;
+      _starting = null;
+    }
     _clearCancelWatchdog();
     _usage?.close();
     _usage = null;
@@ -1401,6 +1425,7 @@ class ClaudeCodeKernel
     _interruptSparesBackground = false;
     _cliWorking = false;
     _releaseWanted = false;
+    _scheduled.clear();
   }
 
   /// Writes still waiting for the CLI. A provider switch can resubmit an id.
@@ -1567,7 +1592,7 @@ class ClaudeCodeKernel
 
   @override
   void restart() {
-    _teardown();
+    _teardown(cancelLaunch: true);
     _translator.endTasks();
     _setHealth(KernelHealth.idle);
     prepare();
@@ -1590,8 +1615,61 @@ class ClaudeCodeKernel
   ///
   /// Not with jobs scheduled (CronCreate, ScheduleWakeup): they live in the
   /// process, and would not come (#994).
+  ///
+  /// When [force] is true, bypasses [_busy] and scheduled-job deferral to tear
+  /// down the underlying transport/process tree immediately (used when a
+  /// background worker is killed, paused, replaced, or its board closes).
   @override
-  void release() {
+  void release({bool force = false}) {
+    if (_disposed) return;
+    if (force) {
+      _releaseWanted = false;
+      _pendingWrites.clear();
+      _scheduled.clear();
+      final hadRuntime = _transport != null || _starting != null;
+      if (hadRuntime) {
+        _teardown(cancelLaunch: true);
+        _translator.endTasks();
+        _setHealth(KernelHealth.idle);
+      }
+      if (_turn != null) {
+        _stoppedTurns.add(_turn!);
+        _endTurn(interrupted: true);
+      }
+      if (_permissions.isNotEmpty) {
+        for (final MapEntry(key: id, value: permission) in [
+          ..._permissions.entries,
+        ]) {
+          _permissions.remove(id);
+          emit(InteractionResolved(nextSeq, id));
+          if (permission.sdk case final sdk? when !sdk.isCompleted) {
+            sdk.complete(null);
+          }
+        }
+      }
+      if (_queued.isNotEmpty) {
+        // The underlying process is already gone; drain every queued prompt
+        // directly instead of relying on `_holdQueuedAfterError()` (which
+        // requires `_running == true` to cancel backend-queued entries).
+        final dropped = _queued.toList();
+        _queued.clear();
+        _held.clear();
+        _holdingOnError.clear();
+        for (final id in dropped) {
+          emit(
+            ItemRemoved(
+              nextSeq,
+              id,
+              hold: switch (_sent[id]) {
+                final turn? => _sentItem(turn),
+                null => null,
+              },
+            ),
+          );
+        }
+      }
+      return;
+    }
     if (_busy || _scheduled.pending) {
       _releaseWanted = true;
       return;
@@ -1665,7 +1743,7 @@ class ClaudeCodeKernel
     _live.remove(this);
     _cancelSdkCalls();
     _stopFollowing();
-    _teardown();
+    _teardown(cancelLaunch: true);
     closeEvents();
   }
 
@@ -2166,6 +2244,13 @@ class ClaudeCodeKernel
         finishedAt: DateTime.now(),
       ),
     );
+    if (_releaseWanted && !_busy && !_scheduled.pending) {
+      scheduleMicrotask(() {
+        if (!_disposed && _releaseWanted && !_busy && !_scheduled.pending) {
+          release();
+        }
+      });
+    }
   }
 
   void _cancelTurn() {

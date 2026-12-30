@@ -367,7 +367,7 @@ class _FakePluginKernel
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void rename(String title) {}
@@ -404,528 +404,592 @@ void main() {
       if (temp.existsSync()) temp.deleteSync(recursive: true);
     });
 
-    testWidgets(
-      'E2E 1: cold start upgrades legacy caches, renders ChatHistoryView + '
-      'turn costs + ConversationUsageView, pages earlier, searches lazily, '
-      'and switches sessions smoothly',
-      (tester) async {
-        tester.view
-          ..physicalSize = const Size(1100, 760)
-          ..devicePixelRatio = 1;
-        addTearDown(tester.view.reset);
+    testWidgets('E2E 1: cold start upgrades legacy caches, renders ChatHistoryView + '
+        'turn costs + ConversationUsageView, pages earlier, searches lazily, '
+        'and switches sessions smoothly', (tester) async {
+      tester.view
+        ..physicalSize = const Size(1100, 760)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
 
-        final configDir = p.join(temp.path, 'claude-config');
-        final usageDir = p.join(temp.path, 'usage');
-        final projDir = p.join(temp.path, 'project');
-        Directory(projDir).createSync(recursive: true);
-        Directory(usageDir).createSync(recursive: true);
+      final configDir = p.join(temp.path, 'claude-config');
+      final usageDir = p.join(temp.path, 'usage');
+      final projDir = p.join(temp.path, 'project');
+      Directory(projDir).createSync(recursive: true);
+      Directory(usageDir).createSync(recursive: true);
 
-        final baseTime = DateTime(2026, 11, 20, 10, 0, 0);
-        final paths = AgentPaths.from({'CLAUDE_CONFIG_DIR': configDir});
-        final pathA = paths.sessionFile(projDir, 'sess-a');
-        final pathB = paths.sessionFile(projDir, 'sess-b');
+      final baseTime = DateTime(2026, 11, 20, 10, 0, 0);
+      final paths = AgentPaths.from({'CLAUDE_CONFIG_DIR': configDir});
+      final pathA = paths.sessionFile(projDir, 'sess-a');
+      final pathB = paths.sessionFile(projDir, 'sess-b');
 
-        final entriesA = _buildRichSessionEntries(
-          cwd: projDir,
-          earlyKeyword: 'NEBULA_ANCHOR_ALPHA',
-          baseTime: baseTime,
-          totalTurns: 16,
+      final entriesA = _buildRichSessionEntries(
+        cwd: projDir,
+        earlyKeyword: 'NEBULA_ANCHOR_ALPHA',
+        baseTime: baseTime,
+        totalTurns: 16,
+      );
+      final entriesB = _buildRichSessionEntries(
+        cwd: projDir,
+        earlyKeyword: 'PULSAR_ANCHOR_BETA',
+        baseTime: baseTime.add(const Duration(hours: 2)),
+        totalTurns: 12,
+      );
+
+      File(pathA)
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('${entriesA.map(jsonEncode).join('\n')}\n');
+      File(pathB)
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync('${entriesB.map(jsonEncode).join('\n')}\n');
+
+      // Seed a legacy v2 `.idx.gz` file to confirm automatic upgrade & cleanup.
+      final store = SessionIndexStore(cacheDir: ClaudeStorage.indexCacheDir);
+      final idxPathA = store.indexFilePath(pathA)!;
+      final legacyGzA = File(
+        '${idxPathA.substring(0, idxPathA.length - 4)}.idx.gz',
+      )..parent.createSync(recursive: true);
+      legacyGzA.writeAsBytesSync([0x1f, 0x8b, 0x08, 0x00]);
+
+      // Seed legacy multi-session day Usage JSONL (NO `sessions/` dir yet).
+      final shape = UsageShape(
+        tools: {'Read': 250, 'Edit': 180},
+        skills: {'perf-check': 90},
+      );
+      final dayLines = <String>[shape.encode()];
+      // Turn 16 in sess-a starts at baseTime + 20 + 16*30 = +500s.
+      for (var n = 1; n <= 16; n++) {
+        final t = baseTime.add(Duration(seconds: 20 + n * 30 + 3));
+        dayLines.add(
+          UsageCall(
+            at: t,
+            duration: const Duration(milliseconds: 500),
+            status: 200,
+            provider: 'gw',
+            model: 'claude-sonnet-4-6',
+            session: 'sess-a',
+            input: 100000,
+            output: 10000,
+            cacheRead: 50000,
+            context: UsageContext(
+              tools: 430,
+              skills: 90,
+              user: 500,
+              detail: UsageContextDetail(shape: shape, results: {'Edit': 100}),
+            ),
+          ).encode(),
         );
-        final entriesB = _buildRichSessionEntries(
-          cwd: projDir,
-          earlyKeyword: 'PULSAR_ANCHOR_BETA',
-          baseTime: baseTime.add(const Duration(hours: 2)),
-          totalTurns: 12,
+        // Interleave failed zero-token burst errors + another session's calls.
+        dayLines.add(
+          UsageCall(
+            at: t.add(const Duration(milliseconds: 10)),
+            duration: const Duration(milliseconds: 20),
+            status: UsageCall.cancelledStatus,
+            provider: 'gw',
+            model: 'claude-sonnet-4-6',
+            session: 'sess-a',
+            error: 'cancelled',
+          ).encode(),
         );
-
-        File(pathA)
-          ..parent.createSync(recursive: true)
-          ..writeAsStringSync('${entriesA.map(jsonEncode).join('\n')}\n');
-        File(pathB)
-          ..parent.createSync(recursive: true)
-          ..writeAsStringSync('${entriesB.map(jsonEncode).join('\n')}\n');
-
-        // Seed a legacy v2 `.idx.gz` file to confirm automatic upgrade & cleanup.
-        final store = SessionIndexStore(cacheDir: ClaudeStorage.indexCacheDir);
-        final idxPathA = store.indexFilePath(pathA)!;
-        final legacyGzA = File(
-          '${idxPathA.substring(0, idxPathA.length - 4)}.idx.gz',
-        )..parent.createSync(recursive: true);
-        legacyGzA.writeAsBytesSync([0x1f, 0x8b, 0x08, 0x00]);
-
-        // Seed legacy multi-session day Usage JSONL (NO `sessions/` dir yet).
-        final shape = UsageShape(
-          tools: {'Read': 250, 'Edit': 180},
-          skills: {'perf-check': 90},
+        dayLines.add(
+          UsageCall(
+            at: baseTime
+                .add(const Duration(hours: 2))
+                .add(Duration(seconds: 20 + n * 30 + 2)),
+            duration: const Duration(milliseconds: 400),
+            status: 200,
+            provider: 'gw',
+            model: 'claude-sonnet-4-6',
+            session: 'sess-b',
+            input: 50000,
+            output: 5000,
+            costUsd: 0.42,
+          ).encode(),
         );
-        final dayLines = <String>[shape.encode()];
-        // Turn 16 in sess-a starts at baseTime + 20 + 16*30 = +500s.
-        for (var n = 1; n <= 16; n++) {
-          final t = baseTime.add(Duration(seconds: 20 + n * 30 + 3));
-          dayLines.add(
-            UsageCall(
-              at: t,
-              duration: const Duration(milliseconds: 500),
-              status: 200,
-              provider: 'gw',
-              model: 'claude-sonnet-4-6',
-              session: 'sess-a',
-              input: 100000,
-              output: 10000,
-              cacheRead: 50000,
-              context: UsageContext(
-                tools: 430,
-                skills: 90,
-                user: 500,
-                detail: UsageContextDetail(shape: shape, results: {'Edit': 100}),
-              ),
-            ).encode(),
-          );
-          // Interleave failed zero-token burst errors + another session's calls.
-          dayLines.add(
-            UsageCall(
-              at: t.add(const Duration(milliseconds: 10)),
-              duration: const Duration(milliseconds: 20),
-              status: UsageCall.cancelledStatus,
-              provider: 'gw',
-              model: 'claude-sonnet-4-6',
-              session: 'sess-a',
-              error: 'cancelled',
-            ).encode(),
-          );
-          dayLines.add(
-            UsageCall(
-              at: baseTime
-                  .add(const Duration(hours: 2))
-                  .add(Duration(seconds: 20 + n * 30 + 2)),
-              duration: const Duration(milliseconds: 400),
-              status: 200,
-              provider: 'gw',
-              model: 'claude-sonnet-4-6',
-              session: 'sess-b',
-              input: 50000,
-              output: 5000,
-              costUsd: 0.42,
-            ).encode(),
-          );
-        }
-        File(p.join(usageDir, '2026-11-20.jsonl'))
-            .writeAsStringSync('${dayLines.join('\n')}\n');
-        File(p.join(usageDir, 'index.json')).writeAsStringSync(
-          jsonEncode({
-            'v': 1,
-            's': {
-              'sess-a': ['2026-11-20'],
-              'sess-b': ['2026-11-20'],
-            },
-          }),
-        );
-
-        final usageFiles = UsageFiles(usageDir);
-        UsageLedger.current = UsageLedger(
-          usageFiles,
-          clock: () => DateTime(2026, 11, 21, 9),
-        );
-        UsagePrices.current = UsagePrices({
-          'gw/claude-sonnet-4-6': const ModelPrice(
-            input: 3,
-            output: 15,
-            cacheRead: 0.3,
-          ),
-        });
-
-        var fullHistoryReadCalls = 0;
-        final cliAnswers = {
-          'get_context_usage': {
-            'maxTokens': 200000,
-            'totalTokens': 15000,
-            'categories': [
-              {'name': 'Messages', 'tokens': 8000, 'kind': 'used'},
-            ],
-            'messageBreakdown': {
-              'toolCallsByType': [
-                {'name': 'Screenshot', 'callTokens': 10, 'resultTokens': 999999},
-              ],
-            },
+      }
+      File(p.join(usageDir, '2026-11-20.jsonl'))
+          .writeAsStringSync('${dayLines.join('\n')}\n');
+      File(p.join(usageDir, 'index.json')).writeAsStringSync(
+        jsonEncode({
+          'v': 1,
+          's': {
+            'sess-a': ['2026-11-20'],
+            'sess-b': ['2026-11-20'],
           },
-        };
+        }),
+      );
 
-        ChatSession openSession(String id, String filePath) {
-          late final KernelDescriptor desc;
-          desc = KernelDescriptor(
-            id: 'claude-code',
-            label: 'Claude Code',
-            icon: Icons.auto_awesome_rounded,
-            description: '',
-            create: (ctx) => ClaudeCodeKernel(
-              desc,
-              ctx,
-              start: (_) async => FakeCli(answers: cliAnswers),
-              readHistoryPage: (rec, {required turns, before}) =>
-                  ClaudeStorage.readPage(rec, turns: turns, before: before),
-              readHistoryUntil: (rec, {required turns, before, required until}) =>
-                  ClaudeStorage.readPage(
-                    rec,
-                    turns: turns,
-                    before: before,
-                    until: until,
-                  ),
-              searchEarlierHistory: (
-                rec,
-                pattern, {
-                required caseSensitive,
-                before,
-              }) => ClaudeStorage.searchEarlier(
-                rec,
-                pattern,
-                caseSensitive: caseSensitive,
-                before: before,
-              ),
-              readHistory: (_) async {
-                fullHistoryReadCalls++;
-                return const [];
-              },
-            ),
-          );
-          return ChatSession(
-            kernel: desc,
-            kernels: [desc, ...MockKernels.all.skip(1)],
-            kernelContext: KernelContext(
-              cwd: projDir,
-              resume: SessionRecord(
-                id: id,
-                title: id,
-                updatedAt: baseTime,
-                cwd: projDir,
-                path: filePath,
-              ),
-            ),
-            historyCount: 0,
-          );
-        }
+      final usageFiles = UsageFiles(usageDir);
+      UsageLedger.current = UsageLedger(
+        usageFiles,
+        clock: () => DateTime(2026, 11, 21, 9),
+      );
+      UsagePrices.current = UsagePrices({
+        'gw/claude-sonnet-4-6': const ModelPrice(
+          input: 3,
+          output: 15,
+          cacheRead: 0.3,
+        ),
+      });
 
-        final sessionA = openSession('sess-a', pathA);
-        final sessionB = openSession('sess-b', pathB);
-        addTearDown(() {
-          sessionA.dispose();
-          sessionB.dispose();
-        });
+      var fullHistoryReadCalls = 0;
+      final cliAnswers = {
+        'get_context_usage': {
+          'maxTokens': 200000,
+          'totalTokens': 15000,
+          'categories': [
+            {'name': 'Messages', 'tokens': 8000, 'kind': 'used'},
+          ],
+          'messageBreakdown': {
+            'toolCallsByType': [
+              {'name': 'Screenshot', 'callTokens': 10, 'resultTokens': 999999},
+            ],
+          },
+        },
+      };
 
-        var notifyCountA = 0;
-        sessionA.addListener(() => notifyCountA++);
-
-        // Wait for real isolate history replay + CLI context usage on sessionA.
-        sessionA.attach();
-        for (var i = 0;
-            i < 60 && (sessionA.loadingHistory || sessionA.context?.detail == null);
-            i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
-          );
-          await tester.pump();
-        }
-
-        // 1. Legacy `.idx.gz` upgraded to `.idx` + `.txt.gz` and cleaned up.
-        expect(File(idxPathA).existsSync(), isTrue);
-        expect(File(store.textsFilePath(pathA)!).existsSync(), isTrue);
-        expect(legacyGzA.existsSync(), isFalse);
-
-        // 2. `_readResults` full-file fallback was NEVER called!
-        expect(fullHistoryReadCalls, 0);
-
-        // 3. ToolResultTally matches post-compaction active branch (Screenshot=1500, Edit=100; pre-compact & dead branch excluded).
-        final detail = sessionA.context!.detail!;
-        expect(
-          {for (final item in detail.toolUses) item.name: item.results},
-          {'Screenshot': 1500, 'Edit': 100},
-        );
-
-        // 4. Batched replay notifications stayed tiny (not O(N) per entry).
-        expect(notifyCountA, lessThan(10));
-        expect(sessionA.hasEarlierHistory, isTrue);
-
-        // 5. Mount real ChatHistoryView on sessionA and let UsageLedger.ofSessionCosts settle.
-        await tester.pumpWidget(_localizedApp(ChatHistoryView(feed: sessionA)));
-        for (var i = 0;
-            i < 60 && !File(usageFiles.sessionCostPath('sess-a')).existsSync();
-            i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
-          );
-          await tester.pump();
-        }
-        await tester.pump();
-
-        expect(tester.takeException(), isNull);
-        expect(
-          find.textContaining('Detailed reply for turn 16', findRichText: true),
-          findsOneWidget,
-        );
-        // Binary `.cost` shard was lazily materialized for sess-a ONLY.
-        expect(File(usageFiles.sessionCostPath('sess-a')).existsSync(), isTrue);
-        expect(File(usageFiles.sessionMetaPath('sess-b')).existsSync(), isFalse);
-
-        // 6. Search unloaded earlier turns via `.txt.gz` + jump directly via `loadUntil`.
-        final hits = await tester.runAsync(
-          () => sessionA.searchEarlier(RegExp('NEBULA_ANCHOR_ALPHA')),
-        );
-        expect(hits, hasLength(1));
-        expect(hits!.single.promptUuid, 'u2');
-        expect(hits.single.occurrences, 2);
-
-        // Dead branch text must NEVER match searchEarlier.
-        final deadHits = await tester.runAsync(
-          () => sessionA.searchEarlier(RegExp('DEAD_BRANCH_SECRET_PROMPT')),
-        );
-        expect(deadHits, isEmpty);
-
-        await tester.runAsync(() => sessionA.loadUntil('u2'));
-        await tester.pump();
-        await tester.pump();
-        expect(tester.takeException(), isNull);
-        final promptsLoaded = [
-          for (var i = 0; i < sessionA.itemCount; i++)
-            if (sessionA.itemAt(i) case UserMessageItem(:final text)) text,
-        ];
-        expect(promptsLoaded.any((t) => t.contains('NEBULA_ANCHOR_ALPHA')), isTrue);
-
-        // 7. Mount real ConversationUsageView side panel -> loads full shard with UsageShape.
-        await tester.pumpWidget(
-          _localizedApp(
-            Row(
-              children: [
-                Expanded(child: ChatHistoryView(feed: sessionA)),
-                SizedBox(
-                  width: 420,
-                  child: ConversationUsageView(
-                    session: sessionA,
-                    ledger: UsageLedger.current,
-                  ),
+      ChatSession openSession(String id, String filePath) {
+        late final KernelDescriptor desc;
+        desc = KernelDescriptor(
+          id: 'claude-code',
+          label: 'Claude Code',
+          icon: Icons.auto_awesome_rounded,
+          description: '',
+          create: (ctx) => ClaudeCodeKernel(
+            desc,
+            ctx,
+            start: (_) async => FakeCli(answers: cliAnswers),
+            readHistoryPage: (rec, {required turns, before}) =>
+                ClaudeStorage.readPage(rec, turns: turns, before: before),
+            readHistoryUntil: (rec, {required turns, before, required until}) =>
+                ClaudeStorage.readPage(
+                  rec,
+                  turns: turns,
+                  before: before,
+                  until: until,
                 ),
-              ],
-            ),
-          ),
-        );
-        for (var i = 0;
-            i < 60 && find.byType(UsageOverview).evaluate().isEmpty;
-            i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
-          );
-          await tester.pump();
-        }
-        await tester.pump();
-        expect(tester.takeException(), isNull);
-        expect(find.byType(UsageOverview), findsOneWidget);
-        // Scroll the side panel's ListView down to verify UsageCallsList builds cleanly.
-        final usageList = find.descendant(
-          of: find.byType(ConversationUsageView),
-          matching: find.byType(Scrollable),
-        );
-        await tester.scrollUntilVisible(
-          find.byType(UsageCallsList),
-          300,
-          scrollable: usageList.first,
-        );
-        await tester.pump();
-        expect(tester.takeException(), isNull);
-        expect(find.byType(UsageCallsList), findsOneWidget);
-
-        // Switching ConversationUsageView from sessionA to sessionB clears old
-        // summary and resets scroll so UsageOverview is visible at top for B.
-        sessionB.attach();
-        for (var i = 0; i < 60 && sessionB.loadingHistory; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
-          );
-          await tester.pump();
-        }
-        await tester.pumpWidget(
-          _localizedApp(
-            Row(
-              children: [
-                Expanded(child: ChatHistoryView(feed: sessionB)),
-                SizedBox(
-                  width: 420,
-                  child: ConversationUsageView(
-                    session: sessionB,
-                    ledger: UsageLedger.current,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-        for (var i = 0;
-            i < 60 &&
-                (!File(usageFiles.sessionCostPath('sess-b')).existsSync() ||
-                    find.byType(UsageOverview).evaluate().isEmpty);
-            i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
-          );
-          await tester.pump();
-        }
-        await tester.pump();
-        expect(tester.takeException(), isNull);
-        expect(find.byType(UsageOverview), findsOneWidget);
-        expect(
-          find.textContaining('Detailed reply for turn 12', findRichText: true),
-          findsOneWidget,
-        );
-        expect(File(usageFiles.sessionCostPath('sess-b')).existsSync(), isTrue);
-
-        // 8. Switch back to A (exercises minimap sample cache + session switching).
-        await tester.pumpWidget(_localizedApp(ChatHistoryView(feed: sessionA)));
-        await tester.pump();
-        await tester.pump();
-        expect(tester.takeException(), isNull);
-
-        await tester.pumpWidget(const SizedBox());
-        await tester.pump(const Duration(seconds: 5));
-      },
-    );
-
-    test(
-      'E2E 2: cross-restart persistence, unbackfilled legacy writes, '
-      'multi-session interleaving, cross-conversation search, clear/prune, '
-      'and corruption self-healing',
-      () async {
-        final configDir = p.join(temp.path, 'claude-config-2');
-        final usageDir = p.join(temp.path, 'usage-2');
-        final projDir = p.join(temp.path, 'project-2');
-        Directory(projDir).createSync(recursive: true);
-        Directory(usageDir).createSync(recursive: true);
-
-        final paths = AgentPaths.from({'CLAUDE_CONFIG_DIR': configDir});
-        final s1Path = paths.sessionFile(projDir, 's1');
-        final s2Path = paths.sessionFile(projDir, 's2');
-        final baseTime = DateTime(2026, 11, 20, 9, 0, 0);
-
-        File(s1Path)
-          ..parent.createSync(recursive: true)
-          ..writeAsStringSync(
-            '${_buildRichSessionEntries(cwd: projDir, earlyKeyword: 'ORION_ONE', baseTime: baseTime, totalTurns: 5).map(jsonEncode).join('\n')}\n',
-          );
-        File(s2Path)
-          ..parent.createSync(recursive: true)
-          ..writeAsStringSync(
-            '${_buildRichSessionEntries(cwd: projDir, earlyKeyword: 'LYRA_TWO', baseTime: baseTime, totalTurns: 4).map(jsonEncode).join('\n')}\n',
-          );
-
-        // Seed legacy Usage day files for s1, s2, and unbackfilled legacy s3.
-        final d1 = DateTime(2026, 11, 18, 10);
-        final d2 = DateTime(2026, 11, 20, 10);
-        final shape = UsageShape(tools: {'Grep': 140});
-        File(p.join(usageDir, '2026-11-18.jsonl')).writeAsStringSync(
-          '${[
-            UsageCall(at: d1, duration: Duration.zero, status: 200, provider: 'gw', model: 'm1', session: 's3', input: 1111).encode(),
-            UsageCall(at: d1.add(const Duration(seconds: 5)), duration: Duration.zero, status: 200, provider: 'gw', model: 'm1', session: 's1', input: 2222).encode(),
-          ].join('\n')}\n',
-        );
-        File(p.join(usageDir, '2026-11-20.jsonl')).writeAsStringSync(
-          '${[
-            shape.encode(),
-            UsageCall(
-              at: d2,
-              duration: Duration.zero,
-              status: 200,
-              provider: 'gw',
-              model: 'm1',
-              session: 's1',
-              input: 3333,
-              context: UsageContext(tools: 140, detail: UsageContextDetail(shape: shape)),
-            ).encode(),
-            UsageCall(at: d2.add(const Duration(seconds: 1)), duration: Duration.zero, status: 200, provider: 'gw', model: 'm2', session: 's2', input: 4444).encode(),
-          ].join('\n')}\n',
-        );
-        File(p.join(usageDir, 'index.json')).writeAsStringSync(
-          jsonEncode({
-            'v': 1,
-            's': {
-              's1': ['2026-11-18', '2026-11-20'],
-              's2': ['2026-11-20'],
-              's3': ['2026-11-18'],
+            searchEarlierHistory:
+                (rec, pattern, {required caseSensitive, before}) =>
+                    ClaudeStorage.searchEarlier(
+                      rec,
+                      pattern,
+                      caseSensitive: caseSensitive,
+                      before: before,
+                    ),
+            readHistory: (_) async {
+              fullHistoryReadCalls++;
+              return const [];
             },
-          }),
+          ),
+        );
+        return ChatSession(
+          kernel: desc,
+          kernels: [desc, ...MockKernels.all.skip(1)],
+          kernelContext: KernelContext(
+            cwd: projDir,
+            resume: SessionRecord(
+              id: id,
+              title: id,
+              updatedAt: baseTime,
+              cwd: projDir,
+              path: filePath,
+            ),
+          ),
+          historyCount: 0,
+        );
+      }
+
+      final sessionA = openSession('sess-a', pathA);
+      final sessionB = openSession('sess-b', pathB);
+      addTearDown(() {
+        sessionA.dispose();
+        sessionB.dispose();
+      });
+
+      var notifyCountA = 0;
+      sessionA.addListener(() => notifyCountA++);
+
+      // Wait for real isolate history replay + CLI context usage on sessionA.
+      sessionA.attach();
+      for (
+        var i = 0;
+        i < 60 && (sessionA.loadingHistory || sessionA.context?.detail == null);
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+
+      // 1. Legacy `.idx.gz` upgraded to `.idx` + `.txt.gz` and cleaned up.
+      expect(File(idxPathA).existsSync(), isTrue);
+      expect(File(store.textsFilePath(pathA)!).existsSync(), isTrue);
+      expect(legacyGzA.existsSync(), isFalse);
+
+      // 2. `_readResults` full-file fallback was NEVER called!
+      expect(fullHistoryReadCalls, 0);
+
+      // 3. ToolResultTally matches post-compaction active branch (Screenshot=1500, Edit=100; pre-compact & dead branch excluded).
+      final detail = sessionA.context!.detail!;
+      expect(
+        {for (final item in detail.toolUses) item.name: item.results},
+        {'Screenshot': 1500, 'Edit': 100},
+      );
+
+      // 4. Batched replay notifications stayed tiny (not O(N) per entry).
+      expect(notifyCountA, lessThan(10));
+      expect(sessionA.hasEarlierHistory, isTrue);
+
+      // 5. Mount real ChatHistoryView on sessionA and let UsageLedger.ofSessionCosts settle.
+      await tester.pumpWidget(_localizedApp(ChatHistoryView(feed: sessionA)));
+      for (
+        var i = 0;
+        i < 60 && !File(usageFiles.sessionCostPath('sess-a')).existsSync();
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      await tester.pump();
+
+      expect(tester.takeException(), isNull);
+      expect(
+        find.textContaining('Detailed reply for turn 16', findRichText: true),
+        findsOneWidget,
+      );
+      // Binary `.cost` shard was lazily materialized for sess-a ONLY.
+      expect(File(usageFiles.sessionCostPath('sess-a')).existsSync(), isTrue);
+      expect(File(usageFiles.sessionMetaPath('sess-b')).existsSync(), isFalse);
+
+      // 6. Search unloaded earlier turns via `.txt.gz` + jump directly via `loadUntil`.
+      final hits = await tester.runAsync(
+        () => sessionA.searchEarlier(RegExp('NEBULA_ANCHOR_ALPHA')),
+      );
+      expect(hits, hasLength(1));
+      expect(hits!.single.promptUuid, 'u2');
+      expect(hits.single.occurrences, 2);
+
+      // Dead branch text must NEVER match searchEarlier.
+      final deadHits = await tester.runAsync(
+        () => sessionA.searchEarlier(RegExp('DEAD_BRANCH_SECRET_PROMPT')),
+      );
+      expect(deadHits, isEmpty);
+
+      await tester.runAsync(() => sessionA.loadUntil('u2'));
+      await tester.pump();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      final promptsLoaded = [
+        for (var i = 0; i < sessionA.itemCount; i++)
+          if (sessionA.itemAt(i) case UserMessageItem(:final text)) text,
+      ];
+      expect(
+        promptsLoaded.any((t) => t.contains('NEBULA_ANCHOR_ALPHA')),
+        isTrue,
+      );
+
+      // 7. Mount real ConversationUsageView side panel -> loads full shard with UsageShape.
+      await tester.pumpWidget(
+        _localizedApp(
+          Row(
+            children: [
+              Expanded(child: ChatHistoryView(feed: sessionA)),
+              SizedBox(
+                width: 420,
+                child: ConversationUsageView(
+                  session: sessionA,
+                  ledger: UsageLedger.current,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      for (
+        var i = 0;
+        i < 60 && find.byType(UsageOverview).evaluate().isEmpty;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(UsageOverview), findsOneWidget);
+      // Scroll the side panel's ListView down to verify UsageCallsList builds cleanly.
+      final usageList = find.descendant(
+        of: find.byType(ConversationUsageView),
+        matching: find.byType(Scrollable),
+      );
+      await tester.scrollUntilVisible(
+        find.byType(UsageCallsList),
+        300,
+        scrollable: usageList.first,
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(UsageCallsList), findsOneWidget);
+
+      // Switching ConversationUsageView from sessionA to sessionB clears old
+      // summary and resets scroll so UsageOverview is visible at top for B.
+      sessionB.attach();
+      for (var i = 0; i < 60 && sessionB.loadingHistory; i++) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      await tester.pumpWidget(
+        _localizedApp(
+          Row(
+            children: [
+              Expanded(child: ChatHistoryView(feed: sessionB)),
+              SizedBox(
+                width: 420,
+                child: ConversationUsageView(
+                  session: sessionB,
+                  ledger: UsageLedger.current,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      for (
+        var i = 0;
+        i < 60 &&
+            (!File(usageFiles.sessionCostPath('sess-b')).existsSync() ||
+                find.byType(UsageOverview).evaluate().isEmpty);
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+        await tester.pump();
+      }
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(UsageOverview), findsOneWidget);
+      expect(
+        find.textContaining('Detailed reply for turn 12', findRichText: true),
+        findsOneWidget,
+      );
+      expect(File(usageFiles.sessionCostPath('sess-b')).existsSync(), isTrue);
+
+      // 8. Switch back to A (exercises minimap sample cache + session switching).
+      await tester.pumpWidget(_localizedApp(ChatHistoryView(feed: sessionA)));
+      await tester.pump();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 5));
+    });
+
+    test('E2E 2: cross-restart persistence, unbackfilled legacy writes, '
+        'multi-session interleaving, cross-conversation search, clear/prune, '
+        'and corruption self-healing', () async {
+      final configDir = p.join(temp.path, 'claude-config-2');
+      final usageDir = p.join(temp.path, 'usage-2');
+      final projDir = p.join(temp.path, 'project-2');
+      Directory(projDir).createSync(recursive: true);
+      Directory(usageDir).createSync(recursive: true);
+
+      final paths = AgentPaths.from({'CLAUDE_CONFIG_DIR': configDir});
+      final s1Path = paths.sessionFile(projDir, 's1');
+      final s2Path = paths.sessionFile(projDir, 's2');
+      final baseTime = DateTime(2026, 11, 20, 9, 0, 0);
+
+      File(s1Path)
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(
+          '${_buildRichSessionEntries(cwd: projDir, earlyKeyword: 'ORION_ONE', baseTime: baseTime, totalTurns: 5).map(jsonEncode).join('\n')}\n',
+        );
+      File(s2Path)
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(
+          '${_buildRichSessionEntries(cwd: projDir, earlyKeyword: 'LYRA_TWO', baseTime: baseTime, totalTurns: 4).map(jsonEncode).join('\n')}\n',
         );
 
-        // Run 1: materialize s1 and s2, record on unbackfilled s3 BEFORE reading s3,
-        // and interleave new calls on s1 & s2.
-        final files1 = UsageFiles(usageDir);
-        final ledger1 = UsageLedger(files1, clock: () => d2);
-        addTearDown(ledger1.dispose);
-        expect((await ledger1.ofSessionCosts('s1')).map((c) => c.input), [2222, 3333]);
-        expect((await ledger1.ofSession('s2')).map((c) => c.input), [4444]);
+      // Seed legacy Usage day files for s1, s2, and unbackfilled legacy s3.
+      final d1 = DateTime(2026, 11, 18, 10);
+      final d2 = DateTime(2026, 11, 20, 10);
+      final shape = UsageShape(tools: {'Grep': 140});
+      File(p.join(usageDir, '2026-11-18.jsonl')).writeAsStringSync(
+        '${[UsageCall(at: d1, duration: Duration.zero, status: 200, provider: 'gw', model: 'm1', session: 's3', input: 1111).encode(), UsageCall(at: d1.add(const Duration(seconds: 5)), duration: Duration.zero, status: 200, provider: 'gw', model: 'm1', session: 's1', input: 2222).encode()].join('\n')}\n',
+      );
+      File(p.join(usageDir, '2026-11-20.jsonl')).writeAsStringSync(
+        '${[shape.encode(), UsageCall(
+          at: d2,
+          duration: Duration.zero,
+          status: 200,
+          provider: 'gw',
+          model: 'm1',
+          session: 's1',
+          input: 3333,
+          context: UsageContext(tools: 140, detail: UsageContextDetail(shape: shape)),
+        ).encode(), UsageCall(at: d2.add(const Duration(seconds: 1)), duration: Duration.zero, status: 200, provider: 'gw', model: 'm2', session: 's2', input: 4444).encode()].join('\n')}\n',
+      );
+      File(p.join(usageDir, 'index.json')).writeAsStringSync(
+        jsonEncode({
+          'v': 1,
+          's': {
+            's1': ['2026-11-18', '2026-11-20'],
+            's2': ['2026-11-20'],
+            's3': ['2026-11-18'],
+          },
+        }),
+      );
 
-        // Unbackfilled legacy s3 gets a new call today before ever being read.
-        ledger1
-          ..record(UsageCall(at: d2.add(const Duration(seconds: 10)), duration: Duration.zero, status: 200, provider: 'gw', model: 'm1', session: 's3', input: 5555))
-          ..flush();
-        expect(File(files1.sessionMetaPath('s3')).existsSync(), isFalse);
+      // Run 1: materialize s1 and s2, record on unbackfilled s3 BEFORE reading s3,
+      // and interleave new calls on s1 & s2.
+      final files1 = UsageFiles(usageDir);
+      final ledger1 = UsageLedger(files1, clock: () => d2);
+      addTearDown(ledger1.dispose);
+      expect((await ledger1.ofSessionCosts('s1')).map((c) => c.input), [
+        2222,
+        3333,
+      ]);
+      expect((await ledger1.ofSession('s2')).map((c) => c.input), [4444]);
 
-        // Interleave new calls for s1 and s2 on the same day.
-        ledger1
-          ..record(UsageCall(at: d2.add(const Duration(seconds: 12)), duration: Duration.zero, status: 200, provider: 'gw', model: 'm1', session: 's1', input: 6666, context: UsageContext(tools: 140, detail: UsageContextDetail(shape: shape))))
-          ..record(UsageCall(at: d2.add(const Duration(seconds: 13)), duration: Duration.zero, status: 200, provider: 'gw', model: 'm2', session: 's2', input: 7777))
-          ..flush();
+      // Unbackfilled legacy s3 gets a new call today before ever being read.
+      ledger1
+        ..record(
+          UsageCall(
+            at: d2.add(const Duration(seconds: 10)),
+            duration: Duration.zero,
+            status: 200,
+            provider: 'gw',
+            model: 'm1',
+            session: 's3',
+            input: 5555,
+          ),
+        )
+        ..flush();
+      expect(File(files1.sessionMetaPath('s3')).existsSync(), isFalse);
 
-        // Run 2: completely fresh UsageLedger simulating cold process restart!
-        final ledger2 = UsageLedger(UsageFiles(usageDir), clock: () => d2);
-        addTearDown(ledger2.dispose);
-        expect((await ledger2.ofSession('s3')).map((c) => c.input), [1111, 5555]);
-        expect((await ledger2.ofSessionCosts('s3')).map((c) => c.input), [1111, 5555]);
-        final s1Full = await ledger2.ofSession('s1');
-        expect(s1Full.map((c) => c.input), [2222, 3333, 6666]);
-        expect(s1Full.last.context?.detail?.shape?.tools, shape.tools);
-        expect((await ledger2.ofSessionCosts('s2')).map((c) => c.input), [4444, 7777]);
+      // Interleave new calls for s1 and s2 on the same day.
+      ledger1
+        ..record(
+          UsageCall(
+            at: d2.add(const Duration(seconds: 12)),
+            duration: Duration.zero,
+            status: 200,
+            provider: 'gw',
+            model: 'm1',
+            session: 's1',
+            input: 6666,
+            context: UsageContext(
+              tools: 140,
+              detail: UsageContextDetail(shape: shape),
+            ),
+          ),
+        )
+        ..record(
+          UsageCall(
+            at: d2.add(const Duration(seconds: 13)),
+            duration: Duration.zero,
+            status: 200,
+            provider: 'gw',
+            model: 'm2',
+            session: 's2',
+            input: 7777,
+          ),
+        )
+        ..flush();
 
-        // Corrupt `.cost` and `.meta` on disk -> Run 3 self-heals from day files!
-        File(files1.sessionCostPath('s1')).writeAsBytesSync([0xff, 0x00, 0xaa]);
-        File(files1.sessionMetaPath('s2')).writeAsStringSync('{broken json');
-        final ledger3 = UsageLedger(UsageFiles(usageDir), clock: () => d2);
-        addTearDown(ledger3.dispose);
-        expect((await ledger3.ofSessionCosts('s1')).map((c) => c.input), [2222, 3333, 6666]);
-        expect((await ledger3.ofSessionCosts('s2')).map((c) => c.input), [4444, 7777]);
+      // Run 2: completely fresh UsageLedger simulating cold process restart!
+      final ledger2 = UsageLedger(UsageFiles(usageDir), clock: () => d2);
+      addTearDown(ledger2.dispose);
+      expect((await ledger2.ofSession('s3')).map((c) => c.input), [1111, 5555]);
+      expect((await ledger2.ofSessionCosts('s3')).map((c) => c.input), [
+        1111,
+        5555,
+      ]);
+      final s1Full = await ledger2.ofSession('s1');
+      expect(s1Full.map((c) => c.input), [2222, 3333, 6666]);
+      expect(s1Full.last.context?.detail?.shape?.tools, shape.tools);
+      expect((await ledger2.ofSessionCosts('s2')).map((c) => c.input), [
+        4444,
+        7777,
+      ]);
 
-        // Clear s1 -> removes s1 shard only; prune retentionDays=1 -> drops 2026-11-18 and invalidates s3 shard!
-        await ledger3.clear(const UsageClearSpec(session: 's1'));
-        expect(File(files1.sessionMetaPath('s1')).existsSync(), isFalse);
-        expect(await ledger3.ofSessionCosts('s1'), isEmpty);
-        ledger3.retentionDays = 1;
-        await ledger3.prune();
-        final ledger4 = UsageLedger(UsageFiles(usageDir), clock: () => d2);
-        addTearDown(ledger4.dispose);
-        expect((await ledger4.ofSessionCosts('s3')).map((c) => c.input), [5555]);
-        expect((await ledger4.ofSessionCosts('s2')).map((c) => c.input), [4444, 7777]);
+      // Corrupt `.cost` and `.meta` on disk -> Run 3 self-heals from day files!
+      File(files1.sessionCostPath('s1')).writeAsBytesSync([0xff, 0x00, 0xaa]);
+      File(files1.sessionMetaPath('s2')).writeAsStringSync('{broken json');
+      final ledger3 = UsageLedger(UsageFiles(usageDir), clock: () => d2);
+      addTearDown(ledger3.dispose);
+      expect((await ledger3.ofSessionCosts('s1')).map((c) => c.input), [
+        2222,
+        3333,
+        6666,
+      ]);
+      expect((await ledger3.ofSessionCosts('s2')).map((c) => c.input), [
+        4444,
+        7777,
+      ]);
 
-        // Cross-conversation search E2E across restarts + live append.
-        final search1 = ClaudeConversationSearch(
-          configDir: configDir,
-          indexDir: ClaudeStorage.indexCacheDir,
-        );
-        expect((await search1.search('ORION_ONE')).single.sessionId, 's1');
-        expect((await search1.search('LYRA_TWO')).single.sessionId, 's2');
-        expect(await search1.search('DEAD_BRANCH_SECRET_PROMPT'), isEmpty);
+      // Clear s1 -> removes s1 shard only; prune retentionDays=1 -> drops 2026-11-18 and invalidates s3 shard!
+      await ledger3.clear(const UsageClearSpec(session: 's1'));
+      expect(File(files1.sessionMetaPath('s1')).existsSync(), isFalse);
+      expect(await ledger3.ofSessionCosts('s1'), isEmpty);
+      ledger3.retentionDays = 1;
+      await ledger3.prune();
+      final ledger4 = UsageLedger(UsageFiles(usageDir), clock: () => d2);
+      addTearDown(ledger4.dispose);
+      expect((await ledger4.ofSessionCosts('s3')).map((c) => c.input), [5555]);
+      expect((await ledger4.ofSessionCosts('s2')).map((c) => c.input), [
+        4444,
+        7777,
+      ]);
 
-        // Append a new prompt to s1, read via paging (`includeTexts: false`),
-        // then verify fresh search instance sees BOTH old and appended turns!
-        File(s1Path).writeAsStringSync(
-          '${jsonEncode({'type': 'user', 'uuid': 'u_extra', 'parentUuid': 'a5', 'cwd': projDir, 'timestamp': d2.toUtc().toIso8601String(), 'message': {'role': 'user', 'content': 'APPENDED_QUASAR_TOKEN'}})}\n',
-          mode: FileMode.append,
-        );
-        await ClaudeStorage.readPage(
-          SessionRecord(id: 's1', title: 's1', updatedAt: d2, cwd: projDir, path: s1Path),
-          turns: 2,
-        );
-        final search2 = ClaudeConversationSearch(
-          configDir: configDir,
-          indexDir: ClaudeStorage.indexCacheDir,
-        );
-        expect((await search2.search('ORION_ONE')).single.sessionId, 's1');
-        expect((await search2.search('APPENDED_QUASAR_TOKEN')).single.sessionId, 's1');
-      },
-    );
+      // Cross-conversation search E2E across restarts + live append.
+      final search1 = ClaudeConversationSearch(
+        configDir: configDir,
+        indexDir: ClaudeStorage.indexCacheDir,
+      );
+      expect((await search1.search('ORION_ONE')).single.sessionId, 's1');
+      expect((await search1.search('LYRA_TWO')).single.sessionId, 's2');
+      expect(await search1.search('DEAD_BRANCH_SECRET_PROMPT'), isEmpty);
+
+      // Append a new prompt to s1, read via paging (`includeTexts: false`),
+      // then verify fresh search instance sees BOTH old and appended turns!
+      File(s1Path).writeAsStringSync(
+        '${jsonEncode({
+          'type': 'user',
+          'uuid': 'u_extra',
+          'parentUuid': 'a5',
+          'cwd': projDir,
+          'timestamp': d2.toUtc().toIso8601String(),
+          'message': {'role': 'user', 'content': 'APPENDED_QUASAR_TOKEN'},
+        })}\n',
+        mode: FileMode.append,
+      );
+      await ClaudeStorage.readPage(
+        SessionRecord(
+          id: 's1',
+          title: 's1',
+          updatedAt: d2,
+          cwd: projDir,
+          path: s1Path,
+        ),
+        turns: 2,
+      );
+      final search2 = ClaudeConversationSearch(
+        configDir: configDir,
+        indexDir: ClaudeStorage.indexCacheDir,
+      );
+      expect((await search2.search('ORION_ONE')).single.sessionId, 's1');
+      expect(
+        (await search2.search('APPENDED_QUASAR_TOKEN')).single.sessionId,
+        's1',
+      );
+    });
 
     test(
       'E2E 3: PluginClaudeTransport lazy open via binary .idx -> initialize -> '
@@ -981,7 +1045,9 @@ void main() {
                   ItemUpserted(
                     k.nextSeq,
                     'reply-live',
-                    const AssistantTextItem('Live plugin reply after lazy open'),
+                    const AssistantTextItem(
+                      'Live plugin reply after lazy open',
+                    ),
                   ),
                 );
                 k.emit(TurnEnded(k.nextSeq, turn.id));
@@ -1018,7 +1084,9 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 20));
 
         // First live turn triggers lazy hydration & links parentUuid -> 'a4'.
-        final turnDone = transport.messages.firstWhere((m) => m['type'] == 'result');
+        final turnDone = transport.messages.firstWhere(
+          (m) => m['type'] == 'result',
+        );
         transport.write({
           'type': 'user',
           'uuid': 'u5',
@@ -1033,11 +1101,11 @@ void main() {
 
         // Cold `ClaudeStorage.readPage` immediately sees u5 and the live reply incrementally!
         final afterTurnPage = await ClaudeStorage.readPage(rec, turns: 2);
-        expect(
-          afterTurnPage.entries.any((e) => e['uuid'] == 'u5'),
-          isTrue,
-        );
-        expect(afterTurnPage.toolResultTokens, {'Screenshot': 1500, 'Edit': 100});
+        expect(afterTurnPage.entries.any((e) => e['uuid'] == 'u5'), isTrue);
+        expect(afterTurnPage.toolResultTokens, {
+          'Screenshot': 1500,
+          'Edit': 100,
+        });
 
         // Rewind to u5 works on hydrated store.
         transport.write({
@@ -1068,51 +1136,48 @@ void main() {
       },
     );
 
-    test(
-      'E2E 4: RemoteServer <-> RemoteClient JSON-RPC transmits toolResultTokens '
-      'on page 1 only and matches full ToolResultTally',
-      () async {
-        final remote = await RemoteHarness.start();
-        addTearDown(remote.close);
+    test('E2E 4: RemoteServer <-> RemoteClient JSON-RPC transmits toolResultTokens '
+        'on page 1 only and matches full ToolResultTally', () async {
+      final remote = await RemoteHarness.start();
+      addTearDown(remote.close);
 
-        final proj = Directory.systemTemp.createTempSync('baocode_rpc_e2e_');
-        addTearDown(() => proj.deleteSync(recursive: true));
-        final root = proj.resolveSymbolicLinksSync();
-        final entries = _buildRichSessionEntries(
-          cwd: root,
-          earlyKeyword: 'RPC_EARLY',
-          baseTime: DateTime(2026, 11, 20, 15),
-          totalTurns: 8,
-        );
-        final sessionPath = p.join(proj.path, 'rpc-sess.jsonl');
-        File(sessionPath)
-            .writeAsStringSync('${entries.map(jsonEncode).join('\n')}\n');
+      final proj = Directory.systemTemp.createTempSync('baocode_rpc_e2e_');
+      addTearDown(() => proj.deleteSync(recursive: true));
+      final root = proj.resolveSymbolicLinksSync();
+      final entries = _buildRichSessionEntries(
+        cwd: root,
+        earlyKeyword: 'RPC_EARLY',
+        baseTime: DateTime(2026, 11, 20, 15),
+        totalTurns: 8,
+      );
+      final sessionPath = p.join(proj.path, 'rpc-sess.jsonl');
+      File(sessionPath)
+          .writeAsStringSync('${entries.map(jsonEncode).join('\n')}\n');
 
-        // Ground truth from full history over RPC.
-        final whole = await remote.client.claudeHistory(sessionPath);
-        final expectedTally = ToolResultTally();
-        for (final entry in whole) {
-          expectedTally.add(entry);
-        }
+      // Ground truth from full history over RPC.
+      final whole = await remote.client.claudeHistory(sessionPath);
+      final expectedTally = ToolResultTally();
+      for (final entry in whole) {
+        expectedTally.add(entry);
+      }
 
-        // Page 1 over real JSON-RPC includes exact `toolResultTokens`.
-        final page1 = await remote.client.claudeHistoryPage(
-          sessionPath,
-          turns: 2,
-        );
-        expect(page1.earlier, 'u7');
-        expect(page1.toolResultTokens, equals(expectedTally.byTool));
-        expect(page1.toolResultTokens, {'Screenshot': 1500, 'Edit': 100});
+      // Page 1 over real JSON-RPC includes exact `toolResultTokens`.
+      final page1 = await remote.client.claudeHistoryPage(
+        sessionPath,
+        turns: 2,
+      );
+      expect(page1.earlier, 'u7');
+      expect(page1.toolResultTokens, equals(expectedTally.byTool));
+      expect(page1.toolResultTokens, {'Screenshot': 1500, 'Edit': 100});
 
-        // Page 2 (`before != null`) omits `toolResultTokens`.
-        final page2 = await remote.client.claudeHistoryPage(
-          sessionPath,
-          turns: 2,
-          before: page1.earlier,
-        );
-        expect(page2.earlier, 'u5');
-        expect(page2.toolResultTokens, isNull);
-      },
-    );
+      // Page 2 (`before != null`) omits `toolResultTokens`.
+      final page2 = await remote.client.claudeHistoryPage(
+        sessionPath,
+        turns: 2,
+        before: page1.earlier,
+      );
+      expect(page2.earlier, 'u5');
+      expect(page2.toolResultTokens, isNull);
+    });
   });
 }

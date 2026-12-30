@@ -53,7 +53,7 @@ class _FakeKernel implements AgentKernel {
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void dispose() {
@@ -907,7 +907,9 @@ void main() {
       bool isSelected(Finder chip) =>
           tester
               .widget<Semantics>(
-                find.descendant(of: chip, matching: find.byType(Semantics)).first,
+                find
+                    .descendant(of: chip, matching: find.byType(Semantics))
+                    .first,
               )
               .properties
               .selected ==
