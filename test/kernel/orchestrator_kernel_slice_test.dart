@@ -37,8 +37,7 @@ void main() {
     kernel.send(
       const KernelTurn(
         id: 't1',
-        text:
-            '<agent-message from="指挥官" session="coord-1">Implement login API</agent-message>',
+        text: '<agent-message from="指挥官" session="coord-1">Implement login API</agent-message>',
       ),
     );
     kernel.send(const KernelTurn(id: 't2', text: 'Normal user message'));
@@ -59,26 +58,21 @@ void main() {
 
   test('PluginEventCodec.decodeChatItem falls back to parsing <agent-message> '
       'when fromAgent is absent', () {
-    final parsed =
-        PluginEventCodec.decodeChatItem({
-              't': 'user',
-              'text':
-                  '<agent-message from="后端" session="worker-be">API schema ready</agent-message>',
-            })
-            as UserMessageItem;
+    final parsed = PluginEventCodec.decodeChatItem({
+      't': 'user',
+      'text': '<agent-message from="后端" session="worker-be">API schema ready</agent-message>',
+    }) as UserMessageItem;
     expect(parsed.fromAgent, '后端');
     expect(parsed.fromSession, 'worker-be');
     expect(parsed.text, 'API schema ready');
 
     // Explicit fromAgent is respected without re-stripping text.
-    final explicit =
-        PluginEventCodec.decodeChatItem({
-              't': 'user',
-              'text': 'Hello peer',
-              'fromAgent': '前端',
-              'fromSession': 'worker-fe',
-            })
-            as UserMessageItem;
+    final explicit = PluginEventCodec.decodeChatItem({
+      't': 'user',
+      'text': 'Hello peer',
+      'fromAgent': '前端',
+      'fromSession': 'worker-fe',
+    }) as UserMessageItem;
     expect(explicit.fromAgent, '前端');
     expect(explicit.fromSession, 'worker-fe');
     expect(explicit.text, 'Hello peer');
@@ -89,7 +83,8 @@ void main() {
     final prevBridge = SessionTools.orchestratorBridge;
     final bridge = _FileEditBoundaryBridge(
       blockedPrefix: '/project/lib/frontend/',
-      reason: 'File belongs to active worker "前端" (files_owned: lib/frontend/).',
+      reason:
+          'File belongs to active worker "前端" (files_owned: lib/frontend/).',
     );
     SessionTools.orchestratorBridge = bridge;
     addTearDown(() => SessionTools.orchestratorBridge = prevBridge);
@@ -226,10 +221,7 @@ void main() {
 }
 
 class _FileEditBoundaryBridge extends OrchestratorSessionBridge {
-  _FileEditBoundaryBridge({
-    required this.blockedPrefix,
-    required this.reason,
-  });
+  _FileEditBoundaryBridge({required this.blockedPrefix, required this.reason});
 
   final String blockedPrefix;
   final String reason;
@@ -274,6 +266,7 @@ class _FileEditBoundaryBridge extends OrchestratorSessionBridge {
     String? requestedEffort,
     String? requestedWorktree,
     bool fork = false,
+    bool activateImplicit = false,
   }) async => null;
 
   @override

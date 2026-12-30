@@ -1890,11 +1890,34 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
-  /// Whether the sidebar lists [thread]: not an orchestrator worker, not a new
-  /// agent nothing was sent to (but the one shown), nor one of a project not
-  /// listed (the IDE's folder's, until it is sent something).
+  /// Whether [thread] is an AI-delegated temporary sub-conversation created by
+  /// `session_new` / [attachChild] (`at == null`), excluding user-opened
+  /// `/btw` side conversations (`at != null`).
+  bool isDelegatedSubConversation(AgentThread thread) {
+    if (_pendingAsides.containsKey(thread)) return true;
+    final id = thread.id;
+    if (id != null) {
+      if (_asides[id] case final aside? when aside.at == null) {
+        return true;
+      }
+    }
+    final recordId = thread.record?.id;
+    if (recordId != null && recordId != id) {
+      if (_asides[recordId] case final aside? when aside.at == null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Whether the sidebar lists [thread]: not an orchestrator worker, not an
+  /// AI-delegated temporary sub-conversation (`at == null`; user `/btw` with
+  /// `at != null` stays visible), not a new agent nothing was sent to (but the
+  /// one shown), nor one of a project not listed (the IDE's folder's, until it
+  /// is sent something).
   bool listsInSidebar(AgentThread thread) =>
       !isOrchestratorWorkerThread(thread) &&
+      !isDelegatedSubConversation(thread) &&
       _projects.contains(thread.project) &&
       !isAppFolder(thread.project.path) &&
       (!_isUntouched(thread) || _hasPane(thread));
@@ -2000,6 +2023,46 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// Coordinator session id that owns worker [sessionId], if known.
   String? orchestratorParentSessionIdOf(String sessionId) =>
       _orchestratorParentBySessionId[sessionId];
+
+  bool _wouldCreateAsideCycle(String childId, String parentId) {
+    if (childId.isEmpty || parentId.isEmpty || childId == parentId) {
+      return true;
+    }
+    final visited = <String>{childId};
+    String? cur = parentId;
+    while (cur != null && cur.isNotEmpty) {
+      if (!visited.add(cur)) return true;
+      cur = _asides[cur]?.parent;
+    }
+    return false;
+  }
+
+  /// Parent session id of an AI-delegated sub-conversation attached via
+  /// [attachChild] (`at == null`), excluding user-opened `/btw` side chats
+  /// (`at != null`), for usage roll-up without marking it as a hidden
+  /// orchestrator worker.
+  String? childParentSessionIdOf(String sessionId) {
+    final aside = _asides[sessionId];
+    if (aside == null || aside.at != null) return null;
+    final parent = aside.parent;
+    if (parent.isEmpty || parent == sessionId) return null;
+    return parent;
+  }
+
+  /// All session ids of AI-delegated sub-conversations attached under
+  /// [parentSessionId] (`at == null`), excluding user-opened `/btw` side chats
+  /// (`at != null`), for usage roll-up.
+  Set<String> attachedChildSessionIdsOf(String parentSessionId) {
+    final parent = parentSessionId.trim();
+    if (parent.isEmpty) return const {};
+    return {
+      for (final entry in _asides.entries)
+        if (entry.value.at == null &&
+            entry.value.parent == parent &&
+            entry.key != parent)
+          entry.key,
+    };
+  }
 
   /// All known orchestrator worker session ids owned by [parentSessionId].
   Set<String> orchestratorChildSessionIdsOf(String parentSessionId) {
@@ -2779,10 +2842,35 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
+  /// Returns hidden orchestrator worker threads owned by [parent] so archive
+  /// and delete operations cascade cleanly without leaving orphan workers.
+  List<AgentThread> _hiddenWorkersOf(AgentThread parent) {
+    final parentId = parent.id;
+    final parentFallback = parent.record?.id;
+    return [
+      for (final candidate in _threads)
+        if (!identical(candidate, parent) &&
+            isOrchestratorWorkerThread(candidate) &&
+            ((parentId != null &&
+                    parentId.isNotEmpty &&
+                    orchestratorParentSessionIdOfThread(candidate) ==
+                        parentId) ||
+                (parentFallback != null &&
+                    parentFallback.isNotEmpty &&
+                    orchestratorParentSessionIdOfThread(candidate) ==
+                        parentFallback)))
+          candidate,
+    ];
+  }
+
   /// Archives or unarchives [threads], saving and notifying once.
   void setArchivedAll(Iterable<AgentThread> threads, bool archived) {
-    // Their asides with them.
-    final selected = {...threads, for (final t in threads) ...asidesOf(t)};
+    // Their asides and owned hidden workers with them.
+    final selected = {
+      ...threads,
+      for (final t in threads) ...asidesOf(t),
+      for (final t in threads) ..._hiddenWorkersOf(t),
+    };
     var changed = false;
     for (final thread in selected) {
       changed =
@@ -2796,8 +2884,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   /// Deletes [threads], stopping them and removing their catalog records.
   void deleteAll(Iterable<AgentThread> threads) {
-    // Their asides with them.
-    final selected = {...threads, for (final t in threads) ...asidesOf(t)};
+    // Their asides and owned hidden workers with them.
+    final selected = {
+      ...threads,
+      for (final t in threads) ...asidesOf(t),
+      for (final t in threads) ..._hiddenWorkersOf(t),
+    };
     var changed = false;
     for (final thread in selected) {
       changed = _delete(thread, leave: false, save: false) || changed;
@@ -2846,8 +2938,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// nothing of them changes (nor if the app quits first), but they are
   /// not in [threads], so not on the sidebar nor the phone, nor in a pane.
   VoidCallback deleteLater(Iterable<AgentThread> threads) {
-    final selected = {...threads, for (final t in threads) ...asidesOf(t)}
-      ..removeWhere((t) => !_threads.contains(t) || _deleting.contains(t));
+    final selected = {
+      ...threads,
+      for (final t in threads) ...asidesOf(t),
+      for (final t in threads) ..._hiddenWorkersOf(t),
+    }..removeWhere((t) => !_threads.contains(t) || _deleting.contains(t));
     if (selected.isEmpty) return () {};
     _deleting.addAll(selected);
     _leaveMany(selected);
@@ -4212,11 +4307,16 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             final String id,
             {'parent': final String parent, 'from': final String from},
           )) {
-            _asides[id] = (
-              parent: parent,
-              from: from,
-              at: (value as Map)['at'] as String?,
-            );
+            if (id.isEmpty ||
+                parent.isEmpty ||
+                _wouldCreateAsideCycle(id, parent)) {
+              continue;
+            }
+            final at = (value as Map)['at'] as String?;
+            _asides[id] = (parent: parent, from: from, at: at);
+            if (at == null) {
+              UsageLedger.registerParentSession(id, parent);
+            }
           }
         }
       }
@@ -5513,11 +5613,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       if (resume != null && resume.id.trim().isNotEmpty) {
         markOrchestratorWorkerSession(resume.id);
       }
-    }
-    if (parentSessionId != null && parentSessionId.isNotEmpty) {
-      _orchestratorParentByThread[thread] = parentSessionId;
-      if (resume != null && resume.id.trim().isNotEmpty) {
-        recordOrchestratorParentSession(resume.id, parentSessionId);
+      if (parentSessionId != null && parentSessionId.isNotEmpty) {
+        _orchestratorParentByThread[thread] = parentSessionId;
+        if (resume != null && resume.id.trim().isNotEmpty) {
+          recordOrchestratorParentSession(resume.id, parentSessionId);
+        }
       }
     }
     _add(thread);
@@ -5645,8 +5745,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   /// Whether [thread] is a delegated child conversation started via
   /// `session_new` (an attached child with `at == null`), excluding
-  /// user-initiated `/btw` side questions (which record the forked item id in
-  /// `at`), detached conversations, and children whose parent is gone.
+  /// user-initiated `/btw` side questions (which record a non-null `at`).
   bool isDelegatedChildThread(AgentThread thread) {
     if (_pendingAsides[thread] case (:final parent, from: _)) {
       return _threads.contains(parent);
@@ -5729,6 +5828,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
     final (childId, parentId) = (child.id, parent.id);
     if (childId != null && parentId != null) {
+      if (_wouldCreateAsideCycle(childId, parentId)) return;
       _pendingAsides.remove(child);
       _asides[childId] = (
         parent: parentId,
@@ -5739,6 +5839,27 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     } else {
       _pendingAsides[child] = (parent: parent, from: from);
     }
+    notifyListeners();
+  }
+
+  /// Attaches [child] as a user-opened `/btw` side conversation (`at != null`)
+  /// in unit/widget tests so sidebar nesting tests exercise visible `/btw`
+  /// entries rather than hidden AI-delegated `attachChild` entries.
+  @visibleForTesting
+  void attachSideForTesting(
+    AgentThread child,
+    AgentThread from, {
+    required String at,
+  }) {
+    final parent = parentOf(from) ?? from;
+    final childId = child.id;
+    final parentId = parent.id;
+    if (childId == null ||
+        parentId == null ||
+        _wouldCreateAsideCycle(childId, parentId)) {
+      return;
+    }
+    _asides[childId] = (parent: parentId, from: from.id ?? parentId, at: at);
     notifyListeners();
   }
 
@@ -5753,8 +5874,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       final root = parentOf(parent) ?? parent;
       if (root.id case final parentId?) {
         _pendingAsides.remove(thread);
-        _asides[id] = (parent: parentId, from: from.id ?? parentId, at: null);
-        saved = true;
+        if (!_wouldCreateAsideCycle(id, parentId)) {
+          _asides[id] = (parent: parentId, from: from.id ?? parentId, at: null);
+          saved = true;
+        }
       }
     }
     for (final entry in [..._pendingAsides.entries]) {
@@ -5766,12 +5889,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         final root = parentOf(entry.value.parent) ?? entry.value.parent;
         if (root.id case final parentId?) {
           _pendingAsides.remove(child);
-          _asides[childId] = (
-            parent: parentId,
-            from: entry.value.from.id ?? parentId,
-            at: null,
-          );
-          saved = true;
+          if (!_wouldCreateAsideCycle(childId, parentId)) {
+            _asides[childId] = (
+              parent: parentId,
+              from: entry.value.from.id ?? parentId,
+              at: null,
+            );
+            saved = true;
+          }
         }
       }
     }
@@ -5812,7 +5937,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final parent = parentOf(from) ?? from;
     final (parentId, fromId) = (parent.id, from.id);
     if (parentId == null || fromId == null) return null;
-    final at = from.session.forkEndsAt;
+    final at = from.session.forkEndsAt ?? '';
     final firstLine = question.text.trim().split('\n').first;
     final aside = await _fork(
       from,
@@ -6166,9 +6291,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   }
 
   void setArchived(AgentThread thread, bool archived) {
-    // Its asides with it: first, so the one shown gives way to it.
+    // Its asides and owned hidden workers with it: first, so the one shown
+    // gives way to it.
     for (final aside in asidesOf(thread)) {
       _setArchived(aside, archived);
+    }
+    for (final worker in _hiddenWorkersOf(thread)) {
+      _setArchived(worker, archived);
     }
     _setArchived(thread, archived);
     notifyListeners();
@@ -6215,11 +6344,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// Deletes [thread]: stops its agent, and once it has stopped, deletes
   /// the session its kernel kept (deleting it again does nothing).
   void delete(AgentThread thread) {
-    // Its asides with it.
+    // Its asides and owned hidden workers with it.
     final asides = asidesOf(thread);
+    final workers = _hiddenWorkersOf(thread);
     if (!_delete(thread)) return;
     for (final aside in asides) {
       _delete(aside);
+    }
+    for (final worker in workers) {
+      _delete(worker);
     }
     notifyListeners();
   }

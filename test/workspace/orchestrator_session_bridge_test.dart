@@ -1149,7 +1149,8 @@ void main() {
       (t) => t.title == 'followup-normal',
     );
     expect(workspace.isOrchestratorWorkerThread(normalThread), isFalse);
-    expect(workspace.listsInSidebar(normalThread), isTrue);
+    expect(workspace.isDelegatedSubConversation(normalThread), isTrue);
+    expect(workspace.listsInSidebar(normalThread), isFalse);
 
     await until(() => !normalThread.session.isStreaming);
     await until(() => fromAgents(coord).any((m) => m.$2.contains(_quickReply)));
@@ -1356,6 +1357,7 @@ class _FakeBridge extends OrchestratorSessionBridge {
     String? requestedEffort,
     String? requestedWorktree,
     bool fork = false,
+    bool activateImplicit = false,
   }) async {
     if (callerSessionId != coordinatorId) return null;
     final assigned = switch (requestedName) {

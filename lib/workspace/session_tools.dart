@@ -18,6 +18,14 @@ import '../kernel/agent_kernel.dart'
     show KernelChoiceKind, KernelDescriptor, SessionRecord;
 import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../kernel/kernel_types.dart';
+import '../kernel/plugins/plugin_model_ref.dart'
+    show parsePluginGroupId, parsePluginModelRef;
+import '../models/model_provider.dart' show parseModelRef;
+import '../orchestrator/orchestrator_board.dart'
+    show
+        canonicalOrchestratorAgentId,
+        formatOrchestratorShortModel,
+        orchestratorRateLimitPattern;
 import '../remote/project_host.dart';
 import '../remote/remote_location.dart';
 import '../remote/remote_services.dart' show remoteGitService;
@@ -26,6 +34,7 @@ import '../usage/usage_ledger.dart';
 import 'agent_work_path.dart';
 import 'chat_branch_bar.dart' show ideNewWorktreePath;
 import 'orchestrator_session_bridge.dart';
+import 'session_file_locks.dart';
 import 'workspace.dart';
 
 /// Whether a project's agents may see the user's other conversations and
@@ -88,6 +97,24 @@ abstract final class SessionTools {
 
   static const _instructions =
       "Coordinating the user's other agent conversations, when they ask "
+      'you to (session_* tools): session_new (coordinator-only) starts a '
+      'temporary collaborated sub-conversation; for non-bot main sessions '
+      'with the orchestrator bridge wired (unless Orchestrator Mode was '
+      'explicitly exited), it activates a shared board (board_post / '
+      'board_read / orchestrator_control / files_owned; end your turn after '
+      'spawning and wait for @指挥官 wakeups). Only split work with '
+      'session_new when the user asks for delegation or parallel work '
+      'genuinely helps. session_list, session_read, session_send, '
+      'session_stop, session_rename, and session_changes also inspect and '
+      'coordinate existing sidebar conversations directly (those report back '
+      'automatically once done, failed, or waiting on the user). Only the '
+      'user answers what a sidebar conversation waits on them for. '
+      'session_merge (coordinator-only) merges a finished worktree branch '
+      'back into the current branch. session_models lists available agents, '
+      'models, and efforts.';
+
+  static const _botInstructions =
+      "Coordinating the user's other agent conversations, when they ask "
       'you to (session_* tools): session_new starts one on a task, in a '
       'project of theirs (worktree: on a branch of its own, for work beside '
       'others in one repository); session_send hands one more work; '
@@ -99,10 +126,10 @@ abstract final class SessionTools {
       'is nothing else to do). Only the user answers what one waits on them '
       'for: tell them. session_read inspects another conversation (including '
       '[Session <id>: ...] references in user messages) without waking it; '
-      'session_changes lists the files one edited, to '
-      'check its work; session_rename updates a conversation\'s title '
-      'without waking or interrupting it; session_models, the models one '
-      'can be on, as the user picks them.';
+      'session_changes lists the files one edited, to check its work; '
+      "session_rename updates a conversation's title without waking or "
+      'interrupting it; session_models, the models one can be on, as the user '
+      'picks them.';
 
   static const _orchestratorInstructions =
       'BaoCode Orchestrator Mode is active for this workspace: use '
@@ -134,6 +161,170 @@ abstract final class SessionTools {
   /// or `null` if [thread] was not spawned in a worktree.
   static ({String path, String branch})? worktreeOf(AgentThread thread) =>
       _worktrees[thread];
+
+  /// Plain-mode `files_owned` write locks held by non-orchestrator sessions
+  /// started via `session_new`.
+  static final SessionFileLocks _fileLocks = SessionFileLocks();
+
+  /// Queued message ids frozen specifically by `session_stop(pause: true)` so
+  /// a subsequent `session_send` resumes only those without hijacking manual
+  /// user-held prompts.
+  static final Map<AgentThread, Set<String>> _pausedHeldIds = Map.identity();
+
+  /// Monotonic counter incremented on every `session_stop(pause: true)` so an
+  /// overlapping `session_send` aborts unfreezing instead of clobbering a newer
+  /// pause.
+  static final Map<AgentThread, int> _pauseEpoch = Map.identity();
+
+  /// Unified pre-edit ownership check called from `ClaudeCodeKernel._hookCallback`.
+  ///
+  /// Checks active orchestrator `files_owned` locks first (preserving board
+  /// guidance for orchestrator workers), cross-boundary active orchestrator
+  /// locks for plain sessions in the same working root, and finally plain-mode
+  /// locks in [_fileLocks].
+  static String? validateFileEdit({
+    required String sessionId,
+    required String filePath,
+    String? cwd,
+  }) {
+    final bridge = orchestratorBridge;
+    final orchConflict = bridge?.validateFileEdit(
+      workerSessionId: sessionId,
+      filePath: filePath,
+    );
+    if (orchConflict != null && orchConflict.trim().isNotEmpty) {
+      return orchConflict.trim();
+    }
+    if (bridge != null &&
+        cwd != null &&
+        cwd.trim().isNotEmpty &&
+        !bridge.isOrchestratorMember(sessionId)) {
+      final crossOrchConflict = bridge.validateOwnershipClaim(
+        cwd: cwd,
+        filesOwned: [filePath],
+        isEditCheck: true,
+      );
+      if (crossOrchConflict != null && crossOrchConflict.trim().isNotEmpty) {
+        return crossOrchConflict.trim();
+      }
+    }
+    final plainConflict = _fileLocks.validateEdit(
+      sessionId: sessionId,
+      filePath: filePath,
+      cwd: cwd,
+    );
+    if (plainConflict != null && plainConflict.trim().isNotEmpty) {
+      return plainConflict.trim();
+    }
+    return null;
+  }
+
+  /// Checks whether [filesOwned] under [rootPath] conflicts with any active
+  /// plain-mode lock or in-flight reservation (used by orchestrator spawn
+  /// paths for bidirectional write-lock enforcement).
+  static String? checkPlainLockConflict({
+    required Iterable<String> filesOwned,
+    required String rootPath,
+  }) => _fileLocks.checkConflict(filesOwned: filesOwned, rootPath: rootPath);
+
+  /// Shared fail-fast validation for `session_new` `agent` / `model` /
+  /// `@plugin:<id>/<model>` inputs before activating an implicit board,
+  /// reserving locks, or creating a worktree.
+  static void validateRequestedModelForSpawn({
+    String? requestedAgent,
+    String? requestedModel,
+    required List<OrchestratorAgentModels> catalog,
+    required Iterable<String> availableKernelIds,
+    List<KernelOption> callerOptions = const [],
+  }) {
+    final trimmedAgent = requestedAgent?.trim() ?? '';
+    final trimmedModel = requestedModel?.trim() ?? '';
+    final explicitPlugin = trimmedModel.isEmpty
+        ? null
+        : parsePluginModelRef(trimmedModel);
+
+    bool isAgentAvailable(String canonAgentId) {
+      for (final kid in availableKernelIds) {
+        if (canonicalOrchestratorAgentId(kid) == canonAgentId) return true;
+      }
+      return catalog.any(
+        (a) =>
+            a.available &&
+            canonicalOrchestratorAgentId(a.agentId) == canonAgentId,
+      );
+    }
+
+    if (trimmedAgent.isNotEmpty) {
+      final canon = canonicalOrchestratorAgentId(trimmedAgent);
+      if ((catalog.isNotEmpty || availableKernelIds.isNotEmpty) &&
+          !isAgentAvailable(canon)) {
+        throw ArgumentError('Unknown or unavailable agent "$trimmedAgent".');
+      }
+      if (trimmedModel.isNotEmpty) {
+        if (explicitPlugin != null &&
+            canonicalOrchestratorAgentId(explicitPlugin.pluginId) != canon) {
+          throw ArgumentError(
+            'Model "$trimmedModel" belongs to plugin '
+            '"${explicitPlugin.pluginId}", not agent "$trimmedAgent".',
+          );
+        }
+        final agentCatalog = catalog
+            .where((a) => canonicalOrchestratorAgentId(a.agentId) == canon)
+            .firstOrNull;
+        if (agentCatalog != null &&
+            agentCatalog.available &&
+            agentCatalog.models.isNotEmpty) {
+          if (!_catalogGroupHasModel(agentCatalog, trimmedModel)) {
+            throw ArgumentError(
+              'No model "$trimmedModel" for agent "$canon". '
+              'The models: ${_formatCatalogGroupModels(agentCatalog)}',
+            );
+          }
+        } else if (catalog.isEmpty && callerOptions.isNotEmpty) {
+          _modelNamed(callerOptions, trimmedModel);
+        }
+      }
+    } else if (explicitPlugin != null) {
+      final pluginAgent = canonicalOrchestratorAgentId(explicitPlugin.pluginId);
+      if (catalog.isNotEmpty && !isAgentAvailable(pluginAgent)) {
+        throw ArgumentError(
+          'Unknown or unavailable plugin agent '
+          '"${explicitPlugin.pluginId}" for model "$trimmedModel".',
+        );
+      }
+      final pluginCatalog = catalog
+          .where((a) => canonicalOrchestratorAgentId(a.agentId) == pluginAgent)
+          .firstOrNull;
+      if (pluginCatalog != null &&
+          pluginCatalog.available &&
+          pluginCatalog.models.isNotEmpty &&
+          !_catalogGroupHasModel(pluginCatalog, trimmedModel)) {
+        throw ArgumentError(
+          'No model "$trimmedModel" for agent "$pluginAgent". '
+          'The models: ${_formatCatalogGroupModels(pluginCatalog)}',
+        );
+      }
+    } else if (trimmedModel.isNotEmpty) {
+      if (catalog.isNotEmpty) {
+        if (!_catalogHasModel(catalog, trimmedModel) &&
+            _optionNamedOrNull(callerOptions, trimmedModel) == null) {
+          throw ArgumentError(
+            'No model "$trimmedModel". The models: '
+            '${_formatAvailableModels(catalog, callerOptions)}',
+          );
+        }
+      } else if (callerOptions.isNotEmpty) {
+        _modelNamed(callerOptions, trimmedModel);
+      }
+    }
+  }
+
+  /// Releases any plain-mode write lock held by [thread].
+  static bool releaseFileLock(AgentThread thread) => _fileLocks.release(thread);
+
+  /// Active plain-mode file lock table (exposed for unit tests).
+  @visibleForTesting
+  static SessionFileLocks get fileLocksForTesting => _fileLocks;
 
   /// Per-plan abort cleanups registered by the orchestrator bridge so failed
   /// `session_new` calls release in-flight name/`files_owned` reservations.
@@ -350,8 +541,22 @@ abstract final class SessionTools {
       final projectInfo = _escapeReminderSingleLine(
         '${target.project.name} (${target.project.path})',
       );
+      final isImplicitCoord =
+          bridge != null && bridge.isImplicitCoordinator(senderId);
+      final targetIsOtherWorker =
+          workspace.isOrchestratorWorkerThread(target) ||
+          (bridge != null &&
+              _idsOf(target).any(
+                (id) =>
+                    bridge.isOrchestratorMember(id) &&
+                    !bridge.isOrchestratorCoordinator(id) &&
+                    !bridge.isSameOrchestration(senderId, id),
+              ));
       final canReadViaTool =
-          offersSessionRead && (!inOrchestration || sameOrch);
+          offersSessionRead &&
+          (!inOrchestration ||
+              sameOrch ||
+              (isImplicitCoord && !targetIsOtherWorker));
       String section;
       if (canReadViaTool) {
         final quotedId = _quoteSessionId(canonicalId);
@@ -460,11 +665,13 @@ abstract final class SessionTools {
 
   static String? _resolveParentForUsage(String session) =>
       orchestratorBridge?.parentSessionIdOf(session) ??
-      _workspace?.orchestratorParentSessionIdOf(session);
+      _workspace?.orchestratorParentSessionIdOf(session) ??
+      _workspace?.childParentSessionIdOf(session);
 
   static Set<String> _resolveChildrenForUsage(String parentSession) => {
     ...?orchestratorBridge?.childSessionIdsOf(parentSession),
     ...?_workspace?.orchestratorChildSessionIdsOf(parentSession),
+    ...?_workspace?.attachedChildSessionIdsOf(parentSession),
   };
 
   static void register(Workspace workspace, {SessionToolsBots? bots}) {
@@ -493,8 +700,8 @@ abstract final class SessionTools {
     }
     ClaudeSdkTools.instructFor(_feature, (cwd) {
       if (!_offeredIn(workspace, cwd)) return null;
-      if (_botAt(cwd) == null &&
-          (orchestratorBridge?.isOrchestratorActiveInCwd(cwd) ?? false)) {
+      if (_botAt(cwd) != null) return _botInstructions;
+      if (orchestratorBridge?.isOrchestratorActiveInCwd(cwd) ?? false) {
         return _orchestratorInstructions;
       }
       return _instructions;
@@ -549,6 +756,9 @@ abstract final class SessionTools {
     _bots = null;
     _sent.clear();
     _worktrees.clear();
+    _fileLocks.clear();
+    _pausedHeldIds.clear();
+    _pauseEpoch.clear();
     _startLimiter.dispose();
     _startLimiter = SessionStartLimiter();
     for (final plan in List.of(_spawnCleanups.keys)) {
@@ -622,14 +832,49 @@ abstract final class SessionTools {
         !isInAnyOtherOrchestration(call.sessionId, thread) &&
         !_isCaller(thread, call);
 
+    bool isOwnDelegatedChild(ClaudeSdkCall call, AgentThread thread) {
+      if (!workspace.isDelegatedSubConversation(thread)) return false;
+      final caller = _callerOf(workspace, call);
+      if (caller != null) {
+        final parent = workspace.parentOf(thread);
+        if (identical(parent, caller)) return true;
+        return false;
+      }
+      final yours = _botAt(call.cwd) == null
+          ? _reports?.mine[call.sessionId] ?? const <AgentThread>{}
+          : _bots!.handedBy(call.cwd);
+      return yours.contains(thread);
+    }
+
+    bool isOtherOrchestrationWorker(String? callerId, AgentThread thread) {
+      final bridge = orchestratorBridge;
+      if (bridge == null) return false;
+      if (isSameOrchestrationThread(callerId, thread)) return false;
+      if (workspace.isOrchestratorWorkerThread(thread)) return true;
+      final tid = thread.id;
+      final fallbackId = BotTools.idOf(thread);
+      final tidWorker =
+          tid != null &&
+          bridge.isOrchestratorMember(tid) &&
+          !bridge.isOrchestratorCoordinator(tid);
+      final fallbackWorker =
+          fallbackId != tid &&
+          bridge.isOrchestratorMember(fallbackId) &&
+          !bridge.isOrchestratorCoordinator(fallbackId);
+      return tidWorker || fallbackWorker;
+    }
+
     /// The conversations listed, but the one asking.
     List<AgentThread> chats(
       ClaudeSdkCall call, {
       bool includeExternal = false,
     }) {
       final bridge = orchestratorBridge;
+      final callerId = call.sessionId;
       final inOrchestration =
-          bridge != null && bridge.isOrchestratorMember(call.sessionId);
+          bridge != null && bridge.isOrchestratorMember(callerId);
+      final isImplicitCoord =
+          bridge != null && bridge.isImplicitCoordinator(callerId);
       final allowExternal =
           includeExternal && inOrchestration && isCoordinatorCaller(call);
       return [
@@ -637,10 +882,14 @@ abstract final class SessionTools {
           if (!thread.archived &&
               !workspace.isAppFolder(thread.project.path) &&
               !_isCaller(thread, call) &&
-              (inOrchestration
-                  ? (isSameOrchestrationThread(call.sessionId, thread) ||
+              (inOrchestration && !isImplicitCoord
+                  ? (isSameOrchestrationThread(callerId, thread) ||
                         (allowExternal && isExternalReadable(call, thread)))
-                  : workspace.listsInSidebar(thread)))
+                  : (isImplicitCoord &&
+                            isSameOrchestrationThread(callerId, thread)) ||
+                        ((workspace.listsInSidebar(thread) ||
+                                isOwnDelegatedChild(call, thread)) &&
+                            !isOtherOrchestrationWorker(callerId, thread))))
             thread,
       ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     }
@@ -663,6 +912,8 @@ abstract final class SessionTools {
       final callerId = call.sessionId;
       final inOrchestration =
           bridge != null && bridge.isOrchestratorMember(callerId);
+      final isImplicitCoord =
+          bridge != null && bridge.isImplicitCoordinator(callerId);
       final allowExternal = allowExternalReadOnly && isCoordinatorCaller(call);
       final raw = id is String ? id.trim() : null;
       final resolved =
@@ -733,7 +984,7 @@ abstract final class SessionTools {
       if (workspace.isAppFolder(found.project.path)) {
         throw StateError('No session $id. List them with session_list.');
       }
-      if (inOrchestration) {
+      if (inOrchestration && !isImplicitCoord) {
         if (!isSameOrchestrationThread(callerId, found)) {
           if (allowExternal && isExternalReadable(call, found)) {
             return found;
@@ -747,7 +998,22 @@ abstract final class SessionTools {
           }
           throw StateError('Session $id is outside this orchestration.');
         }
+      } else if (isImplicitCoord) {
+        final sameOrch = isSameOrchestrationThread(callerId, found);
+        if (!sameOrch) {
+          if (workspace.isOrchestratorWorkerThread(found) ||
+              isOtherOrchestrationWorker(callerId, found)) {
+            throw StateError('Session $id is outside this orchestration.');
+          }
+          if (workspace.isDelegatedSubConversation(found) &&
+              !isOwnDelegatedChild(call, found)) {
+            throw StateError('No session $id. List them with session_list.');
+          }
+        }
       } else if (workspace.isOrchestratorWorkerThread(found)) {
+        throw StateError('No session $id. List them with session_list.');
+      } else if (workspace.isDelegatedSubConversation(found) &&
+          !isOwnDelegatedChild(call, found)) {
         throw StateError('No session $id. List them with session_list.');
       }
       return found;
@@ -958,14 +1224,16 @@ abstract final class SessionTools {
       ),
       tool(
         'session_new',
-        'Starts a new conversation on a task, its first message [text] as '
-            "from the user: in a project of theirs (this one's if none), "
-            'with their approvals as yours are, on the model given '
-            "(session_models lists them) or else the user's default for new "
-            'conversations. Outside Orchestrator Mode it reports back by '
-            'itself once done, failed, or waiting on the user; in Orchestrator '
-            'Mode updates arrive on the shared board via board_post '
-            '(@mentions) instead. Only for work the user has you hand out.',
+        'Starts a temporary collaborated sub-conversation on a task '
+            '(coordinator-only), in a project of the user\'s (this one\'s if '
+            'none), on the model given (session_models lists them) or else '
+            "the user's default / coordinator model. For non-bot main sessions "
+            'with the orchestrator bridge wired (unless Orchestrator Mode was '
+            'explicitly exited), this activates a shared board (board_post / '
+            'board_read / orchestrator_control / files_owned) so updates '
+            'arrive via @mentions rather than auto-reports; bots retain '
+            'automatic completion reports. Use only when the user asks for '
+            'delegation or parallel work genuinely helps.',
         {
           'text': {'type': 'string', 'description': 'The task, in full.'},
           'project': {
@@ -1059,8 +1327,10 @@ abstract final class SessionTools {
           };
 
           final bridge = orchestratorBridge;
+          final isBotCaller = _botAt(call.cwd) != null;
           final plan =
               (bridge != null &&
+                  !isBotCaller &&
                   (call.sessionId != null ||
                       bridge.isOrchestratorActiveInCwd(call.cwd)))
               ? await bridge.prepareSpawn(
@@ -1074,12 +1344,25 @@ abstract final class SessionTools {
                   requestedEffort: requestedEffort,
                   requestedWorktree: requestedWorktree,
                   fork: requestedFork,
+                  activateImplicit:
+                      !workspace.isAppFolder(call.cwd) &&
+                      (call.sessionId?.isNotEmpty ?? false),
                 )
               : null;
 
           if (plan != null) {
+            SessionFileLockReservation? tempPlainReservation;
             var spawned = false;
             try {
+              if (plan.filesOwned.isNotEmpty &&
+                  (plan.worktreeBranch == null ||
+                      plan.worktreeBranch!.trim().isEmpty)) {
+                tempPlainReservation = _fileLocks.reserve(
+                  rootPath: project.root,
+                  filesOwned: plan.filesOwned,
+                  ownerLabel: plan.assignedName,
+                );
+              }
               return await _startLimiter.run(() async {
                 final worktree = switch (plan.worktreeBranch) {
                   final String branch when branch.trim().isNotEmpty =>
@@ -1104,45 +1387,342 @@ abstract final class SessionTools {
                     forkedRecord = null;
                   }
                 }
-                final thread = workspace.startAgent(
-                  project,
-                  kernel:
-                      targetKernel ??
-                      (forkedRecord != null ? caller?.kernel : null),
-                  cwd: worktree?.path ?? forkedRecord?.cwd,
-                  resume: forkedRecord,
-                  approvesAll: true,
-                  noQuestions: true,
-                  disallowedTools: const [
-                    'AskUserQuestion',
-                    'EnterPlanMode',
-                    'ExitPlanMode',
-                  ],
-                  hideFromSidebar: true,
-                  parentSessionId: plan.parentSessionId,
-                  workerName: plan.assignedName,
+                final effectiveRoot =
+                    worktree?.path ?? forkedRecord?.cwd ?? project.root;
+                if (plan.filesOwned.isNotEmpty) {
+                  if (tempPlainReservation != null &&
+                      SessionFileLocks.normalizeRoot(effectiveRoot) !=
+                          tempPlainReservation!.rootPath) {
+                    _fileLocks.releaseReservation(tempPlainReservation!);
+                    tempPlainReservation = null;
+                  }
+                  tempPlainReservation ??= _fileLocks.reserve(
+                    rootPath: effectiveRoot,
+                    filesOwned: plan.filesOwned,
+                    ownerLabel: plan.assignedName,
+                  );
+                }
+                AgentThread? createdThread;
+                try {
+                  final thread = workspace.startAgent(
+                    project,
+                    kernel:
+                        targetKernel ??
+                        (forkedRecord != null ? caller?.kernel : null),
+                    cwd: worktree?.path ?? forkedRecord?.cwd,
+                    resume: forkedRecord,
+                    approvesAll: true,
+                    noQuestions: true,
+                    disallowedTools: const [
+                      'AskUserQuestion',
+                      'EnterPlanMode',
+                      'ExitPlanMode',
+                    ],
+                    hideFromSidebar: true,
+                    parentSessionId: plan.parentSessionId,
+                    workerName: plan.assignedName,
+                  );
+                  createdThread = thread;
+                  if (worktree != null) _worktrees[thread] = worktree;
+                  if (forkedRecord != null) {
+                    await _opened(thread);
+                  }
+                  final session = thread.session;
+                  bridge!.selectModelForAgent(
+                    session,
+                    plan.agentId,
+                    plan.model,
+                    effort: plan.effort,
+                  );
+                  workspace.rename(thread, plan.assignedName);
+                  await bridge.onWorkerSpawned(
+                    callerSessionId: call.sessionId ?? plan.parentSessionId,
+                    plan: plan,
+                    thread: thread,
+                    worktreePath: worktree?.path,
+                  );
+                  if (tempPlainReservation != null) {
+                    _fileLocks.releaseReservation(tempPlainReservation!);
+                    tempPlainReservation = null;
+                  }
+                  spawned = true;
+                  SessionTools.releaseSpawnCleanup(plan, run: false);
+                  final suppressAutoReport = _suppressAutoReport(call, thread);
+                  final handAsGoal = _isGoalCommand(text);
+                  final worktreeNote = switch (worktree) {
+                    (:final path, :final branch) =>
+                      'Work in $path (branch $branch, a worktree made for this '
+                          'task): read and edit the files and run the commands '
+                          'there.',
+                    null => null,
+                  };
+                  _hand(
+                    workspace,
+                    call,
+                    thread,
+                    handAsGoal || worktreeNote == null
+                        ? text
+                        : '$worktreeNote\n\n$text',
+                    replaceSystemNote: plan.workerSystemNote,
+                    extraNote: handAsGoal ? worktreeNote : null,
+                  );
+                  return [
+                    'Started: ${plan.assignedName} in ${project.name}'
+                        '${switch (_modelOf(thread)) {
+                          final model? => ', on $model',
+                          null => '',
+                        }}.',
+                    if (worktree case (:final path, :final branch))
+                      'It works in $path, on the new branch $branch.',
+                    if (forkedRecord != null)
+                      'Forked context from caller conversation.',
+                    if (handAsGoal)
+                      'Forwarded /goal directly (check session_read for goal '
+                          'activation).',
+                    if (suppressAutoReport)
+                      'Updates arrive on the shared board via board_post (@mentions); '
+                          'end your turn once all workers are spawned and wait for '
+                          'automatic @指挥官 wakeups.'
+                    else
+                      _toldOf(call.cwd),
+                  ].join(' ');
+                } on Object {
+                  if (!spawned && createdThread != null) {
+                    _worktrees.remove(createdThread);
+                    workspace.delete(createdThread);
+                  }
+                  rethrow;
+                }
+              });
+            } finally {
+              if (tempPlainReservation != null) {
+                _fileLocks.releaseReservation(tempPlainReservation!);
+              }
+              if (!spawned) {
+                SessionTools.releaseSpawnCleanup(plan, run: true);
+              }
+            }
+          }
+
+          // Checked before anything is made (fallback path for Bots or when
+          // `orchestratorBridge` is not wired).
+          final catalog = bridge != null
+              ? bridge.discoverModels(
+                  callerSessionId: call.sessionId,
+                  callerCwd: call.cwd,
+                )
+              : const <OrchestratorAgentModels>[];
+          final explicitPlugin = requestedModel == null
+              ? null
+              : parsePluginModelRef(requestedModel);
+          final callerOptions = caller?.session.models?.options ?? const [];
+
+          validateRequestedModelForSpawn(
+            requestedAgent: requestedAgent,
+            requestedModel: requestedModel,
+            catalog: catalog,
+            availableKernelIds: [for (final k in workspace.kernels) k.id],
+            callerOptions: callerOptions,
+          );
+
+          String? resolvedAgentId;
+          KernelOption? fallbackCallerModel;
+          String? effectiveModelId = requestedModel;
+          if (requestedAgent != null) {
+            resolvedAgentId = canonicalOrchestratorAgentId(requestedAgent);
+            if (requestedModel != null) {
+              if (explicitPlugin != null) {
+                effectiveModelId = explicitPlugin.modelId;
+              }
+              final agentCatalog = catalog
+                  .where(
+                    (a) =>
+                        canonicalOrchestratorAgentId(a.agentId) ==
+                        resolvedAgentId,
+                  )
+                  .firstOrNull;
+              if ((agentCatalog == null ||
+                      !agentCatalog.available ||
+                      agentCatalog.models.isEmpty) &&
+                  catalog.isEmpty &&
+                  callerOptions.isNotEmpty) {
+                fallbackCallerModel = _modelNamed(
+                  callerOptions,
+                  requestedModel,
                 );
+                effectiveModelId = fallbackCallerModel.id;
+              }
+            }
+          } else if (requestedModel != null) {
+            if (explicitPlugin != null) {
+              resolvedAgentId = canonicalOrchestratorAgentId(
+                explicitPlugin.pluginId,
+              );
+              effectiveModelId = explicitPlugin.modelId;
+            } else if (bridge != null && catalog.isNotEmpty) {
+              final hasInCatalog = _catalogHasModel(catalog, requestedModel);
+              final hasInCaller = _optionNamedOrNull(
+                callerOptions,
+                requestedModel,
+              );
+              if (hasInCatalog) {
+                resolvedAgentId = bridge.inferAgentIdForModel(
+                  requestedModel,
+                  catalog: catalog,
+                  preferredAgentId: caller?.kernel.id,
+                );
+              } else if (hasInCaller != null) {
+                fallbackCallerModel = hasInCaller;
+                effectiveModelId = hasInCaller.id;
+                resolvedAgentId = caller?.kernel.id;
+              } else {
+                throw ArgumentError(
+                  'No model "$requestedModel". The models: '
+                  '${_formatAvailableModels(catalog, callerOptions)}',
+                );
+              }
+            } else {
+              fallbackCallerModel = _modelNamed(callerOptions, requestedModel);
+              effectiveModelId = fallbackCallerModel.id;
+            }
+          }
+
+          SessionFileLockReservation? reservation;
+          if (filesOwned.isNotEmpty && requestedWorktree == null) {
+            final preCheckRoot = project.root;
+            final orchConflict = bridge?.validateOwnershipClaim(
+              cwd: preCheckRoot,
+              filesOwned: filesOwned,
+            );
+            if (orchConflict != null && orchConflict.trim().isNotEmpty) {
+              throw StateError(orchConflict.trim());
+            }
+            reservation = _fileLocks.reserve(
+              rootPath: preCheckRoot,
+              filesOwned: filesOwned,
+              ownerLabel: requestedName,
+            );
+          }
+
+          final targetKernel = resolvedAgentId == null
+              ? null
+              : kernelNamed(workspace, resolvedAgentId);
+
+          var lockCommitted = false;
+          try {
+            return await _startLimiter.run(() async {
+              final worktree = switch (requestedWorktree) {
+                final String branch => await _newWorktree(
+                  workspace,
+                  project,
+                  branch,
+                ),
+                null => null,
+              };
+              SessionRecord? forkedRecord;
+              final sameKernel =
+                  targetKernel == null ||
+                  caller == null ||
+                  targetKernel.id == caller.kernel.id;
+              if (requestedFork &&
+                  caller != null &&
+                  sameKernel &&
+                  caller.session.canFork) {
+                try {
+                  forkedRecord = await caller.session.fork(
+                    title: requestedName ?? '${caller.title} (fork)',
+                  );
+                } on Object {
+                  forkedRecord = null;
+                }
+              }
+              final effectiveRoot =
+                  worktree?.path ?? forkedRecord?.cwd ?? project.root;
+              if (filesOwned.isNotEmpty &&
+                  reservation != null &&
+                  SessionFileLocks.normalizeRoot(effectiveRoot) !=
+                      reservation!.rootPath) {
+                _fileLocks.releaseReservation(reservation!);
+                reservation = null;
+              }
+              if (filesOwned.isNotEmpty && reservation == null) {
+                final orchConflict = bridge?.validateOwnershipClaim(
+                  cwd: effectiveRoot,
+                  filesOwned: filesOwned,
+                );
+                if (orchConflict != null && orchConflict.trim().isNotEmpty) {
+                  throw StateError(orchConflict.trim());
+                }
+                reservation = _fileLocks.reserve(
+                  rootPath: effectiveRoot,
+                  filesOwned: filesOwned,
+                  ownerLabel: requestedName,
+                );
+              }
+              AgentThread? createdThread;
+              try {
+                final thread =
+                    targetKernel != null ||
+                        worktree != null ||
+                        forkedRecord != null
+                    ? workspace.startAgent(
+                        project,
+                        kernel:
+                            targetKernel ??
+                            (forkedRecord != null ? caller?.kernel : null),
+                        cwd: worktree?.path ?? forkedRecord?.cwd,
+                        resume: forkedRecord,
+                      )
+                    : workspace.startAgent(project);
+                createdThread = thread;
+                if (reservation != null) {
+                  _fileLocks.commit(
+                    reservation!,
+                    thread: thread,
+                    ownerLabel: requestedName,
+                    fallbackId: idOf(thread),
+                  );
+                  lockCommitted = true;
+                }
                 if (worktree != null) _worktrees[thread] = worktree;
                 if (forkedRecord != null) {
                   await _opened(thread);
                 }
                 final session = thread.session;
-                bridge!.selectModelForAgent(
-                  session,
-                  plan.agentId,
-                  plan.model,
-                  effort: plan.effort,
-                );
-                workspace.rename(thread, plan.assignedName);
-                await bridge.onWorkerSpawned(
-                  callerSessionId: call.sessionId ?? plan.parentSessionId,
-                  plan: plan,
-                  thread: thread,
-                  worktreePath: worktree?.path,
-                );
-                spawned = true;
-                SessionTools.releaseSpawnCleanup(plan, run: false);
-                final suppressAutoReport = _suppressAutoReport(call, thread);
+                if (bridge != null && resolvedAgentId != null) {
+                  bridge.selectModelForAgent(
+                    session,
+                    resolvedAgentId,
+                    effectiveModelId,
+                    effort: requestedEffort,
+                  );
+                } else {
+                  if (fallbackCallerModel != null) {
+                    _select(session.models, fallbackCallerModel.id);
+                  }
+                  if (requestedEffort != null) {
+                    _selectEffortIfPresent(
+                      session,
+                      fallbackCallerModel?.id ?? effectiveModelId ?? '',
+                      requestedEffort,
+                    );
+                  }
+                }
+                // A bot's leave (all, with no one at the computer) not passed on:
+                // the user's default for new conversations.
+                if (!isBotCaller) {
+                  if (caller?.session.selected(KernelChoiceKind.permission)
+                      case final permission?) {
+                    _select(session.permissions, permission);
+                  }
+                  if (caller != null &&
+                      !workspace.isAppFolder(caller.project.path)) {
+                    workspace.attachChild(thread, caller);
+                  }
+                }
+                if (requestedName != null) {
+                  workspace.rename(thread, requestedName);
+                }
                 final handAsGoal = _isGoalCommand(text);
                 final worktreeNote = switch (worktree) {
                   (:final path, :final branch) =>
@@ -1151,6 +1731,11 @@ abstract final class SessionTools {
                         'there.',
                   null => null,
                 };
+                if (lockCommitted) {
+                  // Track BEFORE `_hand` so a synchronous TurnStarted is not
+                  // overwritten back to `_State.sent`.
+                  _reports?.trackLockedSession(thread);
+                }
                 _hand(
                   workspace,
                   call,
@@ -1158,11 +1743,11 @@ abstract final class SessionTools {
                   handAsGoal || worktreeNote == null
                       ? text
                       : '$worktreeNote\n\n$text',
-                  replaceSystemNote: plan.workerSystemNote,
                   extraNote: handAsGoal ? worktreeNote : null,
                 );
+                _reports?.trackBackgroundSession(thread);
                 return [
-                  'Started: ${plan.assignedName} in ${project.name}'
+                  'Started: ${idOf(thread)} in ${project.name}'
                       '${switch (_modelOf(thread)) {
                         final model? => ', on $model',
                         null => '',
@@ -1174,129 +1759,22 @@ abstract final class SessionTools {
                   if (handAsGoal)
                     'Forwarded /goal directly (check session_read for goal '
                         'activation).',
-                  if (suppressAutoReport)
-                    'Updates arrive on the shared board via board_post (@mentions); '
-                        'end your turn once all workers are spawned and wait for '
-                        'automatic @指挥官 wakeups.'
-                  else
-                    _toldOf(call.cwd),
+                  _toldOf(call.cwd),
                 ].join(' ');
-              });
-            } finally {
-              if (!spawned) {
-                SessionTools.releaseSpawnCleanup(plan, run: true);
+              } on Object {
+                if (createdThread != null) {
+                  if (lockCommitted) _fileLocks.release(createdThread);
+                  _worktrees.remove(createdThread);
+                  workspace.delete(createdThread);
+                }
+                rethrow;
               }
+            });
+          } finally {
+            if (!lockCommitted && reservation != null) {
+              _fileLocks.releaseReservation(reservation!);
             }
           }
-
-          // Checked before anything is made.
-          final model = switch (requestedModel) {
-            final String name => _modelNamed(
-              caller?.session.models?.options ?? const [],
-              name,
-            ),
-            null => null,
-          };
-          final targetKernel = requestedAgent == null
-              ? null
-              : kernelNamed(workspace, requestedAgent);
-          return await _startLimiter.run(() async {
-            final worktree = switch (requestedWorktree) {
-              final String branch => await _newWorktree(
-                workspace,
-                project,
-                branch,
-              ),
-              null => null,
-            };
-            SessionRecord? forkedRecord;
-            final sameKernel =
-                targetKernel == null ||
-                caller == null ||
-                targetKernel.id == caller.kernel.id;
-            if (requestedFork &&
-                caller != null &&
-                sameKernel &&
-                caller.session.canFork) {
-              try {
-                forkedRecord = await caller.session.fork(
-                  title: requestedName ?? '${caller.title} (fork)',
-                );
-              } on Object {
-                forkedRecord = null;
-              }
-            }
-            final thread =
-                targetKernel != null || worktree != null || forkedRecord != null
-                ? workspace.startAgent(
-                    project,
-                    kernel:
-                        targetKernel ??
-                        (forkedRecord != null ? caller?.kernel : null),
-                    cwd: worktree?.path ?? forkedRecord?.cwd,
-                    resume: forkedRecord,
-                  )
-                : workspace.startAgent(project);
-            if (worktree != null) _worktrees[thread] = worktree;
-            if (forkedRecord != null) {
-              await _opened(thread);
-            }
-            final session = thread.session;
-            if (model != null) {
-              _select(session.models, model.id);
-            }
-            if (requestedEffort != null) {
-              _selectEffortIfPresent(session, model?.id ?? '', requestedEffort);
-            }
-            // A bot's leave (all, with no one at the computer) not passed on:
-            // the user's default for new conversations.
-            if (_botAt(call.cwd) == null) {
-              if (caller?.session.selected(KernelChoiceKind.permission)
-                  case final permission?) {
-                _select(session.permissions, permission);
-              }
-              if (caller != null &&
-                  !workspace.isAppFolder(caller.project.path)) {
-                workspace.attachChild(thread, caller);
-              }
-            }
-            if (requestedName != null) {
-              workspace.rename(thread, requestedName);
-            }
-            final handAsGoal = _isGoalCommand(text);
-            final worktreeNote = switch (worktree) {
-              (:final path, :final branch) =>
-                'Work in $path (branch $branch, a worktree made for this '
-                    'task): read and edit the files and run the commands '
-                    'there.',
-              null => null,
-            };
-            _hand(
-              workspace,
-              call,
-              thread,
-              handAsGoal || worktreeNote == null
-                  ? text
-                  : '$worktreeNote\n\n$text',
-              extraNote: handAsGoal ? worktreeNote : null,
-            );
-            _reports?.trackBackgroundSession(thread);
-            return [
-              'Started: ${idOf(thread)} in ${project.name}'
-                  '${switch (_modelOf(thread)) {
-                    final model? => ', on $model',
-                    null => '',
-                  }}.',
-              if (worktree case (:final path, :final branch))
-                'It works in $path, on the new branch $branch.',
-              if (forkedRecord != null)
-                'Forked context from caller conversation.',
-              if (handAsGoal)
-                'Forwarded /goal directly (check session_read for goal '
-                    'activation).',
-              _toldOf(call.cwd),
-            ].join(' ');
-          });
         },
         required: ['text'],
         summary: (input, _) =>
@@ -1319,6 +1797,14 @@ abstract final class SessionTools {
         {
           'session': sessionId,
           'text': {'type': 'string'},
+          'agent': {
+            'type': 'string',
+            'description':
+                'Optional kernel/agent id override (e.g. claude-code, codex, '
+                'antigravity). Used when selecting a plugin model on a host '
+                'session that supports it; switching to a different native '
+                'kernel requires session_new.',
+          },
           'model': {
             'type': 'string',
             'description':
@@ -1354,33 +1840,257 @@ abstract final class SessionTools {
                 'until its turn ends. Try again then (session_wait).';
           }
           final working = session.isStreaming;
+          final bridge = orchestratorBridge;
+          final requestedAgent = switch (input['agent']) {
+            final String value when value.trim().isNotEmpty => value.trim(),
+            _ => null,
+          };
+          final requestedModel = switch (input['model']) {
+            final String value when value.trim().isNotEmpty => value.trim(),
+            _ => null,
+          };
+          final requestedEffort = switch (input['effort']) {
+            final String value when value.trim().isNotEmpty => value.trim(),
+            _ => null,
+          };
+          final targetOptions = session.models?.options ?? const [];
+          final sessionAgent = canonicalOrchestratorAgentId(session.kernel.id);
+          final explicitPlugin = requestedModel == null
+              ? null
+              : parsePluginModelRef(requestedModel);
+
           String? selectedModelId;
-          if (input['model'] case final String name
-              when name.trim().isNotEmpty) {
-            final model = _modelNamed(
-              session.models?.options ?? const [],
-              name.trim(),
-            );
-            if (working && session.switchRestarts(model.id)) {
-              return 'Not delivered: it is at work, and ${model.id} would '
-                  'restart it on another upstream. Try again once its turn '
-                  'ends (session_wait).';
+          if (requestedAgent != null || requestedModel != null) {
+            String? targetAgent;
+            String? effectiveModel = requestedModel;
+            bool hasPluginSupport(String agent) =>
+                agent != 'claude-code' &&
+                targetOptions.any(
+                  (o) =>
+                      parsePluginModelRef(o.id)?.pluginId.toLowerCase() ==
+                          agent ||
+                      parsePluginGroupId(o.group?.id)?.toLowerCase() == agent,
+                );
+            Never rejectKernelSwitch(String agent, {String? model}) {
+              final args = [
+                'agent: "$agent"',
+                if (model != null && model.isNotEmpty) 'model: "$model"',
+              ].join(', ');
+              throw StateError(
+                'Cannot switch live session from "${session.kernel.id}" to '
+                'agent "$agent" in place (no @plugin:$agent/* model available '
+                'on this kernel). Start a new conversation with '
+                'session_new($args).',
+              );
             }
-            selectedModelId = model.id;
-            _select(session.models, model.id);
+
+            if (requestedAgent != null) {
+              targetAgent = canonicalOrchestratorAgentId(requestedAgent);
+              if (explicitPlugin != null &&
+                  canonicalOrchestratorAgentId(explicitPlugin.pluginId) !=
+                      targetAgent) {
+                throw ArgumentError(
+                  'Model "$requestedModel" belongs to plugin '
+                  '"${explicitPlugin.pluginId}", not agent "$requestedAgent".',
+                );
+              }
+              if (targetAgent != sessionAgent &&
+                  !hasPluginSupport(targetAgent)) {
+                rejectKernelSwitch(targetAgent, model: requestedModel);
+              }
+              if (explicitPlugin != null) {
+                effectiveModel = explicitPlugin.modelId;
+              }
+            } else if (explicitPlugin != null) {
+              targetAgent = canonicalOrchestratorAgentId(
+                explicitPlugin.pluginId,
+              );
+              if (targetAgent != sessionAgent &&
+                  !hasPluginSupport(targetAgent)) {
+                rejectKernelSwitch(targetAgent, model: explicitPlugin.modelId);
+              }
+              effectiveModel = explicitPlugin.modelId;
+            } else if (requestedModel != null && bridge != null) {
+              final directMatch = _optionNamedOrNull(
+                targetOptions,
+                requestedModel,
+              );
+              if (directMatch != null) {
+                final matchPlugin = parsePluginModelRef(directMatch.id);
+                targetAgent = matchPlugin != null
+                    ? canonicalOrchestratorAgentId(matchPlugin.pluginId)
+                    : sessionAgent;
+                effectiveModel = matchPlugin?.modelId ?? directMatch.id;
+              } else {
+                final catalog = bridge.discoverModels(
+                  callerSessionId: call.sessionId,
+                  callerCwd: call.cwd,
+                );
+                if (_catalogHasModel(catalog, requestedModel)) {
+                  targetAgent = bridge.inferAgentIdForModel(
+                    requestedModel,
+                    catalog: catalog,
+                    preferredAgentId: sessionAgent,
+                  );
+                  if (targetAgent != sessionAgent &&
+                      !hasPluginSupport(targetAgent)) {
+                    rejectKernelSwitch(targetAgent, model: requestedModel);
+                  }
+                } else {
+                  throw ArgumentError(
+                    'No model "$requestedModel". The models: '
+                    '${_formatAvailableModels(catalog, targetOptions)}',
+                  );
+                }
+              }
+            }
+
+            if (targetAgent != null && bridge != null) {
+              final candidate = bridge.resolveModelOption(
+                targetOptions,
+                agentId: targetAgent,
+                modelId: effectiveModel,
+                sessionKernelId: session.kernel.id,
+              );
+              if (effectiveModel != null &&
+                  candidate == null &&
+                  targetOptions.isNotEmpty) {
+                throw ArgumentError(
+                  'No model "${requestedModel ?? effectiveModel}" for agent '
+                  '"$targetAgent" on this session (${session.kernel.id}). The '
+                  'models: ${targetOptions.map((o) => '${o.id} (${o.label})').join(', ')}',
+                );
+              }
+              final checkId = candidate?.id ?? effectiveModel;
+              if (checkId != null &&
+                  working &&
+                  session.switchRestarts(checkId)) {
+                return 'Not delivered: it is at work, and $checkId would '
+                    'restart it on another upstream. Try again once its turn '
+                    'ends (session_wait).';
+              }
+              selectedModelId = candidate?.id ?? effectiveModel;
+              bridge.selectModelForAgent(
+                session,
+                targetAgent,
+                candidate?.id ?? effectiveModel,
+                effort: requestedEffort,
+              );
+            } else if (requestedModel != null) {
+              final model = _modelNamed(targetOptions, requestedModel);
+              if (working && session.switchRestarts(model.id)) {
+                return 'Not delivered: it is at work, and ${model.id} would '
+                    'restart it on another upstream. Try again once its turn '
+                    'ends (session_wait).';
+              }
+              selectedModelId = model.id;
+              _select(session.models, model.id);
+              if (requestedEffort != null) {
+                _selectEffortIfPresent(
+                  session,
+                  selectedModelId,
+                  requestedEffort,
+                );
+              }
+            }
+          } else if (requestedEffort != null) {
+            _selectEffortIfPresent(session, '', requestedEffort);
           }
-          if (input['effort'] case final String effort
-              when effort.trim().isNotEmpty) {
-            _selectEffortIfPresent(
-              session,
-              selectedModelId ?? '',
-              effort.trim(),
-            );
-          }
+
           final handAsGoal = _isGoalCommand(text);
           final suppressAutoReport = _suppressAutoReport(call, thread);
+          final pauseEpochBefore = _pauseEpoch[thread] ?? 0;
+          final frozenIds = _pausedHeldIds[thread] == null
+              ? const <String>[]
+              : List<String>.of(_pausedHeldIds[thread]!);
           _hand(workspace, call, thread, text);
           _sent[key] = (text, now);
+
+          var resumedHeld = 0;
+          var stillPausedNote = '';
+          if (frozenIds.isNotEmpty) {
+            var abortedByNewPause = false;
+            var enteredStreaming = working || session.isStreaming;
+            if (!enteredStreaming) {
+              final started = Completer<void>();
+              void onSession() {
+                if (!started.isCompleted &&
+                    (session.isStreaming ||
+                        (_pauseEpoch[thread] ?? 0) != pauseEpochBefore)) {
+                  started.complete();
+                }
+              }
+
+              session.addListener(onSession);
+              try {
+                if (session.isStreaming ||
+                    (_pauseEpoch[thread] ?? 0) != pauseEpochBefore) {
+                  enteredStreaming = session.isStreaming;
+                } else {
+                  await started.future.timeout(
+                    const Duration(milliseconds: 500),
+                    onTimeout: () {},
+                  );
+                  enteredStreaming = session.isStreaming;
+                }
+              } finally {
+                session.removeListener(onSession);
+              }
+            }
+            if ((_pauseEpoch[thread] ?? 0) != pauseEpochBefore) {
+              abortedByNewPause = true;
+            }
+            if (abortedByNewPause) {
+              stillPausedNote = ' Previously paused queued messages remain held (paused again).';
+            } else if (!enteredStreaming) {
+              stillPausedNote =
+                  ' Session has not started streaming yet; previously paused '
+                  'queued messages remain held.';
+            } else {
+              final processed = <String>{};
+              final keepHeld = <String>{};
+              try {
+                for (final heldId in frozenIds) {
+                  if ((_pauseEpoch[thread] ?? 0) != pauseEpochBefore) break;
+                  final stillHeld = session.queued.any(
+                    (entry) => entry.$1 == heldId && entry.$2.held,
+                  );
+                  if (!stillHeld) {
+                    processed.add(heldId);
+                    continue;
+                  }
+                  if (!session.canSend) {
+                    keepHeld.add(heldId);
+                    continue;
+                  }
+                  final resumedId = await session.setQueuedHeld(
+                    heldId,
+                    held: false,
+                  );
+                  if (resumedId != null) {
+                    resumedHeld++;
+                    processed.add(heldId);
+                  } else {
+                    keepHeld.add(heldId);
+                  }
+                }
+              } finally {
+                final current = _pausedHeldIds[thread];
+                if (current != null) {
+                  current.removeAll(processed);
+                  current.addAll(keepHeld);
+                  if (current.isEmpty) _pausedHeldIds.remove(thread);
+                } else if (keepHeld.isNotEmpty) {
+                  _pausedHeldIds[thread] = keepHeld;
+                }
+              }
+            }
+          }
+
+          final resumeNote = resumedHeld > 0
+              ? ' Unfroze $resumedHeld previously paused queued '
+                    '${resumedHeld == 1 ? 'message' : 'messages'}.'
+              : stillPausedNote;
           final goalNote = handAsGoal
               ? ' Forwarded /goal directly (check session_read for goal '
                     'activation).'
@@ -1388,13 +2098,13 @@ abstract final class SessionTools {
           if (suppressAutoReport) {
             return working
                 ? 'Queued: it is at work, and takes this up once its turn '
-                      'ends.$goalNote'
-                : 'Sent: it is on it.$goalNote';
+                      'ends.$goalNote$resumeNote'
+                : 'Sent: it is on it.$goalNote$resumeNote';
           }
           return working
               ? 'Queued: it is at work, and takes this up once its turn '
-                    'ends.$goalNote ${_toldOf(call.cwd)}'
-              : 'Sent: it is on it.$goalNote ${_toldOf(call.cwd)}';
+                    'ends.$goalNote$resumeNote ${_toldOf(call.cwd)}'
+              : 'Sent: it is on it.$goalNote$resumeNote ${_toldOf(call.cwd)}';
         },
         required: ['session', 'text'],
         summary: titled,
@@ -1465,11 +2175,11 @@ abstract final class SessionTools {
         'session_wait',
         'Waits for other conversations to stop working (done, failed, or '
             'waiting on the user), up to so many seconds: the first of them '
-            'to stop says where it stands, with its whole reply. Outside '
-            'Orchestrator Mode those you started or wrote to report back by '
-            'themselves (wait only when you have nothing else to do); in '
-            'Orchestrator Mode end your turn and wait for automatic '
-            'board_post (@指挥官) wakeups rather than waiting or polling.',
+            'to stop says where it stands, with its whole reply. For '
+            'existing sidebar conversations (and bot dispatches) they report '
+            'back by themselves (wait only when you have nothing else to do); '
+            'for shared-board sub-conversations end your turn and wait for '
+            'automatic board_post (@指挥官) wakeups instead of polling.',
         {
           'session': sessionId,
           'sessions': {
@@ -1537,17 +2247,97 @@ abstract final class SessionTools {
         'session_stop',
         'Stops the turn another conversation is working on, as the user '
             "would: for work you handed it that went wrong, or as the user "
-            'asks. What waits in its queue is taken up next.',
-        {'session': sessionId},
+            'asks. What waits in its queue is taken up next unless '
+            'pause=true, which also freezes its queued messages until '
+            'resumed (e.g. via session_send).',
+        {
+          'session': sessionId,
+          'pause': {
+            'type': 'boolean',
+            'description':
+                'When true, freezes all pending queued messages as held '
+                'before stopping the current turn so they do not auto-send. '
+                'Defaults to false.',
+          },
+        },
         (input, call) async {
           final thread = chat(input['session'], call);
-          if (!thread.isOpen || !thread.session.isStreaming) {
+          final pause = input['pause'] == true;
+          if (!thread.isOpen) {
+            if (!pause) {
+              _pausedHeldIds.remove(thread);
+              _fileLocks.release(thread);
+            }
+            return 'It is not working on anything.';
+          }
+          final session = thread.session;
+          final wasStreaming = session.isStreaming;
+          final toHold = pause
+              ? [
+                  for (final (id, message) in session.queued)
+                    if (!message.held) id,
+                ]
+              : const <String>[];
+          if (!wasStreaming && toHold.isEmpty) {
+            if (!pause) {
+              _pausedHeldIds.remove(thread);
+              _fileLocks.release(thread);
+            }
             return 'It is not working on anything.';
           }
           // Stopped by the one who would be told of it.
           if (call.sessionId case final by?) _reports?.unfollow(by, thread);
-          thread.session.stop();
-          return thread.session.queued.every((e) => e.$2.held)
+          if (pause) {
+            // Bump epoch immediately so any in-flight `session_send` unfreeze
+            // aborts instead of clobbering this pause.
+            _pauseEpoch[thread] = (_pauseEpoch[thread] ?? 0) + 1;
+            // Freeze queued items BEFORE cancelling the active turn so the
+            // kernel cannot drain the next queued prompt during stop().
+            final heldIds = <String>{};
+            for (final id in toHold) {
+              final heldId = await session.setQueuedHeld(id, held: true);
+              if (heldId != null) heldIds.add(heldId);
+            }
+            if (heldIds.isNotEmpty) {
+              (_pausedHeldIds[thread] ??= <String>{}).addAll(heldIds);
+            }
+            if (wasStreaming || session.isStreaming) {
+              session.stop();
+            }
+            final stillLive = session.queued
+                .where((entry) => !entry.$2.held)
+                .length;
+            if (heldIds.isNotEmpty && stillLive == 0) {
+              return wasStreaming
+                  ? 'Paused: stopped the current turn and froze '
+                        '${heldIds.length} queued '
+                        '${heldIds.length == 1 ? 'message' : 'messages'}. '
+                        'Send a message with session_send to resume.'
+                  : 'Paused: froze ${heldIds.length} queued '
+                        '${heldIds.length == 1 ? 'message' : 'messages'}. '
+                        'Send a message with session_send to resume.';
+            }
+            if (stillLive > 0) {
+              final prefix = wasStreaming
+                  ? 'Paused: stopped the current turn'
+                  : 'Paused: could not stop/freeze queue';
+              return '$prefix ($stillLive queued '
+                  '${stillLive == 1 ? 'message' : 'messages'} could not be '
+                  'frozen by this kernel'
+                  '${heldIds.isEmpty ? '' : '; froze ${heldIds.length}'}'
+                  ').';
+            }
+            return 'Paused: stopped the current turn. No queued messages to '
+                'freeze.';
+          }
+          _pausedHeldIds.remove(thread);
+          session.stop();
+          final allQueuedHeld = session.queued.every((e) => e.$2.held);
+          if (allQueuedHeld) {
+            // Only release the lock when no non-held queued prompt will run next.
+            _fileLocks.release(thread);
+          }
+          return allQueuedHeld
               ? 'Stopped.'
               : 'Stopped: it takes up what waits in its queue next.';
         },
@@ -1746,7 +2536,7 @@ abstract final class SessionTools {
               // Keep the successful merge even if worktree removal fails.
             }
           }
-          if (callerInOrch) {
+          if (callerInOrch && bridge.isSameOrchestration(callerId, targetId)) {
             await bridge.onWorkerMerged(
               callerSessionId: callerId,
               targetSessionId: targetId,
@@ -1863,7 +2653,7 @@ abstract final class SessionTools {
         'reaches it by itself: no need to write to it.'
         '</system-reminder>',
       );
-    } else if (callerInOrch) {
+    } else if (callerInOrch && bridge.isSameOrchestration(targetId, callerId)) {
       if (suppressAutoReport) {
         if (_isCoordinatorThread(bridge, thread)) {
           notes.add(
@@ -2149,14 +2939,78 @@ abstract final class SessionTools {
 
   static final _started = RegExp(r'^Started: (\S+)');
 
-  static KernelOption _modelNamed(List<KernelOption> options, String name) {
+  static KernelOption? _optionNamedOrNull(
+    List<KernelOption> options,
+    String name,
+  ) {
     final wanted = name.toLowerCase();
     return options.where((o) => o.id.toLowerCase() == wanted).firstOrNull ??
-        options.where((o) => o.label.toLowerCase() == wanted).firstOrNull ??
-        (throw ArgumentError(
-          'No model "$name". The models: '
-          '${options.map((o) => '${o.id} (${o.label})').join(', ')}',
-        ));
+        options.where((o) => o.label.toLowerCase() == wanted).firstOrNull;
+  }
+
+  static KernelOption _modelNamed(List<KernelOption> options, String name) =>
+      _optionNamedOrNull(options, name) ??
+      (throw ArgumentError(
+        'No model "$name". The models: '
+        '${options.map((o) => '${o.id} (${o.label})').join(', ')}',
+      ));
+
+  static bool _catalogGroupHasModel(
+    OrchestratorAgentModels group,
+    String rawModel,
+  ) {
+    final lower = rawModel.trim().toLowerCase();
+    final explicitPlugin = parsePluginModelRef(rawModel.trim());
+    if (explicitPlugin != null &&
+        canonicalOrchestratorAgentId(explicitPlugin.pluginId) !=
+            canonicalOrchestratorAgentId(group.agentId)) {
+      return false;
+    }
+    final strippedLower = explicitPlugin?.modelId.toLowerCase();
+    return group.models.any((m) {
+      final idLower = m.id.toLowerCase();
+      final shortLower = formatOrchestratorShortModel(m.id).toLowerCase();
+      final labelLower = m.label.toLowerCase();
+      final providerModelLower = parseModelRef(m.id)?.model.toLowerCase();
+      return idLower == lower ||
+          shortLower == lower ||
+          labelLower == lower ||
+          providerModelLower == lower ||
+          (strippedLower != null &&
+              (idLower == strippedLower || shortLower == strippedLower));
+    });
+  }
+
+  static bool _catalogHasModel(
+    List<OrchestratorAgentModels> catalog,
+    String rawModel,
+  ) => catalog.any(
+    (group) => group.available && _catalogGroupHasModel(group, rawModel),
+  );
+
+  static String _formatCatalogGroupModels(OrchestratorAgentModels group) =>
+      group.models.map((m) => '${m.id} (${m.label})').join(', ');
+
+  static String _formatAvailableModels(
+    List<OrchestratorAgentModels> catalog,
+    List<KernelOption> callerOptions,
+  ) {
+    final seen = <String>{};
+    final parts = <String>[];
+    for (final group in catalog) {
+      if (!group.available) continue;
+      for (final m in group.models) {
+        if (seen.add(m.id.toLowerCase())) {
+          parts.add('${m.id} (${m.label})');
+        }
+      }
+    }
+    for (final o in callerOptions) {
+      if (seen.add(o.id.toLowerCase())) {
+        parts.add('${o.id} (${o.label})');
+      }
+    }
+    return parts.join(', ');
   }
 
   /// [id] picked of [choice], where it is one of its options.
@@ -2269,9 +3123,15 @@ abstract final class SessionTools {
       _State.waiting =>
         '$name waits on the user. ${_waitsFor(session) ?? ''} Only they '
             'can answer it: tell them.',
-      _State.failed =>
-        '$name stopped on an error: ${_error(session) ?? 'unknown'}.'
-            '${reply()}',
+      _State.failed => () {
+        final errorText = _error(session) ?? 'unknown';
+        final rateLimitNote = _rateLimitNoteFor(
+          errorText,
+          thread: thread,
+          recipientSessionId: callerSessionId,
+        );
+        return '$name stopped on an error: $errorText.$rateLimitNote${reply()}';
+      }(),
       _State.done => '$name is done.${reply()}',
     };
   }
@@ -2297,12 +3157,20 @@ abstract final class SessionTools {
             '$name waits on the user. ${_waitsFor(session) ?? ''} Only they '
             'can answer it: tell them, rather than waiting.',
       ),
-      _State.failed => (
-        text: [_error(session) ?? 'Error', ?reply].join('\n\n'),
-        note:
-            '$name stopped on an error: the message has it, and what it said '
-            'before.',
-      ),
+      _State.failed => () {
+        final errorText = _error(session) ?? 'Error';
+        final rateLimitNote = _rateLimitNoteFor(
+          errorText,
+          thread: thread,
+          recipientSessionId: recipientSessionId,
+        );
+        return (
+          text: [errorText, ?reply].join('\n\n'),
+          note:
+              '$name stopped on an error: the message has it, and what it said '
+              'before.$rateLimitNote',
+        );
+      }(),
       _ => (
         text: reply ?? '…',
         note: reply == null
@@ -2365,6 +3233,39 @@ abstract final class SessionTools {
           '(${plan.path}) awaits them to start it.';
     }
     return null;
+  }
+
+  static String _rateLimitNoteFor(
+    String errorText, {
+    required AgentThread thread,
+    String? recipientSessionId,
+  }) {
+    if (!orchestratorRateLimitPattern.hasMatch(errorText)) return '';
+    String? suggestion;
+    try {
+      final failedModel = modelOf(thread)?.id;
+      final parsedPlugin = failedModel == null
+          ? null
+          : parsePluginModelRef(failedModel.trim());
+      final failedAgentId = parsedPlugin != null
+          ? canonicalOrchestratorAgentId(parsedPlugin.pluginId)
+          : thread.kernel.id;
+      suggestion = orchestratorBridge?.rateLimitSuggestionFor(
+        errorText,
+        failedAgentId: failedAgentId,
+        failedModel: failedModel,
+        callerSessionId: recipientSessionId,
+        callerCwd: thread.project.path,
+      );
+    } on Object {
+      suggestion = null;
+    }
+    if (suggestion != null && suggestion.trim().isNotEmpty) {
+      return ' This looks like a rate-limit/quota error. Consider switching '
+          'to ${suggestion.trim()}; check session_models for alternatives.';
+    }
+    return ' This looks like a rate-limit/quota error. Check session_models '
+        'and retry on another model/upstream via session_send or session_new.';
   }
 
   static String? _error(ChatSession session) {
@@ -2434,6 +3335,11 @@ class _Reports {
   /// should release their idle kernel runtime once out of view.
   final Set<AgentThread> _backgroundOwned = Set.identity();
   final Map<AgentThread, Timer> _idleReleaseTimers = Map.identity();
+
+  /// Last observed state for plain-mode `files_owned` locked threads so locks
+  /// release on `done`/`failed` transitions (without dropping prematurely
+  /// before the first turn starts) and on archive/delete.
+  final Map<AgentThread, _State> _lockWas = Map.identity();
   bool _disposed = false;
 
   void follow(String by, AgentThread thread) {
@@ -2441,6 +3347,11 @@ class _Reports {
     (_told[thread] ??= {}).add(by);
     _was[thread] = _State.sent;
     _cancelBackgroundRelease(thread);
+  }
+
+  void trackLockedSession(AgentThread thread) {
+    if (_disposed) return;
+    _lockWas[thread] = _State.sent;
   }
 
   void trackBackgroundSession(AgentThread thread) {
@@ -2542,6 +3453,9 @@ class _Reports {
     suppressReports(thread);
     _cancelBackgroundRelease(thread);
     _backgroundOwned.remove(thread);
+    _lockWas.remove(thread);
+    SessionTools._fileLocks.release(thread);
+    SessionTools._pausedHeldIds.remove(thread);
     for (final set in mine.values) {
       set.remove(thread);
     }
@@ -2582,6 +3496,11 @@ class _Reports {
       }
     }
     if (_told.isNotEmpty) _look();
+    if (!SessionTools._fileLocks.isEmpty ||
+        _lockWas.isNotEmpty ||
+        SessionTools._pausedHeldIds.isNotEmpty) {
+      _syncLocksAndPaused();
+    }
     if (_backgroundOwned.isNotEmpty) {
       final liveThreads = workspace.threads.toSet();
       for (final thread in List.of(_backgroundOwned)) {
@@ -2589,6 +3508,61 @@ class _Reports {
       }
     }
     if (_undelivered.isNotEmpty) scheduleMicrotask(_deliver);
+  }
+
+  void _syncLocksAndPaused() {
+    final liveThreads = workspace.threads.toSet();
+    final tracked = <AgentThread>{
+      ...SessionTools._fileLocks.lockedThreads,
+      ..._lockWas.keys,
+    };
+    for (final thread in tracked) {
+      if (!liveThreads.contains(thread) || thread.archived) {
+        SessionTools._fileLocks.release(thread);
+        _lockWas.remove(thread);
+        continue;
+      }
+      if (SessionTools._fileLocks.lockOf(thread) == null) {
+        _lockWas.remove(thread);
+        continue;
+      }
+      final now = SessionTools._stateOf(thread);
+      final was = _lockWas[thread];
+      _lockWas[thread] = now;
+      if (SessionTools._pausedHeldIds.containsKey(thread)) {
+        // Keep the write lock while paused via `session_stop(pause: true)` so
+        // resuming later does not run unlocked.
+        continue;
+      }
+      final releaseOnFail = now == _State.failed;
+      final releaseOnDone =
+          now == _State.done &&
+          (was == _State.running || was == _State.waiting);
+      if (releaseOnFail || releaseOnDone) {
+        SessionTools._fileLocks.release(thread);
+        _lockWas.remove(thread);
+      }
+    }
+    for (final entry in [...SessionTools._pausedHeldIds.entries]) {
+      final thread = entry.key;
+      if (!liveThreads.contains(thread) || thread.archived || !thread.isOpen) {
+        SessionTools._pausedHeldIds.remove(thread);
+        SessionTools._pauseEpoch.remove(thread);
+        if (!thread.isOpen) {
+          SessionTools._fileLocks.release(thread);
+          _lockWas.remove(thread);
+        }
+        continue;
+      }
+      final heldNow = {
+        for (final (id, msg) in thread.session.queued)
+          if (msg.held) id,
+      };
+      entry.value.retainAll(heldNow);
+      if (entry.value.isEmpty) {
+        SessionTools._pausedHeldIds.remove(thread);
+      }
+    }
   }
 
   void _look() {
@@ -2670,6 +3644,7 @@ class _Reports {
     }
     _idleReleaseTimers.clear();
     _backgroundOwned.clear();
+    _lockWas.clear();
     workspace.removeListener(_changed);
   }
 }

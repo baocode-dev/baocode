@@ -825,4 +825,35 @@ void main() {
     expect(legacy.workerId, 'w-legacy');
     expect(legacy.workerName, '调研员-旧');
   });
+
+  test('ofSession and ofSessionCosts terminate cleanly on A -> B -> A parent/child cycles', () async {
+    final dir = Directory.systemTemp.createTempSync('usage-cycle-test');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final now = DateTime.utc(2026, 12, 30, 12, 0);
+    final writer = UsageLedger(UsageFiles(dir.path), clock: () => now);
+    writer.record(_makeCall(now, session: 'sess-a', input: 10));
+    writer.record(
+      _makeCall(
+        now.add(const Duration(seconds: 1)),
+        session: 'sess-b',
+        input: 20,
+      ),
+    );
+    writer.flush();
+    writer.dispose();
+
+    final prevChildren = UsageLedger.childSessionsOf;
+    addTearDown(() => UsageLedger.childSessionsOf = prevChildren);
+    UsageLedger.childSessionsOf = (parent) => switch (parent) {
+      'sess-a' => {'sess-b'},
+      'sess-b' => {'sess-a'},
+      _ => const {},
+    };
+    final ledger = UsageLedger(UsageFiles(dir.path), clock: () => now);
+    addTearDown(ledger.dispose);
+    final calls = await ledger.ofSession('sess-a');
+    expect(calls.map((c) => c.session).toList(), ['sess-a', 'sess-b']);
+    final costs = await ledger.ofSessionCosts('sess-a');
+    expect(costs.map((c) => c.session).toList(), ['sess-a', 'sess-b']);
+  });
 }

@@ -594,6 +594,7 @@ class _ScopedOrchestratorBridge extends OrchestratorSessionBridge {
     String? requestedEffort,
     String? requestedWorktree,
     bool fork = false,
+    bool activateImplicit = false,
   }) async => null;
 
   @override

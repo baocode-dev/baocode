@@ -346,6 +346,7 @@ class _SpawnCleanupBridge extends OrchestratorSessionBridge {
     String? requestedEffort,
     String? requestedWorktree,
     bool fork = false,
+    bool activateImplicit = false,
   }) async {
     final name = requestedName ?? 'worker';
     final plan = OrchestratorSpawnPlan(

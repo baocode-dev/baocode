@@ -34,15 +34,17 @@ class FileOrchestratorBoardStorage implements OrchestratorBoardStorage {
       key.trim().replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
 
   @override
-  String pathForKey(String key) => p.join(dirPath, '${_safeKey(key)}.board.jsonl');
+  String pathForKey(String key) =>
+      p.join(dirPath, '${_safeKey(key)}.board.jsonl');
 
-  String _rawPathFor(String filename) =>
-      p.join(dirPath, _safeKey(filename));
+  String _rawPathFor(String filename) => p.join(dirPath, _safeKey(filename));
 
   Future<T> _withLock<T>(String path, Future<T> Function() action) {
     final previous = _pathLocks[path] ?? Future<void>.value();
     final completer = Completer<void>();
-    final next = previous.catchError((_) {}).whenComplete(() => completer.future);
+    final next = previous
+        .catchError((_) {})
+        .whenComplete(() => completer.future);
     _pathLocks[path] = next;
 
     return previous.catchError((_) {}).then((_) async {
@@ -131,4 +133,54 @@ class FileOrchestratorBoardStorage implements OrchestratorBoardStorage {
       }
     });
   }
+}
+
+/// Canonicalizes [rawPath] by folding `.` / `..` / duplicate slashes and
+/// resolving symlinks through the nearest existing ancestor (falling back to
+/// normalized lexical form if resolution fails).
+String resolveRealPathSync(String rawPath) {
+  final slashPath = rawPath.trim().replaceAll('\\', '/');
+  if (slashPath.isEmpty) return '';
+  final normalized = p.posix.normalize(slashPath);
+  if (slashPath.contains('*') || slashPath.contains('?')) {
+    return normalized;
+  }
+  try {
+    final isPosixAbs = normalized.startsWith('/');
+    final isWinAbs = RegExp(r'^[A-Za-z]:/').hasMatch(normalized);
+    if (!isPosixAbs && !isWinAbs) {
+      return normalized;
+    }
+    var current = p.normalize(normalized);
+    final suffix = <String>[];
+    while (true) {
+      final type = FileSystemEntity.typeSync(current, followLinks: false);
+      if (type != FileSystemEntityType.notFound) {
+        try {
+          final resolved = File(current)
+              .resolveSymbolicLinksSync()
+              .replaceAll('\\', '/');
+          final joined = suffix.isEmpty
+              ? resolved
+              : '$resolved/${suffix.reversed.join('/')}';
+          return p.posix.normalize(joined);
+        } on FileSystemException {
+          // Dangling symlink leaf: keep walking up so ancestor symlinks
+          // (e.g. /tmp -> /private/tmp) are still resolved.
+          final parent = p.dirname(current);
+          if (parent == current) break;
+          suffix.add(p.basename(current));
+          current = parent;
+          continue;
+        }
+      }
+      final parent = p.dirname(current);
+      if (parent == current) break;
+      suffix.add(p.basename(current));
+      current = parent;
+    }
+  } on Object {
+    // Fall back to lexical normalization when FS inspection fails.
+  }
+  return normalized;
 }
