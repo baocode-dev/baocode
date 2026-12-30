@@ -408,7 +408,7 @@ function createDeferred<T>(): Deferred<T> {
   };
 }
 
-function withTimeout<T>(
+export function withTimeout<T>(
   promise: Promise<T>,
   ms: number,
   onTimeout: () => Error,
@@ -6617,6 +6617,22 @@ export class AgyTransport implements KernelSession {
 
 // --- Ephemeral auxiliary prompt (1:1 port of timeAgyAnswer) ------------------
 
+export const declineAgyRequest: AcpRequestHandler = (method, params) => {
+  if (method === "elicitation/create") return { action: "decline" };
+  if (method === "session/request_permission") {
+    const options = Array.isArray(params.options) ? params.options.filter(isRecord) : [];
+    const pick = (kind: string) => {
+      const o = options.find((x) => x.kind === kind);
+      return o && typeof o.optionId === "string" ? o.optionId : null;
+    };
+    const reject = pick("reject_once") ?? pick("reject_always");
+    return reject === null
+      ? { outcome: { outcome: "cancelled" } }
+      : { outcome: { outcome: "selected", optionId: reject } };
+  }
+  throw new AcpError(ACP_METHOD_NOT_FOUND, `Method not found: ${method}`);
+};
+
 export interface RunAuxiliaryPromptOptions {
   readonly setupTimeoutMs?: number;
   readonly timeoutMs?: number;
@@ -6697,28 +6713,7 @@ export async function runAgyAuxiliaryPrompt(
       let streamedOutputTokens: number | null = null;
 
       connection = new AgyTransportConnection(transport, {
-        onRequest: (method, reqParams) => {
-          if (method === "elicitation/create") {
-            return { action: "decline" };
-          }
-          if (method === "session/request_permission") {
-            const options = Array.isArray(reqParams.options)
-              ? reqParams.options.filter(isRecord)
-              : [];
-            const pick = (kind: string) => {
-              const o = options.find((x) => x.kind === kind);
-              return o && typeof o.optionId === "string" ? o.optionId : null;
-            };
-            const reject = pick("reject_once") ?? pick("reject_always");
-            return reject === null
-              ? { outcome: { outcome: "cancelled" } }
-              : { outcome: { outcome: "selected", optionId: reject } };
-          }
-          throw new AcpError(
-            ACP_METHOD_NOT_FOUND,
-            `Method not found: ${method}`,
-          );
-        },
+        onRequest: declineAgyRequest,
         onNotification: (method, notifParams) => {
           if (method !== "session/update") return;
           if (!sessionId || notifParams.sessionId !== sessionId) return;

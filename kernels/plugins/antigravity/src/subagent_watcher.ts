@@ -499,6 +499,7 @@ export interface MainTranscriptEntry {
   readonly args: Record<string, unknown>;
   readonly cleanContent: string;
   readonly truncated: boolean;
+  readonly media?: readonly unknown[];
 }
 
 export interface BgCommandTask {
@@ -699,6 +700,13 @@ export class MainTranscriptState {
     return wasReset;
   }
 
+  /** Parse an already bounded, safely opened log without reopening its path. */
+  static fromSnapshot(bytes: Uint8Array): MainTranscriptState {
+    const state = new MainTranscriptState();
+    for (const line of splitLines(utf8Strict.decode(bytes))) state.ingestLine(line);
+    return state;
+  }
+
   private ingestLine(rawLine: string): void {
     const line = rawLine.trim();
     if (!line) return;
@@ -763,6 +771,9 @@ export class MainTranscriptState {
         args: paired?.args ?? {},
         cleanContent: stripTranscriptTimestamps(rawText),
         truncated: isContentTruncated(decoded),
+        ...(paired?.name === "generate_image" && Array.isArray(decoded.media)
+          ? { media: decoded.media }
+          : {}),
       });
     } else if (type === "CHECKPOINT") {
       const text = decoded.content;
@@ -795,6 +806,9 @@ export class MainTranscriptState {
         args: paired?.args ?? {},
         cleanContent: stripTranscriptTimestamps(rawText),
         truncated: isContentTruncated(decoded),
+        ...(paired?.name === "generate_image" && Array.isArray(decoded.media)
+          ? { media: decoded.media }
+          : {}),
       },
     ];
   }
