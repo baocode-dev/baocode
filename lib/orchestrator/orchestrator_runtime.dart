@@ -233,6 +233,11 @@ abstract interface class OrchestratorHostDelegate {
   /// the 0-token stall watchdog).
   void notifyBoardChanged();
 
+  /// Notifies the host that Orchestrator Mode exited so it can detach
+  /// adopted member listeners and clear their pending queues once the
+  /// orchestration scope becomes inactive.
+  void onScopeExited();
+
   /// Adopts active handed child conversations from the coordinator into this
   /// orchestration board without interrupting running turns.
   ///
@@ -389,6 +394,9 @@ class NoopOrchestratorHostDelegate implements OrchestratorHostDelegate {
 
   @override
   void notifyBoardChanged() {}
+
+  @override
+  void onScopeExited() {}
 
   @override
   Future<List<String>> adoptHandedMembers() async => const [];
@@ -548,7 +556,10 @@ abstract final class OrchestratorRuntimeRegistry {
   static OrchestratorRuntime? resolveBySession(String? sessionId) {
     if (sessionId == null || sessionId.isEmpty) return null;
     if (_byCoordinatorSession[sessionId] case final rt?) return rt;
-    if (_byWorkerSession[sessionId] case final entry?) return entry.runtime;
+    if (_byWorkerSession[sessionId] case final entry?) {
+      if (entry.adopted && !_isActive(entry.runtime)) return null;
+      return entry.runtime;
+    }
     return null;
   }
 
@@ -694,8 +705,10 @@ class OrchestratorRuntime extends ChangeNotifier {
     coordinatorBlock: _coordinatorBlock,
   );
 
-  /// Live count of members currently streaming.
-  int get runningMemberCount => snapshot.runningCount;
+  /// Live count of stoppable (non-adopted) members currently streaming.
+  /// Excludes adopted user conversations so stop buttons and confirmations
+  /// strictly match what `stopAllMembers()` actually stops.
+  int get runningMemberCount => snapshot.stoppableRunningCount;
 
   /// Whether the coordinator has queued board wakes waiting to be delivered.
   bool get hasPendingCoordinatorWakes => host.hasPendingCoordinatorWakes;
@@ -751,8 +764,9 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (_disposed || !_enabled) return Future<List<String>>.value(const []);
     final inFlight = _adoptInFlight;
     if (inFlight != null) return inFlight;
-    late final Future<List<String>> run;
-    run = () async {
+    var done = false;
+    Future<List<String>>? run;
+    final future = () async {
       try {
         if (_disposed || !_enabled) return const <String>[];
         return await host.adoptHandedMembers();
@@ -760,13 +774,17 @@ class OrchestratorRuntime extends ChangeNotifier {
         debugPrint('Orchestrator adoptHandedMembers failed: $error');
         return const <String>[];
       } finally {
-        if (identical(_adoptInFlight, run)) {
+        done = true;
+        if (run != null && identical(_adoptInFlight, run)) {
           _adoptInFlight = null;
         }
       }
     }();
-    _adoptInFlight = run;
-    return run;
+    run = future;
+    if (!done) {
+      _adoptInFlight = future;
+    }
+    return future;
   }
 
   /// Exits Orchestrator Mode and schedules a one-shot exit reminder note.
@@ -786,6 +804,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     _enabled = false;
     _pendingExitNote = true;
     _bumpStructure();
+    host.onScopeExited();
     _notify();
   }
 
@@ -2684,22 +2703,91 @@ class OrchestratorRuntime extends ChangeNotifier {
     return event;
   }
 
+  /// Whether [sessionId] matches an adopted member of this runtime (including
+  /// live bindings and historical spawn/model session ids).
+  bool isAdoptedMemberSessionId(String? sessionId) {
+    final clean = _nonEmpty(sessionId);
+    if (clean == null || clean == _sessionId) return false;
+    for (final m in snapshot.members) {
+      if (m.sessionId == clean && m.adopted) return true;
+    }
+    final memberByLower = {
+      for (final m in snapshot.members) m.name.toLowerCase(): m,
+    };
+    for (final MapEntry(:key, :value) in _liveSessionIds.entries) {
+      if (value == clean &&
+          (memberByLower[key.toLowerCase()]?.adopted ?? false)) {
+        return true;
+      }
+    }
+    final adoptedByName = <String, bool>{};
+    for (final e in _events) {
+      final lowerName = e.name?.trim().toLowerCase();
+      if (e.type == OrchestratorEventType.spawn &&
+          lowerName != null &&
+          lowerName.isNotEmpty) {
+        adoptedByName[lowerName] = e.adopted;
+      }
+      if ((e.type == OrchestratorEventType.spawn ||
+              e.type == OrchestratorEventType.model) &&
+          e.sessionId == clean) {
+        final isAdopted =
+            e.adopted ||
+            (lowerName != null
+                ? (adoptedByName[lowerName] ??
+                      memberByLower[lowerName]?.adopted ??
+                      false)
+                : false);
+        if (isAdopted) return true;
+      }
+    }
+    return false;
+  }
+
   /// Whether [sessionId] belongs to a worker in this runtime.
   bool isWorkerSessionId(String? sessionId) {
     final clean = _nonEmpty(sessionId);
     if (clean == null) return false;
     if (clean == _sessionId) return false;
-    final member = snapshot.memberByNameOrSession(clean);
-    if (member != null) {
-      return !member.adopted || isScopeActive;
+    for (final m in snapshot.members) {
+      if (m.sessionId == clean) {
+        return !m.adopted || isScopeActive;
+      }
     }
-    if (_liveSessionIds.values.contains(clean)) return true;
+    final memberByLower = {
+      for (final m in snapshot.members) m.name.toLowerCase(): m,
+    };
+    for (final MapEntry(:key, :value) in _liveSessionIds.entries) {
+      if (value == clean) {
+        final member = memberByLower[key.toLowerCase()];
+        return member == null || !member.adopted || isScopeActive;
+      }
+    }
+    final adoptedByName = <String, bool>{};
+    var matchedAdopted = false;
     for (final e in _events) {
+      final lowerName = e.name?.trim().toLowerCase();
+      if (e.type == OrchestratorEventType.spawn &&
+          lowerName != null &&
+          lowerName.isNotEmpty) {
+        adoptedByName[lowerName] = e.adopted;
+      }
       if ((e.type == OrchestratorEventType.spawn ||
               e.type == OrchestratorEventType.model) &&
           e.sessionId == clean) {
-        return true;
+        final isAdopted =
+            e.adopted ||
+            (lowerName != null
+                ? (adoptedByName[lowerName] ??
+                      memberByLower[lowerName]?.adopted ??
+                      false)
+                : false);
+        if (!isAdopted) return true;
+        matchedAdopted = true;
       }
+    }
+    if (matchedAdopted) {
+      return isScopeActive;
     }
     return identical(
           OrchestratorRuntimeRegistry.resolveBySession(clean),

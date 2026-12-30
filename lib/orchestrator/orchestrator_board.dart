@@ -802,6 +802,10 @@ class OrchestratorSnapshot {
 
   int get runningCount => _index.runningCount;
 
+  /// Live count of non-adopted (stoppable) members currently streaming.
+  /// Matches the member set actually stopped by `stopAllMembers()`.
+  int get stoppableRunningCount => _index.stoppableRunningCount;
+
   int get waitingCount => _index.waitingCount;
 
   int get pausedCount => _index.pausedCount;
@@ -867,6 +871,7 @@ final class _SnapshotIndex {
   _SnapshotIndex._({
     required this.members,
     required this.runningCount,
+    required this.stoppableRunningCount,
     required this.waitingCount,
     required this.pausedCount,
     required this.activeMemberCount,
@@ -877,6 +882,7 @@ final class _SnapshotIndex {
 
   factory _SnapshotIndex.fromMembers(List<OrchestratorMemberView> members) {
     var running = 0;
+    var stoppableRunning = 0;
     var waiting = 0;
     var paused = 0;
     var active = 0;
@@ -895,6 +901,7 @@ final class _SnapshotIndex {
       }
       if (m.status == OrchestratorLiveStatus.working) {
         running++;
+        if (!m.adopted) stoppableRunning++;
         if (!m.paused) runningUnpaused = true;
       } else if (m.status == OrchestratorLiveStatus.waiting) {
         waiting++;
@@ -903,6 +910,7 @@ final class _SnapshotIndex {
     return _SnapshotIndex._(
       members: members,
       runningCount: running,
+      stoppableRunningCount: stoppableRunning,
       waitingCount: waiting,
       pausedCount: paused,
       activeMemberCount: active,
@@ -914,6 +922,7 @@ final class _SnapshotIndex {
 
   final List<OrchestratorMemberView> members;
   final int runningCount;
+  final int stoppableRunningCount;
   final int waitingCount;
   final int pausedCount;
   final int activeMemberCount;

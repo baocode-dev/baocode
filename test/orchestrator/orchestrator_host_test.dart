@@ -3845,5 +3845,295 @@ void main() {
         expect(userKernel.releaseCalls.length, releasesBefore);
       },
     );
+
+    test('exit() detaches adopted listeners/queues so later errors never post to old board or wake coordinator', () async {
+      final store = OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      );
+      final spawned = <String, _FakeKernel>{};
+      late KernelDescriptor fakeDesc;
+      var seq = 0;
+      fakeDesc = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.bolt_rounded,
+        description: '',
+        create: (context) {
+          final id = context.resume?.id ?? 'exit-${++seq}';
+          final k = _FakeKernel(fakeDesc, sessionId: id, syncEvents: true);
+          spawned[id] = k;
+          return k;
+        },
+      );
+
+      final repo = Project('repo', '/repo-exit-detach');
+      final ws = Workspace(kernels: [fakeDesc], projects: [repo]);
+      addTearDown(ws.dispose);
+      final coordThread = ws.startAgent(repo);
+      coordThread.session.send(const ComposerMessage(text: 'coord'));
+      final coordKernel = spawned.values.first;
+      coordKernel.finishLastTurn(reply: 'Ready.');
+
+      final userThread = ws.startAgent(repo);
+      userThread.session.send(const ComposerMessage(text: 'ordinary work'));
+      final userKernel = spawned.values.last;
+      final userSid = userKernel.sessionId!;
+      ws.rename(userThread, 'User Exit Test');
+
+      final host = WorkspaceOrchestratorHost(
+        workspace: ws,
+        coordinatorSessionId: coordKernel.sessionId,
+        cwd: '/repo-exit-detach',
+        stallDelay: const Duration(seconds: 60),
+      );
+      final runtime = OrchestratorRuntime(
+        host: host,
+        boardStore: store,
+        sessionId: coordKernel.sessionId,
+        cwd: '/repo-exit-detach',
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      runtime.enter();
+      await runtime.recordSpawn(
+        name: 'User-Exit-Test',
+        sessionId: userSid,
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        projectPath: '/repo-exit-detach',
+        brief: 'Adopted active conversation "User Exit Test"',
+        adopted: true,
+      );
+      host.attachWorkerThread('User-Exit-Test', userThread);
+      expect(host.threadForMember('User-Exit-Test'), same(userThread));
+      // Queue a deferred wake while the adopted session is streaming.
+      await runtime.postMessage(
+        from: '指挥官',
+        text: '@User-Exit-Test check this later',
+      );
+      // Stoppable count must exclude the adopted streaming chat.
+      expect(runtime.snapshot.runningCount, 1);
+      expect(runtime.runningMemberCount, 0);
+
+      final coordTurnsBefore = coordKernel.receivedTurns.length;
+      final userTurnsBefore = userKernel.receivedTurns.length;
+      final eventsBefore = runtime.events.length;
+
+      runtime.exit();
+      expect(runtime.isScopeActive, isFalse);
+      expect(host.threadForMember('User-Exit-Test'), isNull);
+
+      // Emit error + rate limit + finish turn after exit(): must NOT post to
+      // old board, wake exited coordinator, or flush deferred orchestrator wake.
+      userKernel.emitError('429 rate limit exceeded');
+      userKernel.finishLastTurn(reply: 'Done on my own.');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(runtime.events.length, eventsBefore);
+      expect(coordKernel.receivedTurns.length, coordTurnsBefore);
+      expect(userKernel.receivedTurns.length, userTurnsBefore);
+    });
+
+    test('adoptHandedMembers interrupted by exit() during recordSpawn reconciles cleanly on re-enter', () async {
+      final gate = _BlockingBoardStorage();
+      final store = OrchestratorBoardStore(storage: gate);
+      final spawned = <String, _FakeKernel>{};
+      late KernelDescriptor fakeDesc;
+      var seq = 0;
+      fakeDesc = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.bolt_rounded,
+        description: '',
+        create: (context) {
+          final id = context.resume?.id ?? 'race-${++seq}';
+          final k = _FakeKernel(fakeDesc, sessionId: id, syncEvents: true);
+          spawned[id] = k;
+          return k;
+        },
+      );
+
+      final repo = Project('repo', '/repo-race');
+      final ws = Workspace(kernels: [fakeDesc], projects: [repo]);
+      addTearDown(ws.dispose);
+      final coordThread = ws.startAgent(repo);
+      coordThread.session.send(const ComposerMessage(text: 'coord'));
+      final coordKernel = spawned.values.first;
+      coordKernel.finishLastTurn(reply: 'Ready.');
+
+      final childThread = ws.startAgent(repo);
+      childThread.session.send(const ComposerMessage(text: 'child task'));
+      final childKernel = spawned.values.last;
+      final childSid = childKernel.sessionId!;
+      ws.rename(childThread, 'Race Child');
+
+      coordKernel.emitItem(
+        'call-$childSid',
+        ToolCallItem(
+          kind: ToolKind.other,
+          tool: 'session_new',
+          target: childSid,
+          input: {'text': 'task for $childSid'},
+          output: 'Started: $childSid in repo.',
+          status: ToolStatus.succeeded,
+        ),
+      );
+      coordKernel.finishLastTurn(reply: 'Dispatched.');
+
+      final host = WorkspaceOrchestratorHost(
+        workspace: ws,
+        coordinatorSessionId: coordKernel.sessionId,
+        cwd: '/repo-race',
+        stallDelay: const Duration(seconds: 60),
+      );
+      final runtime = OrchestratorRuntime(
+        host: host,
+        boardStore: store,
+        sessionId: coordKernel.sessionId,
+        cwd: '/repo-race',
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+
+      runtime.enter();
+      final adoptFuture = runtime.adoptHandedMembers();
+      await gate.entered.future;
+
+      // Exit while recordSpawn is blocked on board storage append.
+      runtime.exit();
+      gate.release.complete();
+      await adoptFuture;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Member is recorded once on the board, yet NOT attached while exited.
+      expect(runtime.snapshot.members.length, 1);
+      expect(runtime.snapshot.members.single.sessionId, childSid);
+      expect(host.threadForMember('Race-Child'), isNull);
+      expect(OrchestratorRuntimeRegistry.resolveBySession(childSid), isNull);
+
+      // Re-entering reconciles and attaches the existing adopted member
+      // without creating a duplicate or posting stale turn-end receipts.
+      final eventsBeforeReenter = runtime.events.length;
+      runtime.enter();
+      await runtime.adoptHandedMembers();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(runtime.snapshot.members.length, 1);
+      expect(host.threadForMember('Race-Child'), same(childThread));
+      expect(runtime.events.length, eventsBeforeReenter);
+    });
+
+    test('adopted first in-flight turn ending with error or user stop does not post finished receipt', () async {
+      final store = OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      );
+      final spawned = <String, _FakeKernel>{};
+      late KernelDescriptor fakeDesc;
+      var seq = 0;
+      fakeDesc = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.bolt_rounded,
+        description: '',
+        create: (context) {
+          final id = context.resume?.id ?? 'inflight-${++seq}';
+          final k = _FakeKernel(fakeDesc, sessionId: id, syncEvents: true);
+          spawned[id] = k;
+          return k;
+        },
+      );
+
+      final repo = Project('repo', '/repo-inflight-err');
+      final ws = Workspace(kernels: [fakeDesc], projects: [repo]);
+      addTearDown(ws.dispose);
+      final coordThread = ws.startAgent(repo);
+      coordThread.session.send(const ComposerMessage(text: 'coord'));
+      final coordKernel = spawned.values.first;
+      coordKernel.finishLastTurn(reply: 'Ready.');
+
+      final errChild = ws.startAgent(repo);
+      errChild.session.send(const ComposerMessage(text: 'failing child'));
+      final errKernel = spawned.values.last;
+      ws.rename(errChild, 'Err Child');
+
+      final stopChild = ws.startAgent(repo);
+      stopChild.session.send(const ComposerMessage(text: 'stopped child'));
+      final stopKernel = spawned.values.last;
+      ws.rename(stopChild, 'Stop Child');
+
+      for (final sid in [errKernel.sessionId!, stopKernel.sessionId!]) {
+        coordKernel.emitItem(
+          'call-$sid',
+          ToolCallItem(
+            kind: ToolKind.other,
+            tool: 'session_new',
+            target: sid,
+            input: {'text': 'task for $sid'},
+            output: 'Started: $sid in repo.',
+            status: ToolStatus.succeeded,
+          ),
+        );
+      }
+      coordKernel.finishLastTurn(reply: 'Dispatched.');
+
+      final host = WorkspaceOrchestratorHost(
+        workspace: ws,
+        coordinatorSessionId: coordKernel.sessionId,
+        cwd: '/repo-inflight-err',
+        stallDelay: const Duration(seconds: 60),
+      );
+      final runtime = OrchestratorRuntime(
+        host: host,
+        boardStore: store,
+        sessionId: coordKernel.sessionId,
+        cwd: '/repo-inflight-err',
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+
+      runtime.enter();
+      await runtime.adoptHandedMembers();
+
+      // 1. Failing child emits error and finishes its in-flight turn.
+      errKernel.emitError('network failure');
+      errKernel.finishLastTurn(interrupted: true);
+
+      // 2. User stops the second child directly.
+      stopChild.session.stop();
+      stopKernel.finishLastTurn(reply: 'cancelled');
+
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final postTexts = [
+        for (final m in runtime.snapshot.messages)
+          if (!m.isBrief) m.text,
+      ];
+      expect(
+        postTexts.where((t) => t.contains('finished its in-flight turn')),
+        isEmpty,
+      );
+      expect(postTexts.any((t) => t.contains('[error]')), isTrue);
+    });
   });
+}
+
+class _BlockingBoardStorage extends MemoryOrchestratorBoardStorage {
+  final Completer<void> entered = Completer<void>();
+  final Completer<void> release = Completer<void>();
+  bool _blockedOnce = false;
+
+  @override
+  Future<void> appendLine(String key, String line) async {
+    if (!_blockedOnce && line.contains('"spawn"')) {
+      _blockedOnce = true;
+      entered.complete();
+      await release.future;
+    }
+    await super.appendLine(key, line);
+  }
 }

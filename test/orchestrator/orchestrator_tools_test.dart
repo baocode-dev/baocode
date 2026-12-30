@@ -867,6 +867,134 @@ void main() {
       expect(bridge.isOrchestratorCoordinator('w-no-done'), isFalse);
     },
   );
+
+  test('after exit, adopted session cannot call orchestrator_control, board_post, or board_read, and orchestrator_control enforces positive coordinator check', () async {
+    final runtime = OrchestratorRuntime(
+      host: _StubHost(),
+      boardStore: OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      ),
+      sessionId: 'coord-adopt-sec',
+      cwd: '/repo-sec',
+    );
+    addTearDown(() {
+      runtime.dispose();
+      OrchestratorRuntimeRegistry.clear();
+    });
+    runtime.enter();
+    await runtime.recordSpawn(
+      name: 'User-Chat',
+      sessionId: 'new-adopted-sec',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      brief: 'Adopted ordinary chat',
+      adopted: true,
+    );
+    runtime.updateMemberSessionId('User-Chat', 'uuid-adopted-sec');
+    await runtime.flushPendingWrites();
+
+    final tools = {
+      for (final t in OrchestratorTools.buildTools(
+        runtimeResolver: (_) => runtime,
+      ))
+        t.name: t,
+    };
+    const coordCall = ClaudeSdkCall(
+      cwd: '/repo-sec',
+      sessionId: 'coord-adopt-sec',
+    );
+    const adoptedCall = ClaudeSdkCall(
+      cwd: '/repo-sec',
+      sessionId: 'uuid-adopted-sec',
+    );
+    const adoptedSyntheticCall = ClaudeSdkCall(
+      cwd: '/repo-sec',
+      sessionId: 'new-adopted-sec',
+    );
+    const unknownCall = ClaudeSdkCall(
+      cwd: '/repo-sec',
+      sessionId: 'unrelated-sid',
+    );
+    const emptyCall = ClaudeSdkCall(cwd: '/repo-sec');
+
+    // While active, mismatched/missing sessionId cannot call orchestrator_control.
+    for (final badCall in [adoptedCall, unknownCall, emptyCall]) {
+      await expectLater(
+        () => tools['orchestrator_control']!.run({
+          'action': 'title',
+          'title': 'Hijack',
+        }, badCall),
+        throwsA(
+          isA<OrchestratorGateException>().having(
+            (e) => e.code,
+            'code',
+            'coordinator_only',
+          ),
+        ),
+      );
+    }
+
+    // Exit orchestrator mode.
+    runtime.exit();
+    expect(runtime.isScopeActive, isFalse);
+
+    // Coordinator itself is also blocked from orchestrator_control once inactive.
+    await expectLater(
+      () => tools['orchestrator_control']!.run({
+        'action': 'title',
+        'title': 'After Exit',
+      }, coordCall),
+      throwsA(
+        isA<OrchestratorGateException>().having(
+          (e) => e.code,
+          'code',
+          'coordinator_only',
+        ),
+      ),
+    );
+
+    // Former adopted session (both upgraded UUID and historical synthetic ID)
+    // MUST be blocked from orchestrator_control, board_post, and board_read.
+    for (final call in [adoptedCall, adoptedSyntheticCall]) {
+      await expectLater(
+        () => tools['orchestrator_control']!.run({
+          'action': 'title',
+          'title': 'Adopted Hijack',
+        }, call),
+        throwsA(
+          isA<OrchestratorGateException>().having(
+            (e) => e.code,
+            'code',
+            'coordinator_only',
+          ),
+        ),
+      );
+      await expectLater(
+        () => tools['board_post']!.run({'text': 'leak post'}, call),
+        throwsA(
+          isA<OrchestratorGateException>().having(
+            (e) => e.code,
+            'code',
+            'no_orchestrator_runtime',
+          ),
+        ),
+      );
+      await expectLater(
+        () => tools['board_read']!.run({}, call),
+        throwsA(
+          isA<OrchestratorGateException>().having(
+            (e) => e.code,
+            'code',
+            'no_orchestrator_runtime',
+          ),
+        ),
+      );
+    }
+
+    // Coordinator may still read board history after exit.
+    final coordRead = await tools['board_read']!.run({}, coordCall) as String;
+    expect(coordRead, isNotEmpty);
+  });
 }
 
 class _MutableProbeHost extends NoopOrchestratorHostDelegate {

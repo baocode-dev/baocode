@@ -1372,14 +1372,131 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(host.adoptCalls, 1);
   });
+
+  test('adopted exit boundaries: resolveBySession, synthetic ID upgrade, name collision, runningMemberCount, and sync throw safety', () async {
+    final storage = MemoryOrchestratorBoardStorage();
+    final store = OrchestratorBoardStore(storage: storage);
+    final host = _AdoptRecordingHost(
+      probes: const {
+        'handed-live': OrchestratorLiveProbe(isOpen: true, isStreaming: true),
+        'internal-live': OrchestratorLiveProbe(isOpen: true, isStreaming: true),
+      },
+    );
+    final rt = OrchestratorRuntime(
+      host: host,
+      boardStore: store,
+      sessionId: 'coord-adopt-exit',
+      cwd: '/repo',
+    );
+    addTearDown(() {
+      rt.dispose();
+      OrchestratorRuntimeRegistry.clear();
+    });
+
+    rt.enter();
+    await rt.recordSpawn(
+      name: 'handed-live',
+      sessionId: 'new-temp-adopted-1',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      brief: 'Adopted streaming chat',
+      adopted: true,
+    );
+    // Upgrade synthetic `new-*` ID to real UUID (persists silent `model` event
+    // whose `adopted` flag defaults to false).
+    rt.updateMemberSessionId('handed-live', 'real-uuid-adopted-1');
+    await rt.flushPendingWrites();
+
+    // While active: both `runningCount` and `snapshot.runningCount` see adopted,
+    // while `runningMemberCount` (used by Stop button / confirm dialog) excludes it.
+    expect(rt.snapshot.runningCount, 1);
+    expect(rt.runningMemberCount, 0);
+    expect(rt.hasRunningMembers, isFalse);
+
+    // Name-collision check: a sessionId matching a member NAME must NOT be
+    // misclassified as that worker.
+    expect(rt.isWorkerSessionId('handed-live'), isFalse);
+
+    // While active, both the upgraded UUID and original synthetic ID belong to
+    // this orchestration.
+    expect(rt.isWorkerSessionId('real-uuid-adopted-1'), isTrue);
+    expect(rt.isWorkerSessionId('new-temp-adopted-1'), isTrue);
+    expect(
+      OrchestratorRuntimeRegistry.resolveBySession('real-uuid-adopted-1'),
+      same(rt),
+    );
+
+    // Add a stoppable internal streaming worker: runningMemberCount counts ONLY it.
+    await rt.recordSpawn(
+      name: 'internal-live',
+      sessionId: 'worker-int-1',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      brief: 'Internal worker',
+    );
+    expect(rt.snapshot.runningCount, 2);
+    expect(rt.runningMemberCount, 1);
+
+    // Simulate internal worker finishing, then exit().
+    host.overrideProbe = (name) => name == 'internal-live'
+        ? const OrchestratorLiveProbe(isOpen: true, isStreaming: false)
+        : const OrchestratorLiveProbe(isOpen: true, isStreaming: true);
+    rt.notifyLiveChanged(structural: true);
+    expect(rt.runningMemberCount, 0);
+
+    rt.exit();
+    expect(rt.isScopeActive, isFalse);
+    expect(host.scopeExitCalls, 1);
+
+    // P0/P1: After exit(), adopted session MUST NOT resolve to the old runtime
+    // or leak via historical synthetic `new-*` event fallback.
+    expect(
+      OrchestratorRuntimeRegistry.resolveBySession('real-uuid-adopted-1'),
+      isNull,
+    );
+    expect(
+      OrchestratorRuntimeRegistry.resolveBySession('new-temp-adopted-1'),
+      isNull,
+    );
+    expect(rt.isWorkerSessionId('real-uuid-adopted-1'), isFalse);
+    expect(rt.isWorkerSessionId('new-temp-adopted-1'), isFalse);
+    expect(rt.isAdoptedMemberSessionId('real-uuid-adopted-1'), isTrue);
+    expect(rt.isAdoptedMemberSessionId('new-temp-adopted-1'), isTrue);
+    expect(rt.isWorkerSessionId('worker-int-1'), isTrue);
+
+    // P2: Synchronous throw from host.adoptHandedMembers() must NOT trigger
+    // LateInitializationError inside _adoptHandedSafely().
+    rt.enter();
+    host.syncThrowOnAdopt = true;
+    await expectLater(rt.adoptHandedMembers(), completion(isEmpty));
+    host.syncThrowOnAdopt = false;
+    expect(await rt.adoptHandedMembers(), isEmpty);
+  });
 }
 
 class _AdoptRecordingHost extends NoopOrchestratorHostDelegate {
+  _AdoptRecordingHost({super.probes});
+
   int adoptCalls = 0;
+  int scopeExitCalls = 0;
+  bool syncThrowOnAdopt = false;
+  OrchestratorLiveProbe Function(String name)? overrideProbe;
 
   @override
-  Future<List<String>> adoptHandedMembers() async {
+  OrchestratorLiveProbe probeMember(String name, String? sessionId) =>
+      overrideProbe?.call(name) ?? super.probeMember(name, sessionId);
+
+  @override
+  void onScopeExited() {
+    scopeExitCalls++;
+  }
+
+  @override
+  Future<List<String>> adoptHandedMembers() {
+    if (syncThrowOnAdopt) {
+      throw StateError('sync boom');
+    }
     adoptCalls++;
-    return const [];
+    return Future<List<String>>.value(const []);
   }
 }
