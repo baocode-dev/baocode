@@ -549,6 +549,25 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   int _views = 0;
 
+  /// Whether at least one UI view is currently attached to this session.
+  bool get hasView => _views > 0;
+
+  /// Frees the underlying kernel runtime/process when idle and not shown in
+  /// any view, or immediately regardless of view/busy state when [force] is
+  /// true (e.g. a killed, paused, or finished orchestrator worker). The
+  /// session and its transcript stay intact and resumable on the next [send].
+  void release({bool force = false}) {
+    if (_disposed) return;
+    if (force) {
+      if (_transcript.activeTurn case final activeTurn?) {
+        _userStoppedTurnId = activeTurn;
+      }
+      _kernel.release(force: true);
+      return;
+    }
+    if (_views == 0) _kernel.release();
+  }
+
   /// Opens the review of the agent's changes without starting the kernel.
   Future<ChangeReview?>? ensureReview() => _startReview();
 

@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart' show Shell, newUuid;
 import 'package:bao_remote/local.dart'
-    show stopProcessTree, trackManagedChildProcess;
+    show WindowsChildJob, stopProcessTree, trackManagedChildProcess;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../bash_exe/bao_bash.dart';
@@ -25,7 +25,10 @@ import 'local_claude_io.dart';
 class ProcessTransport implements ClaudeCodeTransport {
   ProcessTransport._(this._process, {this.executable}) {
     _live.add(this);
-    trackManagedChildProcess(_process.pid);
+    _childJob = WindowsChildJob.attach(_process.pid);
+    if (_childJob == null) {
+      trackManagedChildProcess(_process.pid);
+    }
     unawaited(registry.add(_process.pid));
     _process.stdout
         .transform(_decoder)
@@ -89,6 +92,7 @@ class ProcessTransport implements ClaudeCodeTransport {
         _process.pid,
         exited: _process.exitCode.then<void>((_) {}),
         force: true,
+        childJob: _childJob,
       );
     }
   }
@@ -278,6 +282,7 @@ class ProcessTransport implements ClaudeCodeTransport {
   }
 
   final Process _process;
+  WindowsChildJob? _childJob;
 
   /// The CLI run, to name in a report of its failing.
   final String? executable;
@@ -321,6 +326,9 @@ class ProcessTransport implements ClaudeCodeTransport {
   void _exited(int code) {
     _exitCode = code;
     _live.remove(this);
+    final childJob = _childJob;
+    _childJob = null;
+    childJob?.close();
     unawaited(registry.remove(_process.pid));
     _finish();
   }
@@ -372,9 +380,13 @@ class ProcessTransport implements ClaudeCodeTransport {
         _process.pid,
         exited: _process.exitCode.then<void>((_) {}),
         timeout: killTimeout,
+        childJob: _childJob,
         gracefulClose: () => _process.stdin.close().catchError((Object _) {}),
         gracefulTimeout: gracefulTimeout,
       );
+      final childJob = _childJob;
+      _childJob = null;
+      childJob?.close();
     }();
   }
 }

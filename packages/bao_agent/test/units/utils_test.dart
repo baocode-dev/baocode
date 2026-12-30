@@ -792,6 +792,171 @@ void main() {
 
       expect(events, ['snapshot:6000', 'taskkill:6000', 'reap:6001']);
     });
+
+    test('WindowsChildJob terminateAndClose and close are idempotent and '
+        'never double-close handles', () {
+      final terminated = <int>[];
+      final closed = <int>[];
+      final job = WindowsChildJob.forTest(
+        rootPid: 7001,
+        handle: 101,
+        terminateHandle: (h) {
+          terminated.add(h);
+          return true;
+        },
+        closeHandle: closed.add,
+      );
+
+      expect(job.isClosed, isFalse);
+      expect(job.wasTerminated, isFalse);
+      expect(job.terminateAndClose(), isTrue);
+      expect(job.isClosed, isTrue);
+      expect(job.wasTerminated, isTrue);
+      // Second call returns cached result without calling Win32 APIs again.
+      expect(job.terminateAndClose(), isTrue);
+      job.close();
+      expect(terminated, [101]);
+      expect(closed, [101]);
+
+      // Standalone close() also closes exactly once.
+      final closedOnly = <int>[];
+      final job2 = WindowsChildJob.forTest(
+        rootPid: 7002,
+        handle: 202,
+        terminateHandle: (_) => false,
+        closeHandle: closedOnly.add,
+      );
+      job2.close();
+      job2.close();
+      expect(job2.isClosed, isTrue);
+      expect(job2.wasTerminated, isFalse);
+      expect(closedOnly, [202]);
+    });
+
+    test(
+      'killTree on Windows terminates WindowsChildJob first and skips '
+      'taskkill when process exits cleanly, falling back on failure',
+      () async {
+        final events = <String>[];
+        final pending = Completer<void>();
+        final jobOk = WindowsChildJob.forTest(
+          rootPid: 8000,
+          handle: 303,
+          terminateHandle: (h) {
+            events.add('job-terminate:$h');
+            return true;
+          },
+          closeHandle: (h) => events.add('job-close:$h'),
+        );
+
+        await killTree(
+          8000,
+          windows: true,
+          exited: pending.future,
+          childJob: jobOk,
+          windowsIsAlive: (_) => false,
+          windowsSnapshot: (pid) {
+            events.add('snapshot:$pid');
+            return ProcessTreeSnapshot(
+              rootPid: pid,
+              descendants: const [8001],
+              windowsCreationTimes: const {8001: 555},
+            );
+          },
+          windowsTaskkill: (pid) async => events.add('taskkill:$pid'),
+          windowsReapSurvivors: (snap) =>
+              events.add('reap:${snap.descendants.join(",")}'),
+        );
+
+        // Job terminated atomically and process is dead -> taskkill skipped,
+        // snapshot survivor sweep still runs.
+        expect(events, [
+          'snapshot:8000',
+          'job-terminate:303',
+          'job-close:303',
+          'reap:8001',
+        ]);
+
+        // When job termination fails (or process stays alive), fallback runs.
+        final fallbackEvents = <String>[];
+        final jobFail = WindowsChildJob.forTest(
+          rootPid: 8100,
+          handle: 404,
+          terminateHandle: (h) {
+            fallbackEvents.add('job-terminate:$h');
+            return false;
+          },
+          closeHandle: (h) => fallbackEvents.add('job-close:$h'),
+        );
+
+        await killTree(
+          8100,
+          windows: true,
+          exited: pending.future,
+          childJob: jobFail,
+          windowsIsAlive: (_) => true,
+          windowsSnapshot: (pid) {
+            fallbackEvents.add('snapshot:$pid');
+            return ProcessTreeSnapshot(rootPid: pid);
+          },
+          windowsTaskkill: (pid) async => fallbackEvents.add('taskkill:$pid'),
+          windowsReapSurvivors: (_) => fallbackEvents.add('reap'),
+        );
+
+        expect(fallbackEvents, [
+          'snapshot:8100',
+          'job-terminate:404',
+          'job-close:404',
+          'taskkill:8100',
+          'reap',
+        ]);
+
+        // When `exited` resolves asynchronously shortly after
+        // TerminateJobObject (within the 150ms grace window), skip BOTH
+        // windowsIsAlive and taskkill.
+        var aliveProbed = false;
+        var taskkillRan = false;
+        final asyncExit = Completer<void>();
+        final jobAsync = WindowsChildJob.forTest(
+          rootPid: 8200,
+          handle: 505,
+          terminateHandle: (_) {
+            Future<void>.delayed(
+              const Duration(milliseconds: 10),
+              asyncExit.complete,
+            );
+            return true;
+          },
+          closeHandle: (_) {},
+        );
+        await killTree(
+          8200,
+          windows: true,
+          exited: asyncExit.future,
+          childJob: jobAsync,
+          windowsIsAlive: (_) {
+            aliveProbed = true;
+            return true;
+          },
+          windowsSnapshot: (pid) => ProcessTreeSnapshot(rootPid: pid),
+          windowsTaskkill: (_) async => taskkillRan = true,
+          windowsReapSurvivors: (_) {},
+        );
+        expect(aliveProbed, isFalse);
+        expect(taskkillRan, isFalse);
+
+        // Invalid PID early-return still terminates & closes the child job.
+        var invalidClosed = false;
+        final jobInvalid = WindowsChildJob.forTest(
+          rootPid: 0,
+          handle: 606,
+          terminateHandle: (_) => true,
+          closeHandle: (_) => invalidClosed = true,
+        );
+        await killTree(0, windows: true, childJob: jobInvalid);
+        expect(invalidClosed, isTrue);
+      },
+    );
   });
 
   test('a conversation told as text: tools, pictures, notes left out', () {

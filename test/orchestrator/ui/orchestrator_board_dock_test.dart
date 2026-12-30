@@ -219,7 +219,7 @@ class _MinimalKernel implements AgentKernel {
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   Future<void> get stopped => Future.value();

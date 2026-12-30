@@ -5,6 +5,7 @@ import 'package:bao_agent/bao_agent.dart'
     show
         ProcessTableEntry,
         ProcessTreeSnapshot,
+        WindowsChildJob,
         collectProcessTree,
         parseProcessTable,
         parseProcessTableWithCommands,
@@ -30,6 +31,7 @@ export 'package:bao_agent/bao_agent.dart'
         ProcessTableEntry,
         ProcessTreePlan,
         ProcessTreeSnapshot,
+        WindowsChildJob,
         WindowsProcessIdentity,
         collectProcessTree,
         parsePosixEtimeSeconds,
@@ -274,10 +276,14 @@ Future<void> stopProcessTree(
   void Function()? onSignaled,
   int? pgid,
   ProcessTreeSnapshot? initialSnapshot,
+  WindowsChildJob? childJob,
   Future<void> Function()? gracefulClose,
   Duration? gracefulTimeout,
 }) async {
-  if (targetPid <= 1 || targetPid == pid) return;
+  if (targetPid <= 1 || targetPid == pid) {
+    childJob?.terminateAndClose();
+    return;
+  }
 
   var preSnapshot = initialSnapshot;
   var alreadyExited = false;
@@ -314,6 +320,7 @@ Future<void> stopProcessTree(
       );
     }
     if (alreadyExited && (preSnapshot == null || preSnapshot.isEmpty)) {
+      childJob?.terminateAndClose();
       onSignaled?.call();
       return;
     }
@@ -324,7 +331,17 @@ Future<void> stopProcessTree(
         ? ProcessTreeSnapshot(rootPid: targetPid)
         : snapshotProcessTreeSync(targetPid);
     final merged = _mergeSnapshots(targetPid, preSnapshot, liveSnapshot);
-    if (!alreadyExited) {
+    final jobTerminated = childJob?.terminateAndClose() ?? false;
+    if (!alreadyExited && jobTerminated && exited != null) {
+      alreadyExited = await _waitForExit(
+        targetPid,
+        exited: exited,
+        timeout: const Duration(milliseconds: 150),
+        useIsolate: useIsolate,
+      );
+    }
+    if (!alreadyExited &&
+        (!jobTerminated || windowsIsProcessAlive(targetPid))) {
       await _runWindowsTaskkill(targetPid, useIsolate: useIsolate);
     }
     // Reap any verified survivors (e.g. `node.exe` MCP server left behind when

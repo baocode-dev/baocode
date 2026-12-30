@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart';
 import 'package:bao_agent/src/mcp/jsonrpc.dart';
+import 'package:bao_agent/src/mcp/mcp_manager.dart';
+import 'package:bao_agent/src/mcp/transports.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -543,5 +545,122 @@ void main() {
         expect(const JsonRpcError('x', code: 401).unauthorized, isTrue);
       },
     );
+  });
+
+  group('MCP shutdown race hardening', () {
+    test('McpManager.close() rejects new starts and immediately kills a '
+        'StdioTransport whose Process.start resolves after close', () async {
+      h = await Harness.start();
+      final spawnGate = Completer<Process>();
+      var terminatedHandle = 0;
+      var closedHandle = 0;
+      late StdioTransport createdTransport;
+
+      final manager = McpManager(
+        h.engine.session,
+        transportFactory: (server) {
+          createdTransport = StdioTransport(
+            command: 'fake-mcp',
+            startProcess: (
+              _,
+              _, {
+              String? workingDirectory,
+              Map<String, String>? environment,
+              bool includeParentEnvironment = true,
+              bool runInShell = false,
+            }) => spawnGate.future,
+            attachChildJob: (childPid) => WindowsChildJob.forTest(
+              rootPid: childPid,
+              handle: 77,
+              terminateHandle: (handle) {
+                terminatedHandle = handle;
+                return true;
+              },
+              closeHandle: (handle) {
+                closedHandle = handle;
+              },
+            ),
+          );
+          return createdTransport;
+        },
+      );
+
+      final server = McpServer(
+        name: 'slow-stdio',
+        scope: 'user',
+        config: const {'command': 'fake-mcp'},
+      );
+      manager.servers[server.name] = server;
+
+      final connectFuture = manager.connect(server);
+      await Future<void>.delayed(Duration.zero);
+
+      // Close manager BEFORE Process.start resolves.
+      final closeFuture = manager.close();
+      expect(manager.isClosed, isTrue);
+
+      // Start a real short-lived process only after close was called so
+      // StdioTransport.start() exercises its post-await `_closed` reap path.
+      final process = Platform.isWindows
+          ? await Process.start('cmd', ['/c', 'ping -n 30 127.0.0.1 >nul'])
+          : await Process.start('sleep', ['30']);
+      addTearDown(() => process.kill(ProcessSignal.sigkill));
+      spawnGate.complete(process);
+
+      await Future.wait([connectFuture, closeFuture]);
+
+      expect(terminatedHandle, 77);
+      expect(closedHandle, 77);
+      expect(
+        await process.exitCode.timeout(const Duration(seconds: 5)),
+        isNot(0),
+      );
+      expect(server.transport, isNull);
+      expect(server.connected, isFalse);
+
+      // Subsequent connect/start calls on a closed manager must be no-ops.
+      var factoryCallsAfterClose = 0;
+      final closedManager = McpManager(
+        h.engine.session,
+        transportFactory: (_) {
+          factoryCallsAfterClose++;
+          return createdTransport;
+        },
+      );
+      await closedManager.close();
+      await closedManager.start();
+      await closedManager.connect(
+        McpServer(name: 'late', scope: 'user', config: const {'command': 'x'}),
+      );
+      expect(factoryCallsAfterClose, 0);
+    });
+
+    test('AgentEngine.close() starts session.mcp.close() immediately without '
+        'waiting for a slow sessionEnd hook', () async {
+      final slowHookCmd = Platform.isWindows
+          ? 'ping -n 10 127.0.0.1 >nul'
+          : 'sleep 10';
+      h = await Harness.start(
+        settings: {
+          'hooks': {
+            'SessionEnd': [
+              {
+                'hooks': [
+                  {'type': 'command', 'command': slowHookCmd, 'timeout': 2},
+                ],
+              },
+            ],
+          },
+        },
+      );
+      // Let engine startup settle so SessionEnd hook is registered.
+      await h.turn('hi');
+
+      final closeFuture = h.engine.close();
+      // MCP manager must be marked closed synchronously/immediately before
+      // the slow SessionEnd hook finishes.
+      expect(h.engine.session.mcp.isClosed, isTrue);
+      await closeFuture;
+    });
   });
 }

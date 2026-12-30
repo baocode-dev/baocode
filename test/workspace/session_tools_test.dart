@@ -19,6 +19,7 @@ import 'package:path/path.dart' as p;
 
 void main() {
   final launches = <ClaudeLaunch>[];
+  final sessions = <_OwnSession>[];
   late KernelDescriptor kernel;
   final written = <Map<String, Object?>>[];
   kernel = KernelDescriptor(
@@ -31,11 +32,13 @@ void main() {
       context,
       start: (launch) async {
         launches.add(launch);
-        return _OwnSession(
+        final transport = _OwnSession(
           await MockClaudeCodeTransport.start(launch),
           launch.resume ?? 'session-${launches.length}',
           written: written,
         );
+        sessions.add(transport);
+        return transport;
       },
     ),
   );
@@ -45,6 +48,7 @@ void main() {
 
   setUp(() {
     launches.clear();
+    sessions.clear();
     written.clear();
     on = true;
     SessionToolsSetting.current = () => on;
@@ -881,6 +885,63 @@ void main() {
 
     await settle(runningChild);
   });
+
+  test('non-orchestrator session_new background thread auto-releases when idle '
+      'without a UI view, and skips release while viewed or waiting', () async {
+    final previousDelay = SessionTools.backgroundIdleReleaseDelay;
+    SessionTools.backgroundIdleReleaseDelay = const Duration(milliseconds: 50);
+    addTearDown(() {
+      SessionTools.backgroundIdleReleaseDelay = previousDelay;
+    });
+
+    final lead = workspace.startAgent(workspace.projectAt(app));
+    lead.session.attach();
+    addTearDown(lead.session.detach);
+    lead.session.send(const ComposerMessage(text: 'coordinate (quick)'));
+    await Future<void>.delayed(const Duration(milliseconds: 160));
+    final leadId = lead.id!;
+
+    Future<_OwnSession> waitNextSession(int before) async {
+      for (var i = 0; i < 100 && sessions.length <= before; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(sessions.length, greaterThan(before));
+      return sessions.last;
+    }
+
+    // 1. Unviewed background child finishes -> auto-released after idle delay.
+    var beforeSessions = sessions.length;
+    expect(
+      await call('session_new', {'text': 'auto cleanup (quick)'}, from: leadId),
+      startsWith('Started:'),
+    );
+    final autoTransport = await waitNextSession(beforeSessions);
+    await Future<void>.delayed(const Duration(milliseconds: 260));
+    expect(autoTransport.closed, isTrue);
+
+    // 2. Viewed background child finishes -> kept alive while attached.
+    beforeSessions = sessions.length;
+    expect(
+      await call('session_new', {'text': 'keep viewed (quick)'}, from: leadId),
+      startsWith('Started:'),
+    );
+    final viewedThread = workspace.threads.last;
+    viewedThread.session.attach();
+    addTearDown(viewedThread.session.detach);
+    final viewedTransport = await waitNextSession(beforeSessions);
+    await Future<void>.delayed(const Duration(milliseconds: 260));
+    expect(viewedTransport.closed, isFalse);
+
+    // 3. Background child waiting for user interaction -> kept alive.
+    beforeSessions = sessions.length;
+    expect(
+      await call('session_new', {'text': 'ask user (ask)'}, from: leadId),
+      startsWith('Started:'),
+    );
+    final waitingTransport = await waitNextSession(beforeSessions);
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(waitingTransport.closed, isFalse);
+  });
 }
 
 /// The mock's, each launch under a session id of its own. A message with
@@ -1017,8 +1078,13 @@ class _OwnSession implements ClaudeCodeTransport {
     'usage': {'input_tokens': 10, 'output_tokens': 10},
   });
 
+  bool closed = false;
+
   @override
-  void close() => _inner.close();
+  void close() {
+    closed = true;
+    _inner.close();
+  }
 
   @override
   Future<void> get exited => _inner.exited;

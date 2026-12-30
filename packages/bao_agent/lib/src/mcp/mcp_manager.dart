@@ -89,15 +89,21 @@ class McpServer {
 /// connected, their tools offered to the model, and switched off, on and
 /// signed in to as the host asks.
 class McpManager {
-  McpManager(this.session)
+  McpManager(this.session, {this.transportFactory})
     : oauth = McpOAuth(
         storeFile: p.join(session.paths.configDir, '.baocode-mcp-oauth.json'),
         environment: session.environment,
       );
 
   final AgentSession session;
+  final McpTransport Function(McpServer server)? transportFactory;
   final McpOAuth oauth;
   final Map<String, McpServer> servers = {};
+  final Set<Future<void>> _inFlightConnects = {};
+  bool _closed = false;
+
+  /// Whether [close] has been called; once closed, no new transports start.
+  bool get isClosed => _closed;
 
   /// Told when the tools on offer change.
   void Function()? onToolsChanged;
@@ -300,63 +306,83 @@ class McpManager {
     strictMcpConfig: session.options.strictMcpConfig,
   );
 
-  Set<String> get _disabled =>
-      disabledServerNames(session.paths, session.cwd);
+  Set<String> get _disabled => disabledServerNames(session.paths, session.cwd);
 
   /// Connects every server set up, at once; returns when each has
   /// connected or failed.
   Future<void> start() async {
+    if (_closed) return;
     final disabled = _disabled;
     for (final server in configured().values) {
+      if (_closed) return;
       servers[server.name] = server;
       if (disabled.contains(server.name)) server.status = 'disabled';
     }
     await Future.wait([
       for (final server in servers.values)
-        if (server.status != 'disabled') connect(server),
+        if (!_closed && server.status != 'disabled') connect(server),
     ]);
   }
 
   /// Connects the servers set up since the session began (a plugin's,
   /// installed meanwhile).
   Future<void> connectNew() async {
+    if (_closed) return;
     final disabled = _disabled;
     final added = [
       for (final server in configured().values)
         if (!servers.containsKey(server.name)) server,
     ];
     for (final server in added) {
+      if (_closed) return;
       servers[server.name] = server;
       if (disabled.contains(server.name)) server.status = 'disabled';
     }
     await Future.wait([
       for (final server in added)
-        if (server.status != 'disabled') connect(server),
+        if (!_closed && server.status != 'disabled') connect(server),
     ]);
   }
 
   /// Connects [server] (again).
-  Future<void> connect(McpServer server) async {
+  Future<void> connect(McpServer server) {
+    if (_closed) return Future.value();
+    late final Future<void> run;
+    run = _connectImpl(server)
+        .whenComplete(() => _inFlightConnects.remove(run));
+    _inFlightConnects.add(run);
+    return run;
+  }
+
+  Future<void> _connectImpl(McpServer server) async {
     await _disconnect(server);
+    if (_closed) return;
     server
       ..status = 'pending'
       ..error = null;
     final env = session.environment;
+    McpTransport? transport;
+    JsonRpcPeer? peer;
     try {
-      final transport = server.transport = _transport(server);
-      final peer = server.peer = JsonRpcPeer(transport.send);
+      if (_closed) return;
+      transport = server.transport = _transport(server);
+      peer = server.peer = JsonRpcPeer(transport.send);
+      final activeTransport = transport;
+      final activePeer = peer;
       peer.onRequest = (method, params) =>
           _serverRequest(server, method, params);
       peer.onNotification = (method, params) =>
           _notified(server, method, params);
       transport.messages.listen(
-        peer.receive,
+        activePeer.receive,
         onDone: () {
-          peer.close('the server closed the connection');
-          if (server.status == 'connected') {
+          activePeer.close('the server closed the connection');
+          if (!_closed &&
+              identical(server.peer, activePeer) &&
+              server.status == 'connected') {
             server
               ..status = 'failed'
-              ..error = transport.detail ?? 'The connection closed';
+              ..error = activeTransport.detail ?? 'The connection closed';
             onToolsChanged?.call();
           }
         },
@@ -366,6 +392,15 @@ class McpManager {
         connectTimeout,
         onTimeout: () => throw JsonRpcTimeout('start', connectTimeout),
       );
+      if (_closed || !identical(server.transport, transport)) {
+        peer.close('closed');
+        if (identical(server.transport, transport)) {
+          await _disconnect(server);
+        } else {
+          await transport.close().catchError((Object _) {});
+        }
+        return;
+      }
       final init = await peer.request('initialize', {
         'protocolVersion': mcpProtocolVersion,
         'capabilities': {
@@ -374,6 +409,15 @@ class McpManager {
         },
         'clientInfo': {'name': 'baocode-agent', 'version': '1.0.0'},
       }, connectTimeout);
+      if (_closed || !identical(server.transport, transport)) {
+        peer.close('closed');
+        if (identical(server.transport, transport)) {
+          await _disconnect(server);
+        } else {
+          await transport.close().catchError((Object _) {});
+        }
+        return;
+      }
       if (transport case final StreamableHttpTransport http) {
         http.protocolVersion =
             asString(init['protocolVersion']) ?? mcpProtocolVersion;
@@ -384,30 +428,51 @@ class McpManager {
         ..instructions = asText(init['instructions']);
       await peer.notify('notifications/initialized');
       await _list(server);
+      if (_closed || !identical(server.transport, transport)) {
+        peer.close('closed');
+        if (identical(server.transport, transport)) {
+          await _disconnect(server);
+        } else {
+          await transport.close().catchError((Object _) {});
+        }
+        return;
+      }
       server.status = 'connected';
     } on McpUnauthorized catch (error) {
+      if (_closed) {
+        peer?.close('closed');
+        await transport?.close().catchError((Object _) {});
+        return;
+      }
       server
         ..status = 'needs-auth'
         ..resourceMetadata = error.resourceMetadata
         ..error = null;
       await _disconnect(server, keepStatus: true);
     } on Object catch (error) {
+      if (_closed) {
+        peer?.close('closed');
+        await transport?.close().catchError((Object _) {});
+        return;
+      }
       server
         ..status = 'failed'
         ..error = ['$error', ?server.transport?.detail].join('\n');
       await _disconnect(server, keepStatus: true);
     }
-    onToolsChanged?.call();
+    if (!_closed) onToolsChanged?.call();
   }
 
-  McpTransport _transport(McpServer server) => createTransport(
-    server,
-    environment: session.environment,
-    commandEnvironment: session.commandEnvironment,
-    cwd: session.cwd,
-    oauth: oauth,
-    hostRequest: session.hostRequest,
-  );
+  McpTransport _transport(McpServer server) =>
+      transportFactory?.call(server) ??
+      createTransport(
+        server,
+        environment: session.environment,
+        commandEnvironment: session.commandEnvironment,
+        cwd: session.cwd,
+        oauth: oauth,
+        hostRequest: session.hostRequest,
+      );
 
   /// [text] with `${VAR}` and `${VAR:-default}` filled in from [env].
   static String expandEnv(String text, Map<String, String> env) =>
@@ -562,6 +627,7 @@ class McpManager {
 
   /// Switches [name] off or on, for this folder from now on.
   Future<void> toggle(String name, bool enabled) async {
+    if (_closed) return;
     final server = servers[name];
     if (server == null) throw StateError('No MCP server named $name');
     AgentSettings.editJson(session.paths.claudeJson, (json) {
@@ -583,11 +649,12 @@ class McpManager {
       server
         ..status = 'disabled'
         ..error = null;
-      onToolsChanged?.call();
+      if (!_closed) onToolsChanged?.call();
     }
   }
 
   Future<void> reconnect(String name) async {
+    if (_closed) return;
     final server = servers[name];
     if (server == null) throw StateError('No MCP server named $name');
     await connect(server);
@@ -596,6 +663,7 @@ class McpManager {
   /// Begins signing in to [name]: the page the user is to open, or null
   /// when it needs no sign-in.
   Future<Uri?> authenticate(String name) async {
+    if (_closed) return null;
     final server = servers[name];
     final url = server?.urlIn(session.environment);
     if (server == null || url == null) return null;
@@ -604,7 +672,7 @@ class McpManager {
       url,
       resourceMetadata: server.resourceMetadata,
       onSignedIn: (error) {
-        if (error == null) unawaited(connect(server));
+        if (error == null && !_closed) unawaited(connect(server));
       },
     );
   }
@@ -682,10 +750,18 @@ class McpManager {
     return null;
   }
 
-  Future<void> close() async {
+  Future<void> close({bool waitInFlight = true}) async {
+    _closed = true;
     await Future.wait([
       for (final server in servers.values) _disconnect(server),
     ]);
+    if (waitInFlight && _inFlightConnects.isNotEmpty) {
+      await Future.wait(List.of(_inFlightConnects))
+          .timeout(const Duration(seconds: 3), onTimeout: () => const []);
+      await Future.wait([
+        for (final server in servers.values) _disconnect(server),
+      ]);
+    }
   }
 
   /// What the servers say of themselves, for the system prompt.

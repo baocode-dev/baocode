@@ -46,7 +46,7 @@ class PluginKernel
     Set<KernelCapability> initialCapabilities = const {},
     String? instanceId,
   }) : _capabilities = Set.of(initialCapabilities),
-       instanceId =
+       _baseInstanceId =
            instanceId ??
            'pk-${++_nextInstance}-${DateTime.now().microsecondsSinceEpoch}',
        _sessionId = context.resume?.id;
@@ -57,7 +57,18 @@ class PluginKernel
   final KernelDescriptor descriptor;
   final KernelContext context;
   final PluginProcess process;
-  final String instanceId;
+  final String _baseInstanceId;
+
+  /// Active host-side session instance identifier for the current generation.
+  ///
+  /// Generation 0 uses [_baseInstanceId] unchanged; each forced release bumps
+  /// [_createGeneration] so a recreated session gets an isolated host id and
+  /// late responses/errors from a cancelled `session/create` can only clean up
+  /// their own generation.
+  String get instanceId => _instanceIdFor(_createGeneration);
+
+  String _instanceIdFor(int gen) =>
+      gen == 0 ? _baseInstanceId : '$_baseInstanceId#$gen';
 
   final Map<String, String> _pendingSettings = {};
   final Map<String, ({String id, String? model, int seq})> _pendingSelects = {};
@@ -123,8 +134,10 @@ class PluginKernel
   String? _sessionId;
   bool _created = false;
   bool _disposed = false;
+  int _createGeneration = 0;
   Future<bool>? _creating;
   Future<void>? _releasing;
+  String? _gracefulReleasingInstanceId;
   bool _wasCreated = false;
 
   List<KernelCommand> _commands = const [];
@@ -200,12 +213,16 @@ class PluginKernel
 
   Future<void> _prepareAsync() async {
     if (!await _ensureCreated() || _disposed) return;
+    final gen = _createGeneration;
+    final activeInstanceId = instanceId;
     try {
       final result = await process.request('session/prepare', {
-        'instanceId': instanceId,
+        'instanceId': activeInstanceId,
       });
+      if (_disposed || _createGeneration != gen) return;
       if (result is Map) _applyStateRaw(result['state'] ?? result);
     } on Object catch (error) {
+      if (_disposed || _createGeneration != gen) return;
       _setFailed('Failed to prepare session: $error');
     }
   }
@@ -224,8 +241,10 @@ class PluginKernel
       }
       return;
     }
+    final gen = _createGeneration;
+    final activeInstanceId = instanceId;
     await flushPendingSelects();
-    if (_disposed || !_created) {
+    if (_disposed || !_created || _createGeneration != gen) {
       if (_activeTurnIds.remove(turn.id) && !_disposed) {
         emit(TurnEnded(nextSeq, turn.id, interrupted: true));
       }
@@ -233,11 +252,11 @@ class PluginKernel
     }
     try {
       await process.request('session/send', {
-        'instanceId': instanceId,
+        'instanceId': activeInstanceId,
         'turn': PluginEventCodec.encodeTurn(turn),
       });
     } on Object catch (error) {
-      if (_disposed) return;
+      if (_disposed || _createGeneration != gen) return;
       if (_activeTurnIds.remove(turn.id)) {
         emit(
           ItemUpserted(
@@ -302,32 +321,85 @@ class PluginKernel
   }
 
   @override
-  void release() {
-    if (_disposed || _releasing != null) return;
+  void release({bool force = false}) {
+    if (_disposed) return;
+    if (!force && _releasing != null) return;
+    if (force) {
+      final oldInstanceId = instanceId;
+      final hadHostSession =
+          _created || _gracefulReleasingInstanceId == oldInstanceId;
+      _created = false;
+      _createGeneration++;
+      _creating = null;
+      _releasing = null;
+      _gracefulReleasingInstanceId = null;
+      // Detach immediately so late events from `oldInstanceId` never bleed
+      // into a newly recreated generation.
+      process.detachSession(oldInstanceId);
+      if (_activeTurnIds.isNotEmpty) {
+        final active = List<String>.of(_activeTurnIds);
+        _activeTurnIds.clear();
+        for (final turnId in active) {
+          emit(TurnEnded(nextSeq, turnId, interrupted: true));
+        }
+      }
+      if (_health.status == KernelHealthStatus.starting ||
+          _health.status == KernelHealthStatus.ready) {
+        _health = KernelHealth.idle;
+        emitInfoChanged();
+      }
+      // Dispose the old host entry (`sessions.delete` + `session.dispose()`)
+      // so plugins without a `release()` hook (such as Antigravity) actually
+      // reclaim their runtime/subprocesses, while Dart retains `_sessionId`
+      // and `sharedSessionId` to seamlessly resume on the next generation.
+      if (hadHostSession && process.isRunning) {
+        unawaited(
+          _fireAndIgnore(
+            process.request('session/dispose', {
+              'instanceId': oldInstanceId,
+            }, const Duration(seconds: 3)),
+          ),
+        );
+      }
+      return;
+    }
+    final activeInstanceId = instanceId;
     final wasCreated = _created;
     _created = false;
     if (wasCreated && process.isRunning) {
       // Re-creating the same instance before detach would remove its new hooks.
-      _releasing =
+      _gracefulReleasingInstanceId = activeInstanceId;
+      late final Future<void> pending;
+      pending =
           _fireAndIgnore(
             process.request('session/release', {
-              'instanceId': instanceId,
+              'instanceId': activeInstanceId,
             }, const Duration(seconds: 5)),
           ).whenComplete(() {
-            process.detachSession(instanceId);
-            _releasing = null;
+            process.detachSession(activeInstanceId);
+            if (identical(_releasing, pending)) _releasing = null;
+            if (_gracefulReleasingInstanceId == activeInstanceId) {
+              _gracefulReleasingInstanceId = null;
+            }
           });
+      _releasing = pending;
     } else {
-      process.detachSession(instanceId);
+      process.detachSession(activeInstanceId);
     }
   }
 
   @override
   void dispose() {
     if (_disposed) return;
+    final activeInstanceId = instanceId;
+    final hadHostSession =
+        _created || _gracefulReleasingInstanceId == activeInstanceId;
     _disposed = true;
-    final wasCreated = _created;
     _created = false;
+    _createGeneration++;
+    _creating = null;
+    _releasing = null;
+    _gracefulReleasingInstanceId = null;
     _editWatch = null;
     onStream = null;
     onMcpCall = null;
@@ -335,19 +407,18 @@ class PluginKernel
     onReadStoreChain = null;
     onProtocolEvent = null;
     closeEvents();
-    if (wasCreated && process.isRunning) {
+    process.detachSession(activeInstanceId);
+    if (hadHostSession && process.isRunning) {
       unawaited(
         _fireAndIgnore(
           process.request('session/dispose', {
-            'instanceId': instanceId,
+            'instanceId': activeInstanceId,
           }, const Duration(seconds: 3)),
         ).whenComplete(() {
-          process.detachSession(instanceId);
           if (!_stopped.isCompleted) _stopped.complete();
         }),
       );
     } else {
-      process.detachSession(instanceId);
       if (!_stopped.isCompleted) _stopped.complete();
     }
   }
@@ -849,40 +920,54 @@ class PluginKernel
       return pending.then((_) => _ensureCreated());
     }
     if (_created && process.isRunning) return Future.value(true);
-    return _creating ??= _create().whenComplete(() {
-      _creating = null;
+    if (_creating case final active?) return active;
+    final gen = _createGeneration;
+    late final Future<bool> run;
+    run = _create(gen).whenComplete(() {
+      if (identical(_creating, run)) _creating = null;
     });
+    return _creating = run;
   }
 
-  Future<bool> _create() async {
+  Future<bool> _create(int gen) async {
+    final activeInstanceId = _instanceIdFor(gen);
+    bool stale() => _disposed || _createGeneration != gen;
     _health = const KernelHealth(KernelHealthStatus.starting);
     emitInfoChanged();
     process.attachSession(
-      instanceId,
+      activeInstanceId,
       PluginSessionHooks(
-        onEvent: _handleEvent,
-        onState: _applyStateRaw,
-        onProcessExit: _handleProcessExit,
-        onBeforeEdit: (path) async => _editWatch?.beforeEdit(path),
-        onAfterEdit: (path) async => _editWatch?.afterEdit(path),
+        onEvent: (raw) {
+          if (!stale()) _handleEvent(raw);
+        },
+        onState: (raw) {
+          if (!stale()) _applyStateRaw(raw);
+        },
+        onProcessExit: (message, detail) {
+          if (!stale()) _handleProcessExit(activeInstanceId, message, detail);
+        },
+        onBeforeEdit: (path) async =>
+            stale() ? null : _editWatch?.beforeEdit(path),
+        onAfterEdit: (path) async =>
+            stale() ? null : _editWatch?.afterEdit(path),
         onStream: (message) {
-          if (!_disposed) onStream?.call(message);
+          if (!stale()) onStream?.call(message);
         },
         onMcpCall: onMcpCall == null
             ? null
             : (server, message) {
                 final handler = onMcpCall;
-                if (handler == null || _disposed) return Future.value(null);
+                if (handler == null || stale()) return Future.value(null);
                 return handler(server, message);
               },
         onStoreNote: (op, entry) {
-          if (!_disposed) onStoreNote?.call(op, entry);
+          if (!stale()) onStoreNote?.call(op, entry);
         },
         onReadStoreChain: onReadStoreChain == null
             ? null
             : () {
                 final handler = onReadStoreChain;
-                if (handler == null || _disposed) {
+                if (handler == null || stale()) {
                   return Future.value((
                     chain: const <Map<String, Object?>>[],
                     extras: const <Map<String, Object?>>[],
@@ -902,8 +987,8 @@ class PluginKernel
           : await mcpServersProvider!();
       final sdkServers = sdkServersProvider?.call() ?? const <String>[];
       final brief = briefProvider == null ? null : await briefProvider!();
-      if (_disposed) {
-        process.detachSession(instanceId);
+      if (stale()) {
+        process.detachSession(activeInstanceId);
         return false;
       }
       final settings = {
@@ -918,7 +1003,8 @@ class PluginKernel
           launchOptionsProvider?.call() ?? launchOptions;
       final restore =
           _wasCreated &&
-          _capabilities.contains(KernelCapability.loadHistory) &&
+          (_capabilities.contains(KernelCapability.loadHistory) ||
+              _sessionId != null) &&
           resolvedLaunchOptions?['persist'] != false;
       final resume = restore
           ? _sessionId == null
@@ -931,7 +1017,7 @@ class PluginKernel
                   )
           : context.resume;
       final result = await process.request('session/create', {
-        'instanceId': instanceId,
+        'instanceId': activeInstanceId,
         'cwd': ?context.cwd,
         if (resume != null)
           'resume': PluginEventCodec.encodeSessionRecord(resume),
@@ -948,17 +1034,16 @@ class PluginKernel
         'handoffDir': ?handoffDir,
         ...?resolvedLaunchOptions,
       });
-      if (_disposed) {
+      if (stale()) {
+        process.detachSession(activeInstanceId);
         if (process.isRunning) {
           unawaited(
             _fireAndIgnore(
               process.request('session/dispose', {
-                'instanceId': instanceId,
+                'instanceId': activeInstanceId,
               }, const Duration(seconds: 3)),
-            ).whenComplete(() => process.detachSession(instanceId)),
+            ),
           );
-        } else {
-          process.detachSession(instanceId);
         }
         return false;
       }
@@ -985,7 +1070,7 @@ class PluginKernel
         if (_pendingSelects[kind]?.seq != pending.seq) continue;
         unawaited(
           _enqueueSelect({
-            'instanceId': instanceId,
+            'instanceId': activeInstanceId,
             'kind': kind,
             'id': pending.id,
             'model': ?pending.model,
@@ -1000,9 +1085,11 @@ class PluginKernel
       }
       return true;
     } on Object catch (error) {
-      process.detachSession(instanceId);
-      _created = false;
-      _setFailed('$error', detail: process.stderrTail());
+      process.detachSession(activeInstanceId);
+      if (!stale()) {
+        _created = false;
+        _setFailed('$error', detail: process.stderrTail());
+      }
       return false;
     }
   }
@@ -1133,10 +1220,14 @@ class PluginKernel
     return changed;
   }
 
-  void _handleProcessExit(String message, String detail) {
-    if (_disposed) return;
+  void _handleProcessExit(
+    String exitedInstanceId,
+    String message,
+    String detail,
+  ) {
+    if (_disposed || exitedInstanceId != instanceId) return;
     _created = false;
-    process.detachSession(instanceId);
+    process.detachSession(exitedInstanceId);
     _setFailed(message, detail: detail);
     for (final turnId in List.of(_activeTurnIds)) {
       _activeTurnIds.remove(turnId);

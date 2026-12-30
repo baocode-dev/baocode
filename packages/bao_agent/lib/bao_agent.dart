@@ -68,6 +68,7 @@ export 'src/util/processes.dart'
         ProcessTreeSnapshot,
         Shell,
         ShellKind,
+        WindowsChildJob,
         WindowsProcessIdentity,
         caseFoldedEnvironment,
         collectProcessTree,

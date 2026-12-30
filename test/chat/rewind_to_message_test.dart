@@ -109,7 +109,7 @@ class _RewindKernel
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void dispose() => closeEvents();
@@ -148,7 +148,7 @@ class _PlainKernel with KernelEventSource implements AgentKernel {
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void dispose() => closeEvents();

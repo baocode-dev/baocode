@@ -342,6 +342,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     this.modelProviders,
     this.stallDelay = const Duration(seconds: 4),
     this.liveThrottleDuration = const Duration(milliseconds: 120),
+    this.doneIdleReleaseDelay = const Duration(seconds: 15),
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
@@ -358,6 +359,10 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   /// Coalescing window for non-structural streaming activity/step-count
   /// updates emitted while a worker is streaming (injectable in tests).
   final Duration liveThrottleDuration;
+
+  /// Idle grace period after a worker posts `[done]` and settles before its
+  /// underlying kernel process is released (injectable in tests).
+  final Duration doneIdleReleaseDelay;
   final DateTime Function() _clock;
 
   static const int maxStallAlertsPerHead = 3;
@@ -637,6 +642,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   >
   _pendingRevives = [];
   Timer? _liveNotifyTimer;
+  final Map<String, Timer> _doneIdleReleaseTimers = {};
+  bool _closedWorkersReleased = false;
 
   // Coordinator wake queue & streaming tracker.
   AgentThread? _coordinatorBoundThread;
@@ -961,11 +968,16 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _stallTimer = null;
     _liveNotifyTimer?.cancel();
     _liveNotifyTimer = null;
+    _cancelAllDoneIdleTimers();
+    _closedWorkersReleased = false;
+    final releasedThreads = <AgentThread>{};
     for (final MapEntry(key: name, value: thread) in _workerThreads.entries) {
       final listener = _workerListeners.remove(name);
-      if (thread.isOpen) {
+      if (thread.isOpen && !thread.session.isDisposed) {
         if (listener != null) thread.session.removeListener(listener);
-        if (thread.session.isStreaming) thread.session.stop();
+        if (releasedThreads.add(thread)) {
+          _releaseWorkerThread(thread, force: true);
+        }
       }
     }
     if (_coordinatorBoundThread case final coord? when coord.isOpen) {
@@ -1131,6 +1143,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         member.paused) {
       return;
     }
+    _cancelDoneIdleTimer(member.name);
     final existing = _resolveLiveWorkerThread(member.name, member.sessionId);
 
     // Never interrupt a working target: defer the wake until its current turn
@@ -1402,16 +1415,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
 
   @override
   Future<void> pauseMember(OrchestratorMemberView member) async {
+    _cancelDoneIdleTimer(member.name);
     _cancelReviveFor(member.name);
     final thread = _resolveLiveWorkerThread(member.name, member.sessionId);
     if (thread == null || !thread.isOpen || thread.session.isDisposed) return;
-    final session = thread.session;
-    for (final (turnId, item) in List.of(session.queued)) {
-      if (!item.held) unawaited(session.cancelQueued(turnId));
-    }
-    if (session.isStreaming) {
-      session.stop();
-    }
+    _releaseWorkerThread(thread, force: true);
     _runtime?.notifyLiveChanged(structural: true);
   }
 
@@ -1443,6 +1451,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     String? text,
   }) async {
     if (_disposed || member.status == OrchestratorLiveStatus.killed) return;
+    _cancelDoneIdleTimer(member.name);
     final existing = _resolveLiveWorkerThread(member.name, member.sessionId);
     if (existing != null && existing.isOpen && !existing.session.isDisposed) {
       final session = existing.session;
@@ -1511,7 +1520,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
 
   @override
   Future<void> stopMember(OrchestratorMemberView member) async {
-    final thread = _workerThreads.remove(member.name);
+    _cancelDoneIdleTimer(member.name);
+    final trackedThread = _workerThreads.remove(member.name);
+    final thread =
+        trackedThread ??
+        _resolveLiveWorkerThread(member.name, member.sessionId);
     final listener = _workerListeners.remove(member.name);
     _seenErrorIds.remove(member.name);
     _notifiedWorkerErrorIds.remove(member.name);
@@ -1530,10 +1543,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       SessionTools.unwatchReports(thread);
       if (thread.isOpen && !thread.session.isDisposed) {
         if (listener != null) thread.session.removeListener(listener);
-        for (final (turnId, item) in List.of(thread.session.queued)) {
-          if (!item.held) unawaited(thread.session.cancelQueued(turnId));
-        }
-        if (thread.session.isStreaming) thread.session.stop();
+        _releaseWorkerThread(thread, force: true);
       }
     }
     if (clearedWakes) _runtime?.notifyLiveChanged(structural: true);
@@ -1543,6 +1553,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   void stopAllMembers() {
     _stallTimer?.cancel();
     _stallTimer = null;
+    _cancelAllDoneIdleTimers();
     _deferredWorkerWakes.clear();
     _deferredWorkerResumes.clear();
     _revivingWorkers.clear();
@@ -1552,13 +1563,17 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final clearedDelivering = _clearDeliveringWake();
     final hadWakes = _pendingCoordinatorWakes.isNotEmpty || clearedDelivering;
     _pendingCoordinatorWakes.clear();
+    final releasedThreads = <AgentThread>{};
     for (final thread in List.of(_workerThreads.values)) {
-      if (!thread.isOpen || thread.session.isDisposed) continue;
-      final session = thread.session;
-      for (final (turnId, item) in List.of(session.queued)) {
-        if (!item.held) unawaited(session.cancelQueued(turnId));
+      if (releasedThreads.add(thread)) {
+        _releaseWorkerThread(thread, force: true);
       }
-      if (session.isStreaming) session.stop();
+    }
+    for (final member in _runtime?.snapshot.members ?? const []) {
+      final thread = _resolveLiveWorkerThread(member.name, member.sessionId);
+      if (thread != null && releasedThreads.add(thread)) {
+        _releaseWorkerThread(thread, force: true);
+      }
     }
     if (hadWakes) _runtime?.notifyLiveChanged(structural: true);
   }
@@ -1568,16 +1583,143 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     if (_disposed) return;
     final runtime = _runtime;
     if (runtime == null) return;
-    if (runtime.snapshot.closed) {
+    final snap = runtime.snapshot;
+    if (snap.closed) {
       _pendingRevives.clear();
+      _cancelAllDoneIdleTimers();
+      if (!_closedWorkersReleased) {
+        _closedWorkersReleased = true;
+        final releasedThreads = <AgentThread>{};
+        for (final thread in List.of(_workerThreads.values)) {
+          if (releasedThreads.add(thread)) {
+            _releaseWorkerThread(thread, force: true);
+          }
+        }
+        for (final member in snap.members) {
+          final thread = _resolveLiveWorkerThread(
+            member.name,
+            member.sessionId,
+          );
+          if (thread != null && releasedThreads.add(thread)) {
+            _releaseWorkerThread(thread, force: true);
+          }
+        }
+      }
+    } else {
+      _closedWorkersReleased = false;
+      _syncDoneIdleReleaseTimers(snap);
     }
-    final head = runtime.snapshot.head;
+    final head = snap.head;
     if (head != _stallAlertHead) {
       _stallAlertHead = head;
       _stallAlertCountForHead = 0;
       _singleAlertSignatures.clear();
     }
     _scheduleStallCheck();
+  }
+
+  void _releaseWorkerThread(AgentThread thread, {required bool force}) {
+    if (!thread.isOpen || thread.session.isDisposed) return;
+    final session = thread.session;
+    for (final (turnId, item) in List.of(session.queued)) {
+      if (!item.held) unawaited(session.cancelQueued(turnId));
+    }
+    if (session.isStreaming) {
+      session.stop();
+    }
+    session.release(force: force);
+  }
+
+  void _cancelDoneIdleTimer(String memberName) {
+    _doneIdleReleaseTimers.remove(memberName)?.cancel();
+  }
+
+  void _cancelAllDoneIdleTimers() {
+    for (final timer in _doneIdleReleaseTimers.values) {
+      timer.cancel();
+    }
+    _doneIdleReleaseTimers.clear();
+  }
+
+  void _syncDoneIdleReleaseTimers(OrchestratorSnapshot snap) {
+    final activeMembers = <String>{};
+    for (final member in snap.members) {
+      activeMembers.add(member.name);
+      final thread = _workerThreads[member.name];
+      if (thread == null || !thread.isOpen || thread.session.isDisposed) {
+        _cancelDoneIdleTimer(member.name);
+        continue;
+      }
+      _syncDoneIdleReleaseForMember(member.name, thread, member: member);
+    }
+    for (final name in List.of(_doneIdleReleaseTimers.keys)) {
+      if (!activeMembers.contains(name)) {
+        _cancelDoneIdleTimer(name);
+      }
+    }
+  }
+
+  void _syncDoneIdleReleaseForMember(
+    String memberName,
+    AgentThread thread, {
+    OrchestratorMemberView? member,
+  }) {
+    if (_disposed || !thread.isOpen || thread.session.isDisposed) {
+      _cancelDoneIdleTimer(memberName);
+      return;
+    }
+    final runtime = _runtime;
+    if (runtime == null) {
+      _cancelDoneIdleTimer(memberName);
+      return;
+    }
+    final snap = runtime.snapshot;
+    if (snap.closed) {
+      _cancelDoneIdleTimer(memberName);
+      return;
+    }
+    final resolved = member ?? snap.memberByNameOrSession(memberName);
+    final session = thread.session;
+    final hasPendingWork =
+        session.isStreaming ||
+        session.queued.any((entry) => !entry.$2.held) ||
+        _deferredWorkerResumes.containsKey(memberName) ||
+        (_deferredWorkerWakes[memberName]?.isNotEmpty ?? false);
+    final eligible =
+        resolved != null &&
+        resolved.taskDone &&
+        resolved.status != OrchestratorLiveStatus.killed &&
+        !resolved.paused &&
+        !hasPendingWork;
+    if (!eligible) {
+      _cancelDoneIdleTimer(memberName);
+      return;
+    }
+    if (_doneIdleReleaseTimers.containsKey(memberName)) return;
+    _doneIdleReleaseTimers[memberName] = Timer(doneIdleReleaseDelay, () {
+      _doneIdleReleaseTimers.remove(memberName);
+      if (_disposed) return;
+      if (!identical(_workerThreads[memberName], thread)) return;
+      if (!thread.isOpen || thread.session.isDisposed) return;
+      final currentRuntime = _runtime;
+      if (currentRuntime == null) return;
+      final latest = currentRuntime.snapshot.memberByNameOrSession(memberName);
+      if (latest == null ||
+          !latest.taskDone ||
+          latest.status == OrchestratorLiveStatus.killed ||
+          latest.paused) {
+        return;
+      }
+      final currentSession = thread.session;
+      if (currentSession.isStreaming ||
+          currentSession.hasView ||
+          currentSession.queued.any((entry) => !entry.$2.held) ||
+          _deferredWorkerResumes.containsKey(memberName) ||
+          (_deferredWorkerWakes[memberName]?.isNotEmpty ?? false)) {
+        return;
+      }
+      currentSession.release();
+    });
   }
 
   // --- Internal worker observation, wake, replacement, and watchdog ---------
@@ -1736,7 +1878,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       if (wasStreaming || _stallTimer == null) {
         _scheduleStallCheck();
       }
+      _syncDoneIdleReleaseForMember(memberName, thread);
     } else {
+      _cancelDoneIdleTimer(memberName);
       _stallTimer?.cancel();
       _stallTimer = null;
     }
@@ -2451,6 +2595,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       workerName: member.name,
     );
 
+    _cancelDoneIdleTimer(member.name);
     final detachedOld = _workerThreads.remove(member.name);
     final oldListener = _workerListeners.remove(member.name);
     _lastWorkerSummaries.remove(member.name);
@@ -2462,10 +2607,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         if (oldListener != null) {
           detachedOld.session.removeListener(oldListener);
         }
-        for (final (turnId, item) in List.of(detachedOld.session.queued)) {
-          if (!item.held) unawaited(detachedOld.session.cancelQueued(turnId));
-        }
-        if (detachedOld.session.isStreaming) detachedOld.session.stop();
+        _releaseWorkerThread(detachedOld, force: true);
       }
     }
 

@@ -58,7 +58,7 @@ class CodexKernel
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void restart() {}

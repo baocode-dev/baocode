@@ -41,8 +41,9 @@ abstract interface class AgentKernel {
   void prepare();
 
   /// Frees what it holds while idle and out of view; it starts again when
-  /// next used.
-  void release();
+  /// next used. When [force] is true, tears down the runtime immediately even
+  /// while busy (e.g. a killed or paused background worker).
+  void release({bool force = false});
 
   void dispose();
 
