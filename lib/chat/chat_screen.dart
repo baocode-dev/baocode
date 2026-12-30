@@ -974,6 +974,22 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
+  Future<void> _stopHanded(
+    SessionLinkActions actions,
+    HandedConversation conversation,
+  ) async {
+    final target = actions.openSessionOf(conversation.id);
+    if (target != null &&
+        !target.isDisposed &&
+        (target.runningOrchestratorMemberCount > 0 ||
+            (target.stopEndsBackgroundTasks &&
+                (target.tasks?.isNotEmpty ?? false)))) {
+      if (!await confirmStopTurn(context, target)) return;
+      if (!mounted) return;
+    }
+    actions.stop(conversation.id);
+  }
+
   /// The strip over the composer, with the conversations this one handed
   /// work to as they stand (see [SessionLinks]).
   Widget _activityStrip() {
@@ -1014,6 +1030,10 @@ class _ChatScreenState extends State<ChatScreen>
       onOpenHanded: sessionLinks == null
           ? null
           : (conversation) => sessionLinks.open(conversation.id),
+      onStopHanded: sessionActions == null
+          ? null
+          : (conversation) =>
+                unawaited(_stopHanded(sessionActions, conversation)),
       onArchiveHanded: sessionActions == null
           ? null
           : (conversation) => sessionActions.archive(conversation.id),

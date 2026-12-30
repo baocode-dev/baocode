@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../bots/bot_tools.dart';
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../chat/session_links.dart';
+import '../chat/widgets/agent_step.dart' show AgentStep;
 import 'session_tools.dart';
 import 'workspace.dart';
 
@@ -228,6 +231,39 @@ class WorkspaceSessionLinks extends ChangeNotifier
     if (threads.isNotEmpty) workspace.setArchivedAll(threads, true);
   }
 
+  bool _isOrchestratorWorker(AgentThread thread) {
+    if (workspace.isOrchestratorWorkerThread(thread)) return true;
+    final bridge = SessionTools.orchestratorBridge;
+    if (bridge == null) return false;
+    final tid = SessionTools.idOf(thread);
+    return bridge.isOrchestratorMember(tid) &&
+        !bridge.isOrchestratorCoordinator(tid);
+  }
+
+  @override
+  ChatSession? openSessionOf(String id) {
+    final thread = _threadFor(id);
+    if (thread == null || !thread.isOpen || thread.session.isDisposed) {
+      return null;
+    }
+    return thread.session;
+  }
+
+  @override
+  void stop(String id) {
+    final thread = _threadFor(id);
+    if (thread == null || !thread.isOpen || _isOrchestratorWorker(thread)) {
+      return;
+    }
+    final session = thread.session;
+    if (session.isDisposed || !session.isStreaming) return;
+    SessionTools.suppressReports(thread);
+    for (final (turnId, item) in List.of(session.queued)) {
+      if (!item.held) unawaited(session.cancelQueued(turnId));
+    }
+    session.stop();
+  }
+
   @override
   void delete(String id) {
     final thread = _threadFor(id);
@@ -323,6 +359,10 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
   final Set<String> _handedIdSet = {};
   final Map<int, ChatItem> _handedSources = {};
   final Set<int> _pendingHanded = {};
+
+  // Active listeners and cached latest step details for open running children.
+  final Map<ChatSession, VoidCallback> _childListeners = Map.identity();
+  final Map<ChatSession, _ChildDetail> _childDetails = Map.identity();
 
   void _stepped() {
     if (session.itemCount == _count &&
@@ -427,13 +467,167 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
     }
   }
 
-  bool _isOrchestratorWorker(AgentThread thread) {
-    if (links.workspace.isOrchestratorWorkerThread(thread)) return true;
-    final bridge = SessionTools.orchestratorBridge;
-    if (bridge == null) return false;
-    final tid = SessionTools.idOf(thread);
-    return bridge.isOrchestratorMember(tid) &&
-        !bridge.isOrchestratorCoordinator(tid);
+  void _childChanged(ChatSession child) {
+    if (child.isDisposed || !_childListeners.containsKey(child)) return;
+    final previous = _childDetails[child]?.detail;
+    final next = _detailOf(child);
+    if (next == previous) return;
+    refresh();
+  }
+
+  /// Returns the slice ending before the next `\n` that closes a non-empty
+  /// line (ignoring blank lines), along with the offset right after `\n`.
+  static (String line, int nextStart)? _nextClosedLine(String text, int from) {
+    var start = from;
+    while (start < text.length) {
+      final nl = text.indexOf('\n', start);
+      if (nl == -1) return null;
+      if (nl > start) {
+        final slice = text.substring(start, nl);
+        if (slice.trim().isNotEmpty) return (slice, nl + 1);
+      }
+      start = nl + 1;
+    }
+    return null;
+  }
+
+  static bool _isUnclosedThinkingTitle(ThinkingItem item) {
+    final trimmed = item.text.trimLeft();
+    return trimmed.startsWith('**') && !trimmed.contains('\n');
+  }
+
+  String? _detailOf(ChatSession child) {
+    final count = child.itemCount;
+    if (count == 0) {
+      _childDetails.remove(child);
+      return null;
+    }
+    final l10n = links.workspace.l10n();
+    // Skip synthetic LiveStatusItem rows at the tail to grab the latest step.
+    var topIndex = count - 1;
+    var topItem = child.itemAt(topIndex);
+    while (topItem is LiveStatusItem) {
+      topIndex--;
+      if (topIndex < 0) {
+        _childDetails.remove(child);
+        return null;
+      }
+      topItem = child.itemAt(topIndex);
+    }
+    final topId = child.itemIdAt(topIndex);
+    final locale = l10n.localeName;
+    final cached = _childDetails[child];
+    final sameSlot =
+        cached != null &&
+        cached.topIndex == topIndex &&
+        cached.topItemId == topId &&
+        cached.locale == locale;
+    if (sameSlot && identical(cached.topItem, topItem)) {
+      return cached.detail;
+    }
+    // Locked first line of a streaming AssistantTextItem: O(1) hit for every
+    // subsequent token without re-running markdown extraction or scanning.
+    if (sameSlot && cached.assistantLocked && topItem is AssistantTextItem) {
+      return cached.detail;
+    }
+    // Previously skipped streaming AssistantTextItem: avoid re-scanning
+    // backwards while there is still no closed non-empty line.
+    if (sameSlot && cached.skippedStreaming && topItem is AssistantTextItem) {
+      if (_nextClosedLine(topItem.text, 0) == null) {
+        return cached.detail;
+      }
+    }
+    // Previously skipped streaming ThinkingItem with an unclosed bold title.
+    if (sameSlot &&
+        cached.skippedStreaming &&
+        topItem is ThinkingItem &&
+        _isUnclosedThinkingTitle(topItem)) {
+      return cached.detail;
+    }
+
+    String? detail;
+    var assistantLocked = false;
+    var skippedStreaming = false;
+    for (var i = topIndex; i >= 0; i--) {
+      final item = i == topIndex ? topItem : child.itemAt(i);
+      if (item is UserMessageItem) {
+        // Stop at the start of the current turn; ignore queued future turns.
+        if (item.queued) continue;
+        break;
+      }
+      if (item is LiveStatusItem ||
+          item is NoticeItem ||
+          item is KernelSwitchItem) {
+        continue;
+      }
+      // Avoid O(N^2) markdown parsing and per-token churn while top
+      // AssistantTextItem or bold ThinkingItem title streams.
+      if (i == topIndex && item is AssistantTextItem) {
+        var offset = 0;
+        String? closed;
+        while (true) {
+          final next = _nextClosedLine(item.text, offset);
+          if (next == null) break;
+          final (slice, nextStart) = next;
+          offset = nextStart;
+          final extracted = AgentStep.latestItemText(
+            AssistantTextItem(slice),
+            l10n: l10n,
+          );
+          if (extracted != null) {
+            closed = extracted;
+            break;
+          }
+        }
+        if (closed != null) {
+          detail = closed;
+          assistantLocked = true;
+          break;
+        }
+        skippedStreaming = true;
+        continue;
+      }
+      if (item is ThinkingItem && _isUnclosedThinkingTitle(item)) {
+        if (i == topIndex) skippedStreaming = true;
+        continue;
+      }
+      if (AgentStep.latestItemText(item, l10n: l10n) case final line?) {
+        detail = line;
+        break;
+      }
+    }
+    _childDetails[child] = _ChildDetail(
+      topIndex: topIndex,
+      topItemId: topId,
+      locale: locale,
+      topItem: topItem,
+      detail: detail,
+      assistantLocked: assistantLocked,
+      skippedStreaming: skippedStreaming,
+    );
+    return detail;
+  }
+
+  void _syncChildListeners(Set<ChatSession> active) {
+    if (_childListeners.isNotEmpty) {
+      final stale = [
+        for (final child in _childListeners.keys)
+          if (!active.contains(child)) child,
+      ];
+      for (final child in stale) {
+        final listener = _childListeners.remove(child);
+        if (listener != null && !child.isDisposed) {
+          child.removeListener(listener);
+        }
+        _childDetails.remove(child);
+      }
+    }
+    for (final child in active) {
+      if (child.isDisposed || _childListeners.containsKey(child)) continue;
+      void listener() => _childChanged(child);
+      _childListeners[child] = listener;
+      child.addListener(listener);
+    }
   }
 
   void refresh() {
@@ -441,31 +635,71 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
     _streaming = session.isStreaming;
     _syncHandedIds();
     if (_handedIds.isEmpty) {
+      if (_childListeners.isNotEmpty) _syncChildListeners(const {});
       if (value.isNotEmpty) value = const [];
       return;
     }
     final seen = Set<AgentThread>.identity();
+    final activeChildren = Set<ChatSession>.identity();
     final items = <HandedConversation>[];
     for (final id in _handedIds) {
       final thread = links._threadFor(id);
       if (thread == null || !seen.add(thread)) continue;
-      if (thread.archived || _isOrchestratorWorker(thread)) continue;
+      if (thread.archived || links._isOrchestratorWorker(thread)) continue;
+      final status = WorkspaceSessionLinks._status(thread);
+      final String? detail;
+      if (status == HandedStatus.running &&
+          thread.isOpen &&
+          !thread.session.isDisposed) {
+        final child = thread.session;
+        activeChildren.add(child);
+        detail = _detailOf(child);
+      } else {
+        detail = null;
+      }
       items.add(
         HandedConversation(
           id: SessionTools.idOf(thread),
           title: thread.title,
-          status: WorkspaceSessionLinks._status(thread),
+          status: status,
           model: SessionTools.modelOf(thread)?.label,
+          detail: detail,
         ),
       );
     }
+    _syncChildListeners(activeChildren);
     final now = prioritizeHanded(items);
     if (!listEquals(now, value)) value = now;
   }
 
   @override
   void dispose() {
+    for (final entry in _childListeners.entries) {
+      if (!entry.key.isDisposed) entry.key.removeListener(entry.value);
+    }
+    _childListeners.clear();
+    _childDetails.clear();
     session.removeListener(_stepped);
     super.dispose();
   }
+}
+
+class _ChildDetail {
+  const _ChildDetail({
+    required this.topIndex,
+    required this.topItemId,
+    required this.locale,
+    required this.topItem,
+    required this.detail,
+    required this.assistantLocked,
+    required this.skippedStreaming,
+  });
+
+  final int topIndex;
+  final String? topItemId;
+  final String locale;
+  final ChatItem topItem;
+  final String? detail;
+  final bool assistantLocked;
+  final bool skippedStreaming;
 }

@@ -4,13 +4,13 @@ import '../ide/ide_dialog.dart';
 import '../l10n/l10n.dart';
 import 'chat_session.dart';
 
-/// Stops [session]'s turn and/or running orchestrator members, asking for
-/// confirmation when running orchestrator members would be stopped or when
-/// background tasks run and interrupting ends them too (e.g. Claude Code CLI,
-/// Antigravity).
+/// Asks for confirmation before stopping [session] when running orchestrator
+/// members would be stopped or when background tasks run and interrupting ends
+/// them too (e.g. Claude Code CLI, Antigravity).
 ///
-/// Returns true if stopping actually proceeded, false if the user cancelled.
-Future<bool> stopTurn(BuildContext context, ChatSession session) async {
+/// Returns true if stopping should proceed (including when no confirmation is
+/// required), false if the user cancelled.
+Future<bool> confirmStopTurn(BuildContext context, ChatSession session) async {
   final l10n = context.l10n;
   final orchestratorRunning = session.runningOrchestratorMemberCount;
   final background = session.stopEndsBackgroundTasks
@@ -30,13 +30,7 @@ Future<bool> stopTurn(BuildContext context, ChatSession session) async {
       buttons: [l10n.stopConfirmOrchestratorStop],
       type: IdeDialogType.question,
     );
-    if (choice != 0) return false;
-    if (session.isStreaming) {
-      session.stop();
-    } else {
-      session.stopOrchestratorMembers();
-    }
-    return true;
+    return choice == 0;
   }
   if (background > 0) {
     final choice = await showIdeDialog(
@@ -46,8 +40,24 @@ Future<bool> stopTurn(BuildContext context, ChatSession session) async {
       buttons: [l10n.stopConfirmStop],
       type: IdeDialogType.question,
     );
-    if (choice != 0) return false;
+    return choice == 0;
   }
-  session.stop();
+  return true;
+}
+
+/// Stops [session]'s turn and/or running orchestrator members, asking for
+/// confirmation when running orchestrator members would be stopped or when
+/// background tasks run and interrupting ends them too (e.g. Claude Code CLI,
+/// Antigravity).
+///
+/// Returns true if stopping actually proceeded, false if the user cancelled.
+Future<bool> stopTurn(BuildContext context, ChatSession session) async {
+  final orchestratorRunning = session.runningOrchestratorMemberCount;
+  if (!await confirmStopTurn(context, session)) return false;
+  if (orchestratorRunning > 0 && !session.isStreaming) {
+    session.stopOrchestratorMembers();
+  } else {
+    session.stop();
+  }
   return true;
 }

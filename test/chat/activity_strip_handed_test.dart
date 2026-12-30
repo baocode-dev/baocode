@@ -4,6 +4,8 @@ import 'package:baocode/chat/session_links.dart';
 import 'package:baocode/ide/ide_menu.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/app_localizations.dart';
+import 'package:baocode/theme/theme_surface_style.dart';
+import 'package:baocode/theme/workbench_theme.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,6 +20,7 @@ void main() {
     List<KernelTask> tasks = const [],
     List<FileChange> changes = const [],
     ValueChanged<HandedConversation>? onOpenHanded,
+    ValueChanged<HandedConversation>? onStopHanded,
     ValueChanged<HandedConversation>? onArchiveHanded,
     ValueChanged<List<HandedConversation>>? onArchiveManyHanded,
     ValueChanged<HandedConversation>? onDeleteHanded,
@@ -37,6 +40,7 @@ void main() {
               changes: changes,
               handed: handed,
               onOpenHanded: onOpenHanded,
+              onStopHanded: onStopHanded,
               onArchiveHanded: onArchiveHanded,
               onArchiveManyHanded: onArchiveManyHanded,
               onDeleteHanded: onDeleteHanded,
@@ -466,6 +470,168 @@ void main() {
     expect(find.text('Failed worker'), findsOneWidget);
     expect(find.text('Background build'), findsOneWidget);
     expect(find.text('1 file changed'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('running handed row shows flipping detail, inline stop button, '
+      'and context menu stop while non-running rows omit them', (tester) async {
+    final opened = <String>[];
+    final stopped = <String>[];
+    const initial = [
+      HandedConversation(
+        id: 'w1',
+        title: 'Waiting worker',
+        status: HandedStatus.waiting,
+        detail: 'Should stay hidden',
+      ),
+      HandedConversation(
+        id: 'r1',
+        title: 'Running worker',
+        status: HandedStatus.running,
+        model: 'Sonnet 5',
+        detail: 'Reading auth.dart',
+      ),
+      HandedConversation(
+        id: 'd1',
+        title: 'Done worker',
+        status: HandedStatus.done,
+        detail: 'Also hidden',
+      ),
+    ];
+
+    await pumpStrip(
+      tester,
+      initial,
+      onOpenHanded: (c) => opened.add(c.id),
+      onStopHanded: (c) => stopped.add(c.id),
+      onArchiveHanded: (_) {},
+    );
+
+    // Only running row shows detail and inline stop icon.
+    expect(find.text('· Reading auth.dart'), findsOneWidget);
+    expect(find.text('· Should stay hidden'), findsNothing);
+    expect(find.text('· Also hidden'), findsNothing);
+    expect(find.byIcon(Icons.stop_rounded), findsOneWidget);
+
+    // Clicking stop invokes onStopHanded without opening the row.
+    await tester.tap(find.byIcon(Icons.stop_rounded));
+    await tester.pump();
+    expect(stopped, ['r1']);
+    expect(opened, isEmpty);
+
+    // Running row context menu includes Stop; waiting/done rows omit Stop.
+    await rightClick(tester, find.text('Running worker'));
+    expect(find.text('Stop'), findsOneWidget);
+    await pickMenu(tester, 'Stop');
+    expect(stopped, ['r1', 'r1']);
+
+    await rightClick(tester, find.text('Waiting worker'));
+    expect(find.text('Stop'), findsNothing);
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pump(const Duration(milliseconds: 250));
+
+    await rightClick(tester, find.text('Done worker'));
+    expect(find.text('Stop'), findsNothing);
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pump(const Duration(milliseconds: 250));
+
+    // Updating detail refreshes text via FlipSwitcher.
+    await pumpStrip(
+      tester,
+      [
+        initial[0],
+        const HandedConversation(
+          id: 'r1',
+          title: 'Running worker',
+          status: HandedStatus.running,
+          model: 'Sonnet 5',
+          detail: 'Editing login.dart',
+        ),
+        initial[2],
+      ],
+      onOpenHanded: (c) => opened.add(c.id),
+      onStopHanded: (c) => stopped.add(c.id),
+    );
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('· Editing login.dart'), findsOneWidget);
+
+    // Without onStopHanded, running row hides stop icon and menu entry.
+    await pumpStrip(tester, [initial[1]], onOpenHanded: (_) {});
+    expect(find.byIcon(Icons.stop_rounded), findsNothing);
+    await rightClick(tester, find.text('Running worker'));
+    expect(find.text('Stop'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('running handed row with long model, detail, and stop never '
+      'overflows in narrow panes across locales', (tester) async {
+    const solo = [
+      HandedConversation(
+        id: 'r1',
+        title: 'Very long sub-conversation title about refactoring auth flow',
+        status: HandedStatus.running,
+        model: 'Claude Sonnet 4.5 Extended',
+        detail: 'Editing lib/chat/panels/very_long_activity_strip_file.dart',
+      ),
+    ];
+
+    for (final locale in const [Locale('en'), Locale('vi'), Locale('zh')]) {
+      await pumpStrip(
+        tester,
+        solo,
+        width: 240,
+        locale: locale,
+        onOpenHanded: (_) {},
+        onStopHanded: (_) {},
+      );
+      expect(tester.takeException(), isNull, reason: 'locale=$locale');
+    }
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('running handed row with ThemeSurfaceStyle never overflows in '
+      'narrow and ultra-narrow panes across locales', (tester) async {
+    final previous = WorkbenchThemeService.instance;
+    final themes = WorkbenchThemeService()
+      ..restore(setting: ThemeSettingDefaults.colorThemeObsidianIndigo);
+    WorkbenchThemeService.instance = themes;
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      WorkbenchThemeService.instance = previous;
+      themes.dispose();
+    });
+    await tester.runAsync(themes.initialize);
+    expect(ThemeSurfaceStyle.current, isNotNull);
+
+    const solo = [
+      HandedConversation(
+        id: 'r1',
+        title: 'Very long sub-conversation title about refactoring auth flow',
+        status: HandedStatus.running,
+        model: 'Claude Sonnet 4.5 Extended',
+        detail: 'Editing lib/chat/panels/very_long_activity_strip_file.dart',
+      ),
+    ];
+
+    for (final width in const [240.0, 140.0]) {
+      for (final locale in const [Locale('en'), Locale('vi'), Locale('zh')]) {
+        await pumpStrip(
+          tester,
+          solo,
+          width: width,
+          locale: locale,
+          onOpenHanded: (_) {},
+          onStopHanded: (_) {},
+        );
+        expect(
+          tester.takeException(),
+          isNull,
+          reason: 'optical width=$width locale=$locale',
+        );
+      }
+    }
 
     await tester.pumpWidget(const SizedBox());
   });

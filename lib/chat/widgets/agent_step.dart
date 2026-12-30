@@ -106,12 +106,17 @@ class AgentStep extends StatefulWidget {
   /// it was asked before it does anything. Null with nothing to say.
   static String? latest(AgentItem item, {AppLocalizations? l10n}) {
     for (final child in item.children.reversed) {
-      if (_firstLine(chatItemPlainText(child, l10n: l10n)) case final line?) {
+      if (latestItemText(child, l10n: l10n) case final line?) {
         return line;
       }
     }
     return _firstLine(item.activity) ?? _firstLine(item.prompt);
   }
+
+  /// The first non-empty plain-text line of [item], stripped of markdown
+  /// heading and emphasis marks. Null when [item] has nothing to say.
+  static String? latestItemText(ChatItem item, {AppLocalizations? l10n}) =>
+      _firstLine(chatItemPlainText(item, l10n: l10n));
 
   /// What follows its description: while it runs, what it did last; once
   /// done, how it went. Null with nothing to say.

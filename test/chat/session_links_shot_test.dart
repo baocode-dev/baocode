@@ -104,6 +104,7 @@ class _Host implements SessionLinkHost {
         title: _titles[id]!,
         status: _statuses[id]!,
         model: _models[id],
+        detail: id == 's-docs' ? '编辑 docs/api.md' : null,
       ),
   ];
 
@@ -245,6 +246,7 @@ void main() {
                       onKeep: () {},
                       handed: host.handed,
                       onOpenHanded: (_) {},
+                      onStopHanded: (_) {},
                     ),
                   ],
                 ),
