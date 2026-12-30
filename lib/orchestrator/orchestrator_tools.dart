@@ -1022,6 +1022,9 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
       final sid = (rawThreadId != null && rawThreadId.isNotEmpty)
           ? rawThreadId
           : SessionTools.idOf(thread);
+      final projectPath = thread.project.path.trim().isNotEmpty
+          ? thread.project.path.trim()
+          : null;
 
       await runtime.recordSpawn(
         name: plan.assignedName,
@@ -1031,6 +1034,7 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
         effort: plan.effort ?? '',
         worktreeBranch: plan.worktreeBranch,
         worktreePath: worktreePath,
+        projectPath: projectPath,
         filesOwned: plan.filesOwned,
         brief: plan.brief,
         reservation: reservation,
@@ -1121,7 +1125,9 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
       }
       for (final member in rt.snapshot.members) {
         if (!member.holdsWriteLock) continue;
-        final memberRoot = _normalizePath(member.worktreePath ?? rt.cwd ?? '');
+        final memberRoot = _normalizePath(
+          resolveOrchestratorMemberCwd(member, fallbackCwd: rt.cwd) ?? '',
+        );
         if (!isEditCheck && memberRoot.isNotEmpty && memberRoot != targetRoot) {
           continue;
         }
@@ -1330,16 +1336,18 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
       if (member != null &&
           member.sessionId != null &&
           member.sessionId!.isNotEmpty) {
+        final effectiveProjectPath =
+            (member.projectPath != null && member.projectPath!.isNotEmpty)
+            ? member.projectPath
+            : rt.cwd;
         return (
           sessionId: member.sessionId!,
           title: member.name,
-          projectPath: member.projectPath ?? rt.cwd,
+          projectPath: effectiveProjectPath,
           agentId: member.agent,
           model: member.model.isEmpty ? null : member.model,
           effort: member.effort.isEmpty ? null : member.effort,
-          cwd:
-              member.worktreePath ??
-              (member.adopted ? member.projectPath : rt.cwd),
+          cwd: resolveOrchestratorMemberCwd(member, fallbackCwd: rt.cwd),
           parentSessionId: rt.sessionId,
           adopted: member.adopted,
         );

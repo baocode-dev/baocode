@@ -801,6 +801,82 @@ void main() {
         ),
       );
     });
+
+    test(
+      'Issue #1941: cold-restoring cross-project and cross-SSH workers from '
+      'mobile preserves target projectPath and cwd instead of coordinator cwd',
+      () async {
+        coordThread.session.enterOrchestratorMode();
+        final runtime = coordThread.session.orchestrator;
+        await runtime.recordSpawn(
+          name: 'cross-local',
+          sessionId: 'cold-cross-local-1',
+          agent: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          effort: 'high',
+          projectPath: '/app',
+          brief: 'Cross-local worker',
+        );
+        await runtime.recordSpawn(
+          name: 'cross-ssh',
+          sessionId: 'cold-cross-ssh-1',
+          agent: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          effort: 'medium',
+          projectPath: 'ssh://user@remote/srv/repo',
+          brief: 'Cross-SSH worker',
+        );
+        await runtime.recordSpawn(
+          name: 'cross-ssh-wt',
+          sessionId: 'cold-cross-ssh-wt-1',
+          agent: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          effort: 'low',
+          projectPath: 'ssh://user@remote/srv/repo',
+          worktreeBranch: 'feat/remote',
+          worktreePath: '/srv/repo-wt',
+          brief: 'Cross-SSH worktree worker',
+        );
+
+        // 1. Open cold cross-local worker -> cwd & project.path must be /app (not /demo).
+        await bridge.handle(LinkMethods.open, {
+          'session': 'cold-cross-local-1',
+        });
+        final localKernel = createdKernels.last;
+        expect(localKernel.context.cwd, '/app');
+        expect(localKernel.context.resume?.cwd, '/app');
+        final localThread = workspace.threads.firstWhere(
+          (t) => t.id == 'cold-cross-local-1',
+        );
+        expect(localThread.project.path, '/app');
+
+        // 2. Open cold cross-SSH worker -> cwd & project.path must be ssh://user@remote/srv/repo.
+        await bridge.handle(LinkMethods.open, {'session': 'cold-cross-ssh-1'});
+        final sshKernel = createdKernels.last;
+        expect(sshKernel.context.cwd, 'ssh://user@remote/srv/repo');
+        expect(sshKernel.context.resume?.cwd, 'ssh://user@remote/srv/repo');
+        final sshThread = workspace.threads.firstWhere(
+          (t) => t.id == 'cold-cross-ssh-1',
+        );
+        expect(sshThread.project.path, 'ssh://user@remote/srv/repo');
+        expect(sshThread.project.host, 'user@remote');
+
+        // 3. Open cold cross-SSH worker with bare remote worktree -> cwd qualified with SSH host.
+        await bridge.handle(LinkMethods.open, {
+          'session': 'cold-cross-ssh-wt-1',
+        });
+        final sshWtKernel = createdKernels.last;
+        expect(sshWtKernel.context.cwd, 'ssh://user@remote/srv/repo-wt');
+        expect(
+          sshWtKernel.context.resume?.cwd,
+          'ssh://user@remote/srv/repo-wt',
+        );
+        final sshWtThread = workspace.threads.firstWhere(
+          (t) => t.id == 'cold-cross-ssh-wt-1',
+        );
+        expect(sshWtThread.project.path, 'ssh://user@remote/srv/repo');
+      },
+    );
   });
 
   group('V3WorkspaceService orchestrator board sync & control RPCs', () {

@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:baocode/chat/chat_models.dart' show ToolKind;
+import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
-import 'package:baocode/kernel/kernel_types.dart'
-    show KernelOption, KernelOptionGroup;
+import 'package:baocode/kernel/kernel_event.dart';
+import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:baocode/orchestrator/orchestrator_skill.dart';
 import 'package:baocode/orchestrator/orchestrator_tools.dart';
@@ -12,6 +14,7 @@ import 'package:baocode/workspace/orchestrator_session_bridge.dart'
         OrchestratorAgentModels,
         OrchestratorModelEntry,
         OrchestratorSessionBridge;
+import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -1217,6 +1220,318 @@ void main() {
       '@plugin:codex/gpt-5.4-codex',
     );
   });
+
+  test('Issue #1941: onWorkerSpawned persists cross-local & cross-SSH '
+      'projectPath, workerDescriptor resolves cwd with legacy fallback, and '
+      'files_owned locks isolate per worker root', () async {
+    final storage = MemoryOrchestratorBoardStorage();
+    final store = OrchestratorBoardStore(storage: storage);
+
+    late KernelDescriptor fakeDesc;
+    var seq = 0;
+    fakeDesc = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.bolt_rounded,
+      description: '',
+      create: (context) => _NoopTestKernel(
+        fakeDesc,
+        sessionId: context.resume?.id ?? 'w-sess-${++seq}',
+      ),
+    );
+
+    const coordProj = Project('coord', '/coord-repo');
+    const localProj = Project('other-local', '/other-local-repo');
+    final sshProj = Project.at('ssh://user@remote/srv/app');
+    final ws = Workspace(
+      kernels: [fakeDesc],
+      projects: [coordProj, localProj, sshProj],
+    );
+    addTearDown(ws.dispose);
+
+    final runtime = OrchestratorRuntime(
+      host: _StubHost(),
+      boardStore: store,
+      sessionId: 'coord-1941',
+      cwd: '/coord-repo',
+    );
+    addTearDown(runtime.dispose);
+    runtime.enter();
+
+    final bridge = RuntimeOrchestratorSessionBridge(workspace: ws);
+
+    // 1. Spawn cross-local worker via prepareSpawn + onWorkerSpawned.
+    final localPlan = await bridge.prepareSpawn(
+      callerSessionId: 'coord-1941',
+      callerCwd: '/coord-repo',
+      requestedName: 'local-w',
+      brief: 'Work in sibling repo',
+      filesOwned: const ['lib/main.dart'],
+    );
+    final localThread = ws.startAgent(localProj);
+    await bridge.onWorkerSpawned(
+      callerSessionId: 'coord-1941',
+      plan: localPlan!,
+      thread: localThread,
+    );
+
+    // 2. Spawn cross-SSH worker (no worktree) via prepareSpawn + onWorkerSpawned.
+    final sshPlan = await bridge.prepareSpawn(
+      callerSessionId: 'coord-1941',
+      callerCwd: '/coord-repo',
+      requestedName: 'ssh-w',
+      brief: 'Work on remote SSH host',
+    );
+    final sshThread = ws.startAgent(sshProj);
+    await bridge.onWorkerSpawned(
+      callerSessionId: 'coord-1941',
+      plan: sshPlan!,
+      thread: sshThread,
+    );
+
+    // 3. Spawn cross-SSH worker WITH a bare remote worktree path.
+    final sshWtPlan = await bridge.prepareSpawn(
+      callerSessionId: 'coord-1941',
+      callerCwd: '/coord-repo',
+      requestedName: 'ssh-wt',
+      brief: 'Remote worktree slice',
+      requestedWorktree: 'feat/remote',
+    );
+    final sshWtThread = ws.startAgent(sshProj);
+    await bridge.onWorkerSpawned(
+      callerSessionId: 'coord-1941',
+      plan: sshWtPlan!,
+      thread: sshWtThread,
+      worktreePath: '/srv/app-feat-remote',
+    );
+
+    // Verify raw board.jsonl lines persisted `projectPath` on spawn events.
+    final lines = await storage.readLines('coord-1941');
+    final spawnEvents = [
+      for (final line in lines)
+        if (jsonDecode(line) case final Map<String, Object?> m
+            when m['type'] == 'spawn')
+          m,
+    ];
+    expect(
+      spawnEvents.firstWhere((e) => e['name'] == 'local-w')['projectPath'],
+      '/other-local-repo',
+    );
+    expect(
+      spawnEvents.firstWhere((e) => e['name'] == 'ssh-w')['projectPath'],
+      'ssh://user@remote/srv/app',
+    );
+    expect(
+      spawnEvents.firstWhere((e) => e['name'] == 'ssh-wt')['projectPath'],
+      'ssh://user@remote/srv/app',
+    );
+
+    // Seed a legacy spawn event WITHOUT `projectPath` directly into board.jsonl.
+    await storage.appendLine(
+      'coord-1941',
+      jsonEncode({
+        'seq': lines.length + 1,
+        'ts': DateTime.utc(2026, 12, 30, 12, 0).toIso8601String(),
+        'type': 'spawn',
+        'name': 'legacy-w',
+        'sessionId': 'w-legacy-1',
+        'agent': 'claude-code',
+        'model': 'claude-sonnet-4-6',
+        'brief': 'Legacy worker without projectPath',
+      }),
+    );
+
+    // Cold-reload from board.jsonl into a fresh runtime.
+    runtime.dispose();
+    OrchestratorRuntimeRegistry.clear();
+    final reloaded = OrchestratorRuntime(
+      host: _StubHost(),
+      boardStore: store,
+      sessionId: 'coord-1941',
+      cwd: '/coord-repo',
+    );
+    addTearDown(reloaded.dispose);
+    await reloaded.loadFromDisk('coord-1941');
+
+    expect(
+      reloaded.snapshot.memberByNameOrSession('local-w')!.projectPath,
+      '/other-local-repo',
+    );
+    expect(
+      reloaded.snapshot.memberByNameOrSession('ssh-w')!.projectPath,
+      'ssh://user@remote/srv/app',
+    );
+    expect(
+      reloaded.snapshot.memberByNameOrSession('legacy-w')!.projectPath,
+      isNull,
+    );
+
+    // workerDescriptor() returns target projectPath & cwd (no fallback to rt.cwd).
+    final localDesc = bridge.workerDescriptor('local-w')!;
+    expect(localDesc.adopted, isFalse);
+    expect(localDesc.projectPath, '/other-local-repo');
+    expect(localDesc.cwd, '/other-local-repo');
+
+    final sshDesc = bridge.workerDescriptor('ssh-w')!;
+    expect(sshDesc.adopted, isFalse);
+    expect(sshDesc.projectPath, 'ssh://user@remote/srv/app');
+    expect(sshDesc.cwd, 'ssh://user@remote/srv/app');
+
+    // Bare remote worktree path is qualified with the SSH host for KernelContext.cwd.
+    final sshWtDesc = bridge.workerDescriptor('ssh-wt')!;
+    expect(sshWtDesc.projectPath, 'ssh://user@remote/srv/app');
+    expect(sshWtDesc.cwd, 'ssh://user@remote/srv/app-feat-remote');
+
+    // Legacy worker without projectPath still falls back cleanly to rt.cwd.
+    final legacyDesc = bridge.workerDescriptor('legacy-w')!;
+    expect(legacyDesc.projectPath, '/coord-repo');
+    expect(legacyDesc.cwd, '/coord-repo');
+
+    // Record an SSH worker with files_owned and a local coord worker to verify
+    // cross-project and cross-host files_owned isolation.
+    await reloaded.recordSpawn(
+      name: 'ssh-locked',
+      sessionId: 'w-ssh-locked',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      projectPath: 'ssh://user@remote/srv/app',
+      filesOwned: const ['lib/main.dart'],
+      brief: 'Remote locked slice',
+    );
+    await reloaded.recordSpawn(
+      name: 'coord-w',
+      sessionId: 'w-coord-1',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      projectPath: '/coord-repo',
+      filesOwned: const ['lib/main.dart'],
+      brief: 'Coord repo slice',
+    );
+
+    // Cross-local lock in /other-local-repo does NOT block /coord-repo claims,
+    // DOES block /other-local-repo claims and absolute edits into /other-local-repo.
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/unrelated-repo',
+        filesOwned: const ['lib/main.dart'],
+      ),
+      isNull,
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/other-local-repo',
+        filesOwned: const ['lib/main.dart'],
+      ),
+      contains('local-w'),
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/unrelated-repo',
+        filesOwned: const ['/other-local-repo/lib/main.dart'],
+        isEditCheck: true,
+      ),
+      allOf(contains('Blocked edit'), contains('local-w')),
+    );
+
+    // Cross-SSH lock in ssh://user@remote/srv/app isolates by host + path.
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: 'ssh://other@host2/srv/app',
+        filesOwned: const ['lib/main.dart'],
+      ),
+      isNull,
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: 'ssh://user@remote/srv/app',
+        filesOwned: const ['lib/main.dart'],
+      ),
+      contains('ssh-locked'),
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: '/coord-repo',
+        filesOwned: const ['/srv/app/lib/main.dart'],
+        isEditCheck: true,
+      ),
+      isNull,
+    );
+    expect(
+      bridge.validateOwnershipClaim(
+        cwd: 'ssh://user@remote/srv/app',
+        filesOwned: const ['/srv/app/lib/main.dart'],
+        isEditCheck: true,
+      ),
+      allOf(contains('Blocked edit'), contains('ssh-locked')),
+    );
+
+    // Runtime validateFileEdit isolates cross-project and cross-SSH edits.
+    expect(
+      reloaded.validateFileEdit(
+        workerSessionId: 'w-coord-1',
+        filePath: 'lib/main.dart',
+      ),
+      isNull,
+    );
+    expect(
+      reloaded.validateFileEdit(
+        workerSessionId: 'w-coord-1',
+        filePath: '/other-local-repo/lib/main.dart',
+      ),
+      allOf(contains('Blocked edit'), contains('local-w')),
+    );
+    expect(
+      reloaded.validateFileEdit(
+        workerSessionId: sshDesc.sessionId,
+        filePath: '/srv/app/lib/main.dart',
+      ),
+      allOf(contains('Blocked edit'), contains('ssh-locked')),
+    );
+  });
+}
+
+class _NoopTestKernel implements AgentKernel {
+  _NoopTestKernel(this.descriptor, {required this.sessionId});
+
+  @override
+  final KernelDescriptor descriptor;
+
+  @override
+  final String? sessionId;
+
+  final _events = StreamController<KernelEvent>.broadcast();
+
+  @override
+  Stream<KernelEvent> get events => _events.stream;
+
+  @override
+  KernelHealth get health => const KernelHealth(KernelHealthStatus.ready);
+
+  @override
+  void send(KernelTurn turn) {}
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void cancel() {}
+
+  @override
+  void restart() {}
+
+  @override
+  void prepare() {}
+
+  @override
+  void release({bool force = false}) {}
+
+  @override
+  Future<void> get stopped => Future<void>.value();
+
+  @override
+  void dispose() {
+    unawaited(_events.close());
+  }
 }
 
 class _BaseBridgeForTest extends OrchestratorSessionBridge {

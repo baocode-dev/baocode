@@ -35,7 +35,8 @@ import '../orchestrator/orchestrator_board.dart'
     show
         OrchestratorMemberView,
         orchestratorCoordinatorName,
-        orchestratorModeId;
+        orchestratorModeId,
+        resolveOrchestratorMemberCwd;
 import '../orchestrator/orchestrator_runtime.dart'
     show OrchestratorRuntime, OrchestratorRuntimeRegistry;
 import '../platform/data_dir.dart';
@@ -578,7 +579,7 @@ class WorkspaceBridge {
             agentId: member.agent,
             model: member.model.isEmpty ? null : member.model,
             effort: member.effort.isEmpty ? null : member.effort,
-            cwd: member.worktreePath ?? runtime.cwd,
+            cwd: resolveOrchestratorMemberCwd(member, fallbackCwd: runtime.cwd),
             parentSessionId: runtime.sessionId ?? thread.id ?? idOf(thread),
             adopted: member.adopted,
             coordinatorProject: thread.project,
@@ -601,7 +602,7 @@ class WorkspaceBridge {
             agentId: member.agent,
             model: member.model.isEmpty ? null : member.model,
             effort: member.effort.isEmpty ? null : member.effort,
-            cwd: member.worktreePath ?? runtime.cwd,
+            cwd: resolveOrchestratorMemberCwd(member, fallbackCwd: runtime.cwd),
             parentSessionId: runtime.sessionId ?? runtime.boardKey,
             adopted: member.adopted,
             coordinatorProject: null,
