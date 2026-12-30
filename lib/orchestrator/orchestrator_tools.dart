@@ -139,6 +139,7 @@ abstract final class OrchestratorTools {
         summary: (input, _) => _truncate(_nonEmpty(input['text']) ?? '', 48),
         run: (input, call) async {
           final runtime = resolveRuntime(call);
+          _ensureActiveForAdoptedCall(runtime, call);
           final text = _nonEmpty(input['text']);
           if (text == null) {
             throw ArgumentError('text is required and must not be empty.');
@@ -186,6 +187,7 @@ abstract final class OrchestratorTools {
         },
         run: (input, call) async {
           final runtime = resolveRuntime(call);
+          _ensureActiveForAdoptedCall(runtime, call);
           final reader = _resolveAuthor(runtime, call);
           final since = (input['since'] as num?)?.toInt() ?? 0;
           final limit = (input['limit'] as num?)?.toInt() ?? 50;
@@ -225,15 +227,20 @@ abstract final class OrchestratorTools {
         },
         run: (input, call) async {
           final runtime = resolveRuntime(call);
-          final isWorker =
-              runtime.isWorkerSessionId(call.sessionId) ||
-              OrchestratorRuntimeRegistry.isWorkerSession(call.sessionId);
-          if (isWorker) {
+          final callSid = call.sessionId?.trim();
+          final isCoordinator =
+              runtime.isScopeActive &&
+              callSid != null &&
+              callSid.isNotEmpty &&
+              runtime.sessionId == callSid &&
+              !runtime.isWorkerSessionId(callSid) &&
+              !OrchestratorRuntimeRegistry.isWorkerSession(callSid);
+          if (!isCoordinator) {
             throw const OrchestratorGateException(
               code: 'coordinator_only',
               message:
                   'Blocked orchestrator_control: this tool is coordinator-only '
-                  'and cannot be called by worker nodes.',
+                  'and requires an active coordinator session.',
               nextAction: 'Coordinate with @指挥官 via board_post instead.',
             );
           }
@@ -383,6 +390,36 @@ abstract final class OrchestratorTools {
     ];
   }
 
+  static void _ensureActiveForAdoptedCall(
+    OrchestratorRuntime runtime,
+    ClaudeSdkCall call,
+  ) {
+    if (runtime.isScopeActive) return;
+    final sid = call.sessionId?.trim();
+    if (sid != null && sid.isNotEmpty) {
+      if (sid == runtime.sessionId) return;
+      if (runtime.isAdoptedMemberSessionId(sid)) {
+        throw const OrchestratorGateException(
+          code: 'no_orchestrator_runtime',
+          message:
+              'This conversation is no longer part of an active orchestration.',
+          nextAction: 'Orchestrator Mode has exited; continue as a regular conversation.',
+        );
+      }
+    }
+    if (call.cwd.isNotEmpty && call.cwd != runtime.cwd) {
+      for (final m in runtime.snapshot.members) {
+        if (m.adopted && m.worktreePath != null && m.worktreePath == call.cwd) {
+          throw const OrchestratorGateException(
+            code: 'no_orchestrator_runtime',
+            message: 'This conversation is no longer part of an active orchestration.',
+            nextAction: 'Orchestrator Mode has exited; continue as a regular conversation.',
+          );
+        }
+      }
+    }
+  }
+
   static String _resolveAuthor(
     OrchestratorRuntime runtime,
     ClaudeSdkCall call,
@@ -439,6 +476,7 @@ abstract final class OrchestratorTools {
       if (cwd != null && cwd.isNotEmpty) {
         for (final rt in OrchestratorRuntimeRegistry.allRuntimes) {
           for (final m in rt.snapshot.members) {
+            if (m.adopted && !rt.isScopeActive) continue;
             if (m.worktreePath != null &&
                 m.worktreePath == cwd &&
                 m.worktreePath != rt.cwd) {

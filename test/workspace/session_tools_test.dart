@@ -1169,6 +1169,51 @@ void main() {
         );
       }
 
+      // 4b. When the other orchestration's adopted session upgraded from a
+      //     synthetic `new-*` ID to a real UUID and then exited, neither the
+      //     real UUID nor the historical synthetic ID blocks external read-only
+      //     inspection by this coordinator.
+      final exitedThread = workspace.startAgent(otherProject);
+      exitedThread.session.send(const ComposerMessage(text: 'exited (quick)'));
+      await settle(exitedThread);
+      workspace.rename(exitedThread, 'Exited Adopted');
+      final exitedRealId = exitedThread.id!;
+      final exitedRuntime = OrchestratorRuntime(
+        host: NoopOrchestratorHostDelegate(),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: 'other-coord-exited',
+        cwd: otherDir,
+      );
+      addTearDown(() {
+        exitedRuntime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      exitedRuntime.enter();
+      await exitedRuntime.recordSpawn(
+        name: 'Exited-Adopted',
+        sessionId: 'new-exited-synth-1',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'Temporarily adopted',
+        adopted: true,
+      );
+      exitedRuntime.updateMemberSessionId('Exited-Adopted', exitedRealId);
+      await exitedRuntime.flushPendingWrites();
+      exitedRuntime.exit();
+      expect(exitedRuntime.isWorkerSessionId('new-exited-synth-1'), isFalse);
+      expect(exitedRuntime.isWorkerSessionId(exitedRealId), isFalse);
+
+      final extAfterExit = await call('session_list', {
+        'include_external': true,
+      }, from: coordId);
+      expect(extAfterExit, contains('Exited Adopted'));
+      final readAfterExit = await callRaw('session_read', {
+        'session': exitedRealId,
+      }, from: coordId);
+      expect(readAfterExit['isError'], isNot(true));
+
       // 5. Coordinator write/control tools (including session_wait, prefix, and title lookups)
       //    are strictly rejected on external conversation.
       final extPrefix = extId.length >= SessionTools.minShortPrefixLength
