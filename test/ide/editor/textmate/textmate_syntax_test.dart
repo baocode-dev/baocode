@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
@@ -694,6 +695,21 @@ class A {
     await missing.waitUntilTokenized().timeout(const Duration(seconds: 5));
     expect(missing.isTokenized, isTrue);
 
+    // Path A: update() after TextMateNoGrammar must keep document settled.
+    missing.update(DocumentSnapshot('plain text\nedited line'));
+    expect(missing.isTokenized, isTrue);
+    await missing.waitUntilTokenized().timeout(const Duration(seconds: 1));
+
+    // Path B: update() before TextMateNoGrammar(1) arrives must still settle.
+    final raceMissing = syntax.open(
+      'no-such-grammar-id',
+      DocumentSnapshot('initial line'),
+    )!;
+    addTearDown(raceMissing.dispose);
+    raceMissing.update(DocumentSnapshot('updated before worker replies'));
+    await raceMissing.waitUntilTokenized().timeout(const Duration(seconds: 5));
+    expect(raceMissing.isTokenized, isTrue);
+
     // Disposing mid-flight unblocks any waiter immediately.
     final shortLived = syntax.open(dartId, DocumentSnapshot('final y = 2;'))!;
     final waiter = shortLived.waitUntilTokenized();
@@ -701,4 +717,86 @@ class A {
     await waiter.timeout(const Duration(seconds: 1));
     expect(shortLived.isTokenized, isTrue);
   });
+
+  test('waitUntilTokenized ignores heuristic viewport tokens until exact background pass covers every line', () async {
+    final opened = Completer<TextMateOpen>();
+    final responses = StreamController<TextMateResponse>.broadcast();
+    final channel = _FakeTextMateChannel(
+      responses,
+      onSend: (request) {
+        if (request is TextMateOpen && !opened.isCompleted) {
+          opened.complete(request);
+        }
+      },
+    );
+    final fakeSyntax = TextMateSyntax(
+      themes: WorkbenchThemeService.instance,
+      launch: () async => channel,
+    );
+    addTearDown(() {
+      fakeSyntax.dispose();
+      responses.close();
+    });
+
+    await fakeSyntax.theme;
+    final doc = fakeSyntax.open(
+      'dart',
+      DocumentSnapshot('final a = 1;\nfinal b = 2;\nfinal c = 3;'),
+    )!;
+    addTearDown(doc.dispose);
+    final openReq = await opened.future.timeout(const Duration(seconds: 5));
+
+    var resolved = false;
+    final waiter = doc.waitUntilTokenized().then((_) => resolved = true);
+
+    // Line 3 gets heuristic viewport tokens first.
+    Uint32List dummy(int len) => Uint32List.fromList([len, 0]);
+    responses.add(
+      TextMateTokens(openReq.documentId, openReq.versionId, [
+        (3, dummy(12)),
+      ], heuristic: true),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(doc.isTokenized, isFalse);
+    expect(resolved, isFalse);
+
+    // Background pass finishes lines 1..2; line 3 is still heuristic, so
+    // `isTokenized` must stay false and waiter must remain pending.
+    responses.add(
+      TextMateTokens(openReq.documentId, openReq.versionId, [
+        (1, dummy(12)),
+        (2, dummy(12)),
+      ], heuristic: false),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(doc.isTokenized, isFalse);
+    expect(resolved, isFalse);
+
+    // Exact background pass reaches line 3 with identical token bytes:
+    // heuristic flag clears and waiter resolves immediately.
+    responses.add(
+      TextMateTokens(openReq.documentId, openReq.versionId, [
+        (3, dummy(12)),
+      ], heuristic: false),
+    );
+    await waiter.timeout(const Duration(seconds: 1));
+    expect(doc.isTokenized, isTrue);
+    expect(resolved, isTrue);
+  });
+}
+
+class _FakeTextMateChannel implements TextMateWorkerChannel {
+  _FakeTextMateChannel(this._responses, {required this.onSend});
+
+  final StreamController<TextMateResponse> _responses;
+  final void Function(TextMateRequest request) onSend;
+
+  @override
+  void send(TextMateRequest request) => onSend(request);
+
+  @override
+  Stream<TextMateResponse> get responses => _responses.stream;
+
+  @override
+  void dispose() {}
 }

@@ -63,6 +63,7 @@ class TextMateWorkerTokenizer implements ITokenizedLines {
   int _encodedLanguageId;
   final int _maxTokenizationLineLength;
   TokenizerWithStateStore? _tokenizerWithStateStore;
+  bool _noGrammar = false;
   bool _isDisposed = false;
   Timer? _tokenizeDebouncer;
   // The pass yielded to the event loop, to go on after it (or cancelled).
@@ -103,6 +104,10 @@ class TextMateWorkerTokenizer implements ITokenizedLines {
       ...newLines,
       ..._lines.sublist(endLineNumberExclusive - 1),
     ];
+    if (_noGrammar) {
+      _host.onNoGrammar(_versionId);
+      return;
+    }
     _tokenizerWithStateStore?.store.acceptChange(
       startLineNumber,
       endLineNumberExclusive,
@@ -151,6 +156,7 @@ class TextMateWorkerTokenizer implements ITokenizedLines {
 
   Future<void> _resetTokenization() async {
     _tokenizerWithStateStore = null;
+    _noGrammar = false;
 
     final languageId = _languageId;
     final encodedLanguageId = _encodedLanguageId;
@@ -180,6 +186,7 @@ class TextMateWorkerTokenizer implements ITokenizedLines {
       _tokenize();
     } else {
       _tokenizerWithStateStore = null;
+      _noGrammar = true;
       _host.onNoGrammar(_versionId);
     }
   }

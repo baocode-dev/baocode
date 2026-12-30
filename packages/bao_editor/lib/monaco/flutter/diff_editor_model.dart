@@ -75,7 +75,10 @@ class DiffEditorModel extends ChangeNotifier {
       !_disposed &&
       (_computing ||
           _again ||
-          (_originalSnapshot != null && _mappings == null));
+          (_timer?.isActive ?? false) ||
+          (_originalSnapshot != null &&
+              (_mappings == null ||
+                  !identical(_mappedSnapshot, modified.snapshot))));
 
   /// Completes once [mappings] reflects the current diff computation (or when
   /// this model is disposed).
@@ -133,7 +136,10 @@ class DiffEditorModel extends ChangeNotifier {
 
   Future<void> _compute() async {
     final originalSnapshot = _originalSnapshot;
-    if (originalSnapshot == null || _disposed) return;
+    if (originalSnapshot == null || _disposed) {
+      _completeMappingsReady();
+      return;
+    }
     if (_computing) {
       _again = true;
       return;

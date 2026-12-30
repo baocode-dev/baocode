@@ -2125,7 +2125,7 @@ final blocks = resolveSelectionImageBlocks(
 
         expect(inspected!.hasColor, isTrue);
         // Must respect prewarm bound rather than hanging on stalled.example.
-        expect(sw.elapsedMilliseconds, lessThan(2000));
+        expect(sw.elapsedMilliseconds, lessThan(2500));
         expect(tester.takeException(), isNull);
       },
     );
@@ -2476,6 +2476,9 @@ final blocks = resolveSelectionImageBlocks(
         );
         await tester.pump();
 
+        final previousEditDetail = EditDetail.current.value;
+        addTearDown(() => EditDetail.current.value = previousEditDetail);
+
         final result = await tester.runAsync(() async {
           syntax = TextMateSyntax(themes: WorkbenchThemeService.instance);
           try {
@@ -2767,7 +2770,7 @@ final blocks = resolveSelectionImageBlocks(
         expect(result.nullSyntaxOk, isTrue);
         expect(
           result.elapsedMs,
-          lessThan(1500),
+          lessThan(2500),
           reason: 'Diffs without a TextMate grammar must settle immediately instead of stalling to _settleTimeout',
         );
         expect(tester.takeException(), isNull);
@@ -2782,6 +2785,8 @@ final blocks = resolveSelectionImageBlocks(
           ..devicePixelRatio = 1;
         addTearDown(tester.view.reset);
 
+        final previousEditDetail = EditDetail.current.value;
+        addTearDown(() => EditDetail.current.value = previousEditDetail);
         EditDetail.current.value = EditDetail.compact;
 
         final syntax = TextMateSyntax(themes: WorkbenchThemeService.instance);

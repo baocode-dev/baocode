@@ -898,11 +898,15 @@ Future<ImageAttachment?> renderSelectionBlocksImage(
         }
       } else if (widget is Image) {
         if (!_hasDecodedImage(element)) {
-          final config = createLocalImageConfiguration(
-            element,
+          final config = ImageConfiguration(
+            bundle: assetBundle,
+            devicePixelRatio: targetRatio,
+            locale: locale,
+            textDirection: textDirection,
             size: widget.width != null && widget.height != null
                 ? Size(widget.width!, widget.height!)
                 : null,
+            platform: theme.platform,
           );
           final key = (widget.image, config);
           if (awaitedImages.add(key)) {
@@ -979,6 +983,14 @@ Future<ImageAttachment?> renderSelectionBlocksImage(
       final (:sawReadySvg, :hasDecodingSvg) = scanMountedAssets();
       if (sawReadySvg) {
         await _drainMicrotasks();
+        if (dirty) {
+          pump();
+          await _drainMicrotasks();
+        }
+        // Re-scan on the next pass so SVGs whose bytes arrived synchronously
+        // but still decode embedded raster `<image>` tags can enter the
+        // bounded `hasDecodingSvg` wait instead of exiting immediately.
+        continue;
       }
       if (dirty) {
         pump();
@@ -1381,9 +1393,12 @@ bool _hasRenderedSvg(Element svgElement) {
   var rendered = false;
   void visit(Element child) {
     if (rendered) return;
-    // VectorGraphic wraps its decoded PictureInfo in FittedBox -> SizedBox ->
-    // _RawPictureVectorGraphicWidget/_RawVectorGraphicWidget, while loading
-    // only paints a placeholder or SizedBox.
+    // Coupled to `vector_graphics` (1.2.x, via `flutter_svg` 2.3.x): once
+    // decoded, `VectorGraphic` wraps its `PictureInfo` in `FittedBox ->
+    // SizedBox -> _RawPictureVectorGraphicWidget`, whereas loading paints only
+    // the placeholder / `SizedBox`. If a future `vector_graphics` upgrade
+    // changes this wrapper, `waitedSvgDecode` still caps the fallback to a
+    // single bounded wait.
     if (child.widget is FittedBox) {
       rendered = true;
       return;

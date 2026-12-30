@@ -872,6 +872,10 @@ class TextMateDocument extends ChangeNotifier {
 
   /// Spans by line index, built on first use.
   final List<List<TextSpan>?> _spans;
+
+  /// Lines whose current tokens came from heuristic viewport tokenization
+  /// rather than the exact background pass; null until heuristic tokens arrive.
+  List<bool>? _heuristic;
   final ListQueue<_PendingChange> _pendingChanges = ListQueue();
   Map<int, List<TextSpan>>? _styledLines;
   (int, int)? _viewport;
@@ -884,13 +888,16 @@ class TextMateDocument extends ChangeNotifier {
 
   TextMateEditorTheme get theme => _runtime.theme;
 
-  /// Whether every line of the current [snapshot] has tokens from the worker
-  /// (or this document is disposed or has no loadable grammar).
+  /// Whether every line of the current [snapshot] has exact (non-heuristic)
+  /// tokens from the worker (or this document is disposed or has no loadable
+  /// grammar).
   bool get isTokenized {
     if (_disposed || _noGrammar) return true;
     if (_pendingChanges.isNotEmpty) return false;
+    final heuristic = _heuristic;
     for (var i = 0; i < _snapshot.lineCount; i++) {
       if (!_tokens.hasLineTokens(i)) return false;
+      if (heuristic != null && heuristic[i]) return false;
     }
     return true;
   }
@@ -903,15 +910,18 @@ class TextMateDocument extends ChangeNotifier {
   }
 
   void _completeTokenizedIfReady() {
+    if (!isTokenized) return;
+    _heuristic = null;
     final waiting = _tokenized;
-    if (waiting == null || !isTokenized) return;
+    if (waiting == null) return;
     _tokenized = null;
     if (!waiting.isCompleted) waiting.complete();
   }
 
   void _acceptNoGrammar(int versionId) {
-    if (_disposed || versionId != _versionId) return;
+    if (_disposed) return;
     _noGrammar = true;
+    _pendingChanges.clear();
     _completeTokenizedIfReady();
   }
 
@@ -975,7 +985,6 @@ class TextMateDocument extends ChangeNotifier {
       return;
     }
     _kept = null;
-    _noGrammar = false;
     // The edit as one replacement, as a model content change describes it.
     final a = old.text;
     final b = next.text;
@@ -1013,6 +1022,11 @@ class TextMateDocument extends ChangeNotifier {
       end.lineNumber,
       List.filled(eolCount + 1, null),
     );
+    _heuristic?.replaceRange(
+      start.lineNumber - 1,
+      end.lineNumber,
+      List.filled(eolCount + 1, false),
+    );
     _pendingChanges.add((
       versionId: _versionId,
       startLineNumber: start.lineNumber,
@@ -1039,6 +1053,7 @@ class TextMateDocument extends ChangeNotifier {
     _spans
       ..clear()
       ..addAll(List.filled(_snapshot.lineCount, null));
+    _heuristic = null;
     _pendingChanges.clear();
     _styledLines = null;
     _open();
@@ -1094,6 +1109,15 @@ class TextMateDocument extends ChangeNotifier {
       if (line == null || line > _snapshot.lineCount) continue;
       final index = line - 1;
       final length = _snapshot.contentEnds[index] - _snapshot.lineStarts[index];
+      if (message.heuristic) {
+        (_heuristic ??= List.filled(
+          _snapshot.lineCount,
+          false,
+          growable: true,
+        ))[index] = true;
+      } else {
+        _heuristic?[index] = false;
+      }
       if (_tokens.setTokens(languageId, index, length, tokens, true)) {
         _spans[index] = null;
         changed = true;
