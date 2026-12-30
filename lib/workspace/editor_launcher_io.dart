@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
+
 import '../platform/app_paths.dart';
 import '../platform/native_path.dart';
 import 'editor_launcher.dart';
@@ -20,7 +22,7 @@ Future<bool> openPath(String path, {Editor? editor}) async {
 Future<bool> _onLinux(String path, Editor? editor) async {
   try {
     if (editor == Editor.terminal) {
-      final result = await Process.run(
+      final result = await runCommandOnProcessIsolate(
         'x-terminal-emulator',
         const [],
         workingDirectory: path,
@@ -29,8 +31,8 @@ Future<bool> _onLinux(String path, Editor? editor) async {
     }
     final command = editor?.command;
     final result = command == null
-        ? await Process.run('xdg-open', [path])
-        : await Process.run(command, [path]);
+        ? await runCommandOnProcessIsolate('xdg-open', [path])
+        : await runCommandOnProcessIsolate(command, [path]);
     return result.exitCode == 0;
   } on ProcessException {
     return false;
@@ -40,7 +42,7 @@ Future<bool> _onLinux(String path, Editor? editor) async {
 /// `open [-a app] path`, on macOS.
 Future<bool> _onMacOS(String path, String? appName) async {
   try {
-    final result = await Process.run('open', [
+    final result = await runCommandOnProcessIsolate('open', [
       if (appName != null) ...['-a', appName],
       path,
     ]);

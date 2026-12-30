@@ -6,6 +6,7 @@ import 'package:bao_remote/local.dart'
     show
         posixKillProcessGroup,
         posixPgidOf,
+        runCommandOnProcessIsolate,
         stopProcessTree,
         trackManagedChildProcess;
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -71,7 +72,9 @@ abstract final class PtyProcesses {
 
   static Future<List<String>> _readMacOSLocales() async {
     try {
-      final result = await Process.run('/usr/bin/locale', ['-a']);
+      final result = await runCommandOnProcessIsolate('/usr/bin/locale', [
+        '-a',
+      ]);
       if (result.exitCode == 0) {
         final names = (result.stdout as String).split(RegExp(r'\s+'));
         if (names.any((name) => name.contains('UTF-8'))) return names;

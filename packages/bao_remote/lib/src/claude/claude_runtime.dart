@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
-import '../platform/process_tree.dart';
+import '../platform/process_isolate.dart' show runCommandOnProcessIsolate;
 import 'claude_environment.dart';
 import 'claude_release.dart';
 import 'cli_locator.dart';
@@ -316,39 +316,21 @@ class ClaudeRuntime {
   @visibleForTesting
   static Future<String?> askVersion(ClaudeCli cli) async {
     try {
-      final process = await Process.start(
+      final result = await runCommandOnProcessIsolate(
         cli.executable,
         const ['--version'],
         environment: cli.environment,
         includeParentEnvironment: Platform.isWindows,
         runInShell: cli.throughShell,
+        timeout: askTimeout,
       );
-      trackManagedChildProcess(process.pid);
-      unawaited(process.stdin.close().catchError((_) {}));
-      unawaited(process.stderr.drain<void>().catchError((_) {}));
-      final output = process.stdout
-          .transform(const Utf8Decoder(allowMalformed: true))
-          .join();
-      final code = await process.exitCode.timeout(
-        askTimeout,
-        onTimeout: () {
-          unawaited(
-            stopProcessTree(
-              process.pid,
-              exited: process.exitCode.then<void>((_) {}),
-              force: true,
-            ),
-          );
-          return -1;
-        },
-      );
-      if (code != 0) return null;
-      final text = await output.timeout(
-        const Duration(seconds: 1),
-        onTimeout: () => '',
-      );
-      return RegExp(r'^\s*(\d+\.\d+\.\d+)').firstMatch(text)?.group(1);
+      if (result.exitCode != 0) return null;
+      return RegExp(r'^\s*(\d+\.\d+\.\d+)')
+          .firstMatch('${result.stdout}')
+          ?.group(1);
     } on ProcessException {
+      return null;
+    } on TimeoutException {
       return null;
     }
   }

@@ -4,7 +4,11 @@ import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart';
 import 'package:bao_remote/local.dart'
-    show stopProcessTree, trackManagedChildProcess;
+    show
+        IsolateProcess,
+        isolateProcessJobTerminator,
+        stopProcessTree,
+        trackManagedChildProcess;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../chat/chat_models.dart' show ImageAttachment;
@@ -154,7 +158,11 @@ Future<(String, int)> _run(
       final proc = started;
       if (proc != null) {
         unawaited(
-          stopProcessTree(proc.pid, exited: proc.exitCode.then<void>((_) {})),
+          stopProcessTree(
+            proc.pid,
+            exited: proc.exitCode.then<void>((_) {}),
+            terminateJob: isolateProcessJobTerminator(proc),
+          ),
         );
       }
     }),
@@ -184,7 +192,7 @@ Future<(String, int)> _run(
   }
   final Process process;
   try {
-    process = await Process.start(
+    process = await IsolateProcess.start(
       cli.executable,
       claudeHaikuArguments(
         system,
@@ -217,13 +225,19 @@ Future<(String, int)> _run(
     throw ClaudeHaikuException('Claude Code could not start: ${error.message}');
   }
   started = process;
-  trackManagedChildProcess(process.pid);
+  if (process is! IsolateProcess) {
+    trackManagedChildProcess(process.pid);
+  }
   unawaited(
     process.exitCode.then((_) => ClaudeSettingsFile.delete(settingsFile)),
   );
   if (cancelled) {
     unawaited(
-      stopProcessTree(process.pid, exited: process.exitCode.then<void>((_) {})),
+      stopProcessTree(
+        process.pid,
+        exited: process.exitCode.then<void>((_) {}),
+        terminateJob: isolateProcessJobTerminator(process),
+      ),
     );
     unawaited(process.stdin.close().catchError((Object _) {}));
     unawaited(process.stdout.drain<void>().catchError((Object _) {}));
@@ -249,6 +263,7 @@ Future<(String, int)> _run(
           process.pid,
           exited: process.exitCode.then<void>((_) {}),
           force: true,
+          terminateJob: isolateProcessJobTerminator(process),
         ),
       );
       throw const ClaudeHaikuException('Claude Code took too long to answer.');

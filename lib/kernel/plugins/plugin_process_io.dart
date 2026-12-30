@@ -6,7 +6,9 @@ import 'dart:io';
 import 'package:bao_remote/local.dart'
     show
         ClaudeEnvironment,
+        IsolateProcess,
         WindowsChildJob,
+        isolateProcessJobTerminator,
         machinePlatform,
         stopProcessTree,
         trackManagedChildProcess;
@@ -396,7 +398,7 @@ class PluginProcess {
 
       final Process process;
       try {
-        process = await Process.start(
+        process = await IsolateProcess.start(
           bun,
           args,
           workingDirectory: pluginDir,
@@ -412,8 +414,10 @@ class PluginProcess {
         );
       }
 
-      final childJob = WindowsChildJob.attach(process.pid);
-      if (childJob == null) {
+      final childJob = process is IsolateProcess
+          ? null
+          : WindowsChildJob.attach(process.pid);
+      if (process is! IsolateProcess && childJob == null) {
         trackManagedChildProcess(process.pid);
       }
       if (_generation != gen) {
@@ -424,6 +428,7 @@ class PluginProcess {
             exited: process.exitCode.then<void>((_) {}),
             force: true,
             childJob: childJob,
+            terminateJob: isolateProcessJobTerminator(process),
           ).whenComplete(() => childJob?.close()),
         );
         throw StateError('Plugin "$pluginId" was stopped while starting.');
@@ -1533,6 +1538,7 @@ class _LocalProcessChannel implements PluginTransportChannel {
       exited: _process.exitCode.then<void>((_) {}),
       timeout: const Duration(seconds: 1),
       childJob: job,
+      terminateJob: isolateProcessJobTerminator(_process),
       gracefulClose: () => _process.stdin
           .close()
           .timeout(const Duration(milliseconds: 500))

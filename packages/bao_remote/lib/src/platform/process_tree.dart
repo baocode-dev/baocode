@@ -277,11 +277,13 @@ Future<void> stopProcessTree(
   int? pgid,
   ProcessTreeSnapshot? initialSnapshot,
   WindowsChildJob? childJob,
+  Future<bool> Function()? terminateJob,
   Future<void> Function()? gracefulClose,
   Duration? gracefulTimeout,
 }) async {
   if (targetPid <= 1 || targetPid == pid) {
     childJob?.terminateAndClose();
+    if (terminateJob != null) await terminateJob();
     return;
   }
 
@@ -321,6 +323,7 @@ Future<void> stopProcessTree(
     }
     if (alreadyExited && (preSnapshot == null || preSnapshot.isEmpty)) {
       childJob?.terminateAndClose();
+      if (terminateJob != null) await terminateJob();
       onSignaled?.call();
       return;
     }
@@ -331,7 +334,9 @@ Future<void> stopProcessTree(
         ? ProcessTreeSnapshot(rootPid: targetPid)
         : snapshotProcessTreeSync(targetPid);
     final merged = _mergeSnapshots(targetPid, preSnapshot, liveSnapshot);
-    final jobTerminated = childJob?.terminateAndClose() ?? false;
+    final jobTerminated =
+        (childJob?.terminateAndClose() ?? false) ||
+        (terminateJob != null && await terminateJob());
     if (!alreadyExited && jobTerminated && exited != null) {
       alreadyExited = await _waitForExit(
         targetPid,

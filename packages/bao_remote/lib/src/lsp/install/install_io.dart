@@ -1,6 +1,7 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
+
+import '../../platform/process_isolate.dart' show runCommandOnProcessIsolate;
 
 /// Fetches a URL into a file. Injected so tests never reach the network.
 abstract interface class Downloader {
@@ -78,8 +79,8 @@ class HttpDownloader implements Downloader {
   }
 }
 
-/// Runs commands with `Process.run`; Windows batch files (`npm.cmd`) run
-/// through the shell, as they must.
+/// Runs commands off the UI isolate with [runCommandOnProcessIsolate]; Windows
+/// batch files (`npm.cmd`) run through the shell, as they must.
 class ProcessCommandRunner implements CommandRunner {
   const ProcessCommandRunner();
 
@@ -91,7 +92,7 @@ class ProcessCommandRunner implements CommandRunner {
     Map<String, String>? environment,
   }) async {
     final lower = executable.toLowerCase();
-    final result = await Process.run(
+    final result = await runCommandOnProcessIsolate(
       executable,
       arguments,
       workingDirectory: workingDirectory,
@@ -99,13 +100,11 @@ class ProcessCommandRunner implements CommandRunner {
       runInShell:
           Platform.isWindows &&
           (lower.endsWith('.cmd') || lower.endsWith('.bat')),
-      stdoutEncoding: const Utf8Codec(allowMalformed: true),
-      stderrEncoding: const Utf8Codec(allowMalformed: true),
     );
     return CommandResult(
       result.exitCode,
-      stdout: result.stdout as String,
-      stderr: result.stderr as String,
+      stdout: '${result.stdout}',
+      stderr: '${result.stderr}',
     );
   }
 }

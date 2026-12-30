@@ -3,7 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/local.dart'
-    show ClaudeEnvironment, stopProcessTree, trackManagedChildProcess;
+    show
+        ClaudeEnvironment,
+        IsolateProcess,
+        isolateProcessJobTerminator,
+        stopProcessTree,
+        trackManagedChildProcess;
 import 'package:path/path.dart' as p;
 
 import '../ide/file_service_io.dart';
@@ -251,7 +256,7 @@ abstract final class LocalTools {
         : await ClaudeEnvironment.of();
     final Process process;
     if (Platform.isWindows) {
-      process = await Process.start(
+      process = await IsolateProcess.start(
         windowsPowerShell,
         [
           '-NoProfile',
@@ -266,14 +271,16 @@ abstract final class LocalTools {
       );
     } else {
       final shell = environment['SHELL'] ?? '/bin/sh';
-      process = await Process.start(
+      process = await IsolateProcess.start(
         File(shell).existsSync() ? shell : '/bin/sh',
         ['-c', command],
         workingDirectory: cwd,
         environment: environment,
       );
     }
-    trackManagedChildProcess(process.pid);
+    if (process is! IsolateProcess) {
+      trackManagedChildProcess(process.pid);
+    }
     unawaited(process.stdin.close().catchError((Object _) {}));
     final stdout = process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
@@ -315,6 +322,7 @@ abstract final class LocalTools {
         process.pid,
         exited: process.exitCode.then<void>((_) {}),
         force: true,
+        terminateJob: isolateProcessJobTerminator(process),
       ),
     );
   }

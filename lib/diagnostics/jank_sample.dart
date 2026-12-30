@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:bao_remote/local.dart' show startDetachedOnProcessIsolate;
 import 'package:bao_sampler/bao_sampler.dart';
 import 'package:path/path.dart' as p;
 
@@ -10,7 +11,7 @@ typedef StartDetached = Future<void> Function(
 );
 
 Future<void> _startDetached(String executable, List<String> arguments) =>
-    Process.start(executable, arguments, mode: ProcessStartMode.detached);
+    startDetachedOnProcessIsolate(executable, arguments).then<void>((_) {});
 
 /// Samples the app for [seconds] into the file at [path], written once
 /// done (nothing waits for that): whether it started.

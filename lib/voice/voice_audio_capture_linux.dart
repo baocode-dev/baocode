@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:bao_remote/local.dart' show stopProcessTree;
+import 'package:bao_remote/local.dart' show IsolateProcess, stopProcessTree;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'voice_audio_capture.dart';
@@ -42,7 +42,7 @@ class LinuxVoiceAudioCapture implements VoiceAudioCapture {
     LinuxProcessStarter? startProcess,
     LinuxBinaryLocator? findBinary,
     Future<void> Function(Process process)? killTree,
-  }) : _startProcess = startProcess ?? Process.start,
+  }) : _startProcess = startProcess ?? IsolateProcess.start,
        _findBinary = findBinary ?? _defaultFindBinary,
        _killTree = killTree ?? _defaultKillTree;
 

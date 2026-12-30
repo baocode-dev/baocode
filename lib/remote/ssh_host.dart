@@ -668,7 +668,7 @@ class RemoteHosts extends ChangeNotifier {
     if (_cachedUid case final cached?) return cached;
     return _uidFuture ??= () async {
       try {
-        final result = await Process.run('id', ['-u']);
+        final result = await runCommandOnProcessIsolate('id', ['-u']);
         final out = '${result.stdout}'.trim();
         if (result.exitCode == 0 && out.isNotEmpty) {
           return _cachedUid = out;
@@ -714,7 +714,7 @@ class RemoteHosts extends ChangeNotifier {
     try {
       final folder = Directory(dir);
       await folder.create(recursive: true);
-      await Process.run('chmod', ['700', folder.path]);
+      await runCommandOnProcessIsolate('chmod', ['700', folder.path]);
       final mode = (await folder.stat()).modeString();
       if (mode != 'rwx------') return null;
       return '$dir/%C';

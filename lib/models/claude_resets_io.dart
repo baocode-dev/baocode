@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
@@ -221,7 +222,7 @@ class LocalClaudeResetsApi implements ClaudeResetsApi {
 
   static Future<String?> _keychain(String service) async {
     try {
-      final result = await Process.run('/usr/bin/security', [
+      final result = await runCommandOnProcessIsolate('/usr/bin/security', [
         'find-generic-password',
         '-s',
         service,

@@ -5,7 +5,12 @@ import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart' show SseDecoder;
 import 'package:bao_remote/local.dart'
-    show WindowsChildJob, stopProcessTree, trackManagedChildProcess;
+    show
+        IsolateProcess,
+        WindowsChildJob,
+        isolateProcessJobTerminator,
+        stopProcessTree,
+        trackManagedChildProcess;
 
 import '../kernel/claude_code/claude_environment.dart';
 import 'mcp_probe.dart';
@@ -93,7 +98,7 @@ Future<McpProbeResult> _probeCommand(
 }) async {
   final Process process;
   try {
-    process = await Process.start(
+    process = await IsolateProcess.start(
       command,
       args,
       environment: environment,
@@ -104,8 +109,10 @@ Future<McpProbeResult> _probeCommand(
   } on ProcessException catch (error) {
     return McpProbeResult(McpProbeStatus.failed, message: error.message);
   }
-  final childJob = WindowsChildJob.attach(process.pid);
-  if (childJob == null) {
+  final childJob = process is IsolateProcess
+      ? null
+      : WindowsChildJob.attach(process.pid);
+  if (process is! IsolateProcess && childJob == null) {
     trackManagedChildProcess(process.pid);
   }
   final stderr = McpLogTail();
@@ -251,6 +258,7 @@ Future<void> _stop(Process process, {WindowsChildJob? childJob}) =>
       exited: process.exitCode.then<void>((_) {}),
       timeout: const Duration(seconds: 2),
       childJob: childJob,
+      terminateJob: isolateProcessJobTerminator(process),
       gracefulClose: () => process.stdin.close().catchError((Object _) {}),
       gracefulTimeout: const Duration(seconds: 1),
     );

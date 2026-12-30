@@ -1,6 +1,8 @@
 import 'dart:ffi' show Abi;
 import 'dart:io';
 
+import 'package:bao_remote/local.dart'
+    show runCommandOnProcessIsolate, startDetachedOnProcessIsolate;
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
@@ -135,11 +137,11 @@ class IoUpdateProcesses implements UpdateProcesses {
 
   @override
   Future<ProcessResult> run(String executable, List<String> arguments) =>
-      Process.run(executable, arguments);
+      runCommandOnProcessIsolate(executable, arguments);
 
   @override
   Future<void> startDetached(String executable, List<String> arguments) =>
-      Process.start(executable, arguments, mode: ProcessStartMode.detached);
+      startDetachedOnProcessIsolate(executable, arguments).then<void>((_) {});
 }
 
 // --- Windows -----------------------------------------------------------------

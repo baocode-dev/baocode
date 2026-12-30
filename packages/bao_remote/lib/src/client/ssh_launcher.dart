@@ -1389,7 +1389,7 @@ class SshLauncher {
     this.onRedialFailed,
     this.requiresInteractiveAuth,
     this.log,
-  }) : _start = start ?? Process.start,
+  }) : _start = start ?? IsolateProcess.start,
        _usesRealProcess = start == null,
        _askpass = askpass ?? SshAskpass(),
        idleHeartbeat =
@@ -1498,6 +1498,7 @@ class SshLauncher {
           process.pid,
           exited: process.exitCode.then<void>((_) {}),
           timeout: const Duration(seconds: 2),
+          terminateJob: isolateProcessJobTerminator(process),
         ),
       );
       return;
@@ -1963,7 +1964,7 @@ class SshLauncher {
   /// Starts `wsl.exe` running [command] in [distro]: nothing to sign in to.
   /// Its own messages in UTF-8 (`WSL_UTF8`), not UTF-16.
   Future<Process> _startWsl(String distro, String command) async {
-    if (!Platform.isWindows && _start == Process.start) {
+    if (!Platform.isWindows && _usesRealProcess) {
       throw const SshConnectException(
         SshFailure.unsupported,
         'WSL is only on Windows',

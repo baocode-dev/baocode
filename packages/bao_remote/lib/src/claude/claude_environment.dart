@@ -6,6 +6,7 @@ import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
 import '../platform/app_paths.dart';
+import '../platform/process_isolate.dart' show IsolateProcess;
 import '../platform/process_tree.dart';
 
 /// The environment Claude Code runs in, as the user's shell has it: what
@@ -103,11 +104,16 @@ abstract final class ClaudeEnvironment {
     const marker = '__BAOCODE_ENV__';
     Process? process;
     try {
-      process = await Process.start(shell, [
-        ...flags,
-        '-c',
-        'echo $marker; env -0 2>/dev/null || env; echo $marker',
-      ], mode: ProcessStartMode.detachedWithStdio);
+      process = await IsolateProcess.start(
+        shell,
+        [
+          ...flags,
+          '-c',
+          'echo $marker; env -0 2>/dev/null || env; echo $marker',
+        ],
+        mode: ProcessStartMode.detachedWithStdio,
+        attachChildJob: false,
+      );
       // Nothing to read: an rc file that asks something is told so at once.
       unawaited(process.stdin.close().catchError((_) {}));
       unawaited(process.stderr.drain<void>().catchError((_) {}));

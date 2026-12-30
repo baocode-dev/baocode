@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -35,7 +36,7 @@ abstract final class ScheduleCliInstaller {
     if (!isWindows) {
       // Always verify executable mode on first creation or when refreshed.
       if (wrotePosix || !_isExecutable(posixFile)) {
-        await Process.run('chmod', ['755', posixFile.path]);
+        await runCommandOnProcessIsolate('chmod', ['755', posixFile.path]);
       }
     }
 

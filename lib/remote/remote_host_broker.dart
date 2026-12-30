@@ -10,7 +10,8 @@ import 'package:bao_link/v3.dart';
 import 'package:bao_proto/bao_proto.dart' as pb;
 import 'package:bao_remote/client.dart'
     show MuxProtocol, RemoteProtocol, RemoteTarget, TcpMuxClient;
-import 'package:bao_remote/local.dart' show stopProcessTree;
+import 'package:bao_remote/local.dart'
+    show IsolateProcess, runCommandOnProcessIsolate, stopProcessTree;
 import 'package:bao_remote/server.dart' show ServerSession;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
@@ -646,7 +647,10 @@ final class ServerBinaryCacheResolver {
         // Only hardlink when the source already has strict 0755 mode so we
         // never mutate the original inode's permissions via chmod.
         if (srcMode == 0x1ED) {
-          final result = await Process.run('ln', [source.path, tmp.path]);
+          final result = await runCommandOnProcessIsolate('ln', [
+            source.path,
+            tmp.path,
+          ]);
           linked = result.exitCode == 0;
         }
       }
@@ -665,7 +669,7 @@ final class ServerBinaryCacheResolver {
         final args = Platform.isLinux
             ? ['--', '755', absPath]
             : ['755', absPath];
-        final chmodResult = await Process.run('chmod', args);
+        final chmodResult = await runCommandOnProcessIsolate('chmod', args);
         if (chmodResult.exitCode != 0) {
           throw FileSystemException(
             'chmod 755 failed (exit ${chmodResult.exitCode}): '
@@ -867,10 +871,11 @@ final class ProcessBrokerSessionHandle implements RemoteBrokerSessionHandle {
         dataDir,
         if (preferRawMux) ...['--mux-port', '0'],
       ];
-      proc = await Process.start(
+      proc = await IsolateProcess.start(
         binaryPath,
         args,
         mode: ProcessStartMode.detachedWithStdio,
+        attachChildJob: false,
       );
       // Drain child stdout/stderr continuously to prevent pipe-buffer deadlock.
       unawaited(proc.stdout.drain<void>().catchError((Object _) {}));
