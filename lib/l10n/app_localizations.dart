@@ -28121,6 +28121,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Scheduled task failed'**
   String get webhookSummaryScheduleFailed;
+
+  /// No description provided for @schedulesFieldModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Model'**
+  String get schedulesFieldModel;
+
+  /// No description provided for @schedulesModelDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace default'**
+  String get schedulesModelDefault;
 }
 
 class _AppLocalizationsDelegate

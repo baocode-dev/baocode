@@ -184,6 +184,8 @@ Create options:
   --name "<name>"     Short human-readable task name
   --max-runs <n>      Stop automatically after <n> runs (positive integer)
   --new-chat          Start a fresh BaoCode chat each time the task fires
+  --model <id>        Model ID for --new-chat runs (optional)
+  --effort <level>    Effort level for --new-chat runs (optional)
   --cwd <dir>         Working directory (defaults to current directory)
   --session <id>      Target session ID (defaults to $BAOCODE_SESSION_ID)
   --json              Print raw JSON response
@@ -347,6 +349,17 @@ function formatTaskDetail(task) {
     `Last run:   ${task.lastRunAt || "-"}`,
     `Runs:       ${task.maxRuns ? `${task.runCount}/${task.maxRuns}` : `${task.runCount}`}`,
     `Target:     ${task.newChat ? "new-chat" : task.sessionId || "(auto)"}`,
+    ...(task.model || task.effort
+      ? [
+          `Model:      ${
+            task.model
+              ? task.effort
+                ? `${task.model} (${task.effort})`
+                : task.model
+              : `(default) (${task.effort})`
+          }`,
+        ]
+      : []),
     `CWD:        ${task.cwd || "-"}`,
     `Created:    ${task.createdAt || "-"}`,
   ];
@@ -360,7 +373,18 @@ function formatTaskDetail(task) {
 async function cmdCreate(args) {
   const { values, bools, positional } = parseFlags(
     args,
-    new Set(["--cron", "--in", "--at", "--prompt", "--name", "--max-runs", "--cwd", "--session"]),
+    new Set([
+      "--cron",
+      "--in",
+      "--at",
+      "--prompt",
+      "--name",
+      "--max-runs",
+      "--cwd",
+      "--session",
+      "--model",
+      "--effort",
+    ]),
     new Set(["--new-chat", "--json"]),
   );
   if (bools.help) {
@@ -382,6 +406,8 @@ async function cmdCreate(args) {
   if (values["--in"] !== undefined) body.in = values["--in"];
   if (values["--at"] !== undefined) body.at = values["--at"];
   if (values["--name"] !== undefined) body.name = values["--name"];
+  if (values["--model"] !== undefined) body.model = values["--model"];
+  if (values["--effort"] !== undefined) body.effort = values["--effort"];
   if (values["--max-runs"] !== undefined) {
     const parsed = Number(values["--max-runs"]);
     if (!Number.isInteger(parsed) || parsed < 1) {

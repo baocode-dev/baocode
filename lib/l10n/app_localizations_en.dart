@@ -17331,4 +17331,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get webhookSummaryScheduleFailed => 'Scheduled task failed';
+
+  @override
+  String get schedulesFieldModel => 'Model';
+
+  @override
+  String get schedulesModelDefault => 'Workspace default';
 }

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
+import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
 import 'package:baocode/l10n/app_localizations_en.dart';
 import 'package:baocode/l10n/app_localizations_zh.dart';
 import 'package:baocode/scheduler/cron_expression.dart';
@@ -14,6 +15,7 @@ import 'package:baocode/scheduler/schedule_store_io.dart';
 import 'package:baocode/scheduler/scheduled_task.dart';
 import 'package:baocode/scheduler/task_scheduler_service.dart';
 import 'package:baocode/scheduler/workspace_schedule_dispatcher.dart';
+import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1245,5 +1247,391 @@ void main() {
         );
       },
     );
+
+    test('persists model and effort for new-chat tasks and clears them for bound sessions', () async {
+      final tempDir = Directory.systemTemp.createTempSync(
+        'baocode-sched-model-',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final file = File(p.join(tempDir.path, 'schedules.json'));
+      final store = FileScheduleStore(file);
+      final fixedNow = DateTime(2026, 6, 15, 10, 0, 0);
+      final service = TaskSchedulerService(store: store, clock: () => fixedNow);
+      addTearDown(service.dispose);
+      await service.load();
+
+      final created = await service.createTask(
+        cron: '0 9 * * 1-5',
+        prompt: 'Morning review',
+        newChat: true,
+        cwd: '/tmp/proj',
+        model: 'opus',
+        effort: 'high',
+      );
+      expect(created.model, 'opus');
+      expect(created.effort, 'high');
+      await service.flush();
+
+      final reloaded = TaskSchedulerService(
+        store: store,
+        clock: () => fixedNow,
+      );
+      addTearDown(reloaded.dispose);
+      await reloaded.load();
+      final recovered = reloaded.getTask(created.id)!;
+      expect(recovered.model, 'opus');
+      expect(recovered.effort, 'high');
+
+      // Switching to a bound session with explicit model/effort is rejected.
+      await expectLater(
+        reloaded.updateTask(
+          created.id,
+          cron: '0 9 * * 1-5',
+          prompt: 'Morning review',
+          newChat: false,
+          sessionId: 'sess-1',
+          model: 'opus',
+          effort: 'high',
+        ),
+        throwsA(
+          isA<ScheduleException>().having(
+            (e) => e.statusCode,
+            'statusCode',
+            400,
+          ),
+        ),
+      );
+
+      // Explicit null clears model/effort back to Workspace default.
+      final cleared = await reloaded.updateTask(
+        created.id,
+        cron: '0 9 * * 1-5',
+        prompt: 'Morning review',
+        newChat: true,
+        cwd: '/tmp/proj',
+        model: null,
+        effort: null,
+      );
+      expect(cleared.model, isNull);
+      expect(cleared.effort, isNull);
+
+      // Omitting model/effort keeps existing values.
+      final withModel = await reloaded.updateTask(
+        created.id,
+        cron: '0 9 * * 1-5',
+        prompt: 'Morning review',
+        newChat: true,
+        cwd: '/tmp/proj',
+        model: 'sonnet',
+        effort: 'medium',
+      );
+      final preserved = await reloaded.updateTask(
+        withModel.id,
+        cron: '0 10 * * 1-5',
+        prompt: 'Morning review updated',
+        newChat: true,
+        cwd: '/tmp/proj',
+      );
+      expect(preserved.model, 'sonnet');
+      expect(preserved.effort, 'medium');
+
+      // Switching to a bound session without passing model/effort clears them.
+      final bound = await reloaded.updateTask(
+        created.id,
+        cron: '0 9 * * 1-5',
+        prompt: 'Morning review',
+        newChat: false,
+        sessionId: 'sess-1',
+      );
+      expect(bound.newChat, isFalse);
+      expect(bound.model, isNull);
+      expect(bound.effort, isNull);
+
+      // Control characters and overlong model/effort values are rejected.
+      await expectLater(
+        reloaded.createTask(
+          cron: '0 9 * * 1-5',
+          prompt: 'Bad model',
+          newChat: true,
+          model: 'opus\n--inject',
+        ),
+        throwsA(
+          isA<ScheduleException>().having(
+            (e) => e.statusCode,
+            'statusCode',
+            400,
+          ),
+        ),
+      );
+      await expectLater(
+        reloaded.createTask(
+          cron: '0 9 * * 1-5',
+          prompt: 'Too long effort',
+          newChat: true,
+          effort: 'x' * 161,
+        ),
+        throwsA(
+          isA<ScheduleException>().having(
+            (e) => e.statusCode,
+            'statusCode',
+            400,
+          ),
+        ),
+      );
+    });
+
+    test('WorkspaceScheduleDispatcher applies persisted model and effort on new-chat dispatch', () async {
+      final ws = Workspace.mock();
+      addTearDown(ws.dispose);
+      final project = ws.projectAt('/tmp/proj');
+      final seed = ws.startAgent(project);
+      if (seed.session.models!.options.length < 2) {
+        seed.session.send(const ComposerMessage(text: 'init'));
+        for (
+          var i = 0;
+          i < 50 && seed.session.models!.options.length < 2;
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      }
+      final options = seed.session.models!.options;
+      expect(options.length, greaterThanOrEqualTo(2));
+      final nonDefault = options.firstWhere(
+        (o) => o.id != seed.session.models!.selected.id,
+      );
+      final effortChoice = seed.session
+          .modelSettings(nonDefault.id)
+          .where((s) => s.kind == KernelChoiceKind.effort)
+          .firstOrNull;
+      final targetEffort = effortChoice?.options.last.id;
+
+      final dispatcher = WorkspaceScheduleDispatcher(
+        workspace: ws,
+        onSessionIdle: () {},
+      );
+      addTearDown(dispatcher.dispose);
+
+      final task = ScheduledTask(
+        id: 'sch_model001',
+        name: 'Model Check',
+        prompt: 'Run check',
+        cwd: '/tmp/proj',
+        newChat: true,
+        model: nonDefault.id,
+        effort: targetEffort,
+        spec: ScheduleSpec.cron('0 9 * * *'),
+        createdAt: DateTime(2026, 6, 15, 10, 0),
+      );
+
+      final result = await dispatcher.dispatch(task, 'Run check');
+      expect(result.outcome, ScheduleDispatchOutcome.delivered);
+      final createdThread = ws.threads.last;
+      expect(createdThread, isNot(same(seed)));
+      expect(createdThread.session.models!.selected.id, nonDefault.id);
+      if (targetEffort != null) {
+        final appliedEffort = createdThread.session
+            .modelSettings(nonDefault.id)
+            .where((s) => s.kind == KernelChoiceKind.effort)
+            .firstOrNull
+            ?.selected
+            ?.id;
+        expect(appliedEffort, targetEffort);
+      }
+
+      // Global workspace defaults must NOT be polluted by scheduled task model/effort.
+      final nextUserThread = ws.startAgent(project, cwd: '/tmp/other');
+      expect(nextUserThread.session.models!.selected.id, isNot(nonDefault.id));
+
+      // Empty cwd falls back to current project without reusing untouched seed thread.
+      final untouched = ws.startAgent(ws.projectAt('/tmp/empty-cwd-proj'));
+      ws.select(untouched);
+      final emptyCwdTask = ScheduledTask(
+        id: 'sch_model002',
+        name: 'Empty CWD Check',
+        prompt: 'Run empty cwd check',
+        cwd: '',
+        newChat: true,
+        model: nonDefault.id,
+        spec: ScheduleSpec.cron('0 9 * * *'),
+        createdAt: DateTime(2026, 6, 15, 10, 0),
+      );
+      final emptyRes = await dispatcher.dispatch(emptyCwdTask, 'Run');
+      expect(emptyRes.outcome, ScheduleDispatchOutcome.delivered);
+      final emptyCreated = ws.threads.last;
+      expect(emptyCreated, isNot(same(untouched)));
+      expect(untouched.session.models!.selected.id, isNot(nonDefault.id));
+    });
+
+    test('resolveScheduleReferenceSession skips closed/remote threads and prefers workspace.preferredKernel', () async {
+      final olderClosed = SessionRecord(
+        id: 'closed-1',
+        title: 'Closed History',
+        updatedAt: DateTime(2026, 6, 15, 8, 0),
+        cwd: '/tmp/local-proj',
+      );
+      final newerClosed = SessionRecord(
+        id: 'closed-2',
+        title: 'Newer History',
+        updatedAt: DateTime(2026, 6, 15, 9, 0),
+        cwd: '/tmp/local-proj',
+      );
+      final catalog = _TestSessionCatalog([olderClosed, newerClosed]);
+      late final KernelDescriptor firstKernel;
+      firstKernel = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        catalog: catalog,
+        create: (ctx) => ClaudeCodeKernel(
+          firstKernel,
+          ctx,
+          start: MockClaudeCodeTransport.start,
+        ),
+      );
+      late final KernelDescriptor secondKernel;
+      secondKernel = KernelDescriptor(
+        id: 'codex',
+        label: 'Codex',
+        icon: Icons.data_object_rounded,
+        description: '',
+        create: (ctx) => ClaudeCodeKernel(
+          secondKernel,
+          ctx,
+          start: MockClaudeCodeTransport.start,
+        ),
+      );
+
+      final prefs = MemoryPreferenceStore({'kernel': 'codex'});
+      final ws = Workspace(
+        kernels: [firstKernel, secondKernel],
+        preferences: prefs,
+      );
+      addTearDown(ws.dispose);
+      await ws.load();
+
+      expect(ws.preferredKernel.id, 'codex');
+      final closedThread = ws.threads.firstWhere((t) => t.id == 'closed-1');
+      expect(closedThread.isOpen, isFalse);
+
+      final closedThread2 = ws.threads.firstWhere((t) => t.id == 'closed-2');
+      expect(closedThread.isOpen, isFalse);
+      expect(closedThread2.isOpen, isFalse);
+
+      // Calling resolveScheduleReferenceSession must never lazy-open closed history threads.
+      final initialPicked = resolveScheduleReferenceSession(ws);
+      expect(initialPicked, same(ws.current!.session));
+      expect(initialPicked?.kernel.id, 'codex');
+      expect(closedThread.isOpen, isFalse);
+      expect(closedThread2.isOpen, isFalse);
+
+      // Open one thread on firstKernel and one on preferred secondKernel.
+      // Populate firstOpen with MORE models to prove preferredKernel still wins.
+      final localProject = ws.projectAt('/tmp/local-proj');
+      final firstOpen = ws.startAgent(localProject, kernel: firstKernel);
+      final secondOpen = ws.startAgent(localProject, kernel: secondKernel);
+      expect(firstOpen.isOpen, isTrue);
+      expect(secondOpen.isOpen, isTrue);
+      firstOpen.session.send(const ComposerMessage(text: 'init'));
+      for (
+        var i = 0;
+        i < 40 && (firstOpen.session.models?.options.length ?? 0) < 2;
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      firstOpen.session.stop();
+      expect(firstOpen.session.models!.options.length, greaterThan(1));
+      final picked = resolveScheduleReferenceSession(ws);
+      expect(picked, isNotNull);
+      expect(picked!.kernel.id, 'codex');
+      expect(picked, isNot(same(firstOpen.session)));
+      expect(closedThread.isOpen, isFalse);
+      expect(closedThread2.isOpen, isFalse);
+
+      // Remote SSH open thread must be ignored.
+      final remoteOnly = Workspace(kernels: [firstKernel]);
+      addTearDown(remoteOnly.dispose);
+      final remoteProject = remoteOnly.projectAt('ssh://prod/srv/app');
+      remoteOnly.startAgent(remoteProject);
+      expect(resolveScheduleReferenceSession(remoteOnly), isNull);
+    });
+
+    test('WorkspaceScheduleDispatcher logs warning when task model or effort is unavailable', () async {
+      final logs = <String>[];
+      final previousDebugPrint = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) {
+        if (message != null) logs.add(message);
+      };
+      addTearDown(() => debugPrint = previousDebugPrint);
+
+      final ws = Workspace.mock();
+      addTearDown(ws.dispose);
+      final dispatcher = WorkspaceScheduleDispatcher(
+        workspace: ws,
+        onSessionIdle: () {},
+      );
+      addTearDown(dispatcher.dispose);
+
+      final task = ScheduledTask(
+        id: 'sch_missing01',
+        name: 'Missing Model',
+        prompt: 'Run check',
+        cwd: '/tmp/proj',
+        newChat: true,
+        model: 'nonexistent-model-xyz',
+        effort: 'hyper-max',
+        spec: ScheduleSpec.cron('0 9 * * *'),
+        createdAt: DateTime(2026, 6, 15, 10, 0),
+      );
+      final res = await dispatcher.dispatch(task, 'Run check');
+      expect(res.outcome, ScheduleDispatchOutcome.delivered);
+      expect(logs.any((m) => m.contains('nonexistent-model-xyz')), isTrue);
+      expect(logs.any((m) => m.contains('hyper-max')), isTrue);
+    });
+
+    test('formatScheduleModelLabel strips raw prefixes and formats effort', () {
+      expect(formatScheduleModelLabel(null, null), isNull);
+      expect(
+        formatScheduleModelLabel('@plugin:antigravity/gemini-4-neon', 'xhigh'),
+        isNot(contains('@plugin:')),
+      );
+      expect(
+        formatScheduleModelLabel('@plugin:antigravity/gemini-4-neon', 'xhigh'),
+        endsWith(' · XHigh'),
+      );
+    });
   });
+}
+
+class _TestSessionCatalog implements SessionCatalog {
+  _TestSessionCatalog(this.records);
+
+  List<SessionRecord> records;
+
+  @override
+  Future<List<ProjectRecord>> projects() async => [
+    for (final path in {for (final r in records) r.cwd})
+      ProjectRecord(
+        path: path,
+        sessions: [
+          for (final r in records)
+            if (r.cwd == path) r,
+        ],
+      ),
+  ];
+
+  @override
+  Future<List<SessionRecord>> sessionsIn(String cwd) async => const [];
+
+  @override
+  Future<void> delete(String id) async {
+    records = [
+      for (final r in records)
+        if (r.id != id) r,
+    ];
+  }
 }

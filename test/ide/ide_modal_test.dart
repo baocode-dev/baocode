@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:baocode/chat/floating/floating_registry.dart';
 import 'package:baocode/ide/ide_modal.dart';
 import 'package:baocode/ide/ide_quick_input.dart' show IdeQuickInput;
 import 'package:baocode/theme/thickness_border.dart';
@@ -271,5 +272,82 @@ void main() {
       TargetPlatform.macOS,
       TargetPlatform.linux,
     }),
+  );
+
+  testWidgets(
+    'Esc does not dismiss modal or popover during IME composition, then '
+    'dismisses popover before modal once composition ends',
+    (tester) async {
+      final controller = TextEditingController();
+      addTearDown(controller.dispose);
+      final focusNode = FocusNode();
+      addTearDown(focusNode.dispose);
+
+      var popoverDismissed = 0;
+      final popoverOwner = Object();
+      addTearDown(() => FloatingRegistry.closePopover(popoverOwner));
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Center(
+              child: TextButton(
+                onPressed: () => showIdeModal<void>(
+                  context,
+                  builder: (_) => IdeModal(
+                    title: 'IME Modal',
+                    child: TextField(
+                      controller: controller,
+                      focusNode: focusNode,
+                      autofocus: true,
+                    ),
+                  ),
+                ),
+                child: const Text('Open IME'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open IME'));
+      await tester.pumpAndSettle();
+      expect(find.byType(IdeModal), findsOneWidget);
+      expect(focusNode.hasFocus, isTrue);
+
+      FloatingRegistry.openPopover(popoverOwner, () => popoverDismissed++);
+      controller.value = const TextEditingValue(
+        text: 'ni',
+        selection: TextSelection.collapsed(offset: 2),
+        composing: TextRange(start: 0, end: 2),
+      );
+      await tester.pump();
+
+      // While IME is composing, Esc must leave both popover and modal open.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(popoverDismissed, 0);
+      expect(FloatingRegistry.isPopoverOpen, isTrue);
+      expect(find.byType(IdeModal), findsOneWidget);
+
+      // Once composition ends, first Esc closes only the popover, second Esc
+      // closes the modal.
+      controller.value = const TextEditingValue(
+        text: '你',
+        selection: TextSelection.collapsed(offset: 1),
+        composing: TextRange.empty,
+      );
+      await tester.pump();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(popoverDismissed, 1);
+      expect(FloatingRegistry.isPopoverOpen, isFalse);
+      expect(find.byType(IdeModal), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(find.byType(IdeModal), findsNothing);
+    },
   );
 }

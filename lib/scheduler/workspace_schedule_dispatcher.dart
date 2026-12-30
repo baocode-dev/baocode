@@ -1,9 +1,15 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show VoidCallback, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show VoidCallback, debugPrint, visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../chat/chat_session.dart';
+import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../kernel/kernel_types.dart' show KernelOption;
+import '../kernel/plugins/kernel_plugin_manager.dart'
+    show parsePluginModelRef, pluginModelRef;
+import '../models/model_provider.dart' show parseModelRef;
 import '../remote/remote_location.dart';
 import '../workspace/workspace.dart';
 import 'schedule_control_server.dart';
@@ -84,6 +90,8 @@ class WorkspaceScheduleDispatcher {
     final thread = workspace.startAgent(
       project,
       cwd: cwd.isNotEmpty ? cwd : null,
+      fresh: true,
+      persistModelChoice: false,
     );
     final session = thread.session;
     if (session.isDisposed) {
@@ -105,12 +113,110 @@ class WorkspaceScheduleDispatcher {
       _watchUntilIdle(session);
       return (outcome: ScheduleDispatchOutcome.deferredBusy, error: null);
     }
+    if ((task.model != null && task.model!.isNotEmpty) ||
+        (task.effort != null && task.effort!.isNotEmpty)) {
+      _applyTaskModelAndEffort(session, task);
+    }
     final turnId = session.send(ComposerMessage(text: formattedPrompt));
     if (turnId == null) {
       _watchUntilIdle(session);
       return (outcome: ScheduleDispatchOutcome.deferredBusy, error: null);
     }
     return (outcome: ScheduleDispatchOutcome.delivered, error: null);
+  }
+
+  /// Applies [task]'s persisted model/effort overrides to the newly started
+  /// isolated [session] and logs an explicit warning when a configured model
+  /// or effort is unavailable on the target kernel (falling back safely rather
+  /// than silently swallowing the mismatch).
+  void _applyTaskModelAndEffort(ChatSession session, ScheduledTask task) {
+    final requestedModel = task.model?.trim() ?? '';
+    final requestedEffort = task.effort?.trim() ?? '';
+    final models = session.models;
+
+    if (requestedModel.isNotEmpty) {
+      if (models == null || models.options.isEmpty) {
+        debugPrint(
+          '[Scheduler] Task "${task.id}": kernel "${session.kernel.id}" '
+          'exposes no model options; cannot apply model "$requestedModel".',
+        );
+      } else {
+        final matchedModel = _matchesModelOption(
+          models.options,
+          requestedModel,
+        );
+        if (matchedModel == null) {
+          debugPrint(
+            '[Scheduler] Task "${task.id}": model "$requestedModel" was not '
+            'found on kernel "${session.kernel.id}"; falling back to '
+            '"${models.selected.id}".',
+          );
+        }
+      }
+    }
+
+    session.selectModelAndEffort(
+      modelId: requestedModel.isEmpty ? null : requestedModel,
+      effortId: requestedEffort.isEmpty ? null : requestedEffort,
+    );
+
+    if (requestedEffort.isNotEmpty) {
+      final activeModelId = session.models?.selected.id ?? requestedModel;
+      final effortSetting = activeModelId.isEmpty
+          ? null
+          : session
+                .modelSettings(activeModelId)
+                .where((s) => s.kind == KernelChoiceKind.effort)
+                .firstOrNull;
+      final wantedEffort = requestedEffort.toLowerCase();
+      final matchedEffort = effortSetting?.options.any(
+        (o) =>
+            o.id.toLowerCase() == wantedEffort ||
+            o.label.toLowerCase() == wantedEffort,
+      );
+      if (matchedEffort != true) {
+        debugPrint(
+          '[Scheduler] Task "${task.id}": effort "$requestedEffort" is not '
+          'supported by model "${activeModelId.isEmpty ? 'default' : activeModelId}" '
+          'on kernel "${session.kernel.id}"; keeping '
+          '"${effortSetting?.selected?.id ?? 'default'}".',
+        );
+      }
+    }
+  }
+
+  static KernelOption? _matchesModelOption(
+    List<KernelOption> options,
+    String requestedModel,
+  ) {
+    final explicitPlugin = parsePluginModelRef(requestedModel);
+    final effective = explicitPlugin?.modelId.trim() ?? requestedModel;
+    final rawLower = requestedModel.toLowerCase();
+    final lower = effective.toLowerCase();
+    for (final o in options) {
+      if (o.id.toLowerCase() == rawLower) return o;
+    }
+    if (explicitPlugin != null) {
+      final pluginId = explicitPlugin.pluginId.toLowerCase();
+      final fullRef = pluginModelRef(pluginId, effective).toLowerCase();
+      for (final o in options) {
+        final oRef = parsePluginModelRef(o.id);
+        if (o.id.toLowerCase() == fullRef ||
+            (oRef?.pluginId.toLowerCase() == pluginId &&
+                oRef?.modelId.toLowerCase() == lower)) {
+          return o;
+        }
+      }
+      return null;
+    }
+    for (final o in options) {
+      if (o.id.toLowerCase() == lower ||
+          o.label.toLowerCase() == lower ||
+          parseModelRef(o.id)?.model.toLowerCase() == lower) {
+        return o;
+      }
+    }
+    return null;
   }
 
   Future<ScheduleDispatchResult> _dispatchExistingSession(

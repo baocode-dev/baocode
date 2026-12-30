@@ -1,3 +1,5 @@
+import 'package:baocode/chat/chat_session.dart' show ComposerMessage;
+import 'package:baocode/chat/composer/session_model_picker.dart';
 import 'package:baocode/customize/customization_store.dart';
 import 'package:baocode/ide/ide_switch.dart';
 import 'package:baocode/kernel/agent_kernel.dart' show SessionRecord;
@@ -13,6 +15,7 @@ import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/workbench_theme.dart';
 import 'package:baocode/workbench.dart';
 import 'package:baocode/workspace/workspace.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
@@ -90,8 +93,8 @@ void main() {
     });
 
     testWidgets(
-      'renders dense task rows, cadence, targets, errors, expand details, '
-      'filtering, and live CLI updates',
+      'renders compact SliverGrid cards with prompt preview, cadence, model, '
+      'bound session jump, filtering, and live CLI updates',
       (tester) async {
         tester.view.physicalSize = const Size(1100, 760);
         tester.view.devicePixelRatio = 1;
@@ -109,6 +112,7 @@ void main() {
           projectPath: '/tmp/baocode-app',
         );
         addTearDown(workspace.dispose);
+        final firstModel = workspace.current!.session.models!.options.first;
 
         await service.createTask(
           cron: '*/20 * * * *',
@@ -123,6 +127,8 @@ void main() {
           name: 'Standup Digest',
           newChat: true,
           cwd: '/tmp/docs-repo',
+          model: firstModel.id,
+          effort: 'high',
         );
         await service.pauseTask(pausedTask.id);
 
@@ -140,28 +146,45 @@ void main() {
           ),
         );
 
-        // Dense cadence + raw cron + target metadata.
+        // True SliverGrid layout with multi-column cards on wide viewport.
+        expect(find.byType(SliverGrid), findsOneWidget);
+        final card1Pos = tester.getTopLeft(find.text('Nightly Check'));
+        final card2Pos = tester.getTopLeft(find.text('Standup Digest'));
+        expect(card1Pos.dy, closeTo(card2Pos.dy, 1.0));
+        expect(card2Pos.dx, greaterThan(card1Pos.dx));
+
+        // Cards surface prompt preview & human cadence without raw cron noise.
         expect(find.text('Nightly Check'), findsOneWidget);
-        expect(find.text('Every 20 min'), findsOneWidget);
-        expect(find.text('*/20 * * * *'), findsOneWidget);
-        expect(find.text('Release Pipeline Audit'), findsOneWidget);
-
-        expect(find.text('Standup Digest'), findsOneWidget);
-        expect(find.text('Weekdays 09:00'), findsOneWidget);
-        expect(find.text('docs-repo'), findsOneWidget);
-
-        // Clicking bound session jumps directly to that thread.
-        await tester.tap(find.text('Release Pipeline Audit'));
-        await tester.pump();
-        expect(openedThread?.id, 'sess-alpha-001');
-
-        // Clicking the row expands full prompt and task ID inline.
-        await tester.tap(find.text('Nightly Check'));
-        await tester.pump();
         expect(
           find.text('Inspect nightly build failures and post a summary.'),
           findsOneWidget,
         );
+        expect(find.textContaining('Every 20 min'), findsOneWidget);
+        expect(find.text('*/20 * * * *'), findsNothing);
+        expect(find.text('Release Pipeline Audit'), findsOneWidget);
+
+        expect(find.text('Standup Digest'), findsOneWidget);
+        expect(find.text('Prepare morning standup notes.'), findsOneWidget);
+        expect(find.text('Weekdays 09:00'), findsOneWidget);
+        expect(
+          find.textContaining('docs-repo · ${firstModel.label}'),
+          findsOneWidget,
+        );
+
+        // Clicking bound session jumps directly to that thread without opening
+        // the edit modal.
+        await tester.tap(find.text('Release Pipeline Audit'));
+        await tester.pump();
+        expect(openedThread?.id, 'sess-alpha-001');
+        expect(find.byType(ScheduleEditorModal), findsNothing);
+
+        // Clicking the card opens the edit modal directly.
+        await tester.tap(find.text('Nightly Check'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ScheduleEditorModal), findsOneWidget);
+        await tester.tap(find.text('Cancel'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ScheduleEditorModal), findsNothing);
 
         // Filter to Paused only.
         await tester.tap(find.text('Paused'));
@@ -238,6 +261,30 @@ void main() {
       await tester.pump();
       expect(service.getTask(task.id)!.enabled, isTrue);
 
+      // Without hovering, tapping the hidden Run / Delete corner must NOT
+      // trigger hidden actions (it opens the card editor instead).
+      final hiddenPlayCenter = tester.getCenter(find.byIcon(Codicons.play));
+      final hiddenTrashCenter = tester.getCenter(find.byIcon(Codicons.trash));
+      await tester.tapAt(hiddenTrashCenter);
+      await tester.pumpAndSettle();
+      expect(find.text('Delete schedule'), findsNothing);
+      expect(find.byType(ScheduleEditorModal), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      await tester.tapAt(hiddenPlayCenter);
+      await tester.pumpAndSettle();
+      expect(dispatchCount, 0);
+      expect(find.byType(ScheduleEditorModal), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      // Hover the card to reveal Run / Delete actions.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: tester.getCenter(find.text('CI Watch')));
+      await tester.pumpAndSettle();
+
       // Run now succeeds -> increments runCount & shows toast.
       await tester.tap(find.byIcon(Codicons.play));
       await tester.pump();
@@ -245,7 +292,7 @@ void main() {
       expect(service.getTask(task.id)!.runCount, 1);
       expect(find.text('Sent "CI Watch" to chat'), findsOneWidget);
 
-      // Run now fails -> surfaces compact error row on the task.
+      // Run now fails -> surfaces compact error line on the card.
       dispatchOutcome = ScheduleDispatchOutcome.failed;
       dispatchError = 'Target session disconnected';
       await tester.tap(find.byIcon(Codicons.play));
@@ -260,7 +307,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(service.tasks, hasLength(1));
 
-      // Confirm deletion removes task immediately.
+      // Re-hover card and confirm deletion removes task immediately.
+      await mouse.moveTo(tester.getCenter(find.text('CI Watch')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byIcon(Codicons.trash));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Delete'));
@@ -273,8 +322,8 @@ void main() {
     });
 
     testWidgets(
-      'create & edit modal validates cron live, previews next 3 runs, and '
-      'prefills existing values accurately',
+      'create modal reuses SessionModelPicker in non-mutating draft mode, '
+      'validates cron live, and edit modal prefills existing values accurately',
       (tester) async {
         tester.view.physicalSize = const Size(1100, 820);
         tester.view.devicePixelRatio = 1;
@@ -291,7 +340,21 @@ void main() {
           title: 'Release Pipeline Audit',
           projectPath: '/tmp/baocode-app',
         );
+        // Start an active (non-resumed) thread and run one quick mock turn so
+        // MockClaudeCodeTransport's initialize response populates the full
+        // multi-model & effort catalog on the current session.
+        final activeThread = workspace.startAgent(
+          workspace.projectAt('/tmp/baocode-app'),
+        );
         addTearDown(workspace.dispose);
+
+        final liveSession = activeThread.session;
+        liveSession.send(const ComposerMessage(text: 'init'));
+        for (var i = 0; i < 40 && liveSession.models!.options.length < 2; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        liveSession.stop();
+        await tester.pump(const Duration(milliseconds: 100));
 
         await tester.pumpWidget(
           wrap(
@@ -304,27 +367,71 @@ void main() {
             ),
           ),
         );
+        await tester.pumpAndSettle();
+
+        final initialLiveModelId = liveSession.models!.selected.id;
+        final alternateModel = liveSession.models!.options.firstWhere(
+          (o) => o.id != initialLiveModelId,
+        );
 
         // Open create modal from empty state.
         await tester.tap(find.text('New Schedule'));
         await tester.pumpAndSettle();
         expect(find.byType(ScheduleEditorModal), findsOneWidget);
 
-        // Default preset (Weekdays 09:00) immediately previews 3 upcoming runs.
+        // New tasks default to New chat and Workspace default (not pinned).
+        expect(find.byType(SessionModelPicker), findsOneWidget);
+        expect(find.text('Workspace default'), findsOneWidget);
+
+        // Open the reused model picker, verify Esc dismisses the popover first
+        // without closing the editor modal.
+        await tester.ensureVisible(find.byType(SessionModelPicker));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byType(SessionModelPicker));
+        await tester.pumpAndSettle();
+        expect(find.text(alternateModel.label), findsOneWidget);
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(find.text(alternateModel.label), findsNothing);
+        expect(find.byType(ScheduleEditorModal), findsOneWidget);
+
+        // Re-open model picker and pick an alternate model in draft mode.
+        await tester.tap(find.byType(SessionModelPicker));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(alternateModel.label).last);
+        await tester.pumpAndSettle();
+
+        // Live ChatSession model must NOT have been mutated!
+        expect(liveSession.models!.selected.id, initialLiveModelId);
+
+        // Switching back to Workspace default clears draft model & effort.
+        await tester.tap(find.byType(SessionModelPicker));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Workspace default').last);
+        await tester.pumpAndSettle();
+        expect(find.text('Workspace default'), findsOneWidget);
+
+        // Pick alternate model again so the created task persists it.
+        await tester.tap(find.byType(SessionModelPicker));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(alternateModel.label).last);
+        await tester.pumpAndSettle();
+
+        // Default preset (Weekdays 09:00) previews 3 upcoming runs.
         expect(find.textContaining('Tomorrow 09:00'), findsOneWidget);
         expect(find.textContaining('01-01 09:00'), findsOneWidget);
         expect(find.textContaining('01-04 09:00'), findsOneWidget);
 
-        // Fill name & prompt inside the modal.
+        // Fill prompt (0) & name (1) inside the modal.
         final modalFields = find.descendant(
           of: find.byType(ScheduleEditorModal),
           matching: find.byType(TextField),
         );
-        await tester.enterText(modalFields.at(0), 'Metrics Sweep');
-        await tester.enterText(modalFields.at(1), 'Verify latency metrics');
+        await tester.enterText(modalFields.at(0), 'Verify latency metrics');
+        await tester.enterText(modalFields.at(1), 'Metrics Sweep');
         await tester.pump();
 
-        // Invalid cron shows inline error and disables Create.
+        // Invalid cron (2) shows inline error and disables Create.
         await tester.enterText(modalFields.at(2), 'invalid cron');
         await tester.pump();
         expect(find.textContaining('expected 5 fields'), findsOneWidget);
@@ -336,21 +443,35 @@ void main() {
         expect(find.textContaining('Today 11:45'), findsOneWidget);
         expect(find.textContaining('Today 12:00'), findsOneWidget);
 
-        // Submit creates task in service and renders in list.
+        // Submit creates task with persisted draft model and renders it on card.
         await tester.tap(find.text('Create'));
         await tester.pumpAndSettle();
         expect(service.tasks, hasLength(1));
         final created = service.tasks.single;
         expect(created.name, 'Metrics Sweep');
         expect(created.cron, '*/15 * * * *');
-        expect(created.sessionId, 'sess-alpha-001');
+        expect(created.newChat, isTrue);
+        expect(created.model, alternateModel.id);
+        expect(find.textContaining(alternateModel.label), findsOneWidget);
 
-        // Edit existing task: fields prefill accurately and preserve ID.
-        await tester.tap(find.byIcon(Codicons.edit));
+        // Tap card directly to edit existing task: fields prefill accurately.
+        await tester.tap(find.text('Metrics Sweep'));
         await tester.pumpAndSettle();
         expect(find.text('Edit Schedule'), findsOneWidget);
-        expect(find.text('Metrics Sweep'), findsWidgets);
-        expect(find.text('Verify latency metrics'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(ScheduleEditorModal),
+            matching: find.text('Metrics Sweep'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(ScheduleEditorModal),
+            matching: find.text('Verify latency metrics'),
+          ),
+          findsOneWidget,
+        );
 
         // Switch to One-time and pick "In 30m" preset.
         await tester.tap(find.text('One-time'));
@@ -358,14 +479,12 @@ void main() {
         await tester.tap(find.text('In 30m'));
         await tester.pump();
 
-        // Switch delivery target to New chat and verify SSH path rejection.
-        await tester.tap(find.text('New chat'));
-        await tester.pump();
+        // Verify SSH path rejection on directory field.
         final editFields = find.descendant(
           of: find.byType(ScheduleEditorModal),
           matching: find.byType(TextField),
         );
-        // Name(0), Prompt(1), RunAt(2), Directory(3)
+        // Prompt(0), Name(1), RunAt(2), Directory(3)
         await tester.enterText(editFields.at(3), 'ssh://prod/srv/app');
         await tester.pump();
         expect(
@@ -383,6 +502,7 @@ void main() {
         expect(updated.kind, ScheduleKind.once);
         expect(updated.newChat, isTrue);
         expect(updated.cwd, '/tmp/baocode-app');
+        expect(updated.model, alternateModel.id);
       },
     );
 
@@ -442,15 +562,9 @@ void main() {
           ),
         );
 
-        // 1. Edit expired completed one-shot task (non-zero seconds): only
-        // change name/prompt and save without touching runAt.
-        final completedRow = find.byKey(const ValueKey('sch_past0001'));
-        await tester.tap(
-          find.descendant(
-            of: completedRow,
-            matching: find.byIcon(Codicons.edit),
-          ),
-        );
+        // 1. Tap expired completed one-shot card directly to edit: only
+        // change prompt/name and save without touching runAt.
+        await tester.tap(find.text('Completed Once'));
         await tester.pumpAndSettle();
 
         expect(find.text('2026-12-30 10:15:37'), findsOneWidget);
@@ -463,8 +577,8 @@ void main() {
           of: find.byType(ScheduleEditorModal),
           matching: find.byType(TextField),
         );
-        await tester.enterText(modalFields.at(0), 'Completed Once Renamed');
-        await tester.enterText(modalFields.at(1), 'Updated expired prompt');
+        await tester.enterText(modalFields.at(0), 'Updated expired prompt');
+        await tester.enterText(modalFields.at(1), 'Completed Once Renamed');
         await tester.pump();
 
         await tester.tap(find.text('Save'));
@@ -477,12 +591,9 @@ void main() {
         expect(savedPast.enabled, isFalse);
         expect(savedPast.runCount, 1);
 
-        // 2. Edit paused future one-shot task (non-zero seconds): only change
+        // 2. Tap paused future one-shot card directly to edit: only change
         // name and save -> must NOT silently re-enable or truncate seconds.
-        final pausedRow = find.byKey(const ValueKey('sch_paus0002'));
-        await tester.tap(
-          find.descendant(of: pausedRow, matching: find.byIcon(Codicons.edit)),
-        );
+        await tester.tap(find.text('Paused Future Once'));
         await tester.pumpAndSettle();
 
         expect(find.text('2026-12-30 14:30:42'), findsOneWidget);
@@ -490,7 +601,7 @@ void main() {
           of: find.byType(ScheduleEditorModal),
           matching: find.byType(TextField),
         );
-        await tester.enterText(pausedFields.at(0), 'Paused Future Renamed');
+        await tester.enterText(pausedFields.at(1), 'Paused Future Renamed');
         await tester.pump();
 
         await tester.tap(find.text('Save'));
@@ -501,6 +612,132 @@ void main() {
         expect(savedPaused.runAt, pausedFutureRunAt);
         expect(savedPaused.enabled, isFalse);
         expect(savedPaused.runCount, 0);
+      },
+    );
+
+    testWidgets(
+      'preserves Workspace default, effort-only legacy tasks, and unknown '
+      'draftModelId without spoofing live session model',
+      (tester) async {
+        tester.view.physicalSize = const Size(1100, 820);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final service = TaskSchedulerService(
+          store: MemoryScheduleStore([
+            ScheduledTask(
+              id: 'sch_effortonly',
+              name: 'Effort Only Legacy',
+              prompt: 'Run with effort only',
+              cwd: '/tmp/baocode-app',
+              newChat: true,
+              model: null,
+              effort: 'high',
+              spec: ScheduleSpec.cron('0 9 * * *'),
+              enabled: true,
+              createdAt: DateTime(2026, 12, 30, 9, 0),
+            ),
+            ScheduledTask(
+              id: 'sch_ghostmodel',
+              name: 'Disabled Plugin Model',
+              prompt: 'Run with removed plugin model',
+              cwd: '/tmp/baocode-app',
+              newChat: true,
+              model: '@plugin:removed/ghost-model',
+              effort: 'xhigh',
+              spec: ScheduleSpec.cron('0 10 * * *'),
+              enabled: true,
+              createdAt: DateTime(2026, 12, 30, 9, 5),
+            ),
+          ]),
+          clock: () => fixedNow,
+        );
+        addTearDown(service.dispose);
+        await service.load();
+
+        final workspace = makeWorkspaceWithSession();
+        addTearDown(workspace.dispose);
+        final active = workspace.startAgent(
+          workspace.projectAt('/tmp/baocode-app'),
+        );
+        final liveSession = active.session;
+        liveSession.send(const ComposerMessage(text: 'init'));
+        for (var i = 0; i < 40 && liveSession.models!.options.length < 2; i++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+        liveSession.stop();
+        await tester.pump(const Duration(milliseconds: 100));
+        final liveModelLabel = liveSession.models!.selected.label;
+
+        await tester.pumpWidget(
+          wrap(
+            SchedulesView(
+              scheduler: service,
+              workspace: workspace,
+              onClose: () {},
+              clock: () => fixedNow,
+              showTitleBar: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 1. Create without touching model picker keeps model == null, effort == null.
+        await tester.tap(find.text('New Schedule'));
+        await tester.pumpAndSettle();
+        final createFields = find.descendant(
+          of: find.byType(ScheduleEditorModal),
+          matching: find.byType(TextField),
+        );
+        await tester.enterText(createFields.at(0), 'Default model run');
+        await tester.enterText(createFields.at(1), 'Default Task');
+        await tester.pump();
+        await tester.tap(find.text('Create'));
+        await tester.pumpAndSettle();
+        final defaultCreated = service.tasks.firstWhere(
+          (t) => t.name == 'Default Task',
+        );
+        expect(defaultCreated.model, isNull);
+        expect(defaultCreated.effort, isNull);
+
+        // 2. Edit legacy effort-only task -> shows "Workspace default · High" and preserves both.
+        await tester.tap(find.text('Effort Only Legacy'));
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(ScheduleEditorModal),
+            matching: find.text('Workspace default · High'),
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+        final savedEffortOnly = service.getTask('sch_effortonly')!;
+        expect(savedEffortOnly.model, isNull);
+        expect(savedEffortOnly.effort, 'high');
+
+        // 3. Edit task with unknown model -> trigger preserves raw draftModelId instead of live model.
+        await tester.tap(find.text('Disabled Plugin Model'));
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(SessionModelPicker),
+            matching: find.text('@plugin:removed/ghost-model · XHigh'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(SessionModelPicker),
+            matching: find.textContaining(liveModelLabel),
+          ),
+          findsNothing,
+        );
+        await tester.tap(find.text('Save'));
+        await tester.pumpAndSettle();
+        final savedGhost = service.getTask('sch_ghostmodel')!;
+        expect(savedGhost.model, '@plugin:removed/ghost-model');
+        expect(savedGhost.effort, 'xhigh');
       },
     );
 
@@ -704,6 +941,7 @@ void main() {
           projectPath: '/Users/dev/baocode',
         );
         addTearDown(workspace.dispose);
+        final sampleModel = workspace.current!.session.models!.options.first.id;
 
         await service.createTask(
           cron: '*/20 * * * *',
@@ -727,6 +965,8 @@ void main() {
           name: '发版产物复核',
           newChat: true,
           cwd: '/Users/dev/release-scripts',
+          model: sampleModel,
+          effort: 'high',
         );
         final paused = await service.createTask(
           cron: '0 18 * * 5',
@@ -747,7 +987,7 @@ void main() {
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.reset);
 
-          // 1. Populated list view.
+          // 1. Populated small-card grid view.
           await tester.pumpWidget(
             wrap(
               SchedulesView(
@@ -765,16 +1005,23 @@ void main() {
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
 
-          // 2. Expanded row detail (failed task).
+          // 2. Tap failed task card -> edit modal surfaces full error cleanly.
           await tester.tap(find.text('工作日早报'));
           await tester.pumpAndSettle();
+          expect(find.byType(ScheduleEditorModal), findsOneWidget);
           expect(tester.takeException(), isNull);
+          await tester.tap(find.text('取消'));
+          await tester.pumpAndSettle();
 
-          // 3. Create / Edit modal with live cron preview.
+          // 3. Create modal with reused conversation SessionModelPicker open.
           await tester.tap(find.text('新建任务'));
           await tester.pumpAndSettle();
+          expect(find.byType(SessionModelPicker), findsOneWidget);
+          await tester.tap(find.byType(SessionModelPicker));
+          await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
-
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
           await tester.tap(find.text('取消'));
           await tester.pumpAndSettle();
 

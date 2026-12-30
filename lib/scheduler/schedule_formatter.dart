@@ -1,6 +1,15 @@
 import 'package:path/path.dart' as p;
 
+import '../chat/chat_session.dart';
+import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../kernel/kernel_types.dart' show KernelOption;
+import '../kernel/plugins/kernel_plugin_manager.dart';
 import '../l10n/l10n.dart';
+import '../models/model_display_name.dart' show resolveModelDisplayName;
+import '../models/model_provider.dart' show parseModelRef;
+import '../models/model_providers.dart';
+import '../remote/remote_location.dart';
+import '../workspace/workspace.dart' show Workspace;
 import 'cron_expression.dart';
 import 'scheduled_task.dart';
 
@@ -271,6 +280,151 @@ String compactDirectoryLabel(String cwd) {
   if (trimmed.isEmpty) return '';
   final base = p.basename(trimmed);
   return base.isEmpty ? trimmed : base;
+}
+
+/// Picks the best live [ChatSession] in [workspace] to source available models
+/// and effort labels for new-chat schedules.
+///
+/// Prefers already-open local sessions running on [Workspace.preferredKernel]
+/// (which `Workspace.startAgent` uses when dispatching new-chat tasks),
+/// keeping `workspace.current` on ties while upgrading to any primary-kernel
+/// session that already has a populated model catalog. Never lazy-opens closed
+/// historical or remote SSH threads.
+ChatSession? resolveScheduleReferenceSession(Workspace workspace) {
+  final primaryKernelId = workspace.preferredKernel.id;
+  ChatSession? bestPrimary;
+  ChatSession? bestAny;
+
+  void consider(ChatSession? session) {
+    if (session == null || session.isDisposed) return;
+    final options = session.models?.options;
+    if (options == null || options.isEmpty) return;
+    final isPrimary = session.kernel.id == primaryKernelId;
+    if (isPrimary) {
+      if (bestPrimary == null ||
+          options.length > bestPrimary!.models!.options.length) {
+        bestPrimary = session;
+      }
+    }
+    if (bestAny == null || options.length > bestAny!.models!.options.length) {
+      bestAny = session;
+    }
+  }
+
+  final current = workspace.current;
+  if (current != null &&
+      current.isOpen &&
+      !RemoteLocation.isRemote(current.project.path)) {
+    consider(current.session);
+  }
+  for (final thread in workspace.threads) {
+    if (!thread.isOpen || RemoteLocation.isRemote(thread.project.path)) {
+      continue;
+    }
+    consider(thread.session);
+  }
+  return bestPrimary ?? bestAny;
+}
+
+/// Concise human-readable label for a scheduled task's configured model &
+/// effort (e.g. `Neon · High` or `Claude Sonnet · Medium`), avoiding raw
+/// `@plugin:` / `@provider:` identifiers on cards.
+String? formatScheduleModelLabel(
+  String? modelId,
+  String? effortId, {
+  ChatSession? referenceSession,
+  String locale = 'en',
+}) {
+  final rawModel = modelId?.trim() ?? '';
+  final rawEffort = effortId?.trim() ?? '';
+  if (rawModel.isEmpty && rawEffort.isEmpty) return null;
+
+  final manager = KernelPluginManager.current;
+  String? modelLabel;
+  String? effortLabel;
+
+  KernelOption? matchedOption;
+  final choices = referenceSession?.models;
+  if (choices != null && rawModel.isNotEmpty) {
+    final lower = rawModel.toLowerCase();
+    matchedOption =
+        choices.options.where((o) => o.id == rawModel).firstOrNull ??
+        choices.options.where((o) => o.id.toLowerCase() == lower).firstOrNull;
+  }
+
+  if (matchedOption != null) {
+    final pluginRef = parsePluginModelRef(matchedOption.id);
+    if (pluginRef != null && pluginRef.modelId == pluginDefaultModelId) {
+      modelLabel =
+          manager
+              ?.installedById(pluginRef.pluginId)
+              ?.manifest
+              .labelFor(locale) ??
+          matchedOption.group?.label ??
+          pluginRef.pluginId;
+    } else {
+      modelLabel = matchedOption.label;
+    }
+    if (rawEffort.isNotEmpty && referenceSession != null) {
+      final wanted = rawEffort.toLowerCase();
+      final effortChoice = referenceSession
+          .modelSettings(matchedOption.id)
+          .where((s) => s.kind == KernelChoiceKind.effort)
+          .firstOrNull;
+      effortLabel =
+          effortChoice?.options
+              .where((o) => o.id.toLowerCase() == wanted)
+              .firstOrNull
+              ?.label ??
+          _humanizeEffort(rawEffort);
+    }
+  } else if (rawModel.isNotEmpty) {
+    if (parsePluginModelRef(rawModel) case final pluginRef?) {
+      if (pluginRef.modelId == pluginDefaultModelId) {
+        modelLabel =
+            manager
+                ?.installedById(pluginRef.pluginId)
+                ?.manifest
+                .labelFor(locale) ??
+            pluginRef.pluginId;
+      } else {
+        modelLabel = resolveModelDisplayName(rawModel, pluginRef.modelId);
+      }
+    } else if (parseModelRef(rawModel) case final providerRef?) {
+      final provider = ModelProviders.current.provider(providerRef.provider);
+      final matched = provider?.enabledModels
+          .where((m) => m.id == providerRef.model)
+          .firstOrNull;
+      modelLabel = resolveModelDisplayName(
+        rawModel,
+        matched?.displayName ?? providerRef.model,
+      );
+    } else {
+      modelLabel = resolveModelDisplayName(rawModel, rawModel);
+    }
+  }
+
+  if (effortLabel == null && rawEffort.isNotEmpty) {
+    effortLabel = _humanizeEffort(rawEffort);
+  }
+
+  final parts = <String>[
+    if (modelLabel != null && modelLabel.isNotEmpty) modelLabel,
+    if (effortLabel != null && effortLabel.isNotEmpty) effortLabel,
+  ];
+  return parts.isEmpty ? null : parts.join(' · ');
+}
+
+String _humanizeEffort(String raw) {
+  final lower = raw.trim().toLowerCase();
+  return switch (lower) {
+    'xhigh' => 'XHigh',
+    'low' => 'Low',
+    'medium' => 'Medium',
+    'high' => 'High',
+    'max' => 'Max',
+    _ => raw.isEmpty ? '' : '${raw[0].toUpperCase()}${raw.substring(1)}',
+  };
 }
 
 /// Whether [task] can currently be resumed directly without editing its time.

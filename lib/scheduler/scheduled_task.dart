@@ -79,6 +79,8 @@ class ScheduledTask {
     required this.createdAt,
     this.sessionId,
     this.newChat = false,
+    this.model,
+    this.effort,
     this.enabled = true,
     this.maxRuns,
     this.runCount = 0,
@@ -90,6 +92,7 @@ class ScheduledTask {
   static const maxTasks = 200;
   static const maxPromptLength = 16384;
   static const maxNameLength = 120;
+  static const maxModelOptionLength = 160;
 
   static const _unset = Object();
 
@@ -99,6 +102,8 @@ class ScheduledTask {
   final String cwd;
   final String? sessionId;
   final bool newChat;
+  final String? model;
+  final String? effort;
   final ScheduleSpec spec;
   final bool enabled;
   final int? maxRuns;
@@ -128,6 +133,8 @@ class ScheduledTask {
     String? cwd,
     Object? sessionId = _unset,
     bool? newChat,
+    Object? model = _unset,
+    Object? effort = _unset,
     ScheduleSpec? spec,
     bool? enabled,
     Object? maxRuns = _unset,
@@ -145,6 +152,8 @@ class ScheduledTask {
         ? this.sessionId
         : sessionId as String?,
     newChat: newChat ?? this.newChat,
+    model: identical(model, _unset) ? this.model : model as String?,
+    effort: identical(effort, _unset) ? this.effort : effort as String?,
     spec: spec ?? this.spec,
     enabled: enabled ?? this.enabled,
     maxRuns: identical(maxRuns, _unset) ? this.maxRuns : maxRuns as int?,
@@ -168,6 +177,8 @@ class ScheduledTask {
     'cwd': cwd,
     if (sessionId != null) 'sessionId': sessionId,
     'newChat': newChat,
+    if (model != null) 'model': model,
+    if (effort != null) 'effort': effort,
     'kind': kind.name,
     if (cron != null) 'cron': cron,
     if (runAt != null) 'runAt': runAt!.toUtc().toIso8601String(),
@@ -221,6 +232,14 @@ class ScheduledTask {
         ? sessionIdRaw.trim()
         : null;
     final newChat = raw['newChat'] == true;
+    final modelRaw = raw['model'];
+    final model = modelRaw is String && modelRaw.trim().isNotEmpty
+        ? modelRaw.trim()
+        : null;
+    final effortRaw = raw['effort'];
+    final effort = effortRaw is String && effortRaw.trim().isNotEmpty
+        ? effortRaw.trim()
+        : null;
     final enabled = raw['enabled'] != false;
     final maxRuns = raw['maxRuns'] is num
         ? (raw['maxRuns']! as num).toInt()
@@ -247,6 +266,8 @@ class ScheduledTask {
       cwd: cwd,
       sessionId: sessionId,
       newChat: newChat,
+      model: model,
+      effort: effort,
       spec: spec,
       enabled: enabled,
       maxRuns: maxRuns != null && maxRuns > 0 ? maxRuns : null,

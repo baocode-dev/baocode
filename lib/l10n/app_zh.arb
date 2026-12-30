@@ -4676,5 +4676,7 @@
   "webhookSummarySwarmDone": "蜂群任务已完成",
   "webhookSummarySwarmBlocked": "蜂群任务阻塞",
   "webhookSummaryScheduleDone": "定时任务已派发",
-  "webhookSummaryScheduleFailed": "定时任务执行失败"
+  "webhookSummaryScheduleFailed": "定时任务执行失败",
+  "schedulesFieldModel": "模型",
+  "schedulesModelDefault": "默认模型"
 }
