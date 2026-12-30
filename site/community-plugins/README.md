@@ -14,29 +14,30 @@ Every community plugin entry **must** be pinned to a full 40-character lowercase
 
 ## Submitting or Updating a Community Plugin (PR Guide)
 
-Open a pull request against `baocode-dev/baocode` touching only files under `site/community-plugins/`:
+Open a pull request against `baocode-dev/baocode` (`main` branch) touching only files under `site/community-plugins/`:
 
 1. **Add or update an entry in `site/community-plugins/index.json`** inside `plugins` (`version`, `commit`, `source`, and any metadata updates).
-2. **Add or update an icon under `site/community-plugins/icons/<id>.svg`** (or `.png`/`.webp`/`.jpg`, ≤ 64 KB; add `<id>-dark.svg` if needed for dark theme contrast). SVGs must not contain `<foreignObject>`, `data:image/`, or executable scripts. Prefer colorful product SVGs from [Iconify](https://icon-sets.iconify.design).
-3. **Add or update Markdown documentation under `site/community-plugins/docs/`** (e.g. `<id>.en.md` and `<id>.zh.md`, ≤ 256 KB each). BaoCode renders this Markdown directly inside the plugin detail view.
-4. **(Optional) Feedback & comments thread**: Maintainers link a `feedbackIssue` (`baocode-dev/baocode#<number>` or your plugin repo's issue) so users can leave comments and plugin authors can reply directly via GitHub authentication.
+2. **Add or update an icon under `site/community-plugins/icons/`** named `<id>.svg` / `<id>-dark.svg` / `<id>/...` (or `.png`/`.webp`/`.jpg`/`.jpeg`, ≤ 64 KB). Assets cannot be shared across plugins. SVGs must not contain scripts, `<foreignObject>`, `<iframe`/`<object`/`<embed`/`<animate`/`<set>`, `data:` URIs, external `http(s):` links/`url(...)`, `<?xml-stylesheet`, `@import`, or bidi control characters. Prefer colorful product SVGs from [Iconify](https://icon-sets.iconify.design).
+3. **Add or update Markdown documentation under `site/community-plugins/docs/`** named `<id>.md`, `<id>-*.md`, or `<id>/*.md` (e.g. `<id>.en.md` and `<id>.zh.md`, ≤ 256 KB each). BaoCode renders this Markdown directly inside the plugin detail view.
+4. **(Optional) Feedback & comments thread**: Maintainers link a `feedbackIssue` pointing to either `baocode-dev/baocode#<number>` or your plugin's own `repository` so users can leave comments and plugin authors can reply directly via GitHub authentication.
 
 ## Automated Verification & Auto-Merge CI
 
-When a PR touches `site/community-plugins/`, `.github/workflows/community_plugins_ci.yml` runs on trusted `main` (untrusted PR code is never checked out):
+When a PR targets `main` and touches `site/community-plugins/`, `.github/workflows/community_plugins_ci.yml` runs strictly on trusted `main` (`persist-credentials: false`; untrusted PR code is never checked out):
 
-1. Fetches the pinned commit tarball from `codeload.github.com` (never executes code or runs `npm install`), verifies `package.json` (`baocode.type === "kernel"`, matching `baocode.id` and `version`), rejects `preinstall`/`install`/`postinstall` scripts and `workspace:*` dependencies, and scans for Trojan Source bidi control characters and un-auditable large binary blobs.
-2. Runs an AI diff security review (with strict prompt-injection isolation) covering hidden network egress, credential/env/keychain access, command injection/path traversal, Trojan Source/obfuscated payloads, weakened security boundaries, mismatched capabilities, and misleading/breaking version changes.
-3. **Auto-merge (squash)**: When an **already-listed plugin's registered `author`** submits a PR that updates only their own plugin entry and its referenced `icons/` / `docs/` files under `site/community-plugins/`, all static + remote checks pass, and AI review returns `approve` with no P0/P1 findings, CI automatically squash-merges the PR (pinned to `head.sha`). Changes go live on `baocode.dev` within minutes and show an update badge to installed users.
+1. Verifies `pr.base.ref === "main"`, `pr.base.repo`, and PR file list integrity (TOCTOU `head.sha`/`base.sha` and `changed_files` match).
+2. Fetches the pinned commit tarball from `codeload.github.com` (redirect-allowlisted, max 3 hops, never executes code or runs `npm install`), rejects symlinks/hardlinks/special tar flags/duplicate paths, verifies `package.json` (`baocode.type === "kernel"`, matching `baocode.id`, `name`, and `version`), rejects `preinstall`/`install`/`postinstall`/`preprepare`/`prepare`/`postprepare` scripts, `binding.gyp`, executable binaries, NUL bytes in source files, `workspace:*`/unpinned/local dependency specs, and bidi control characters.
+3. Runs an AI diff security review (with strict prompt-injection isolation and `redirect: "error"`) covering the normalized `index.json` field diff, changed `docs/*.md` / `icons/*.svg` diffs, and exact tarball tree-to-tree diff inside `subdir`. Any context truncation fails closed to manual review.
+4. **Auto-merge (squash)**: When an **already-listed plugin's registered `author`** submits a PR against `main` updating only their own plugin entry and its owned `icons/` / `docs/` files (no `id`/`author`/`repository`/`subdir` tampering), all static + remote checks pass with zero truncation, and AI review returns `approve` with no P0/P1 findings, CI automatically squash-merges the PR (pinned to `head.sha`). Changes go live on `baocode.dev` within minutes and show an update badge to installed users.
 
-New plugin submissions, removals, changes to `id`/`author`/`repository`, PRs touching files outside `site/community-plugins/` or unrelated plugin assets, or PRs without an AI `approve` verdict always wait for maintainer review.
+New plugin submissions, removals, changes to `id`/`author`/`repository`/`subdir`, PRs touching files outside `site/community-plugins/` or unrelated/other plugins' assets, truncated review contexts, or PRs without an AI `approve` verdict always wait for maintainer review.
 
 ## Entry Schema
 
 | Field | Required | Rules |
 | --- | --- | --- |
 | `id` | Yes | `^[a-z0-9][a-z0-9-]{0,62}$`, must match `baocode.id` in your plugin's `package.json`, cannot collide with `claude-code`, `codex`, or `antigravity`. |
-| `name` | Yes | Package name (e.g. `baocode-plugin-workbuddy`). |
+| `name` | Yes | Package name (e.g. `baocode-plugin-workbuddy`), matching `package.json`'s `name`. |
 | `label` | Yes | Plain string or `{ "en": "...", "zh": "...", "vi": "..." }`. |
 | `description` | Yes | Short one-line summary (plain string or localized map). |
 | `author` | Yes | GitHub username of the primary maintainer (used for **Author** badges and auto-merge ownership checks). |
@@ -46,11 +47,13 @@ New plugin submissions, removals, changes to `id`/`author`/`repository`, PRs tou
 | `source` | Yes | Pinned GitHub spec: `github:<owner>/<repo>[/<subdir>]#<commit>`. Must match `commit` and `repository`. |
 | `version` | Yes | Current semver version (e.g. `0.1.0`), matching `package.json` at the pinned commit. Bumping this triggers the update badge for installed users. |
 | `platforms` | No | Subset of `["macos", "windows", "linux"]`. Omit for all desktop platforms. |
-| `icon` | No | `{ "svg": "icons/<id>.svg", "svgDark": "icons/<id>-dark.svg" }` or `{ "image": "icons/<id>.png" }`. Relative path under `icons/` only, ≤ 64 KB. |
-| `readme` | No | Plain relative path (`"docs/<id>.md"`) or locale map (`{ "en": "docs/<id>.en.md", "zh": "docs/<id>.zh.md" }`). Relative path under `docs/` only, ≤ 256 KB. |
-| `feedbackIssue` | No | `{ "owner": "...", "repo": "...", "number": 123 }` pointing to a public GitHub issue for comments & replies. |
-| `capabilities` | No | Declared `KernelCapability` names implemented by the plugin. |
-| `tags` | No | Search keywords. |
+| `protocolMode` | No | `"events"` (default) or `"claude-stream"`. |
+| `supportsRemote` | No | Boolean indicating remote host support. |
+| `icon` | No | `{ "svg": "icons/<id>.svg", "svgDark": "icons/<id>-dark.svg", "image": "icons/<id>.png", "imageDark": "icons/<id>-dark.png" }`. Unique relative path under `icons/` prefixed with `<id>.`/`<id>-`/`<id>/`, ≤ 64 KB. |
+| `readme` | No | Plain relative `.md` path (`"docs/<id>.md"`) or locale map (`{ "en": "docs/<id>.en.md", "zh": "docs/<id>.zh.md" }`). Unique relative path under `docs/` prefixed with `<id>.`/`<id>-`/`<id>/`, ≤ 256 KB. |
+| `feedbackIssue` | No | `{ "owner": "...", "repo": "...", "number": 123 }` pointing to `baocode-dev/baocode` or the plugin's own `repository`. |
+| `capabilities` | No | Array of valid `KernelCapability` names implemented by the plugin. |
+| `tags` | No | Array of non-empty search keywords. |
 
 ## Review & Safety Policy
 

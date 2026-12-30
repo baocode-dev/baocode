@@ -1,13 +1,16 @@
 # Community Plugins Registry Validation & AI Security Review CI
 #
 # Security model:
-#   - ALWAYS checks out trusted `main` branch — NEVER untrusted PR code.
+#   - ALWAYS checks out trusted `main` branch with `persist-credentials: false`
+#     — NEVER untrusted PR code.
+#   - Triggers `pull_request_target` strictly for PRs targeting `main`.
 #   - Fetches PR files under `site/community-plugins/**` via GitHub API and
 #     pinned 40-char commit tarballs via codeload.github.com without executing
 #     any untrusted code or `npm install`.
 #   - Auto-merges (squash, pinned to `head.sha`) ONLY when all 6 strict gates
 #     pass (existing plugin author updating only their own entry/assets +
-#     all static/remote checks + AI security review approve with no P0/P1).
+#     all static/remote checks + no context truncation + AI security review
+#     approve with no P0/P1 findings).
 #
 # Optional repository secrets:
 #   COMMUNITY_PLUGIN_REVIEW_API_KEY   (falls back to CONTRIBUTOR_SCORER_API_KEY)
@@ -17,7 +20,9 @@ name: Community Plugins CI
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened]
+    branches:
+      - main
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'site/community-plugins/**'
   push:
@@ -49,6 +54,7 @@ jobs:
         with:
           ref: main
           fetch-depth: 1
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -65,13 +71,13 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      issues: write
     steps:
       # Security: always check out trusted main branch, NEVER untrusted PR head.
       - uses: actions/checkout@v5
         with:
           ref: main
           fetch-depth: 1
+          persist-credentials: false
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: actions/setup-node@v4

@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, posix, resolve, relative, sep } from 'node:path';
+import { dirname, isAbsolute, join, posix, resolve, sep } from 'node:path';
 import { createGunzip } from 'node:zlib';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -31,23 +31,81 @@ export const DEFAULT_INDEX_PATH = 'site/community-plugins/index.json';
 export const DEFAULT_BASE_DIR = 'site/community-plugins';
 export const COMMUNITY_PLUGINS_PREFIX = 'site/community-plugins/';
 export const STICKY_MARKER = '<!-- baocode-community-plugin-review -->';
+export const BOT_COMMENT_AUTHOR = 'github-actions[bot]';
 
 export const RESERVED_IDS = new Set(['claude-code', 'codex', 'antigravity']);
 export const ALLOWED_PLATFORMS = new Set(['macos', 'windows', 'linux']);
+export const ALLOWED_PROTOCOL_MODES = new Set(['events', 'claude-stream']);
 export const ALLOWED_ICON_KEYS = new Set(['svg', 'svgDark', 'image', 'imageDark']);
 export const ALLOWED_IMAGE_EXTS = new Set(['.png', '.webp', '.jpg', '.jpeg']);
-export const FORBIDDEN_INSTALL_SCRIPTS = new Set(['preinstall', 'install', 'postinstall']);
-export const SUSPICIOUS_SCRIPTS = new Set(['prepare', 'prepack', 'postpack', 'preuninstall', 'postuninstall']);
+export const ALLOWED_TARBALL_HOSTS = new Set([
+  'codeload.github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+]);
+export const ALLOWED_CAPABILITIES = new Set([
+  'model',
+  'mode',
+  'permission',
+  'effort',
+  'contextSize',
+  'fast',
+  'commands',
+  'suggestFiles',
+  'context',
+  'usage',
+  'usageLimit',
+  'backgroundTasks',
+  'queue',
+  'revertChanges',
+  'watchEdits',
+  'rewind',
+  'fork',
+  'rename',
+  'images',
+  'loadHistory',
+  'mcp',
+  'confirmModelSwitch',
+  'modelFallback',
+  'startPlans',
+  'catalog',
+  'swarm',
+  'subagents',
+  'quota',
+  'accounts',
+  'auxiliary',
+  'remote',
+  'auth',
+  'actions',
+  'statusPanel',
+  'skills',
+  'mcpServers',
+  'claudeStream',
+]);
+
+export const FORBIDDEN_INSTALL_SCRIPTS = new Set([
+  'preinstall',
+  'install',
+  'postinstall',
+  'preprepare',
+  'prepare',
+  'postprepare',
+]);
+export const SUSPICIOUS_SCRIPTS = new Set(['prepack', 'postpack', 'preuninstall', 'postuninstall']);
 
 export const MAX_ICON_BYTES = 64 * 1024;
 export const MAX_README_BYTES = 256 * 1024;
 export const MAX_TARBALL_BYTES = 16 * 1024 * 1024;
 export const MAX_TARBALL_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
 export const MAX_TARBALL_FILES = 4000;
+export const MAX_TARBALL_REDIRECTS = 3;
 export const MAX_BINARY_BLOB_BYTES = 256 * 1024;
 export const MAX_DIFF_BYTES = 48 * 1024;
 export const MAX_SOURCE_SUMMARY_BYTES = 48 * 1024;
+export const MAX_ASSET_DIFF_BYTES = 24 * 1024;
+export const MAX_SUSPICIOUS_FEATURES = 80;
 export const MAX_PR_FILES_PAGES = 5;
+export const MAX_COMMENT_PAGES = 10;
 export const TARBALL_TIMEOUT_MS = 30_000;
 export const AI_TIMEOUT_MS = 60_000;
 
@@ -58,7 +116,10 @@ export const REPO_NAME_RE = /^[A-Za-z0-9._-]+$/;
 export const LOCALE_KEY_RE = /^[a-z]{2,8}(?:-[A-Za-z0-9]{2,8})*$/;
 export const SEMVER_RE =
   /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
-export const BIDI_CONTROL_RE = /[\u202A-\u202E\u2066-\u2069]/g;
+export const BIDI_CONTROL_RE = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
+const SOURCE_NO_NUL_EXT_RE = /\.(?:[cm]?[jt]s|json|md|svg)$/i;
+const FORBIDDEN_EXECUTABLE_EXT_RE = /\.(?:node|wasm|exe|dll|so|dylib|bin|sh|bat|cmd|ps1)$/i;
 const BINARY_EXT_RE =
   /\.(?:png|jpe?g|webp|gif|ico|bmp|woff2?|ttf|otf|eot|zip|gz|tgz|tar|bz2|xz|7z|wasm|exe|dll|so|dylib|node|bin|pdf|mp3|mp4|wav|ogg|avif|pyc|class|jar)$/i;
 const TEXT_EXT_RE =
@@ -74,13 +135,28 @@ const SUSPICIOUS_PATTERNS = [
   { id: 'sensitive_paths', re: /~\/\.ssh|~\/\.aws|~\/\.config\/gcloud|id_rsa|keychain|cookies\.sqlite/i },
 ];
 
+const NAMED_HTML_ENTITIES = Object.assign(Object.create(null), {
+  colon: ':',
+  tab: '\t',
+  newline: '\n',
+  quot: '"',
+  apos: "'",
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  sol: '/',
+});
+
 export function truncateUtf8(str, maxBytes) {
   const s = String(str ?? '');
-  if (Buffer.byteLength(s, 'utf8') <= maxBytes) return s;
+  if (Buffer.byteLength(s, 'utf8') <= maxBytes) return { text: s, truncated: false };
   const buf = Buffer.from(s, 'utf8');
   let end = maxBytes;
   while (end > 0 && (buf[end] & 0xc0) === 0x80) end--;
-  return `${buf.subarray(0, end).toString('utf8')}\n... [truncated to ${maxBytes} bytes]`;
+  return {
+    text: `${buf.subarray(0, end).toString('utf8')}\n... [truncated to ${maxBytes} bytes]`,
+    truncated: true,
+  };
 }
 
 export function neutralizeDelimiter(text, tag) {
@@ -109,6 +185,36 @@ function isSafeRelativeAssetPath(rawPath, requiredPrefix) {
   const normalized = posix.normalize(rawPath);
   if (normalized !== rawPath || !normalized.startsWith(`${requiredPrefix}/`)) return false;
   return true;
+}
+
+export function isPluginOwnedAssetPath(pluginId, requiredPrefix, relPath) {
+  if (!isSafeRelativeAssetPath(relPath, requiredPrefix)) return false;
+  if (typeof pluginId !== 'string' || !PLUGIN_ID_RE.test(pluginId)) return false;
+  const rest = relPath.slice(requiredPrefix.length + 1);
+  return rest.startsWith(`${pluginId}.`) || rest.startsWith(`${pluginId}-`) || rest.startsWith(`${pluginId}/`);
+}
+
+function findBidiCodepoints(text) {
+  const matches = String(text ?? '').match(BIDI_CONTROL_RE);
+  if (!matches) return [];
+  return [...new Set(matches.map((ch) => `U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`))];
+}
+
+function decodeHtmlEntities(input) {
+  return String(input ?? '').replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z]+);?/gi, (full, body) => {
+    const lower = body.toLowerCase();
+    if (lower.startsWith('#x')) {
+      const code = parseInt(lower.slice(2), 16);
+      if (Number.isInteger(code) && code >= 0 && code <= 0x10ffff) return String.fromCodePoint(code);
+      return full;
+    }
+    if (lower.startsWith('#')) {
+      const code = parseInt(lower.slice(1), 10);
+      if (Number.isInteger(code) && code >= 0 && code <= 0x10ffff) return String.fromCodePoint(code);
+      return full;
+    }
+    return NAMED_HTML_ENTITIES[lower] ?? full;
+  });
 }
 
 export function parseRepositoryUrl(url) {
@@ -230,7 +336,6 @@ function resolveContainedFile(baseDir, requiredSubdir, relPath, maxBytes, label,
     return null;
   }
 
-  // Check every segment from baseDir downward for symlinks.
   const segments = relPath.split('/');
   let cursor = baseDir;
   for (let i = 0; i < segments.length; i++) {
@@ -275,24 +380,63 @@ function resolveContainedFile(baseDir, requiredSubdir, relPath, maxBytes, label,
 
 export function validateSvgContent(content, label) {
   const errors = [];
-  const text = Buffer.isBuffer(content) ? content.toString('utf8') : String(content);
-  if (!/<svg\b/i.test(text)) {
+  const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content ?? ''), 'utf8');
+  if (buf.includes(0)) {
+    errors.push(`${label}: SVG file contains NUL byte`);
+    return errors;
+  }
+  const text = buf.toString('utf8');
+  const decoded = decodeHtmlEntities(text);
+  const compactDecoded = decoded.replace(/[\s\u0000-\u0020]+/g, '').toLowerCase();
+
+  if (!/<\s*(?:[a-z0-9_-]+:)?svg\b/i.test(text)) {
     errors.push(`${label}: SVG file must contain an <svg> root element`);
   }
-  if (/<\s*foreignObject\b/i.test(text)) {
-    errors.push(`${label}: SVG must not contain <foreignObject>`);
+  if (/<\s*(?:[a-z0-9_-]+:)?(?:script|foreignObject|iframe|object|embed|animate|animateTransform|animateMotion|set)\b/i.test(text)) {
+    errors.push(`${label}: SVG contains forbidden active element (<script>, <foreignObject>, <iframe>, <object>, <embed>, <animate>, or <set>)`);
   }
-  if (/data\s*:\s*image\//i.test(text)) {
-    errors.push(`${label}: SVG must not contain data:image/ URIs`);
-  }
-  if (/<\s*script\b/i.test(text)) {
-    errors.push(`${label}: SVG must not contain <script> elements`);
-  }
-  if (/\s+on[a-z]+\s*=/i.test(text)) {
+  if (/[\s/>]on[a-z]+\s*=/i.test(text) || /[\s/>]on[a-z]+\s*=/i.test(decoded)) {
     errors.push(`${label}: SVG must not contain inline event handlers`);
   }
-  if (/javascript\s*:/i.test(text)) {
+  if (/<\?\s*xml-stylesheet\b/i.test(text)) {
+    errors.push(`${label}: SVG must not contain <?xml-stylesheet processing instructions`);
+  }
+  if (/@import\b/i.test(text) || /@import\b/i.test(decoded)) {
+    errors.push(`${label}: SVG must not contain @import rules`);
+  }
+  if (/data\s*:/i.test(text) || compactDecoded.includes('data:')) {
+    errors.push(`${label}: SVG must not contain data: URIs`);
+  }
+  if (/javascript\s*:/i.test(text) || compactDecoded.includes('javascript:')) {
     errors.push(`${label}: SVG must not contain javascript: URIs`);
+  }
+  if (/vbscript\s*:/i.test(text) || compactDecoded.includes('vbscript:')) {
+    errors.push(`${label}: SVG must not contain vbscript: URIs`);
+  }
+  if (/(?:xlink:)?href\s*=\s*["']?\s*(?:https?:)?\/\//i.test(decoded)) {
+    errors.push(`${label}: SVG must not contain external http(s): href/xlink:href references`);
+  }
+  if (/url\s*\(\s*["']?\s*(?:https?:)?\/\//i.test(decoded)) {
+    errors.push(`${label}: SVG must not contain external http(s): url(...) references`);
+  }
+  const bidi = findBidiCodepoints(text);
+  if (bidi.length > 0) {
+    errors.push(`${label}: SVG contains Trojan Source / bidi Unicode control character(s) (${bidi.join(', ')})`);
+  }
+  return errors;
+}
+
+export function validateMarkdownContent(content, label) {
+  const errors = [];
+  const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content ?? ''), 'utf8');
+  if (buf.includes(0)) {
+    errors.push(`${label}: Markdown file contains NUL byte`);
+    return errors;
+  }
+  const text = buf.toString('utf8');
+  const bidi = findBidiCodepoints(text);
+  if (bidi.length > 0) {
+    errors.push(`${label}: Markdown contains Trojan Source / bidi Unicode control character(s) (${bidi.join(', ')})`);
   }
   return errors;
 }
@@ -320,7 +464,16 @@ export function collectEntryAssetPaths(entry) {
   return paths;
 }
 
-export function validateIndex(index, { baseDir = null } = {}) {
+export function isFeedbackRepoAllowed(feedbackIssue, repoParsed, defaultRepo = REPO_DEFAULT) {
+  if (!isPlainObject(feedbackIssue)) return false;
+  if (typeof feedbackIssue.owner !== 'string' || typeof feedbackIssue.repo !== 'string') return false;
+  const slug = `${feedbackIssue.owner}/${feedbackIssue.repo}`.toLowerCase();
+  if (slug === String(defaultRepo).toLowerCase()) return true;
+  if (repoParsed?.ok && slug === repoParsed.slug) return true;
+  return false;
+}
+
+export function validateIndex(index, { baseDir = null, repo = REPO_DEFAULT } = {}) {
   const errors = [];
   if (!isPlainObject(index)) {
     return { ok: false, errors: ['index.json must be a JSON object'] };
@@ -334,6 +487,18 @@ export function validateIndex(index, { baseDir = null } = {}) {
   }
 
   const seenIds = new Set();
+  const assetOwners = new Map();
+
+  const registerAsset = (ownerId, relPath, label) => {
+    const key = String(relPath).toLowerCase();
+    const existingOwner = assetOwners.get(key);
+    if (existingOwner && existingOwner !== ownerId) {
+      errors.push(`${label}: asset path "${relPath}" is already used by plugin "${existingOwner}"`);
+    } else if (ownerId) {
+      assetOwners.set(key, ownerId);
+    }
+  };
+
   for (let i = 0; i < index.plugins.length; i++) {
     const entry = index.plugins[i];
     const prefix = `plugins[${i}]`;
@@ -343,9 +508,10 @@ export function validateIndex(index, { baseDir = null } = {}) {
     }
 
     const id = entry.id;
+    const validId = typeof id === 'string' && PLUGIN_ID_RE.test(id);
     const tag = typeof id === 'string' && id ? `plugins[${i}](${id})` : prefix;
 
-    if (typeof id !== 'string' || !PLUGIN_ID_RE.test(id)) {
+    if (!validId) {
       errors.push(`${tag}.id: must match ${PLUGIN_ID_RE} (got ${JSON.stringify(id)})`);
     } else if (RESERVED_IDS.has(id)) {
       errors.push(`${tag}.id: "${id}" is reserved and cannot be used by a community plugin`);
@@ -428,6 +594,40 @@ export function validateIndex(index, { baseDir = null } = {}) {
       }
     }
 
+    if (entry.protocolMode !== undefined) {
+      if (typeof entry.protocolMode !== 'string' || !ALLOWED_PROTOCOL_MODES.has(entry.protocolMode)) {
+        errors.push(`${tag}.protocolMode: must be "events" or "claude-stream" (got ${JSON.stringify(entry.protocolMode)})`);
+      }
+    }
+
+    if (entry.supportsRemote !== undefined && typeof entry.supportsRemote !== 'boolean') {
+      errors.push(`${tag}.supportsRemote: must be a boolean (got ${JSON.stringify(entry.supportsRemote)})`);
+    }
+
+    if (entry.capabilities !== undefined) {
+      if (!Array.isArray(entry.capabilities)) {
+        errors.push(`${tag}.capabilities: must be an array of valid KernelCapability names`);
+      } else {
+        for (const cap of entry.capabilities) {
+          if (typeof cap !== 'string' || !ALLOWED_CAPABILITIES.has(cap)) {
+            errors.push(`${tag}.capabilities: unknown capability ${JSON.stringify(cap)}`);
+          }
+        }
+      }
+    }
+
+    if (entry.tags !== undefined) {
+      if (!Array.isArray(entry.tags)) {
+        errors.push(`${tag}.tags: must be an array of non-empty strings`);
+      } else {
+        for (const t of entry.tags) {
+          if (typeof t !== 'string' || !t.trim()) {
+            errors.push(`${tag}.tags: each tag must be a non-empty string (got ${JSON.stringify(t)})`);
+          }
+        }
+      }
+    }
+
     if (entry.feedbackIssue !== undefined) {
       const fi = entry.feedbackIssue;
       if (!isPlainObject(fi)) {
@@ -441,6 +641,15 @@ export function validateIndex(index, { baseDir = null } = {}) {
         }
         if (!Number.isInteger(fi.number) || fi.number <= 0) {
           errors.push(`${tag}.feedbackIssue.number: must be a positive integer (got ${JSON.stringify(fi.number)})`);
+        }
+        if (
+          typeof fi.owner === 'string' &&
+          typeof fi.repo === 'string' &&
+          !isFeedbackRepoAllowed(fi, repoParsed, repo)
+        ) {
+          errors.push(
+            `${tag}.feedbackIssue: repo "${fi.owner}/${fi.repo}" must be "${repo}" or the plugin's own repository`,
+          );
         }
       }
     }
@@ -468,6 +677,12 @@ export function validateIndex(index, { baseDir = null } = {}) {
             errors.push(`${tag}.icon.${k}: expected .png/.webp/.jpg/.jpeg file (got "${relPath}")`);
             continue;
           }
+          if (validId && !isPluginOwnedAssetPath(id, 'icons', relPath)) {
+            errors.push(`${tag}.icon.${k}: path "${relPath}" must stay inside "icons/" and start with "${id}.", "${id}-", or "${id}/"`);
+          }
+          if (typeof relPath === 'string') {
+            registerAsset(validId ? id : null, relPath, `${tag}.icon.${k}`);
+          }
           const data = resolveContainedFile(baseDir, 'icons', relPath, MAX_ICON_BYTES, `${tag}.icon.${k}`, errors);
           if (data && isSvg) {
             errors.push(...validateSvgContent(data, `${tag}.icon.${k} (${relPath})`));
@@ -477,8 +692,23 @@ export function validateIndex(index, { baseDir = null } = {}) {
     }
 
     if (entry.readme !== undefined) {
+      const checkReadmeEntry = (relPath, label) => {
+        if (typeof relPath !== 'string' || posix.extname(relPath).toLowerCase() !== '.md') {
+          errors.push(`${label}: expected .md file (got ${JSON.stringify(relPath)})`);
+          return;
+        }
+        if (validId && !isPluginOwnedAssetPath(id, 'docs', relPath)) {
+          errors.push(`${label}: path "${relPath}" must stay inside "docs/" and start with "${id}.", "${id}-", or "${id}/"`);
+        }
+        registerAsset(validId ? id : null, relPath, label);
+        const data = resolveContainedFile(baseDir, 'docs', relPath, MAX_README_BYTES, label, errors);
+        if (data) {
+          errors.push(...validateMarkdownContent(data, `${label} (${relPath})`));
+        }
+      };
+
       if (typeof entry.readme === 'string') {
-        resolveContainedFile(baseDir, 'docs', entry.readme, MAX_README_BYTES, `${tag}.readme`, errors);
+        checkReadmeEntry(entry.readme, `${tag}.readme`);
       } else if (isPlainObject(entry.readme)) {
         const entries = Object.entries(entry.readme);
         if (entries.length === 0) {
@@ -488,7 +718,7 @@ export function validateIndex(index, { baseDir = null } = {}) {
           if (!LOCALE_KEY_RE.test(locale)) {
             errors.push(`${tag}.readme: invalid locale key "${locale}"`);
           }
-          resolveContainedFile(baseDir, 'docs', relPath, MAX_README_BYTES, `${tag}.readme.${locale}`, errors);
+          checkReadmeEntry(relPath, `${tag}.readme.${locale}`);
         }
       } else {
         errors.push(`${tag}.readme: must be a relative path string or locale map`);
@@ -509,7 +739,6 @@ function readTarString(buf, start, length) {
 function readTarSize(buf, start, length) {
   const first = buf[start];
   if ((first & 0x80) !== 0) {
-    // GNU base-256 big-endian size encoding (positive values only).
     if ((first & 0x40) !== 0) {
       throw new Error('negative tar entry size is not supported');
     }
@@ -551,7 +780,7 @@ function parsePaxHeaders(data) {
 
 function gunzipWithLimit(gzBuffer, maxBytes) {
   return new Promise((resolvePromise, rejectPromise) => {
-    const gunzip = createGunzip();
+    const gunzip = createGunzip({ maxOutputLength: maxBytes });
     const chunks = [];
     let total = 0;
     let settled = false;
@@ -576,7 +805,13 @@ function gunzipWithLimit(gzBuffer, maxBytes) {
       settled = true;
       resolvePromise(Buffer.concat(chunks));
     });
-    gunzip.on('error', fail);
+    gunzip.on('error', (err) => {
+      if (err?.code === 'ERR_BUFFER_TOO_LARGE') {
+        fail(new Error(`tarball uncompressed size exceeds limit (${maxBytes} bytes)`));
+      } else {
+        fail(err);
+      }
+    });
     gunzip.end(gzBuffer);
   });
 }
@@ -585,7 +820,7 @@ function normalizeArchiveEntryPath(rawPath) {
   if (!rawPath || rawPath.includes('\0') || rawPath.includes('\\')) {
     return { ok: false, error: `illegal archive entry path "${rawPath}"` };
   }
-  let p = rawPath.replace(/^\.\//, '');
+  const p = rawPath.replace(/^\.\//, '');
   if (p.startsWith('/')) {
     return { ok: false, error: `absolute archive entry path "${rawPath}" is forbidden` };
   }
@@ -598,7 +833,8 @@ function normalizeArchiveEntryPath(rawPath) {
 
 /**
  * Pure-JS streaming gzip + tar reader (zero subprocesses, zero filesystem writes).
- * Strips the single top-level `<repo>-<sha>/` folder added by GitHub codeload tarballs.
+ * Strips the single top-level `<repo>-<sha>/` folder added by GitHub codeload tarballs
+ * across both regular files and symlinks. Applies PAX `size` before slicing/advancing offset.
  */
 export async function parseTarGz(
   gzBuffer,
@@ -610,7 +846,8 @@ export async function parseTarGz(
 ) {
   const tarBuf = await gunzipWithLimit(gzBuffer, maxUncompressedBytes);
   const rawEntries = [];
-  const symlinks = [];
+  const rawSymlinks = [];
+  const seenLowerPaths = new Set();
   let offset = 0;
   let globalPax = {};
   let nextPax = {};
@@ -624,40 +861,50 @@ export async function parseTarGz(
       break;
     }
 
-    const size = readTarSize(header, 124, 12);
+    const headerSize = readTarSize(header, 124, 12);
     const typeChar = String.fromCharCode(header[156]);
-    const paddedSize = Math.ceil(size / 512) * 512;
-    if (offset + size > tarBuf.length) {
+
+    // Metadata headers always use their own header size.
+    if (typeChar === 'g' || typeChar === 'x' || typeChar === 'L') {
+      const paddedMeta = Math.ceil(headerSize / 512) * 512;
+      if (offset + headerSize > tarBuf.length) {
+        throw new Error('truncated tar metadata entry');
+      }
+      const metaData = tarBuf.subarray(offset, offset + headerSize);
+      offset += paddedMeta;
+      if (typeChar === 'g') {
+        globalPax = { ...globalPax, ...parsePaxHeaders(metaData) };
+      } else if (typeChar === 'x') {
+        nextPax = { ...nextPax, ...parsePaxHeaders(metaData) };
+      } else {
+        gnuLongName = metaData.toString('utf8').replace(/\0+$/, '');
+      }
+      continue;
+    }
+
+    // Apply PAX size override BEFORE slicing payload and advancing offset.
+    const paxSizeRaw = nextPax.size ?? globalPax.size;
+    let effectiveSize = headerSize;
+    if (paxSizeRaw !== undefined) {
+      if (!/^\d+$/.test(String(paxSizeRaw))) {
+        throw new Error(`invalid PAX entry size "${paxSizeRaw}"`);
+      }
+      effectiveSize = Number(paxSizeRaw);
+      if (!Number.isSafeInteger(effectiveSize) || effectiveSize < 0) {
+        throw new Error(`PAX entry size out of range: "${paxSizeRaw}"`);
+      }
+    }
+
+    const paddedSize = Math.ceil(effectiveSize / 512) * 512;
+    if (offset + effectiveSize > tarBuf.length) {
       throw new Error('truncated tar archive entry');
     }
-    const data = tarBuf.subarray(offset, offset + size);
+    const data = tarBuf.subarray(offset, offset + effectiveSize);
     offset += paddedSize;
-
-    if (typeChar === 'g') {
-      globalPax = { ...globalPax, ...parsePaxHeaders(data) };
-      continue;
-    }
-    if (typeChar === 'x') {
-      nextPax = { ...nextPax, ...parsePaxHeaders(data) };
-      continue;
-    }
-    if (typeChar === 'L') {
-      gnuLongName = data.toString('utf8').replace(/\0+$/, '');
-      continue;
-    }
-    if (typeChar === 'K') {
-      // GNU long link target — consume and reset metadata only.
-      nextPax = {};
-      continue;
-    }
 
     const rawName = readTarString(header, 0, 100);
     const rawPrefix = readTarString(header, 345, 155);
     const combinedName = gnuLongName ?? nextPax.path ?? globalPax.path ?? (rawPrefix ? `${rawPrefix}/${rawName}` : rawName);
-    const effectiveSize = nextPax.size !== undefined ? Number(nextPax.size) : size;
-    if (!Number.isSafeInteger(effectiveSize) || effectiveSize < 0) {
-      throw new Error('invalid PAX entry size');
-    }
     gnuLongName = null;
     nextPax = {};
 
@@ -667,24 +914,34 @@ export async function parseTarGz(
     }
     if (!norm.path) continue;
 
-    if (typeChar === '2' || typeChar === '1') {
-      symlinks.push(norm.path);
+    if (typeChar === '1' || typeChar === '2') {
+      rawSymlinks.push(norm.path);
       continue;
     }
     if (typeChar === '5') {
       continue;
     }
     if (typeChar === '0' || typeChar === '\0') {
+      const lower = norm.path.toLowerCase();
+      if (seenLowerPaths.has(lower)) {
+        throw new Error(`duplicate or case-conflicting archive entry path "${norm.path}"`);
+      }
+      seenLowerPaths.add(lower);
       rawEntries.push({ path: norm.path, data: Buffer.from(data) });
       if (rawEntries.length > maxFiles) {
         throw new Error(`tarball exceeds max file count (${maxFiles})`);
       }
+      continue;
     }
+
+    throw new Error(`forbidden or unsupported tar entry typeflag "${typeChar}" at "${norm.path}"`);
   }
 
   let files = rawEntries;
-  if (stripTopLevelDir && rawEntries.length > 0 && rawEntries.every((e) => e.path.includes('/'))) {
-    const firstSegments = new Set(rawEntries.map((e) => e.path.split('/')[0]));
+  let symlinks = rawSymlinks;
+  const allPaths = [...rawEntries.map((e) => e.path), ...rawSymlinks];
+  if (stripTopLevelDir && allPaths.length > 0 && allPaths.every((p) => p.includes('/'))) {
+    const firstSegments = new Set(allPaths.map((p) => p.split('/')[0]));
     if (firstSegments.size === 1) {
       const top = [...firstSegments][0];
       const prefix = `${top}/`;
@@ -692,6 +949,10 @@ export async function parseTarGz(
         .filter((e) => e.path.startsWith(prefix))
         .map((e) => ({ path: e.path.slice(prefix.length), data: e.data }))
         .filter((e) => e.path.length > 0);
+      symlinks = rawSymlinks
+        .filter((s) => s.startsWith(prefix))
+        .map((s) => s.slice(prefix.length))
+        .filter((s) => s.length > 0);
     }
   }
 
@@ -711,11 +972,25 @@ function isLikelyTextFile(filePath, data) {
   return nonPrintable / sample.length < 0.05;
 }
 
-function checkDepsForWorkspace(deps, fieldName, errors) {
+function checkDepsSection(deps, fieldName, errors, { strictProtocols = false } = {}) {
   if (!isPlainObject(deps)) return;
   for (const [pkg, spec] of Object.entries(deps)) {
-    if (typeof spec === 'string' && /^\s*workspace:/i.test(spec)) {
+    if (typeof spec !== 'string') continue;
+    const trimmed = spec.trim();
+    if (/^workspace:/i.test(trimmed)) {
       errors.push(`package.json ${fieldName}.${pkg}: forbidden workspace dependency "${spec}"`);
+      continue;
+    }
+    if (!strictProtocols) continue;
+    if (/^(?:file|link|https?|git(?:\+[a-z]+)?):/i.test(trimmed)) {
+      errors.push(`package.json ${fieldName}.${pkg}: forbidden non-registry dependency protocol "${spec}"`);
+      continue;
+    }
+    if (/^github:/i.test(trimmed)) {
+      const parsed = parseGithubSource(trimmed);
+      if (!parsed.ok) {
+        errors.push(`package.json ${fieldName}.${pkg}: unpinned or invalid github dependency "${spec}"`);
+      }
     }
   }
 }
@@ -728,6 +1003,12 @@ export function auditPackageEntries({ files, symlinks = [] }, entry, { subdir = 
   const errors = [];
   const warnings = [];
   const suspiciousFeatures = [];
+  let suspiciousFeaturesTruncated = false;
+
+  // Hard-reject ALL symlinks / hardlinks anywhere in the archive.
+  if (symlinks.length > 0) {
+    errors.push(`archive contains forbidden symlink/hardlink entries: ${symlinks.slice(0, 5).join(', ')}`);
+  }
 
   const normSubdir = subdir ? `${subdir.replace(/^\/+|\/+$/g, '')}/` : '';
   const pkgFiles = normSubdir
@@ -736,15 +1017,6 @@ export function auditPackageEntries({ files, symlinks = [] }, entry, { subdir = 
         .map((f) => ({ path: f.path.slice(normSubdir.length), data: f.data }))
     : files;
 
-  if (symlinks.length > 0) {
-    const relevantSymlinks = normSubdir
-      ? symlinks.filter((s) => s.startsWith(normSubdir) || !s.includes('/'))
-      : symlinks;
-    if (relevantSymlinks.length > 0) {
-      errors.push(`archive contains forbidden symlink/hardlink entries: ${relevantSymlinks.slice(0, 5).join(', ')}`);
-    }
-  }
-
   const pkgEntry = pkgFiles.find((f) => f.path === 'package.json');
   if (!pkgEntry) {
     errors.push(
@@ -752,7 +1024,30 @@ export function auditPackageEntries({ files, symlinks = [] }, entry, { subdir = 
         ? `missing package.json inside subdir "${subdir}"`
         : 'missing package.json at repository root',
     );
-    return { ok: false, errors, warnings, suspiciousFeatures, packageJson: null, fileCount: pkgFiles.length, pkgFiles };
+    return {
+      ok: false,
+      errors,
+      warnings,
+      suspiciousFeatures,
+      suspiciousFeaturesTruncated,
+      packageJson: null,
+      fileCount: pkgFiles.length,
+      pkgFiles,
+    };
+  }
+
+  if (pkgEntry.data.includes(0)) {
+    errors.push('package.json contains NUL byte');
+    return {
+      ok: false,
+      errors,
+      warnings,
+      suspiciousFeatures,
+      suspiciousFeaturesTruncated,
+      packageJson: null,
+      fileCount: pkgFiles.length,
+      pkgFiles,
+    };
   }
 
   let pkg;
@@ -760,9 +1055,21 @@ export function auditPackageEntries({ files, symlinks = [] }, entry, { subdir = 
     pkg = JSON.parse(pkgEntry.data.toString('utf8'));
   } catch (err) {
     errors.push(`package.json is not valid JSON: ${err.message}`);
-    return { ok: false, errors, warnings, suspiciousFeatures, packageJson: null, fileCount: pkgFiles.length, pkgFiles };
+    return {
+      ok: false,
+      errors,
+      warnings,
+      suspiciousFeatures,
+      suspiciousFeaturesTruncated,
+      packageJson: null,
+      fileCount: pkgFiles.length,
+      pkgFiles,
+    };
   }
 
+  if (entry.name && pkg.name !== entry.name) {
+    errors.push(`package.json name "${pkg.name}" does not match registry name "${entry.name}"`);
+  }
   if (!isPlainObject(pkg.baocode) || pkg.baocode.type !== 'kernel') {
     errors.push(`package.json baocode.type must be "kernel" (got ${JSON.stringify(pkg.baocode?.type)})`);
   }
@@ -773,22 +1080,43 @@ export function auditPackageEntries({ files, symlinks = [] }, entry, { subdir = 
     errors.push(`package.json version "${pkg.version}" does not match registry version "${entry.version}"`);
   }
 
+  const pushFeature = (item) => {
+    if (suspiciousFeatures.length < MAX_SUSPICIOUS_FEATURES) {
+      suspiciousFeatures.push(item);
+    } else {
+      suspiciousFeaturesTruncated = true;
+    }
+  };
+
   if (isPlainObject(pkg.scripts)) {
     for (const scriptName of Object.keys(pkg.scripts)) {
       if (FORBIDDEN_INSTALL_SCRIPTS.has(scriptName)) {
         errors.push(`package.json scripts.${scriptName} is forbidden for community plugins`);
       } else if (SUSPICIOUS_SCRIPTS.has(scriptName)) {
-        suspiciousFeatures.push({ file: 'package.json', pattern: `script:${scriptName}`, snippet: String(pkg.scripts[scriptName]).slice(0, 120) });
+        pushFeature({ file: 'package.json', pattern: `script:${scriptName}`, snippet: String(pkg.scripts[scriptName]).slice(0, 120) });
       }
     }
   }
 
-  checkDepsForWorkspace(pkg.dependencies, 'dependencies', errors);
-  checkDepsForWorkspace(pkg.devDependencies, 'devDependencies', errors);
-  checkDepsForWorkspace(pkg.peerDependencies, 'peerDependencies', errors);
-  checkDepsForWorkspace(pkg.optionalDependencies, 'optionalDependencies', errors);
+  checkDepsSection(pkg.dependencies, 'dependencies', errors, { strictProtocols: true });
+  checkDepsSection(pkg.optionalDependencies, 'optionalDependencies', errors, { strictProtocols: true });
+  checkDepsSection(pkg.devDependencies, 'devDependencies', errors, { strictProtocols: false });
+  checkDepsSection(pkg.peerDependencies, 'peerDependencies', errors, { strictProtocols: false });
 
   for (const file of pkgFiles) {
+    const baseName = posix.basename(file.path).toLowerCase();
+    if (baseName === 'binding.gyp') {
+      errors.push(`forbidden native build file "${file.path}"`);
+      continue;
+    }
+    if (FORBIDDEN_EXECUTABLE_EXT_RE.test(file.path)) {
+      errors.push(`forbidden executable or native binary file "${file.path}"`);
+      continue;
+    }
+    if (SOURCE_NO_NUL_EXT_RE.test(file.path) && file.data.includes(0)) {
+      errors.push(`source file "${file.path}" contains NUL byte (possible scanner bypass)`);
+      continue;
+    }
     if (!isLikelyTextFile(file.path, file.data)) {
       if (file.data.length > MAX_BINARY_BLOB_BYTES) {
         errors.push(`un-auditable large binary file "${file.path}" (${file.data.length} bytes > ${MAX_BINARY_BLOB_BYTES} bytes)`);
@@ -799,16 +1127,19 @@ export function auditPackageEntries({ files, symlinks = [] }, entry, { subdir = 
     }
 
     const text = file.data.toString('utf8');
-    const bidiMatches = text.match(BIDI_CONTROL_RE);
-    if (bidiMatches) {
-      const codepoints = [...new Set(bidiMatches.map((ch) => `U+${ch.codePointAt(0).toString(16).toUpperCase()}`))];
-      errors.push(`Trojan Source bidirectional Unicode control character(s) (${codepoints.join(', ')}) found in "${file.path}"`);
+    if (posix.extname(file.path).toLowerCase() === '.svg') {
+      errors.push(...validateSvgContent(file.data, file.path));
+    } else {
+      const bidi = findBidiCodepoints(text);
+      if (bidi.length > 0) {
+        errors.push(`Trojan Source bidirectional Unicode control character(s) (${bidi.join(', ')}) found in "${file.path}"`);
+      }
     }
 
     for (const { id, re } of SUSPICIOUS_PATTERNS) {
       const m = text.match(re);
       if (m) {
-        suspiciousFeatures.push({
+        pushFeature({
           file: file.path,
           pattern: id,
           snippet: m[0].slice(0, 120),
@@ -821,21 +1152,62 @@ export function auditPackageEntries({ files, symlinks = [] }, entry, { subdir = 
     ok: errors.length === 0,
     errors,
     warnings,
-    suspiciousFeatures: suspiciousFeatures.slice(0, 80),
+    suspiciousFeatures,
+    suspiciousFeaturesTruncated,
     packageJson: pkg,
     fileCount: pkgFiles.length,
     pkgFiles,
   };
 }
 
-export async function downloadTarball(url, { fetchImpl = fetch, maxBytes = MAX_TARBALL_BYTES, timeoutMs = TARBALL_TIMEOUT_MS } = {}) {
-  const res = await fetchImpl(url, {
-    signal: AbortSignal.timeout(timeoutMs),
-    redirect: 'follow',
-    headers: { 'User-Agent': 'baocode-community-plugin-reviewer' },
-  });
-  if (!res.ok) {
-    throw new Error(`failed to download tarball ${url} (HTTP ${res.status})`);
+function validateTarballUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl));
+  } catch {
+    throw new Error(`invalid tarball URL "${rawUrl}"`);
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`tarball URL must use https: (got "${parsed.protocol}")`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('tarball URL must not contain embedded credentials');
+  }
+  if (!ALLOWED_TARBALL_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error(`tarball redirect/host "${parsed.hostname}" is not in allowlist`);
+  }
+  return parsed.href;
+}
+
+export async function downloadTarball(
+  url,
+  { fetchImpl = fetch, maxBytes = MAX_TARBALL_BYTES, timeoutMs = TARBALL_TIMEOUT_MS, maxRedirects = MAX_TARBALL_REDIRECTS } = {},
+) {
+  let currentUrl = validateTarballUrl(url);
+  let res = null;
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    res = await fetchImpl(currentUrl, {
+      signal: AbortSignal.timeout(timeoutMs),
+      redirect: 'manual',
+      headers: { 'User-Agent': 'baocode-community-plugin-reviewer' },
+    });
+    if ([301, 302, 303, 307, 308].includes(res.status)) {
+      if (hop === maxRedirects) {
+        throw new Error(`tarball exceeded max redirect hops (${maxRedirects})`);
+      }
+      const location = res.headers?.get?.('location');
+      if (!location) {
+        throw new Error(`tarball redirect HTTP ${res.status} missing Location header`);
+      }
+      currentUrl = validateTarballUrl(new URL(location, currentUrl).href);
+      continue;
+    }
+    break;
+  }
+
+  if (!res || !res.ok) {
+    throw new Error(`failed to download tarball ${currentUrl} (HTTP ${res?.status})`);
   }
   const contentLengthHeader = res.headers?.get?.('content-length');
   if (contentLengthHeader) {
@@ -879,6 +1251,7 @@ export async function verifyRemoteEntry(entry, { fetchImpl = fetch } = {}) {
       errors: [`source invalid for remote verification: ${srcParsed.error}`],
       warnings: [],
       suspiciousFeatures: [],
+      suspiciousFeaturesTruncated: false,
       packageJson: null,
       fileCount: 0,
       pkgFiles: [],
@@ -894,6 +1267,7 @@ export async function verifyRemoteEntry(entry, { fetchImpl = fetch } = {}) {
       errors: [`tarball download failed: ${err.message}`],
       warnings: [],
       suspiciousFeatures: [],
+      suspiciousFeaturesTruncated: false,
       packageJson: null,
       fileCount: 0,
       pkgFiles: [],
@@ -909,6 +1283,7 @@ export async function verifyRemoteEntry(entry, { fetchImpl = fetch } = {}) {
       errors: [`tarball extraction/parse failed: ${err.message}`],
       warnings: [],
       suspiciousFeatures: [],
+      suspiciousFeaturesTruncated: false,
       packageJson: null,
       fileCount: 0,
       pkgFiles: [],
@@ -954,6 +1329,192 @@ export function diffEntries(baseIndex, prIndex) {
     }
   }
   return { added, updated, removed, unchanged };
+}
+
+export function buildIndexFieldDiff(diff, { maxBytes = MAX_ASSET_DIFF_BYTES } = {}) {
+  const lines = [];
+  for (const entry of diff?.added || []) {
+    lines.push(`+ ADDED ${entry.id}:`);
+    lines.push(JSON.stringify(canonicalize(entry), null, 2));
+  }
+  for (const entry of diff?.removed || []) {
+    lines.push(`- REMOVED ${entry.id}:`);
+    lines.push(JSON.stringify(canonicalize(entry), null, 2));
+  }
+  for (const item of diff?.updated || []) {
+    const baseCanon = canonicalize(item.base);
+    const prCanon = canonicalize(item.pr);
+    const keys = [...new Set([...Object.keys(baseCanon), ...Object.keys(prCanon)])].sort();
+    lines.push(`~ UPDATED ${item.id}:`);
+    for (const key of keys) {
+      const a = JSON.stringify(baseCanon[key]);
+      const b = JSON.stringify(prCanon[key]);
+      if (a !== b) {
+        lines.push(`  - ${key}: ${a === undefined ? '(unset)' : a}`);
+        lines.push(`  + ${key}: ${b === undefined ? '(unset)' : b}`);
+      }
+    }
+  }
+  if (lines.length === 0) return { content: '(no index.json entry changes)', truncated: false };
+  const t = truncateUtf8(lines.join('\n'), maxBytes);
+  return { content: t.text, truncated: t.truncated };
+}
+
+/**
+ * Computes a compact unified-style line diff between two text strings.
+ */
+function buildUnifiedTextDiff(oldText, newText, { context = 3 } = {}) {
+  const a = String(oldText ?? '').split(/\r?\n/);
+  const b = String(newText ?? '').split(/\r?\n/);
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length - 1;
+  let endB = b.length - 1;
+  while (endA >= start && endB >= start && a[endA] === b[endB]) {
+    endA--;
+    endB--;
+  }
+  if (start > endA && start > endB) return '';
+
+  const preStart = Math.max(0, start - context);
+  const postEndA = Math.min(a.length - 1, endA + context);
+  const postEndB = Math.min(b.length - 1, endB + context);
+  const out = [`@@ -${preStart + 1},${postEndA - preStart + 1} +${preStart + 1},${postEndB - preStart + 1} @@`];
+  for (let i = preStart; i < start; i++) out.push(` ${a[i]}`);
+  for (let i = start; i <= endA; i++) out.push(`-${a[i]}`);
+  for (let i = start; i <= endB; i++) out.push(`+${b[i]}`);
+  for (let i = endA + 1; i <= postEndA; i++) out.push(` ${a[i]}`);
+  return out.join('\n');
+}
+
+/**
+ * Exact tree-to-tree diff between two verified tarball package file lists (already scoped to `subdir`).
+ * Marks `truncated: true` if any content is clipped or omitted.
+ */
+export function buildTreeDiff(oldFiles, newFiles, { maxBytes = MAX_DIFF_BYTES } = {}) {
+  const oldMap = new Map(oldFiles.map((f) => [f.path, f.data]));
+  const newMap = new Map(newFiles.map((f) => [f.path, f.data]));
+  const allPaths = [...new Set([...oldMap.keys(), ...newMap.keys()])].sort();
+
+  const chunks = [];
+  let bytesUsed = 0;
+  let truncated = false;
+  const omitted = [];
+
+  for (const path of allPaths) {
+    const prev = oldMap.get(path);
+    const next = newMap.get(path);
+    let block = '';
+
+    if (!prev && next) {
+      if (isLikelyTextFile(path, next)) {
+        const body = next.toString('utf8').split(/\r?\n/).map((l) => `+${l}`).join('\n');
+        block = `diff --git a/${path} b/${path}\nnew file\n${body}`;
+      } else {
+        block = `diff --git a/${path} b/${path}\nnew binary file (${next.length} bytes)`;
+      }
+    } else if (prev && !next) {
+      block = `diff --git a/${path} b/${path}\ndeleted file (${prev.length} bytes)`;
+    } else if (prev && next && !prev.equals(next)) {
+      if (isLikelyTextFile(path, prev) && isLikelyTextFile(path, next)) {
+        const hunk = buildUnifiedTextDiff(prev.toString('utf8'), next.toString('utf8'));
+        block = `diff --git a/${path} b/${path}\n${hunk}`;
+      } else {
+        block = `diff --git a/${path} b/${path}\nbinary file changed (${prev.length} -> ${next.length} bytes)`;
+      }
+    } else {
+      continue;
+    }
+
+    const blockBytes = Buffer.byteLength(block, 'utf8') + 2;
+    if (bytesUsed + blockBytes > maxBytes) {
+      truncated = true;
+      omitted.push(path);
+      continue;
+    }
+    chunks.push(block);
+    bytesUsed += blockBytes;
+  }
+
+  if (chunks.length === 0 && !truncated) {
+    return { content: '(no file differences inside package subdir)', truncated: false };
+  }
+  if (omitted.length > 0) {
+    chunks.push(`... [truncated: ${omitted.length} file(s) omitted: ${omitted.slice(0, 20).join(', ')}]`);
+  }
+  return { content: chunks.join('\n\n'), truncated };
+}
+
+export function summarizePackageFiles(pkgFiles, maxBytes = MAX_SOURCE_SUMMARY_BYTES) {
+  const fileListTruncated = pkgFiles.length > 120;
+  const lines = ['Files:', ...pkgFiles.slice(0, 120).map((f) => `- ${f.path} (${f.data.length}B)`), ''];
+  if (fileListTruncated) {
+    lines.push(`... [${pkgFiles.length - 120} more file(s) omitted from listing]`, '');
+  }
+  const priority = [...pkgFiles]
+    .filter((f) => isLikelyTextFile(f.path, f.data))
+    .sort((a, b) => {
+      const score = (p) => (p === 'package.json' ? 0 : /^(?:src|lib|index)\b/i.test(p) ? 1 : /\.m?[jt]s$/i.test(p) ? 2 : 3);
+      return score(a.path) - score(b.path) || a.path.localeCompare(b.path);
+    });
+
+  let truncated = fileListTruncated;
+  let currentBytes = Buffer.byteLength(lines.join('\n'), 'utf8');
+  const omitted = [];
+
+  for (const file of priority) {
+    const chunk = `--- ${file.path} ---\n${file.data.toString('utf8')}\n`;
+    const chunkBytes = Buffer.byteLength(chunk, 'utf8') + 1;
+    if (currentBytes + chunkBytes > maxBytes) {
+      truncated = true;
+      omitted.push(file.path);
+      continue;
+    }
+    lines.push(chunk);
+    currentBytes += chunkBytes;
+  }
+  if (omitted.length > 0) {
+    lines.push(`... [truncated: ${omitted.length} file(s) omitted: ${omitted.slice(0, 20).join(', ')}]`);
+  }
+  return { content: lines.join('\n'), truncated };
+}
+
+export function buildAssetDiffContext(assetChanges, { maxBytes = MAX_ASSET_DIFF_BYTES } = {}) {
+  if (!assetChanges || assetChanges.length === 0) {
+    return { content: '', truncated: false };
+  }
+  const chunks = [];
+  let bytesUsed = 0;
+  let truncated = false;
+  const omitted = [];
+
+  for (const item of assetChanges) {
+    let block = '';
+    if (item.removed) {
+      block = `--- asset ${item.path} (REMOVED, ${item.oldBytes?.length ?? 0}B) ---`;
+    } else if (item.isText) {
+      if (item.oldBytes) {
+        const hunk = buildUnifiedTextDiff(item.oldBytes.toString('utf8'), item.newBytes.toString('utf8'));
+        block = `--- asset ${item.path} (MODIFIED) ---\n${hunk || '(no line changes)'}`;
+      } else {
+        block = `--- asset ${item.path} (ADDED) ---\n${item.newBytes.toString('utf8')}`;
+      }
+    } else {
+      block = `--- asset ${item.path} (BINARY ${item.oldBytes ? 'MODIFIED' : 'ADDED'}, ${item.oldBytes?.length ?? 0} -> ${item.newBytes?.length ?? 0}B) ---`;
+    }
+    const blockBytes = Buffer.byteLength(block, 'utf8') + 2;
+    if (bytesUsed + blockBytes > maxBytes) {
+      truncated = true;
+      omitted.push(item.path);
+      continue;
+    }
+    chunks.push(block);
+    bytesUsed += blockBytes;
+  }
+  if (omitted.length > 0) {
+    chunks.push(`... [truncated: ${omitted.length} asset diff(s) omitted: ${omitted.join(', ')}]`);
+  }
+  return { content: chunks.join('\n\n'), truncated };
 }
 
 function isBlockedIpv4(ip) {
@@ -1074,6 +1635,8 @@ export function hasBlockingFinding(aiReview) {
 
 /**
  * Evaluates all 6 strict auto-merge gates. Returns `{ allowed, checks, reasons }`.
+ * Fails closed on missing base branch, non-main target, TOCTOU mismatch, cross-plugin
+ * asset collisions, subdir/ownership tampering, or ANY AI review context truncation.
  */
 export function evaluateAutoMerge({
   validationOk,
@@ -1085,15 +1648,26 @@ export function evaluateAutoMerge({
   prIndex,
   prState = 'open',
   prDraft = false,
+  prBaseRef = '',
+  prBaseRepo = '',
+  expectedRepo = REPO_DEFAULT,
   filesTruncated = false,
+  contextTruncated = false,
+  toctouMismatch = false,
 }) {
   const reasons = [];
   const allFiles = Array.isArray(changedFiles) ? changedFiles : [];
   const prLoginLower = String(prAuthor || '').trim().toLowerCase();
 
-  // Gate 1: All static + remote tarball validation passed.
-  const gate1 = Boolean(validationOk);
-  if (!gate1) reasons.push('静态校验或远端 tarball 校验未通过');
+  // Gate 1: All static + remote tarball validation passed & target branch is main.
+  const baseRefOk = prBaseRef === 'main';
+  const baseRepoOk =
+    Boolean(prBaseRepo) && String(prBaseRepo).toLowerCase() === String(expectedRepo).toLowerCase();
+  const gate1 = Boolean(validationOk) && baseRefOk && baseRepoOk && !toctouMismatch;
+  if (!validationOk) reasons.push('静态校验或远端 tarball 校验未通过');
+  if (!baseRefOk) reasons.push(`目标分支必须为 "main"（当前为 ${JSON.stringify(prBaseRef)}）`);
+  if (!baseRepoOk) reasons.push(`目标仓库不匹配 "${expectedRepo}"（当前为 ${JSON.stringify(prBaseRepo)}）`);
+  if (toctouMismatch) reasons.push('PR head/base SHA 或文件列表在检查期间发生变化（TOCTOU）');
 
   // Gate 2: Every changed file is strictly under site/community-plugins/.
   const outsideFiles = allFiles.filter((f) => !f.startsWith(COMMUNITY_PLUGINS_PREFIX));
@@ -1104,7 +1678,7 @@ export function evaluateAutoMerge({
     reasons.push(`PR 修改了目录外文件：${outsideFiles.slice(0, 5).join(', ')}`);
   }
 
-  // Gate 3: Only updates to already-listed plugins (no adds, no removes, no id/author/repository tampering).
+  // Gate 3: Only updates to already-listed plugins (no adds, removes, or id/author/repository/subdir/external feedbackIssue tampering).
   const added = diff?.added || [];
   const removed = diff?.removed || [];
   const updated = diff?.updated || [];
@@ -1114,9 +1688,21 @@ export function evaluateAutoMerge({
     if (item.base.id !== item.pr.id) tamperedEntries.push(`${item.id}: id changed`);
     if (item.base.author !== item.pr.author) tamperedEntries.push(`${item.id}: author changed`);
     if (item.base.repository !== item.pr.repository) tamperedEntries.push(`${item.id}: repository changed`);
+    const oldSrc = parseGithubSource(item.base.source);
+    const newSrc = parseGithubSource(item.pr.source);
+    if (oldSrc.ok && newSrc.ok && oldSrc.subdir !== newSrc.subdir) {
+      tamperedEntries.push(`${item.id}: source subdir changed ("${oldSrc.subdir}" -> "${newSrc.subdir}")`);
+    }
+    if (item.pr.feedbackIssue !== undefined) {
+      const repoParsed = parseRepositoryUrl(item.base.repository);
+      if (!isFeedbackRepoAllowed(item.pr.feedbackIssue, repoParsed, expectedRepo)) {
+        tamperedEntries.push(
+          `${item.id}: feedbackIssue targets external repo "${item.pr.feedbackIssue?.owner}/${item.pr.feedbackIssue?.repo}"`,
+        );
+      }
+    }
   }
 
-  // Identify plugins whose referenced assets were touched (handles asset-only updates).
   const indexTouched = allFiles.includes(`${COMMUNITY_PLUGINS_PREFIX}index.json`);
   const assetTouchedPlugins = [];
   for (const baseEntry of basePlugins) {
@@ -1138,7 +1724,7 @@ export function evaluateAutoMerge({
     effectiveTargets.length > 0;
   if (added.length > 0) reasons.push(`包含新增插件（${added.map((e) => e.id).join(', ')}），需人工审核`);
   if (removed.length > 0) reasons.push(`包含删除插件（${removed.map((e) => e.id).join(', ')}），需人工审核`);
-  if (tamperedEntries.length > 0) reasons.push(`核心归属字段被修改（${tamperedEntries.join('; ')}），需人工审核`);
+  if (tamperedEntries.length > 0) reasons.push(`核心归属或边界字段被修改（${tamperedEntries.join('; ')}），需人工审核`);
   if (effectiveTargets.length === 0) reasons.push('未识别到已收录插件的有效更新');
 
   // Gate 4: PR submitter strictly matches registered baseEntry.author (case-insensitive).
@@ -1151,31 +1737,55 @@ export function evaluateAutoMerge({
     reasons.push(`PR 提交者 "${prAuthor || 'unknown'}" 与插件注册作者不匹配（${expected || '无目标条目'}）`);
   }
 
-  // Gate 5: Only modified that author's own entry and its referenced icons/ or docs/ files.
-  const allowedAssetPaths = new Set();
-  for (const t of effectiveTargets) {
-    for (const p of collectEntryAssetPaths(t.base)) allowedAssetPaths.add(p);
-    for (const p of collectEntryAssetPaths(t.pr)) allowedAssetPaths.add(p);
+  // Gate 5: Only modified that author's own entry and its owned icons/docs files;
+  // strictly exclude ALL assets referenced by any other plugin in baseIndex.
+  const targetIds = new Set(effectiveTargets.map((t) => t.base.id));
+  const otherPluginAssetsLower = new Set();
+  for (const baseEntry of basePlugins) {
+    if (targetIds.has(baseEntry.id)) continue;
+    for (const p of collectEntryAssetPaths(baseEntry)) {
+      otherPluginAssetsLower.add(p.toLowerCase());
+    }
   }
+
+  const allowedAssetPathsLower = new Set();
+  for (const t of effectiveTargets) {
+    for (const p of collectEntryAssetPaths(t.base)) {
+      if (!otherPluginAssetsLower.has(p.toLowerCase())) {
+        allowedAssetPathsLower.add(p.toLowerCase());
+      }
+    }
+    for (const p of collectEntryAssetPaths(t.pr)) {
+      const sub = p.slice(COMMUNITY_PLUGINS_PREFIX.length);
+      const isOwnedByTarget =
+        isPluginOwnedAssetPath(t.base.id, 'icons', sub) || isPluginOwnedAssetPath(t.base.id, 'docs', sub);
+      if (isOwnedByTarget && !otherPluginAssetsLower.has(p.toLowerCase())) {
+        allowedAssetPathsLower.add(p.toLowerCase());
+      }
+    }
+  }
+
   const unauthorizedFiles = allFiles.filter((f) => {
-    if (f === `${COMMUNITY_PLUGINS_PREFIX}index.json`) return !indexTouched ? true : false;
-    return !allowedAssetPaths.has(f);
+    if (f === `${COMMUNITY_PLUGINS_PREFIX}index.json`) return !indexTouched;
+    return otherPluginAssetsLower.has(f.toLowerCase()) || !allowedAssetPathsLower.has(f.toLowerCase());
   });
   const gate5 = gate2 && effectiveTargets.length > 0 && unauthorizedFiles.length === 0;
   if (unauthorizedFiles.length > 0) {
-    reasons.push(`包含非本人插件所属或未引用的文件：${unauthorizedFiles.slice(0, 5).join(', ')}`);
+    reasons.push(`包含非本人插件所属、跨插件冲突或未引用的文件：${unauthorizedFiles.slice(0, 5).join(', ')}`);
   }
 
-  // Gate 6: AI review returned verdict === "approve" with no P0/P1 findings (and PR open & non-draft).
+  // Gate 6: AI review returned verdict === "approve" with no P0/P1 findings, no truncation, and PR open & non-draft.
   const blockingFindings = hasBlockingFinding(aiReview);
   const gate6 =
     prState === 'open' &&
     !prDraft &&
+    !contextTruncated &&
     aiReview?.status === 'completed' &&
     aiReview?.verdict === 'approve' &&
     !blockingFindings;
   if (prState !== 'open') reasons.push(`PR 状态为 "${prState}"，不能自动合并`);
   if (prDraft) reasons.push('PR 为 Draft 状态，不能自动合并');
+  if (contextTruncated) reasons.push('审查上下文发生截断（diff/源码/资产/特征提示超出预算），已 fail-closed 降级人工审核');
   if (aiReview?.status !== 'completed') {
     reasons.push(
       aiReview?.status === 'skipped_no_api_key'
@@ -1203,24 +1813,30 @@ export function evaluateAutoMerge({
   };
 }
 
-function buildAiReviewPrompt({ pr, diff, entryReports, sourceContexts }) {
+export function buildAiReviewPrompt({ pr, diff, entryReports, indexDiffText = '', assetDiffText = '', sourceContexts = [] }) {
   const sections = [
     `PR #${pr.number}: ${pr.title || ''}`,
     `Author: ${pr.user?.login || 'unknown'}`,
+    `Base: ${pr.base?.repo?.full_name || ''}:${pr.base?.ref || ''}`,
     `Head SHA: ${pr.head?.sha || ''}`,
-    `Body:\n${truncateUtf8(pr.body || '(empty)', 4096)}`,
+    `Body:\n${truncateUtf8(pr.body || '(empty)', 4096).text}`,
     '',
-    `Registry Diff Summary:`,
+    'Registry Diff Summary:',
     `- Added: ${(diff.added || []).map((e) => e.id).join(', ') || '(none)'}`,
     `- Updated: ${(diff.updated || []).map((u) => `${u.id} (${u.base.version}@${u.base.commit?.slice(0, 8)} -> ${u.pr.version}@${u.pr.commit?.slice(0, 8)})`).join(', ') || '(none)'}`,
     `- Removed: ${(diff.removed || []).map((e) => e.id).join(', ') || '(none)'}`,
     '',
+    'Normalized index.json Field Diff:',
+    indexDiffText || '(none)',
+    '',
+    ...(assetDiffText ? ['Changed Registry Assets (docs/icons):', assetDiffText, ''] : []),
     'Static Tarball Findings:',
     JSON.stringify(
       entryReports.map((r) => ({
         id: r.id,
         fileCount: r.fileCount,
         warnings: r.warnings,
+        suspiciousFeaturesTruncated: Boolean(r.suspiciousFeaturesTruncated),
         suspiciousFeatures: r.suspiciousFeatures,
       })),
       null,
@@ -1228,7 +1844,9 @@ function buildAiReviewPrompt({ pr, diff, entryReports, sourceContexts }) {
     ),
     '',
     'Source / Diff Payloads:',
-    ...sourceContexts.map((sc) => `=== ${sc.id} (${sc.kind}) ===\n${sc.content}`),
+    ...(sourceContexts.length > 0
+      ? sourceContexts.map((sc) => `=== ${sc.id} (${sc.kind}) ===\n${sc.content}`)
+      : ['(no package source changes)']),
   ];
 
   const safeData = neutralizeDelimiter(sections.join('\n'), 'UNTRUSTED_PLUGIN_DATA');
@@ -1245,7 +1863,7 @@ function buildAiReviewPrompt({ pr, diff, entryReports, sourceContexts }) {
       '4. Trojan Source / obfuscated payloads (bidi chars, base64/hex encoded code, eval/new Function, minified opaque blobs).',
       '5. Weakening security boundaries (disabling TLS verify, sandbox/permission checks, MCP isolation, or user trust gates).',
       '6. Capability mismatch (code behavior exceeds declared capabilities/docs in a risky or deceptive way).',
-      '7. Misleading version bump / breaking or malicious behavior changes (undocumented high-risk behavior shifts).',
+      '7. Misleading version bump / breaking or malicious behavior changes (undocumented high-risk behavior shifts, phishing in descriptions/docs/feedbackIssue).',
       'Severity scale: P0 (critical/malicious), P1 (high risk/blocking), P2 (moderate concern), P3 (minor/informational).',
       'Return ONLY a single strict JSON object with no extra text:',
       '{"verdict":"approve|reject","summary":"简明中文总结（含关键安全结论）","findings":[{"severity":"P0|P1|P2|P3","file":"path","message":"concise finding"}]}',
@@ -1284,6 +1902,7 @@ export async function runAiSecurityReview(context, { env = process.env, fetchImp
   try {
     const res = await fetchImpl(`${safeBaseUrl}/chat/completions`, {
       method: 'POST',
+      redirect: 'error',
       signal: AbortSignal.timeout(AI_TIMEOUT_MS),
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -1336,6 +1955,7 @@ async function githubRequest(path, { method = 'GET', body = null, accept = 'appl
     if (body !== null) headers['Content-Type'] = 'application/json';
     const res = await fetch(`https://api.github.com${path}`, {
       method,
+      redirect: 'error',
       signal: AbortSignal.timeout(30_000),
       headers,
       body: body !== null ? JSON.stringify(body) : undefined,
@@ -1363,11 +1983,11 @@ async function githubRequest(path, { method = 'GET', body = null, accept = 'appl
   return rawText ? stdout : stdout ? JSON.parse(stdout) : null;
 }
 
-async function fetchPrFilesAll(repo, prNumber) {
+async function fetchPrFilesAll(repo, prNumber, gh = githubRequest) {
   const all = [];
   let truncated = false;
   for (let page = 1; page <= MAX_PR_FILES_PAGES; page++) {
-    const batch = await githubRequest(`/repos/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`);
+    const batch = await gh(`/repos/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`);
     if (!Array.isArray(batch)) break;
     all.push(...batch);
     if (batch.length < 100) break;
@@ -1376,11 +1996,14 @@ async function fetchPrFilesAll(repo, prNumber) {
   return { files: all, truncated };
 }
 
-async function fetchRepoFileAtRef(repo, filePath, ref) {
+async function fetchRepoFileAtRef(repo, filePath, ref, gh = githubRequest) {
   const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
-  const data = await githubRequest(`/repos/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`);
+  const data = await gh(`/repos/${repo}/contents/${encodedPath}?ref=${encodeURIComponent(ref)}`);
   if (!isPlainObject(data) || data.type !== 'file') {
     throw new Error(`PR file "${filePath}" is not a regular file (type: ${data?.type})`);
+  }
+  if (typeof data.size === 'number' && data.size > 1024 * 1024) {
+    throw new Error(`PR file "${filePath}" exceeds 1 MB limit (${data.size} bytes)`);
   }
   if (data.encoding !== 'base64' || typeof data.content !== 'string') {
     throw new Error(`PR file "${filePath}" exceeds inline content limits or has unexpected encoding`);
@@ -1388,55 +2011,12 @@ async function fetchRepoFileAtRef(repo, filePath, ref) {
   return Buffer.from(data.content.replace(/\s+/g, ''), 'base64');
 }
 
-function summarizePackageFiles(pkgFiles, maxBytes = MAX_SOURCE_SUMMARY_BYTES) {
-  const lines = ['Files:', ...pkgFiles.slice(0, 120).map((f) => `- ${f.path} (${f.data.length}B)`), ''];
-  const priority = [...pkgFiles]
-    .filter((f) => isLikelyTextFile(f.path, f.data))
-    .sort((a, b) => {
-      const score = (p) => (p === 'package.json' ? 0 : /^(?:src|lib|index)\b/i.test(p) ? 1 : /\.m?[jt]s$/i.test(p) ? 2 : 3);
-      return score(a.path) - score(b.path) || a.path.localeCompare(b.path);
-    });
-  for (const file of priority) {
-    const chunk = `--- ${file.path} ---\n${file.data.toString('utf8')}\n`;
-    if (Buffer.byteLength(lines.join('\n') + chunk, 'utf8') > maxBytes) break;
-    lines.push(chunk);
-  }
-  return truncateUtf8(lines.join('\n'), maxBytes);
-}
-
-function summarizeTarballDelta(oldFiles, newFiles, maxBytes = MAX_DIFF_BYTES) {
-  const oldMap = new Map(oldFiles.map((f) => [f.path, f.data]));
-  const newMap = new Map(newFiles.map((f) => [f.path, f.data]));
-  const lines = ['Tarball delta summary (fallback):'];
-  for (const [path, data] of newMap.entries()) {
-    const prev = oldMap.get(path);
-    if (!prev) {
-      lines.push(`+ ADDED ${path} (${data.length}B)`);
-      if (isLikelyTextFile(path, data)) {
-        lines.push(truncateUtf8(data.toString('utf8'), 4096));
-      }
-    } else if (!prev.equals(data)) {
-      lines.push(`~ MODIFIED ${path} (${prev.length}B -> ${data.length}B)`);
-      if (isLikelyTextFile(path, data)) {
-        lines.push(truncateUtf8(data.toString('utf8'), 4096));
-      }
-    }
-    if (Buffer.byteLength(lines.join('\n'), 'utf8') >= maxBytes) break;
-  }
-  for (const path of oldMap.keys()) {
-    if (!newMap.has(path)) {
-      lines.push(`- REMOVED ${path}`);
-    }
-  }
-  return truncateUtf8(lines.join('\n'), maxBytes);
-}
-
 export function renderReviewComment({ pr, validation, remoteReports, diff, aiReview, autoMerge, mergeResult }) {
   const lines = [
     STICKY_MARKER,
     `## 社区插件自动审核报告 / Community Plugin Review Report`,
     '',
-    `- **PR**: #${pr.number} by \`@${pr.user?.login || 'unknown'}\` (\`${(pr.head?.sha || '').slice(0, 12)}\`)`,
+    `- **PR**: #${pr.number} by \`@${pr.user?.login || 'unknown'}\` (\`${(pr.head?.sha || '').slice(0, 12)}\` → \`${pr.base?.ref || '?'}\`)`,
     `- **静态 + 远端校验 / Validation**: ${validation.ok ? '✅ 通过 / Passed' : '❌ 失败 / Failed'}`,
   ];
 
@@ -1457,11 +2037,15 @@ export function renderReviewComment({ pr, validation, remoteReports, diff, aiRev
         : `❌ Reject (\`${aiReview.model}\`)`
       : aiReview.status === 'skipped_no_api_key'
         ? '⏭️ 跳过 / Skipped (`skipped_no_api_key`，等待人工审核)'
-        : `⚠️ 异常 / Error (\`${aiReview.status}\`)`;
+        : aiReview.status === 'skipped_validation_failed'
+          ? '⏭️ 跳过 / Skipped（前置校验未通过）'
+          : `⚠️ 异常 / Error (\`${aiReview.status}\`)`;
   lines.push(`- **AI 安全审核 / AI Security Review**: ${aiLabel}`);
 
   if (mergeResult?.merged) {
     lines.push(`- **自动合并 / Auto-Merge**: ✅ 已 squash 合并（\`${(mergeResult.sha || '').slice(0, 12)}\`）`);
+  } else if (mergeResult?.attempted && !mergeResult?.merged) {
+    lines.push(`- **自动合并 / Auto-Merge**: ❌ 自动合并失败（${mergeResult.error || 'unknown error'}）`);
   } else if (autoMerge.allowed) {
     lines.push(`- **自动合并 / Auto-Merge**: ✅ 满足全部 6 条门禁`);
   } else {
@@ -1477,7 +2061,9 @@ export function renderReviewComment({ pr, validation, remoteReports, diff, aiRev
     lines.push('', '### 静态扫描提示 / Static Scan Notes', '');
     for (const r of remoteReports) {
       if (r.warnings.length === 0 && r.suspiciousFeatures.length === 0) continue;
-      lines.push(`- **\`${r.id}\`**: ${r.fileCount} files, ${r.warnings.length} warning(s), ${r.suspiciousFeatures.length} feature hint(s)`);
+      lines.push(
+        `- **\`${r.id}\`**: ${r.fileCount} files, ${r.warnings.length} warning(s), ${r.suspiciousFeatures.length}${r.suspiciousFeaturesTruncated ? '+' : ''} feature hint(s)`,
+      );
     }
   }
 
@@ -1491,12 +2077,12 @@ export function renderReviewComment({ pr, validation, remoteReports, diff, aiRev
 
   lines.push('', '### 自动合并 6 条门禁 / Auto-Merge Gates', '');
   const gateLabels = [
-    ['validationPassed', '1. 静态 + 远端 tarball 校验通过 / Static & remote checks pass'],
+    ['validationPassed', '1. 静态 + 远端校验通过、目标为 `main` 且无 TOCTOU / Static, remote, base & TOCTOU pass'],
     ['onlyCommunityPluginsDir', '2. 仅修改 `site/community-plugins/` / Only registry directory touched'],
-    ['onlyExistingPluginUpdates', '3. 仅更新已收录插件且未改归属 / Existing plugin update only (no tampering)'],
+    ['onlyExistingPluginUpdates', '3. 仅更新已收录插件且未改归属或 subdir / Existing plugin update only (no tampering)'],
     ['authorMatchesRegistry', '4. 提交者严格匹配注册作者 / Submitter matches registered author'],
-    ['onlyOwnedEntryAndAssets', '5. 仅修改本人插件条目及资源 / Only owned entry and its icons/docs touched'],
-    ['aiApprovedWithoutBlocking', '6. AI 审核 Approve 且无 P0/P1 / AI approve with no P0/P1 findings'],
+    ['onlyOwnedEntryAndAssets', '5. 仅修改本人插件条目及自有资源 / Only owned entry and assets touched'],
+    ['aiApprovedWithoutBlocking', '6. 无截断且 AI 审核 Approve（无 P0/P1）/ No truncation & AI approve with no P0/P1'],
   ];
   for (const [key, label] of gateLabels) {
     lines.push(`- ${autoMerge.checks[key] ? '✅' : '❌'} ${label}`);
@@ -1509,19 +2095,32 @@ export function renderReviewComment({ pr, validation, remoteReports, diff, aiRev
   return lines.join('\n');
 }
 
-async function upsertPrComment(repo, prNumber, body) {
-  const comments = await githubRequest(`/repos/${repo}/issues/${prNumber}/comments?per_page=100`);
-  const existing = Array.isArray(comments)
-    ? comments.find((c) => typeof c.body === 'string' && c.body.includes(STICKY_MARKER))
-    : null;
+export async function upsertPrComment(repo, prNumber, body, gh = githubRequest) {
+  let existing = null;
+  for (let page = 1; page <= MAX_COMMENT_PAGES; page++) {
+    const comments = await gh(`/repos/${repo}/issues/${prNumber}/comments?per_page=100&page=${page}`);
+    if (!Array.isArray(comments) || comments.length === 0) break;
+    const match = comments.find(
+      (c) =>
+        c?.user?.login?.toLowerCase() === BOT_COMMENT_AUTHOR &&
+        typeof c.body === 'string' &&
+        c.body.includes(STICKY_MARKER),
+    );
+    if (match) {
+      existing = match;
+      break;
+    }
+    if (comments.length < 100) break;
+  }
+
   if (existing) {
-    await githubRequest(`/repos/${repo}/issues/comments/${existing.id}`, {
+    await gh(`/repos/${repo}/issues/comments/${existing.id}`, {
       method: 'PATCH',
       body: { body },
     });
     return { updated: true, id: existing.id };
   }
-  const created = await githubRequest(`/repos/${repo}/issues/${prNumber}/comments`, {
+  const created = await gh(`/repos/${repo}/issues/${prNumber}/comments`, {
     method: 'POST',
     body: { body },
   });
@@ -1549,18 +2148,34 @@ export async function reviewPr({
   baseDir = DEFAULT_BASE_DIR,
   postComment = false,
   autoMerge = false,
+  githubRequestImpl = githubRequest,
+  fetchImpl = fetch,
+  verifyRemoteEntryImpl = null,
+  env = process.env,
 }) {
   const num = Number(prNumber);
   if (!Number.isInteger(num) || num <= 0) {
     throw new Error(`Invalid --pr number: ${prNumber}`);
   }
+  const verifyRemote = verifyRemoteEntryImpl ?? ((entry) => verifyRemoteEntry(entry, { fetchImpl }));
 
   const baseIndexPath = join(baseDir, 'index.json');
   const baseIndex = JSON.parse(readFileSync(baseIndexPath, 'utf8'));
-  const pr = await githubRequest(`/repos/${repo}/pulls/${num}`);
-  const { files: prFiles, truncated: filesTruncated } = await fetchPrFilesAll(repo, num);
+  const pr = await githubRequestImpl(`/repos/${repo}/pulls/${num}`);
+  const { files: prFiles, truncated: filesTruncated } = await fetchPrFilesAll(repo, num, githubRequestImpl);
 
-  // Include both current filename and previous_filename (for renames) in scope checks.
+  // TOCTOU check: re-fetch PR and confirm head/base SHA and changed_files count are unchanged.
+  const prAfter = await githubRequestImpl(`/repos/${repo}/pulls/${num}`);
+  const toctouMismatch =
+    prAfter.head?.sha !== pr.head?.sha ||
+    prAfter.base?.sha !== pr.base?.sha ||
+    prAfter.base?.ref !== pr.base?.ref ||
+    (typeof pr.changed_files === 'number' && prFiles.length !== pr.changed_files) ||
+    (typeof prAfter.changed_files === 'number' && prFiles.length !== prAfter.changed_files);
+
+  const prBaseRef = pr.base?.ref || '';
+  const prBaseRepo = pr.base?.repo?.full_name || '';
+
   const changedPathsSet = new Set();
   for (const f of prFiles) {
     if (f.filename) changedPathsSet.add(f.filename);
@@ -1571,12 +2186,23 @@ export async function reviewPr({
 
   const tempDir = mkdtempSync(join(tmpdir(), 'baocode-plugin-review-'));
   let prIndex = null;
-  let validation = { ok: false, errors: [] };
+  const validation = { ok: false, errors: [] };
   const remoteReports = [];
   const sourceContexts = [];
+  const assetChanges = [];
   let diff = { added: [], updated: [], removed: [], unchanged: [] };
+  let contextTruncated = false;
 
   try {
+    if (prBaseRef !== 'main') {
+      validation.errors.push(`PR base branch must be "main" (got ${JSON.stringify(prBaseRef)})`);
+    }
+    if (prBaseRepo.toLowerCase() !== repo.toLowerCase()) {
+      validation.errors.push(`PR base repo must be "${repo}" (got ${JSON.stringify(prBaseRepo)})`);
+    }
+    if (toctouMismatch) {
+      validation.errors.push('PR head/base SHA or changed_files count changed while fetching PR files (TOCTOU)');
+    }
     if (outsideFiles.length > 0) {
       validation.errors.push(
         `PR modifies files outside ${COMMUNITY_PLUGINS_PREFIX}: ${outsideFiles.slice(0, 10).join(', ')}`,
@@ -1592,20 +2218,49 @@ export async function reviewPr({
     // Apply only files strictly inside site/community-plugins/ via GitHub API (never git checkout PR).
     for (const f of prFiles) {
       if (f.previous_filename && f.previous_filename.startsWith(COMMUNITY_PLUGINS_PREFIX)) {
-        const subPrev = assertSafeSnapshotPath(f.previous_filename);
-        const targetPrev = join(tempDir, subPrev);
-        if (existsSync(targetPrev)) rmSync(targetPrev, { force: true });
+        try {
+          const subPrev = assertSafeSnapshotPath(f.previous_filename);
+          const targetPrev = join(tempDir, subPrev);
+          if (existsSync(targetPrev)) rmSync(targetPrev, { force: true });
+        } catch (err) {
+          validation.errors.push(err.message);
+        }
       }
       if (!f.filename || !f.filename.startsWith(COMMUNITY_PLUGINS_PREFIX)) continue;
-      const sub = assertSafeSnapshotPath(f.filename);
-      const target = join(tempDir, sub);
-      if (f.status === 'removed') {
-        if (existsSync(target)) rmSync(target, { force: true });
+
+      let sub;
+      try {
+        sub = assertSafeSnapshotPath(f.filename);
+      } catch (err) {
+        validation.errors.push(err.message);
         continue;
       }
-      const bytes = await fetchRepoFileAtRef(repo, f.filename, pr.head.sha);
+      const target = join(tempDir, sub);
+      const oldBytes = existsSync(target) && lstatSync(target).isFile() ? readFileSync(target) : null;
+
+      if (f.status === 'removed') {
+        if (existsSync(target)) rmSync(target, { force: true });
+        if (sub !== 'index.json') {
+          assetChanges.push({ path: f.filename, removed: true, oldBytes, newBytes: null, isText: false });
+        }
+        continue;
+      }
+
+      let bytes;
+      try {
+        bytes = await fetchRepoFileAtRef(repo, f.filename, pr.head.sha, githubRequestImpl);
+      } catch (err) {
+        validation.errors.push(`failed to fetch PR file "${f.filename}": ${err.message}`);
+        continue;
+      }
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, bytes);
+
+      if (sub !== 'index.json') {
+        const ext = posix.extname(sub).toLowerCase();
+        const isText = (ext === '.md' || ext === '.svg') && isLikelyTextFile(sub, bytes);
+        assetChanges.push({ path: f.filename, removed: false, oldBytes, newBytes: bytes, isText });
+      }
     }
 
     const prIndexPath = join(tempDir, 'index.json');
@@ -1616,64 +2271,74 @@ export async function reviewPr({
     }
 
     if (prIndex) {
-      const staticRes = validateIndex(prIndex, { baseDir: tempDir });
+      const staticRes = validateIndex(prIndex, { baseDir: tempDir, repo });
       validation.errors.push(...staticRes.errors);
 
       diff = diffEntries(baseIndex, prIndex);
 
-      // Verify remote tarballs for all added and updated entries (and asset-touched entries).
-      const toVerify = [
-        ...diff.added.map((e) => ({ kind: 'added', base: null, pr: e })),
-        ...diff.updated.map((u) => ({ kind: 'updated', base: u.base, pr: u.pr })),
-      ];
+      if (staticRes.errors.length === 0 && validation.errors.length === 0) {
+        const toVerify = [
+          ...diff.added.map((e) => ({ kind: 'added', base: null, pr: e })),
+          ...diff.updated.map((u) => ({ kind: 'updated', base: u.base, pr: u.pr })),
+        ];
 
-      for (const item of toVerify) {
-        const entry = item.pr;
-        const remote = await verifyRemoteEntry(entry);
-        remoteReports.push({
-          id: entry.id,
-          ok: remote.ok,
-          errors: remote.errors,
-          warnings: remote.warnings,
-          suspiciousFeatures: remote.suspiciousFeatures,
-          fileCount: remote.fileCount,
-        });
-        if (!remote.ok) {
-          for (const e of remote.errors) validation.errors.push(`[remote:${entry.id}] ${e}`);
-        }
-
-        if (item.kind === 'added') {
-          sourceContexts.push({
+        for (const item of toVerify) {
+          const entry = item.pr;
+          const remote = await verifyRemote(entry);
+          if (remote.suspiciousFeaturesTruncated) contextTruncated = true;
+          remoteReports.push({
             id: entry.id,
-            kind: 'added_source_summary',
-            content: summarizePackageFiles(remote.pkgFiles || []),
+            ok: remote.ok,
+            errors: remote.errors,
+            warnings: remote.warnings,
+            suspiciousFeatures: remote.suspiciousFeatures,
+            suspiciousFeaturesTruncated: Boolean(remote.suspiciousFeaturesTruncated),
+            fileCount: remote.fileCount,
           });
-        } else {
-          const oldSrc = parseGithubSource(item.base.source);
-          const newSrc = parseGithubSource(item.pr.source);
-          let diffContent = '';
-          if (oldSrc.ok && newSrc.ok && oldSrc.slug === newSrc.slug && oldSrc.commit !== newSrc.commit) {
-            try {
-              diffContent = await githubRequest(
-                `/repos/${newSrc.owner}/${newSrc.repo}/compare/${oldSrc.commit}...${newSrc.commit}`,
-                { accept: 'application/vnd.github.v3.diff', rawText: true },
-              );
-              diffContent = truncateUtf8(diffContent, MAX_DIFF_BYTES);
-            } catch {
-              // Fallback to tarball delta.
-              const oldRemote = await verifyRemoteEntry(item.base);
-              diffContent = summarizeTarballDelta(oldRemote.pkgFiles || [], remote.pkgFiles || []);
-            }
-          } else if (oldSrc.ok && newSrc.ok && oldSrc.commit === newSrc.commit) {
-            diffContent = `(metadata/asset-only update; commit unchanged at ${newSrc.commit})`;
-          } else {
-            diffContent = summarizePackageFiles(remote.pkgFiles || []);
+          if (!remote.ok) {
+            for (const e of remote.errors) validation.errors.push(`[remote:${entry.id}] ${e}`);
+            continue;
           }
-          sourceContexts.push({
-            id: entry.id,
-            kind: oldSrc.commit === newSrc.commit ? 'metadata_update' : 'update_diff',
-            content: diffContent,
-          });
+
+          if (item.kind === 'added') {
+            const summary = summarizePackageFiles(remote.pkgFiles || []);
+            if (summary.truncated) contextTruncated = true;
+            sourceContexts.push({
+              id: entry.id,
+              kind: 'added_source_summary',
+              content: summary.content,
+            });
+          } else {
+            const oldSrc = parseGithubSource(item.base.source);
+            const newSrc = parseGithubSource(item.pr.source);
+            if (oldSrc.ok && newSrc.ok && oldSrc.commit === newSrc.commit && oldSrc.slug === newSrc.slug && oldSrc.subdir === newSrc.subdir) {
+              sourceContexts.push({
+                id: entry.id,
+                kind: 'metadata_update',
+                content: `(commit unchanged at ${newSrc.commit}; review index.json field diff and changed assets above)`,
+              });
+            } else {
+              // Exact tree-to-tree diff between verified tarballs (scoped to subdir).
+              const oldRemote = await verifyRemote(item.base);
+              if (oldRemote.ok) {
+                const treeDiff = buildTreeDiff(oldRemote.pkgFiles || [], remote.pkgFiles || []);
+                if (treeDiff.truncated) contextTruncated = true;
+                sourceContexts.push({
+                  id: entry.id,
+                  kind: 'tree_diff',
+                  content: treeDiff.content,
+                });
+              } else {
+                const summary = summarizePackageFiles(remote.pkgFiles || []);
+                contextTruncated = true; // Base tarball unavailable -> force manual review.
+                sourceContexts.push({
+                  id: entry.id,
+                  kind: 'fallback_source_summary',
+                  content: `(previous tarball unavailable: ${oldRemote.errors.join('; ')})\n${summary.content}`,
+                });
+              }
+            }
+          }
         }
       }
     }
@@ -1683,17 +2348,33 @@ export async function reviewPr({
     rmSync(tempDir, { recursive: true, force: true });
   }
 
+  const indexDiff = buildIndexFieldDiff(diff);
+  const assetDiff = buildAssetDiffContext(assetChanges);
+  if (indexDiff.truncated || assetDiff.truncated) {
+    contextTruncated = true;
+  }
+
   let aiReview;
-  if (outsideFiles.length > 0 || !prIndex) {
+  if (!validation.ok) {
     aiReview = {
       status: 'skipped_validation_failed',
       verdict: null,
       model: null,
-      summary: 'PR 未通过前置范围或 JSON 校验，已跳过 AI 审核。',
+      summary: '静态或远端校验未通过，已跳过 AI 安全审核。',
       findings: [],
     };
   } else {
-    aiReview = await runAiSecurityReview({ pr, diff, entryReports: remoteReports, sourceContexts });
+    aiReview = await runAiSecurityReview(
+      {
+        pr,
+        diff,
+        entryReports: remoteReports,
+        indexDiffText: indexDiff.content,
+        assetDiffText: assetDiff.content,
+        sourceContexts,
+      },
+      { env, fetchImpl },
+    );
   }
 
   const autoMergeDecision = evaluateAutoMerge({
@@ -1706,15 +2387,20 @@ export async function reviewPr({
     prIndex,
     prState: pr.state,
     prDraft: Boolean(pr.draft),
+    prBaseRef,
+    prBaseRepo,
+    expectedRepo: repo,
     filesTruncated,
+    contextTruncated,
+    toctouMismatch,
   });
 
-  let mergeResult = { attempted: false, merged: false, sha: null, error: null };
+  const mergeResult = { attempted: false, merged: false, sha: null, error: null };
   if (autoMerge && autoMergeDecision.allowed) {
     mergeResult.attempted = true;
     try {
       const updatedNames = diff.updated.map((u) => `${u.id}@${u.pr.version}`).join(', ') || 'assets';
-      const resp = await githubRequest(`/repos/${repo}/pulls/${num}/merge`, {
+      const resp = await githubRequestImpl(`/repos/${repo}/pulls/${num}/merge`, {
         method: 'PUT',
         body: {
           merge_method: 'squash',
@@ -1725,6 +2411,9 @@ export async function reviewPr({
       });
       mergeResult.merged = Boolean(resp?.merged);
       mergeResult.sha = resp?.sha || null;
+      if (!mergeResult.merged && !mergeResult.error) {
+        mergeResult.error = 'GitHub API returned merged=false';
+      }
     } catch (err) {
       mergeResult.error = err.message;
     }
@@ -1741,14 +2430,16 @@ export async function reviewPr({
   });
 
   if (postComment) {
-    await upsertPrComment(repo, num, commentBody);
+    await upsertPrComment(repo, num, commentBody, githubRequestImpl);
   }
 
   const result = {
     pr: num,
     headSha: pr.head?.sha,
+    baseRef: prBaseRef,
     author: pr.user?.login,
     validation,
+    contextTruncated,
     diff: {
       added: diff.added.map((e) => e.id),
       updated: diff.updated.map((u) => u.id),
@@ -1815,7 +2506,9 @@ export async function main(argv = process.argv.slice(2)) {
         }
         for (const w of remote.warnings) warnings.push(`[remote:${entry.id}] ${w}`);
         if (remote.suspiciousFeatures.length > 0) {
-          warnings.push(`[remote:${entry.id}] ${remote.suspiciousFeatures.length} suspicious feature hint(s) detected for AI review`);
+          warnings.push(
+            `[remote:${entry.id}] ${remote.suspiciousFeatures.length}${remote.suspiciousFeaturesTruncated ? '+' : ''} suspicious feature hint(s) detected for AI review`,
+          );
         }
       }
     }
