@@ -305,7 +305,9 @@ class OutputMeter {
   /// usage apart from their thoughts. Null before [warmUp] of the active
   /// writing it.
   double? averageSpeedFor(int? outputTokens) {
-    if (_countedTimed > 0) return averageSpeed;
+    if (_countedTimed > 0 && (_uncountedTimed == 0 || calibrated)) {
+      return averageSpeed;
+    }
     if (outputTokens == null || outputTokens <= 0) return averageSpeed;
     final active = _activeElapsed;
     return active < warmUp ? null : outputTokens / _seconds(active);

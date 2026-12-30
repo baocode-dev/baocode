@@ -108,6 +108,36 @@ void main() {
     expect(meter.averageSpeedFor(0), meter.averageSpeed);
   });
 
+  test(
+    'averageSpeedFor prefers reported outputTokens when an uncounted '
+    'thinking message is followed by a tiny uncalibrated message (#1644)',
+    () {
+      // Message 1: sustained thoughts + long Chinese text, no written split
+      // (650 guessed timed tokens recorded in _uncountedTimed).
+      meter.startMessage();
+      for (var i = 0; i < 10; i++) {
+        after(100);
+        meter.streamed('a' * 30, timed: false);
+      }
+      meter.startBlock();
+      after(2000);
+      meter.streamed('秋天' * 250);
+      meter.endMessage(tokens: 450);
+
+      // Message 2: short non-thinking follow-up (<50 guessed timed tokens, so
+      // meter remains uncalibrated even though _countedTimed > 0).
+      meter.startMessage();
+      meter.startBlock();
+      after(1000);
+      meter.streamed('ok');
+      meter.endMessage(tokens: 10, written: 10);
+
+      expect(meter.calibrated, isFalse);
+      // Total active span: 0.9s thought (100..1000ms) + 2s text + 1s follow-up = 3.9s.
+      expect(meter.averageSpeedFor(460), closeTo(460 / 3.9, 1e-6));
+    },
+  );
+
   test('in-flight and uncounted messages contribute to averageSpeed once '
       'calibrated', () {
     // Message 1 ended without written split (timed = 200).
@@ -212,7 +242,7 @@ void main() {
     after(1000);
     // 100 tokens of input, written over that second.
     meter.streamed('a' * 300);
-    // The next call\'s, with its start, at once.
+    // The next call's, with its start, at once.
     after(5);
     meter.startBlock();
     meter.streamed('a' * 300);
