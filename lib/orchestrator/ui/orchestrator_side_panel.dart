@@ -21,7 +21,8 @@ import '../../chat/widgets/scroll_edge_fade.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/theme_optical_widgets.dart';
-import '../../theme/workbench_theme.dart' show themeColors;
+import '../../theme/theme_surface_style.dart';
+import '../../theme/thickness_border.dart';
 import '../orchestrator_runtime.dart';
 import 'orchestrator_board_feed.dart';
 import 'orchestrator_graph_view.dart';
@@ -1751,60 +1752,104 @@ class _TabPill extends StatelessWidget {
   final VoidCallback onTap;
   final int? count;
 
+  static const _height = 24.0;
+  static const _radius = 12.0;
+  static const _padding = EdgeInsets.symmetric(horizontal: 7);
+
   @override
   Widget build(BuildContext context) {
-    final activeBorder = themeColors['panelTitle.activeBorder'];
+    final style = ThemeSurfaceStyle.current;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Semantics(
       button: true,
       selected: selected,
       label: label,
       child: HoverBuilder(
         cursor: SystemMouseCursors.click,
-        builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: Container(
-            height: 36,
-            alignment: Alignment.center,
-            padding: const EdgeInsets.symmetric(horizontal: 7),
-            decoration: BoxDecoration(
-              border: Border(
-                bottom: BorderSide(
-                  width: 1.5,
-                  color: selected ? activeBorder : Colors.transparent,
+        builder: (context, hovered) {
+          final labelColor = selected
+              ? (style != null && hovered
+                    ? AppColors.textPrimary
+                    : AppColors.text)
+              : hovered
+              ? AppColors.text
+              : AppColors.textMuted;
+          final countColor = selected || hovered
+              ? AppColors.textMuted
+              : AppColors.textFaint;
+          final content = Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Text(
+                label,
+                maxLines: 1,
+                style: TextStyle(
+                  color: labelColor,
+                  fontSize: 11.5,
+                  height: 1.0,
+                  leadingDistribution: TextLeadingDistribution.even,
+                  fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
                 ),
               ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+              if (count != null) ...[
+                const SizedBox(width: 4),
                 Text(
-                  label,
+                  '$count',
+                  maxLines: 1,
                   style: TextStyle(
-                    color: selected || hovered
-                        ? AppColors.textPrimary
-                        : AppColors.textMuted,
-                    fontSize: 11.5,
-                    fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                    color: countColor,
+                    fontSize: 10.5,
+                    height: 1.0,
+                    leadingDistribution: TextLeadingDistribution.even,
+                    fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
-                if (count != null) ...[
-                  const SizedBox(width: 4),
-                  Text(
-                    '$count',
-                    style: TextStyle(
-                      color: selected || hovered
-                          ? AppColors.textMuted
-                          : AppColors.textFaint,
-                      fontSize: 10.5,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ],
               ],
-            ),
-          ),
-        ),
+            ],
+          );
+
+          final Widget pill;
+          if (selected) {
+            final fill = AppColors.bubbleFill;
+            final hoveredFill = Color.alphaBlend(AppColors.bubbleHover, fill);
+            pill = OpticalControlSurface(
+              tier: OpticalControlTier.glass,
+              hovered: hovered,
+              selected: false,
+              height: _height,
+              padding: _padding,
+              alignment: Alignment.center,
+              borderRadius: BorderRadius.circular(_radius),
+              fallbackDecoration: ThicknessBorderDecoration.fromSurface(
+                color: hovered ? hoveredFill : fill,
+                borderRadius: _radius,
+                isDark: isDark,
+                emphasized: hovered,
+              ),
+              child: content,
+            );
+          } else {
+            pill = Container(
+              height: _height,
+              padding: _padding,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: hovered
+                    ? AppColors.text.withValues(alpha: 0.06)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(_radius),
+              ),
+              child: content,
+            );
+          }
+
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: pill,
+          );
+        },
       ),
     );
   }

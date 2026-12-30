@@ -21,7 +21,9 @@ import 'package:baocode/orchestrator/ui/orchestrator_side_panel.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/theme_optical_widgets.dart'
-    show OpticalControlSurface, OpticalRunningBorder;
+    show OpticalControlSurface, OpticalControlTier, OpticalRunningBorder;
+import 'package:baocode/theme/thickness_border.dart'
+    show ThicknessBorderDecoration;
 import 'package:baocode/theme/workbench_theme.dart'
     show ThemeSettingDefaults, WorkbenchThemeService;
 import 'package:flutter/foundation.dart';
@@ -1338,16 +1340,26 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // Tab header uses bottom underline without any clicked background fill.
-        final boardTabContainer = tester.widget<Container>(
+        // Selected tab uses BaoCode's raised glass capsule (OpticalControlSurface
+        // + ThicknessBorderDecoration), matching Priority popover & reply pills.
+        final boardTabSurface = tester.widget<OpticalControlSurface>(
           find.descendant(
             of: find.byKey(const ValueKey('orchestrator-tab-board')),
-            matching: find.byType(Container),
+            matching: find.byType(OpticalControlSurface),
           ),
         );
-        final boardTabDeco = boardTabContainer.decoration! as BoxDecoration;
-        expect(boardTabDeco.color, isNull);
-        expect(boardTabDeco.border, isNotNull);
+        expect(boardTabSurface.tier, OpticalControlTier.glass);
+        expect(
+          boardTabSurface.fallbackDecoration,
+          isA<ThicknessBorderDecoration>(),
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('orchestrator-tab-overview')),
+            matching: find.byType(OpticalControlSurface),
+          ),
+          findsNothing,
+        );
 
         // Poster filter strip is removed.
         expect(find.byKey(const ValueKey('board-filter-all')), findsNothing);
