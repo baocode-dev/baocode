@@ -30,6 +30,7 @@ class WorkspaceScheduleDispatcher {
   final Duration historyWaitTimeout;
 
   final Map<ChatSession, VoidCallback> _idleWatchers = {};
+  Timer? _idleWakeTimer;
   bool _disposed = false;
 
   @visibleForTesting
@@ -309,11 +310,23 @@ class WorkspaceScheduleDispatcher {
           session.canSend) {
         _idleWatchers.remove(session);
         session.removeListener(listener);
-        _onSessionIdle();
+        _scheduleSessionIdle();
       }
     };
     _idleWatchers[session] = listener;
     session.addListener(listener);
+  }
+
+  void _scheduleSessionIdle() {
+    if (_disposed || _idleWakeTimer != null) return;
+    // Defer out of the synchronous `ChatSession.notifyListeners()` ->
+    // `KernelEventSource.emit(TurnEnded)` stack (and any TurnEnded microtasks)
+    // before notifying the scheduler.
+    _idleWakeTimer = Timer(Duration.zero, () {
+      _idleWakeTimer = null;
+      if (_disposed) return;
+      _onSessionIdle();
+    });
   }
 
   void _pruneIdleWatchers() {
@@ -337,6 +350,8 @@ class WorkspaceScheduleDispatcher {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _idleWakeTimer?.cancel();
+    _idleWakeTimer = null;
     workspace.removeListener(_pruneIdleWatchers);
     for (final MapEntry(key: session, value: listener) in List.of(
       _idleWatchers.entries,
