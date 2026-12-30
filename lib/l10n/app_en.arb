@@ -10498,5 +10498,7 @@
         "type": "String"
       }
     }
-  }
+  },
+  "sidebarTagFilterEmpty": "No conversations match the selected tags",
+  "sidebarTagFilterClear": "Clear filter"
 }

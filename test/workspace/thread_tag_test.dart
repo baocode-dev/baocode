@@ -395,5 +395,88 @@ void main() {
         fresh.session.stop();
       },
     );
+
+    test('sidebarTagFilter supports All, multi-select union, fallback on last uncheck, and auto-prunes deleted tags', () async {
+      final store = MemoryPreferenceStore();
+      final catalog = _Catalog([
+        _session('s1', 'First'),
+        _session('s2', 'Second'),
+        _session('s3', 'Third'),
+      ]);
+
+      final workspace = Workspace(
+        kernels: [_kernel(catalog)],
+        preferences: store,
+      );
+      addTearDown(workspace.dispose);
+      await workspace.load();
+
+      final t1 = workspace.threads.firstWhere((t) => t.record?.id == 's1');
+      final t2 = workspace.threads.firstWhere((t) => t.record?.id == 's2');
+      final t3 = workspace.threads.firstWhere((t) => t.record?.id == 's3');
+
+      final bug = workspace.createThreadTag(
+        label: 'Bug',
+        color: 'charts.red',
+        attachTo: [t1],
+      );
+      final ship = workspace.createThreadTag(
+        label: 'Ship',
+        color: 'charts.green',
+        attachTo: [t2],
+      );
+
+      // Initial "All" matches tagged and untagged threads alike.
+      expect(workspace.hasSidebarTagFilter, isFalse);
+      expect(workspace.sidebarTagFilter, isEmpty);
+      expect(workspace.matchesSidebarTagFilter(t1), isTrue);
+      expect(workspace.matchesSidebarTagFilter(t2), isTrue);
+      expect(workspace.matchesSidebarTagFilter(t3), isTrue);
+
+      // Unknown tag ids are ignored.
+      workspace.toggleSidebarTagFilter('nonexistent');
+      expect(workspace.hasSidebarTagFilter, isFalse);
+
+      // Single select -> narrows to matching tag only.
+      workspace.toggleSidebarTagFilter(bug.id);
+      expect(workspace.sidebarTagFilter, {bug.id});
+      expect(workspace.matchesSidebarTagFilter(t1), isTrue);
+      expect(workspace.matchesSidebarTagFilter(t2), isFalse);
+      expect(workspace.matchesSidebarTagFilter(t3), isFalse);
+
+      // Multi-select -> OR union across selected tags.
+      workspace.toggleSidebarTagFilter(ship.id);
+      expect(workspace.sidebarTagFilter, {bug.id, ship.id});
+      expect(workspace.matchesSidebarTagFilter(t1), isTrue);
+      expect(workspace.matchesSidebarTagFilter(t2), isTrue);
+      expect(workspace.matchesSidebarTagFilter(t3), isFalse);
+
+      // Deleting one of multiple active tags keeps the remaining active tag.
+      workspace.deleteThreadTag(bug.id);
+      expect(workspace.sidebarTagFilter, {ship.id});
+      expect(workspace.matchesSidebarTagFilter(t1), isFalse);
+      expect(workspace.matchesSidebarTagFilter(t2), isTrue);
+
+      // Deleting the last active tag automatically falls back to "All".
+      workspace.deleteThreadTag(ship.id);
+      expect(workspace.hasSidebarTagFilter, isFalse);
+      expect(workspace.matchesSidebarTagFilter(t1), isTrue);
+      expect(workspace.matchesSidebarTagFilter(t3), isTrue);
+
+      // Re-create tag: toggling off last active tag and clearSidebarTagFilter both restore "All".
+      final docs = workspace.createThreadTag(
+        label: 'Docs',
+        color: 'charts.blue',
+        attachTo: [t1],
+      );
+      workspace.toggleSidebarTagFilter(docs.id);
+      expect(workspace.hasSidebarTagFilter, isTrue);
+      workspace.toggleSidebarTagFilter(docs.id);
+      expect(workspace.hasSidebarTagFilter, isFalse);
+
+      workspace.toggleSidebarTagFilter(docs.id);
+      workspace.clearSidebarTagFilter();
+      expect(workspace.hasSidebarTagFilter, isFalse);
+    });
   });
 }

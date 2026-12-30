@@ -27083,6 +27083,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Voice input failed: {error}'**
   String voiceInputFailed(String error);
+
+  /// No description provided for @sidebarTagFilterEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No conversations match the selected tags'**
+  String get sidebarTagFilterEmpty;
+
+  /// No description provided for @sidebarTagFilterClear.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear filter'**
+  String get sidebarTagFilterClear;
 }
 
 class _AppLocalizationsDelegate

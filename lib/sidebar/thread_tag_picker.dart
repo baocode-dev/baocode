@@ -769,8 +769,8 @@ class _TagRow extends StatelessWidget {
                 Expanded(
                   child: Row(
                     children: [
-                      ThreadTagChip(tag: tag, maxLabelWidth: 146),
                       if (tag.isColorOnly) ...[
+                        ThreadTagChip(tag: tag),
                         const SizedBox(width: 7),
                         Flexible(
                           child: Text(
@@ -785,7 +785,10 @@ class _TagRow extends StatelessWidget {
                             ),
                           ),
                         ),
-                      ],
+                      ] else
+                        Flexible(
+                          child: ThreadTagChip(tag: tag, maxLabelWidth: 146),
+                        ),
                     ],
                   ),
                 ),

@@ -199,7 +199,8 @@ SidebarAttentionSnapshot collectSidebarAttention(
     if (thread.archived ||
         workspace.isHidden(thread.project) ||
         !workspace.listsInSidebar(thread) ||
-        thread.untouched) {
+        thread.untouched ||
+        !workspace.matchesSidebarTagFilter(thread)) {
       continue;
     }
 
@@ -674,12 +675,58 @@ class _AttentionPopoverState extends State<_AttentionPopover> {
 
         final Widget body;
         if (!snapshot.hasAny) {
+          final tagFiltering = widget.workspace.hasSidebarTagFilter;
           body = Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
-            child: Text(
-              l10n.sidebarAttentionEmpty,
-              textAlign: TextAlign.center,
-              style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  tagFiltering
+                      ? l10n.sidebarTagFilterEmpty
+                      : l10n.sidebarAttentionEmpty,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+                ),
+                if (tagFiltering) ...[
+                  const SizedBox(height: 10),
+                  Semantics(
+                    button: true,
+                    label: l10n.sidebarTagFilterClear,
+                    child: HoverBuilder(
+                      cursor: SystemMouseCursors.click,
+                      builder: (context, hovered) => GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: widget.workspace.clearSidebarTagFilter,
+                        child: OpticalControlSurface(
+                          tier: OpticalControlTier.glass,
+                          hovered: hovered,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          fallbackDecoration: BoxDecoration(
+                            color: hovered
+                                ? AppColors.hover
+                                : Colors.transparent,
+                            border: Border.all(color: AppColors.border),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            l10n.sidebarTagFilterClear,
+                            style: TextStyle(
+                              color: hovered
+                                  ? AppColors.text
+                                  : AppColors.textMuted,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
           );
         } else {
