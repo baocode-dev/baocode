@@ -7,6 +7,8 @@ import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/orchestrator/orchestrator_host.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
+import 'package:baocode/workspace/session_links_host.dart';
+import 'package:baocode/workspace/session_tools.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -3378,6 +3380,233 @@ void main() {
       expect(finalThread, isNot(same(newThread)));
       expect(runtime.snapshot.memberByNameOrSession('后端')!.fallbackCount, 1);
       expect(host.isRateLimitInFlight('后端'), isFalse);
+    });
+  });
+
+  group('adoptHandedMembers on mid-chat enterOrchestratorMode', () {
+    test('adopts running, completed, and cross-project handed children '
+        'non-destructively, skips archived/appFolder, deduplicates handed '
+        'strip, and stays idempotent across repeated enter/exit', () async {
+      final spawned = <String, _FakeKernel>{};
+      var nextSeq = 0;
+      late KernelDescriptor fakeDesc;
+      fakeDesc = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.bolt_rounded,
+        description: '',
+        create: (context) {
+          final id = context.resume?.id ?? 'adopt-s-${++nextSeq}';
+          final k = _FakeKernel(
+            fakeDesc,
+            sessionId: id,
+            syncEvents: true,
+          );
+          spawned[id] = k;
+          return k;
+        },
+      );
+
+      final repoProject = Project('repo', '/repo-adopt');
+      final otherProject = Project('other', '/other-adopt');
+      final botProject = Project('bot', '/bots/helper');
+      final ws = Workspace(
+        kernels: [fakeDesc],
+        projects: [repoProject, otherProject],
+      )..appFolderRoot = '/bots';
+      addTearDown(ws.dispose);
+      final links = WorkspaceSessionLinks(ws, onOpen: (_) {});
+      addTearDown(links.dispose);
+      SessionTools.register(ws);
+      addTearDown(SessionTools.unregister);
+
+      final prevBuilder = OrchestratorRuntime.defaultHostBuilder;
+      OrchestratorRuntime.defaultHostBuilder = ({sessionId, cwd}) =>
+          WorkspaceOrchestratorHost(
+            workspace: ws,
+            coordinatorSessionId: sessionId,
+            cwd: cwd,
+            stallDelay: const Duration(seconds: 60),
+          );
+      addTearDown(() => OrchestratorRuntime.defaultHostBuilder = prevBuilder);
+
+      final coordThread = ws.startAgent(repoProject);
+      coordThread.session.send(const ComposerMessage(text: 'coord start'));
+      final coordKernel = spawned.values.first;
+      coordKernel.finishLastTurn(reply: 'Ready.');
+
+      // Start handed children before entering orchestrator mode:
+      // 1. Running child (same project, streaming turn must NOT be interrupted).
+      final runningChild = ws.startAgent(repoProject);
+      runningChild.session.send(const ComposerMessage(text: 'working task'));
+      final runningKernel = spawned.values.last;
+      ws.rename(runningChild, 'Fix auth (WIP)!');
+      expect(runningChild.session.isStreaming, isTrue);
+
+      // 2. Completed child (same project, idle).
+      final doneChild = ws.startAgent(repoProject);
+      doneChild.session.send(const ComposerMessage(text: 'docs task'));
+      final doneKernel = spawned.values.last;
+      ws.rename(doneChild, 'Docs update');
+      doneKernel.finishLastTurn(reply: 'Docs finished.');
+      expect(doneChild.session.isStreaming, isFalse);
+
+      // 3. Cross-project child (idle, preserves its own project/cwd).
+      final crossChild = ws.startAgent(otherProject);
+      crossChild.session.send(const ComposerMessage(text: 'check mobile'));
+      final crossKernel = spawned.values.last;
+      ws.rename(crossChild, 'Mobile check');
+      crossKernel.finishLastTurn(reply: 'Mobile ok.');
+
+      // 4. Archived child (MUST NOT be adopted).
+      final archivedChild = ws.startAgent(repoProject);
+      archivedChild.session.send(const ComposerMessage(text: 'old'));
+      final archivedKernel = spawned.values.last;
+      ws.rename(archivedChild, 'Old task');
+      archivedKernel.finishLastTurn(reply: 'Old done.');
+      ws.setArchived(archivedChild, true);
+
+      // 5. AppFolder (bot) child (MUST NOT be adopted).
+      final botChild = ws.startAgent(botProject);
+      botChild.session;
+      final botKernel = spawned.values.last;
+      ws.rename(botChild, 'Bot helper');
+
+      // Record handed tool calls on coordinator transcript so SessionTools.handedFrom finds them.
+      for (final sid in [
+        runningKernel.sessionId!,
+        doneKernel.sessionId!,
+        crossKernel.sessionId!,
+        archivedKernel.sessionId!,
+        botKernel.sessionId!,
+      ]) {
+        coordKernel.emitItem(
+          'call-$sid',
+          ToolCallItem(
+            kind: ToolKind.other,
+            tool: 'session_new',
+            target: sid,
+            input: {'text': 'task for $sid'},
+            output: 'Started: $sid in repo.',
+            status: ToolStatus.succeeded,
+          ),
+        );
+      }
+      coordKernel.finishLastTurn(reply: 'Dispatched children.');
+
+      // Before entering orchestrator mode, the handed strip lists the 3 active children.
+      final handedNotifier = links.handedFrom(coordThread.session);
+      expect(
+        handedNotifier.value.map((h) => h.id).toSet(),
+        containsAll([
+          runningKernel.sessionId!,
+          doneKernel.sessionId!,
+          crossKernel.sessionId!,
+        ]),
+      );
+
+      // Enter orchestrator mode mid-conversation via the real ChatSession path.
+      final runningSentBefore = runningKernel.receivedTurns.length;
+      final doneSentBefore = doneKernel.receivedTurns.length;
+
+      coordThread.session.enterOrchestratorMode();
+      final orchRuntime = coordThread.session.orchestrator;
+      final adoptedFirst = await orchRuntime.adoptHandedMembers();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Wait for all eligible members to be adopted (running, done, cross).
+      final snap = orchRuntime.snapshot;
+      final adoptedSids = snap.members.map((m) => m.sessionId).toSet();
+      expect(
+        adoptedSids,
+        containsAll([
+          runningKernel.sessionId!,
+          doneKernel.sessionId!,
+          crossKernel.sessionId!,
+        ]),
+      );
+      expect(adoptedSids, isNot(contains(archivedKernel.sessionId!)));
+      expect(adoptedSids, isNot(contains(botKernel.sessionId!)));
+      expect(snap.members.every((m) => m.adopted), isTrue);
+
+      // Sanitized short names are @mention-safe.
+      expect(
+        snap.memberByNameOrSession(runningKernel.sessionId!)!.name,
+        'Fix-auth-WIP',
+      );
+      expect(
+        snap.memberByNameOrSession(doneKernel.sessionId!)!.name,
+        'Docs-update',
+      );
+      expect(
+        snap.memberByNameOrSession(crossKernel.sessionId!)!.name,
+        'Mobile-check',
+      );
+
+      // Running child was NOT interrupted or messaged.
+      expect(runningChild.session.isStreaming, isTrue);
+      expect(runningKernel.cancelCalls, 0);
+      expect(runningKernel.receivedTurns.length, runningSentBefore);
+      expect(doneKernel.receivedTurns.length, doneSentBefore);
+
+      // Cross-project child did NOT hijack `/other-adopt` in OrchestratorRuntimeRegistry.
+      expect(OrchestratorRuntimeRegistry.resolveByCwd('/other-adopt'), isNull);
+      expect(
+        snap.memberByNameOrSession(crossKernel.sessionId!)!.worktreePath,
+        isNull,
+      );
+
+      // Adopted children are NOT permanently persisted into worker_ids.json or workspace hidden set.
+      final persistedWorkerIds = await orchRuntime.boardStore.loadWorkerIds();
+      expect(persistedWorkerIds, isNot(contains(runningKernel.sessionId!)));
+      expect(persistedWorkerIds, isNot(contains(doneKernel.sessionId!)));
+      expect(persistedWorkerIds, isNot(contains(crossKernel.sessionId!)));
+      expect(
+        ws.isOrchestratorWorkerSessionId(runningKernel.sessionId!),
+        isFalse,
+      );
+
+      // Handed strip deduplicates adopted members so they don't appear twice.
+      // (Also assert a live WorkspaceSessionLinks instance refreshes cleanly.)
+      final handedAfterLive = handedNotifier.value;
+      expect(
+        handedAfterLive.map((h) => h.id).toSet(),
+        isNot(contains(runningKernel.sessionId!)),
+      );
+      expect(
+        handedAfterLive.map((h) => h.id).toSet(),
+        isNot(contains(doneKernel.sessionId!)),
+      );
+      expect(
+        handedAfterLive.map((h) => h.id).toSet(),
+        isNot(contains(crossKernel.sessionId!)),
+      );
+      final linksAfter = WorkspaceSessionLinks(ws, onOpen: (_) {});
+      addTearDown(linksAfter.dispose);
+      final handedAfter = linksAfter.handedFrom(coordThread.session).value;
+      expect(
+        handedAfter.map((h) => h.id).toSet(),
+        isNot(contains(runningKernel.sessionId!)),
+      );
+      expect(
+        handedAfter.map((h) => h.id).toSet(),
+        isNot(contains(doneKernel.sessionId!)),
+      );
+      expect(
+        handedAfter.map((h) => h.id).toSet(),
+        isNot(contains(crossKernel.sessionId!)),
+      );
+
+      // Repeated exit -> enter is strictly idempotent (no duplicate members/events).
+      final memberCountBefore = orchRuntime.snapshot.members.length;
+      final eventCountBefore = orchRuntime.events.length;
+      expect(adoptedFirst.length + (memberCountBefore - adoptedFirst.length), 3);
+      coordThread.session.exitOrchestratorMode();
+      coordThread.session.enterOrchestratorMode();
+      final adoptedAgain = await orchRuntime.adoptHandedMembers();
+      expect(adoptedAgain, isEmpty);
+      expect(orchRuntime.snapshot.members.length, memberCountBefore);
+      expect(orchRuntime.events.length, eventCountBefore);
     });
   });
 }

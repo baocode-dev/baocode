@@ -232,6 +232,12 @@ abstract interface class OrchestratorHostDelegate {
   /// Notifies the host that the board event log changed (resets / schedules
   /// the 0-token stall watchdog).
   void notifyBoardChanged();
+
+  /// Adopts active handed child conversations from the coordinator into this
+  /// orchestration board without interrupting running turns.
+  ///
+  /// Returns the allocated short names of newly adopted members.
+  Future<List<String>> adoptHandedMembers();
 }
 
 /// Default offline/test host delegate used when no live workspace is attached.
@@ -383,6 +389,9 @@ class NoopOrchestratorHostDelegate implements OrchestratorHostDelegate {
 
   @override
   void notifyBoardChanged() {}
+
+  @override
+  Future<List<String>> adoptHandedMembers() async => const [];
 }
 
 /// Process-wide registry mapping coordinator sessions, worker sessions, and
@@ -701,6 +710,21 @@ class OrchestratorRuntime extends ChangeNotifier {
     );
     OrchestratorRuntimeRegistry.promote(this);
     _notify();
+    unawaited(_adoptHandedSafely());
+  }
+
+  /// Adopts active handed child conversations from the coordinator into this
+  /// orchestration board without interrupting running turns.
+  Future<List<String>> adoptHandedMembers() => _adoptHandedSafely();
+
+  Future<List<String>> _adoptHandedSafely() async {
+    if (_disposed || !_enabled) return const [];
+    try {
+      return await host.adoptHandedMembers();
+    } on Object catch (error) {
+      debugPrint('Orchestrator adoptHandedMembers failed: $error');
+      return const [];
+    }
   }
 
   /// Exits Orchestrator Mode and schedules a one-shot exit reminder note.
@@ -968,6 +992,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     String? worktreePath,
     List<String> filesOwned = const [],
     required String brief,
+    bool adopted = false,
     OrchestratorSpawnReservation? reservation,
   }) async {
     final trimmedName = name.trim();
@@ -1049,6 +1074,7 @@ class OrchestratorRuntime extends ChangeNotifier {
           worktreePath: _nonEmpty(worktreePath),
           filesOwned: normalizedFiles,
           brief: brief.trim(),
+          adopted: adopted,
           from: orchestratorCoordinatorName,
         ),
       );
@@ -1061,7 +1087,9 @@ class OrchestratorRuntime extends ChangeNotifier {
           memberName: trimmedName,
           worktreePath: _nonEmpty(worktreePath),
         );
-        unawaited(boardStore.recordWorkerId(trimmedSid));
+        if (!adopted) {
+          unawaited(boardStore.recordWorkerId(trimmedSid));
+        }
       }
       _invalidateSnapshot();
       // Release reservation ONLY after the spawn event is folded into `_events`.
@@ -1094,15 +1122,16 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (trimmedName.isEmpty || trimmedSid.isEmpty || _disposed) return;
     final prev = _liveSessionIds[trimmedName];
     _liveSessionIds[trimmedName] = trimmedSid;
+    final member = snapshot.memberByNameOrSession(trimmedName);
     OrchestratorRuntimeRegistry.bindWorkerSession(
       this,
       trimmedSid,
       memberName: trimmedName,
-      worktreePath:
-          _nonEmpty(worktreePath) ??
-          snapshot.memberByNameOrSession(trimmedName)?.worktreePath,
+      worktreePath: _nonEmpty(worktreePath) ?? member?.worktreePath,
     );
-    unawaited(boardStore.recordWorkerId(trimmedSid));
+    if (!(member?.adopted ?? false)) {
+      unawaited(boardStore.recordWorkerId(trimmedSid));
+    }
 
     if (!_isSyntheticSessionId(trimmedSid)) {
       final persistedSid = _persistedSessionIdOf(trimmedName);
@@ -2353,6 +2382,33 @@ class OrchestratorRuntime extends ChangeNotifier {
         trimmed == '所有人' ||
         trimmed == '全体' ||
         isOrchestratorSystemName(trimmed);
+  }
+
+  static final RegExp _adoptedNameBadChars = RegExp(
+    r'[^\p{L}\p{N}_-]+',
+    unicode: true,
+  );
+  static final RegExp _adoptedNameTrimEdges = RegExp(r'^[-_]+|[-_]+$');
+
+  /// Sanitizes an existing conversation title into a concise, `@mention`-safe
+  /// base short name for adopting it onto the board.
+  static String sanitizeAdoptedName(String rawTitle, {int maxLength = 24}) {
+    var cleaned = rawTitle
+        .trim()
+        .replaceAll(_adoptedNameBadChars, '-')
+        .replaceAll(_adoptedNameTrimEdges, '');
+    if (cleaned.length > maxLength && maxLength > 0) {
+      var cut = maxLength;
+      final lastUnit = cleaned.codeUnitAt(cut - 1);
+      if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) {
+        cut--;
+      }
+      cleaned = cleaned.substring(0, cut).replaceAll(_adoptedNameTrimEdges, '');
+    }
+    if (cleaned.isEmpty || _isReservedMemberName(cleaned)) {
+      return '成员';
+    }
+    return cleaned;
   }
 
   String allocateShortName(String rawName) {

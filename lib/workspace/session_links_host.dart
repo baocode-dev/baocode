@@ -347,6 +347,7 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
   final ChatSession session;
   int _count = -1;
   bool _streaming = false;
+  int _orchestratorRevision = -1;
 
   // Incremental item scan state so workspace updates do not re-scan every item
   // in long conversations.
@@ -365,9 +366,11 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
   final Map<ChatSession, _ChildDetail> _childDetails = Map.identity();
 
   void _stepped() {
+    final orchRev = session.orchestratorOrNull?.structureRevision ?? -1;
     if (session.itemCount == _count &&
         session.isStreaming == _streaming &&
         session.prependedCount == _prependedCount &&
+        orchRev == _orchestratorRevision &&
         _pendingHanded.isEmpty &&
         (_scannedCount == 0 ||
             session.itemIdAt(_scannedCount - 1) == _lastScannedId)) {
@@ -633,6 +636,7 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
   void refresh() {
     _count = session.itemCount;
     _streaming = session.isStreaming;
+    _orchestratorRevision = session.orchestratorOrNull?.structureRevision ?? -1;
     _syncHandedIds();
     if (_handedIds.isEmpty) {
       if (_childListeners.isNotEmpty) _syncChildListeners(const {});

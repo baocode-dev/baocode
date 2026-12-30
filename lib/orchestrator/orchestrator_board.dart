@@ -226,6 +226,7 @@ class OrchestratorEvent {
     this.isAll = false,
     this.isDone = false,
     List<String>? broadcastTargets,
+    this.adopted = false,
     this.reason,
     this.summary,
   }) : ts = ts.toUtc(),
@@ -261,6 +262,7 @@ class OrchestratorEvent {
   /// replay). An empty list `[]` explicitly records a suppressed/rejected
   /// broadcast that woke zero workers.
   final List<String>? broadcastTargets;
+  final bool adopted;
   final String? reason;
   final String? summary;
 
@@ -284,6 +286,7 @@ class OrchestratorEvent {
     if (isAll) 'isAll': true,
     if (isDone) 'isDone': true,
     if (broadcastTargets != null) 'broadcastTargets': broadcastTargets,
+    if (adopted) 'adopted': true,
     if (reason != null) 'reason': reason,
     if (summary != null) 'summary': summary,
   };
@@ -333,6 +336,7 @@ class OrchestratorEvent {
       isAll: json['isAll'] == true,
       isDone: json['isDone'] == true,
       broadcastTargets: optStringList(json['broadcastTargets']),
+      adopted: json['adopted'] == true,
       reason: optStr(json['reason']),
       summary: optStr(json['summary']),
     );
@@ -374,6 +378,7 @@ class OrchestratorEvent {
       other.isAll == isAll &&
       other.isDone == isDone &&
       listEquals(other.broadcastTargets, broadcastTargets) &&
+      other.adopted == adopted &&
       other.reason == reason &&
       other.summary == summary;
 
@@ -398,6 +403,7 @@ class OrchestratorEvent {
     isAll,
     isDone,
     broadcastTargets == null ? null : Object.hashAll(broadcastTargets!),
+    adopted,
     reason,
     summary,
   ]);
@@ -524,6 +530,7 @@ class OrchestratorMemberView {
     this.paused = false,
     this.taskDone = false,
     this.merged = false,
+    this.adopted = false,
     this.postsCount = 0,
     this.lastPostSeq = 0,
     this.lastPostAt,
@@ -551,6 +558,7 @@ class OrchestratorMemberView {
   final bool paused;
   final bool taskDone;
   final bool merged;
+  final bool adopted;
   final int postsCount;
   final int lastPostSeq;
   final DateTime? lastPostAt;
@@ -586,6 +594,7 @@ class OrchestratorMemberView {
       other.paused == paused &&
       other.taskDone == taskDone &&
       other.merged == merged &&
+      other.adopted == adopted &&
       other.postsCount == postsCount &&
       other.lastPostSeq == lastPostSeq &&
       other.lastPostAt == lastPostAt &&
@@ -614,6 +623,7 @@ class OrchestratorMemberView {
     paused,
     taskDone,
     merged,
+    adopted,
     postsCount,
     lastPostSeq,
     lastPostAt,
@@ -1357,6 +1367,7 @@ class _MutableMember {
     this.worktreePath,
     List<String> filesOwned = const [],
     this.brief = '',
+    this.adopted = false,
     required this.spawnSeq,
   }) : filesOwned = List<String>.of(filesOwned);
 
@@ -1370,6 +1381,7 @@ class _MutableMember {
   String? worktreePath;
   List<String> filesOwned;
   String brief;
+  bool adopted;
   final int spawnSeq;
 
   bool killed = false;
@@ -1662,6 +1674,7 @@ final class OrchestratorEventFolder {
                 normalizeOrchestratorScopePath(f),
           ],
           brief: event.brief?.trim() ?? '',
+          adopted: event.adopted,
           spawnSeq: event.seq,
         );
         if (existing != null && existing.killed) {
@@ -2025,6 +2038,7 @@ final class OrchestratorEventFolder {
           paused: m.killed ? false : m.paused,
           taskDone: m.taskDone,
           merged: m.merged,
+          adopted: m.adopted,
           postsCount: m.postsCount,
           lastPostSeq: m.lastPostSeq,
           lastPostAt: m.lastPostAt,

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../bots/bot_tools.dart';
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../kernel/agent_kernel.dart'
@@ -643,6 +644,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   _pendingRevives = [];
   Timer? _liveNotifyTimer;
   final Map<String, Timer> _doneIdleReleaseTimers = {};
+  final Set<String> _adoptingSessionIds = {};
   bool _closedWorkersReleased = false;
 
   // Coordinator wake queue & streaming tracker.
@@ -969,6 +971,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _liveNotifyTimer?.cancel();
     _liveNotifyTimer = null;
     _cancelAllDoneIdleTimers();
+    _adoptingSessionIds.clear();
     _closedWorkersReleased = false;
     final releasedThreads = <AgentThread>{};
     for (final MapEntry(key: name, value: thread) in _workerThreads.entries) {
@@ -1588,6 +1591,132 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       }
     }
     if (hadWakes) _runtime?.notifyLiveChanged(structural: true);
+  }
+
+  @override
+  Future<List<String>> adoptHandedMembers() async {
+    final runtime = _runtime;
+    if (_disposed || runtime == null || !runtime.isEnabled) return const [];
+    final coord = _coordinatorThread();
+    if (coord == null || !coord.isOpen || coord.session.isDisposed) {
+      return const [];
+    }
+
+    final handed = SessionTools.handedFrom(coord.session, workspace);
+    if (handed.isEmpty) return const [];
+
+    final adoptedNames = <String>[];
+    for (final thread in handed) {
+      if (_disposed || !runtime.isEnabled) break;
+      if (identical(thread, coord) ||
+          thread.archived ||
+          workspace.isAppFolder(thread.project.path)) {
+        continue;
+      }
+
+      final aliases = <String>{
+        if (thread.id case final id? when id.trim().isNotEmpty) id.trim(),
+        if (thread.record?.id case final rid? when rid.trim().isNotEmpty)
+          rid.trim(),
+        if (BotTools.idOf(thread) case final bid when bid.trim().isNotEmpty)
+          bid.trim(),
+        if (BotTools.syntheticAliasOf(thread) case final alias?
+            when alias.trim().isNotEmpty)
+          alias.trim(),
+      };
+      if (aliases.isEmpty) continue;
+
+      if (aliases.any(_adoptingSessionIds.contains)) continue;
+      if (aliases.any(
+        (id) => runtime.snapshot.memberByNameOrSession(id) != null,
+      )) {
+        continue;
+      }
+      final ownedByOtherRuntime = aliases.any((id) {
+        final owner = OrchestratorRuntimeRegistry.resolveBySession(id);
+        return owner != null && !identical(owner, runtime);
+      });
+      if (ownedByOtherRuntime) continue;
+      if (workspace.isOrchestratorWorkerThread(thread)) continue;
+
+      final primarySid = SessionTools.idOf(thread).trim();
+      if (primarySid.isEmpty) continue;
+
+      final baseName = OrchestratorRuntime.sanitizeAdoptedName(thread.title);
+      final reservation = runtime.reserveSpawn(requestedName: baseName);
+      _adoptingSessionIds.addAll(aliases);
+      try {
+        final selectedId = thread.isOpen && !thread.session.isDisposed
+            ? (thread.session.models?.selected.id.trim() ?? '')
+            : '';
+        final pluginRef = parsePluginModelRef(selectedId);
+        final kernelId = thread.isOpen && !thread.session.isDisposed
+            ? thread.session.kernel.id
+            : thread.kernel.id;
+        final agentId = pluginRef != null
+            ? canonicalOrchestratorAgentId(pluginRef.pluginId)
+            : canonicalOrchestratorAgentId(kernelId);
+        final modelId = pluginRef != null
+            ? (pluginRef.modelId == pluginDefaultModelId
+                  ? ''
+                  : pluginRef.modelId)
+            : selectedId;
+        final effort = thread.isOpen && !thread.session.isDisposed
+            ? (thread.session.selected(KernelChoiceKind.effort)?.trim() ?? '')
+            : '';
+
+        // Preserve a real worktree path only when the thread runs outside its
+        // project root; avoid binding another project's root as a worktree so
+        // `_byCwd` never hijacks unrelated projects.
+        final rawCwd =
+            (thread.isOpen && !thread.session.isDisposed
+                ? thread.session.kernelContext.cwd
+                : thread.record?.cwd) ??
+            '';
+        final trimmedCwd = rawCwd.trim();
+        final trimmedProject = thread.project.path.trim();
+        final worktreePath =
+            (trimmedCwd.isNotEmpty && trimmedCwd != trimmedProject)
+            ? trimmedCwd
+            : null;
+
+        final cleanTitle = thread.title.trim();
+        final brief = cleanTitle.isEmpty
+            ? 'Adopted existing conversation'
+            : 'Adopted existing conversation "$cleanTitle"';
+
+        await runtime.recordSpawn(
+          name: reservation.assignedName,
+          sessionId: primarySid,
+          agent: agentId,
+          model: modelId,
+          effort: effort,
+          worktreePath: worktreePath,
+          brief: brief,
+          adopted: true,
+          reservation: reservation,
+        );
+
+        // Stop legacy `_Reports` follow-up echoes now that this conversation
+        // reports through the shared board.
+        SessionTools.unwatchReports(thread);
+
+        // Attach live observation without waking, messaging, or interrupting
+        // any in-flight turn; skip cold-opening closed threads.
+        if (thread.isOpen && !thread.session.isDisposed) {
+          attachWorkerThread(
+            reservation.assignedName,
+            thread,
+            worktreePath: worktreePath,
+          );
+        }
+        adoptedNames.add(reservation.assignedName);
+      } finally {
+        reservation.release();
+        _adoptingSessionIds.removeAll(aliases);
+      }
+    }
+    return adoptedNames;
   }
 
   @override
@@ -2737,7 +2866,10 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final sid = (rawSid != null && rawSid.isNotEmpty)
         ? rawSid
         : SessionTools.idOf(thread);
-    workspace.markOrchestratorWorkerSession(sid);
+    final member = runtime.snapshot.memberByNameOrSession(memberName);
+    if (!(member?.adopted ?? false)) {
+      workspace.markOrchestratorWorkerSession(sid);
+    }
     final parentSid = runtime.sessionId ?? coordinatorSessionId;
     if (parentSid != null && parentSid.isNotEmpty) {
       workspace.recordOrchestratorParentSession(sid, parentSid);

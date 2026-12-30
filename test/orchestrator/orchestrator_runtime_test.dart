@@ -1249,4 +1249,91 @@ void main() {
     expect(narrowed8.delivery.skippedDone, ['a9']);
     expect(rt9Active.snapshot.memberByNameOrSession('a9')!.taskDone, isTrue);
   });
+
+  test('sanitizeAdoptedName, adopted spawn compatibility, and enter triggers adoptHandedMembers', () async {
+    expect(
+      OrchestratorRuntime.sanitizeAdoptedName('Fix auth (WIP) / login!'),
+      'Fix-auth-WIP-login',
+    );
+    expect(
+      OrchestratorRuntime.sanitizeAdoptedName('  排查线上 500 报错  '),
+      '排查线上-500-报错',
+    );
+    expect(OrchestratorRuntime.sanitizeAdoptedName('指挥官'), '成员');
+    expect(OrchestratorRuntime.sanitizeAdoptedName('!!!'), '成员');
+    expect(
+      OrchestratorRuntime.sanitizeAdoptedName('a' * 40, maxLength: 12),
+      'a' * 12,
+    );
+
+    final storage = MemoryOrchestratorBoardStorage();
+    final store = OrchestratorBoardStore(storage: storage);
+    final host = _AdoptRecordingHost();
+    final rt = OrchestratorRuntime(
+      host: host,
+      boardStore: store,
+      sessionId: 'coord-adopt',
+    );
+    addTearDown(rt.dispose);
+
+    // Legacy JSON without `adopted` decodes as `adopted: false` and keeps JSON slim.
+    final normalSpawn = await rt.recordSpawn(
+      name: 'normal-w',
+      sessionId: 'sid-normal',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      brief: 'Normal worker',
+    );
+    expect(normalSpawn.adopted, isFalse);
+    expect(normalSpawn.toJson().containsKey('adopted'), isFalse);
+    await Future<void>.delayed(Duration.zero);
+    expect(await store.loadWorkerIds(), contains('sid-normal'));
+
+    // Adopted spawn persists `adopted: true` and skips `worker_ids.json`.
+    final adoptedSpawn = await rt.recordSpawn(
+      name: 'handed-w',
+      sessionId: 'sid-handed',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      brief: 'Adopted worker',
+      adopted: true,
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(adoptedSpawn.adopted, isTrue);
+    expect(adoptedSpawn.toJson()['adopted'], isTrue);
+    expect(rt.snapshot.memberByNameOrSession('handed-w')!.adopted, isTrue);
+    expect(await store.loadWorkerIds(), isNot(contains('sid-handed')));
+
+    // `updateMemberSessionId` on an adopted member also skips `recordWorkerId`.
+    rt.updateMemberSessionId('handed-w', 'sid-handed-upgraded');
+    await rt.flushPendingWrites();
+    await Future<void>.delayed(Duration.zero);
+    expect(await store.loadWorkerIds(), isNot(contains('sid-handed-upgraded')));
+
+    // Legacy JSON round-trip.
+    final legacy = OrchestratorEvent.fromJson({
+      'seq': 99,
+      'ts': DateTime.utc(2026, 1, 1).toIso8601String(),
+      'type': 'spawn',
+      'name': 'legacy-w',
+      'sessionId': 'sid-legacy',
+      'agent': 'claude-code',
+    });
+    expect(legacy.adopted, isFalse);
+
+    // `enter()` invokes `host.adoptHandedMembers()`.
+    rt.enter();
+    await Future<void>.delayed(Duration.zero);
+    expect(host.adoptCalls, 1);
+  });
+}
+
+class _AdoptRecordingHost extends NoopOrchestratorHostDelegate {
+  int adoptCalls = 0;
+
+  @override
+  Future<List<String>> adoptHandedMembers() async {
+    adoptCalls++;
+    return const [];
+  }
 }
