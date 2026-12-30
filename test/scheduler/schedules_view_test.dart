@@ -13,6 +13,7 @@ import 'package:baocode/scheduler/scheduled_task.dart';
 import 'package:baocode/scheduler/schedules_view.dart';
 import 'package:baocode/scheduler/task_scheduler_service.dart';
 import 'package:baocode/sidebar/sidebar.dart' show Sidebar;
+import 'package:baocode/sidebar/thread_tag_view.dart' show ThreadTagStrip;
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/workbench_theme.dart';
@@ -1777,6 +1778,147 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(hasBottomBorder(find.byType(IdeBackButton)), isFalse);
+
+        service.dispose();
+      },
+    );
+
+    testWidgets(
+      'ScheduleSessionPicker renders conversation tags inline and filters by tag label',
+      (tester) async {
+        tester.view.physicalSize = const Size(1100, 760);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+
+        final service = TaskSchedulerService(
+          store: MemoryScheduleStore(),
+          clock: () => fixedNow,
+        );
+        addTearDown(service.dispose);
+        await service.load();
+
+        final workspace = Workspace.mock();
+        workspace.addProjectFolders(['/tmp/baocode-app']);
+        final project = workspace.projectAt('/tmp/baocode-app');
+        workspace.startAgent(
+          project,
+          resume: SessionRecord(
+            id: 'sess-tagged-1',
+            title: '确认蓝鲸知识库更新权限',
+            updatedAt: DateTime(2026, 12, 30, 11, 10),
+            cwd: '/tmp/baocode-app',
+          ),
+        );
+        workspace.startAgent(
+          project,
+          resume: SessionRecord(
+            id: 'sess-tagged-many',
+            title: '测试版发布与检查',
+            updatedAt: DateTime(2026, 12, 30, 11, 5),
+            cwd: '/tmp/baocode-app',
+          ),
+        );
+        workspace.startAgent(
+          project,
+          resume: SessionRecord(
+            id: 'sess-plain',
+            title: '普通未打标对话',
+            updatedAt: DateTime(2026, 12, 30, 11, 0),
+            cwd: '/tmp/baocode-app',
+          ),
+        );
+        addTearDown(workspace.dispose);
+
+        final t1 = workspace.threads.firstWhere((t) => t.id == 'sess-tagged-1');
+        final tMany = workspace.threads.firstWhere(
+          (t) => t.id == 'sess-tagged-many',
+        );
+        workspace.createThreadTag(
+          label: '知识库更新',
+          color: '#A855F7',
+          attachTo: [t1],
+        );
+        workspace.createThreadTag(
+          label: '重要',
+          color: '#EF4444',
+          attachTo: [tMany],
+        );
+        workspace.createThreadTag(
+          label: '编排器',
+          color: '#14B8A6',
+          attachTo: [tMany],
+        );
+        workspace.createThreadTag(
+          label: '问题调查',
+          color: '#F59E0B',
+          attachTo: [tMany],
+        );
+        workspace.createThreadTag(
+          label: 'HRBI',
+          color: '#3B82F6',
+          attachTo: [tMany],
+        );
+
+        await tester.pumpWidget(
+          wrap(
+            SchedulesView(
+              scheduler: service,
+              workspace: workspace,
+              onClose: () {},
+              clock: () => fixedNow,
+              showTitleBar: false,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.text('New Schedule'));
+        await tester.pumpAndSettle();
+
+        // Switch Delivery target to Bound session to reveal target session picker.
+        await tester.tap(find.text('Bound session'));
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.byType(ScheduleSessionPicker));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byType(ScheduleSessionPicker));
+        await tester.pumpAndSettle();
+
+        final panel = find.byKey(
+          const ValueKey('schedule-session-picker-panel'),
+        );
+        expect(panel, findsOneWidget);
+        expect(
+          find.descendant(of: panel, matching: find.byType(ThreadTagStrip)),
+          findsNWidgets(2),
+        );
+        expect(
+          find.descendant(of: panel, matching: find.text('知识库更新')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: panel, matching: find.text('重要')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: panel, matching: find.text('+1')),
+          findsOneWidget,
+        );
+
+        // Search by tag label filters straight to the matching tagged thread.
+        await tester.enterText(
+          find.byKey(const ValueKey('schedule-session-picker-search')),
+          'HRBI',
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(of: panel, matching: find.text('测试版发布与检查')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: panel, matching: find.text('普通未打标对话')),
+          findsNothing,
+        );
 
         service.dispose();
       },
