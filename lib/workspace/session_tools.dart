@@ -504,6 +504,13 @@ abstract final class SessionTools {
     _reports?.unwatch(thread);
   }
 
+  /// Stops pending automatic reports from [thread] without releasing its
+  /// background idle-release ownership (used when the user stops a handed
+  /// conversation from the strip so its idle kernel process is still reclaimed).
+  static void suppressReports(AgentThread thread) {
+    _reports?.suppressReports(thread);
+  }
+
   static SessionStartLimiter _startLimiter = SessionStartLimiter();
 
   /// Replaces the `session_new` cold-start concurrency/stagger limiter for
@@ -2429,11 +2436,15 @@ class _Reports {
     }
   }
 
-  void unwatch(AgentThread thread) {
+  void suppressReports(AgentThread thread) {
     _forget(thread);
+    _undelivered.removeWhere((report) => identical(report.$2, thread));
+  }
+
+  void unwatch(AgentThread thread) {
+    suppressReports(thread);
     _cancelBackgroundRelease(thread);
     _backgroundOwned.remove(thread);
-    _undelivered.removeWhere((report) => identical(report.$2, thread));
     for (final set in mine.values) {
       set.remove(thread);
     }

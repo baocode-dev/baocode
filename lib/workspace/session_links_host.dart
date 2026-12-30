@@ -241,6 +241,15 @@ class WorkspaceSessionLinks extends ChangeNotifier
   }
 
   @override
+  ChatSession? openSessionOf(String id) {
+    final thread = _threadFor(id);
+    if (thread == null || !thread.isOpen || thread.session.isDisposed) {
+      return null;
+    }
+    return thread.session;
+  }
+
+  @override
   void stop(String id) {
     final thread = _threadFor(id);
     if (thread == null || !thread.isOpen || _isOrchestratorWorker(thread)) {
@@ -248,11 +257,11 @@ class WorkspaceSessionLinks extends ChangeNotifier
     }
     final session = thread.session;
     if (session.isDisposed || !session.isStreaming) return;
-    SessionTools.unwatchReports(thread);
-    session.stop();
+    SessionTools.suppressReports(thread);
     for (final (turnId, item) in List.of(session.queued)) {
       if (!item.held) unawaited(session.cancelQueued(turnId));
     }
+    session.stop();
   }
 
   @override

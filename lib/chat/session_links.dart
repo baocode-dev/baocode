@@ -118,6 +118,9 @@ abstract interface class SessionLinkActions {
   /// Archives all of [ids] together.
   void archiveAll(Iterable<String> ids);
 
+  /// The live [ChatSession] of [id] if open and not disposed; null otherwise.
+  ChatSession? openSessionOf(String id);
+
   /// Stops the turn it is working on, if open and streaming.
   void stop(String id);
 

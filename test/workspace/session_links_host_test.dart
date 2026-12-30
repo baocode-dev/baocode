@@ -50,6 +50,8 @@ class _DriveKernel implements AgentKernel, QueuesMessages {
   final _events = StreamController<KernelEvent>.broadcast();
   int _seq = 0;
   int cancelCount = 0;
+  int releaseCount = 0;
+  final List<String> stopSequence = [];
   final List<String> cancelledQueued = [];
   final List<KernelTurn> sentTurns = [];
 
@@ -58,6 +60,7 @@ class _DriveKernel implements AgentKernel, QueuesMessages {
 
   @override
   Future<bool> cancelQueued(String turnId) async {
+    stopSequence.add('cancelQueued:$turnId');
     cancelledQueued.add(turnId);
     emit((seq) => ItemRemoved(seq, turnId));
     return true;
@@ -92,6 +95,7 @@ class _DriveKernel implements AgentKernel, QueuesMessages {
 
   @override
   void cancel() {
+    stopSequence.add('cancel');
     cancelCount++;
   }
 
@@ -102,7 +106,9 @@ class _DriveKernel implements AgentKernel, QueuesMessages {
   void prepare() {}
 
   @override
-  void release({bool force = false}) {}
+  void release({bool force = false}) {
+    releaseCount++;
+  }
 
   @override
   void dispose() {
@@ -935,13 +941,16 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(notifications, afterClosedLine);
 
-      // 3. stop(id) unwatchReports + cancels non-held queued turns (keeping
-      // held ones) and prevents auto-reporting back into lead on TurnEnded.
+      // 3. stop(id) suppresses reports + cancels non-held queued turns BEFORE
+      // calling stop() (keeping held ones) and prevents auto-reporting back
+      // into lead on TurnEnded.
       leadKernel.sentTurns.clear();
+      child1Kernel.stopSequence.clear();
       links.stop('child-1');
       await Future<void>.delayed(Duration.zero);
       expect(child1Kernel.cancelCount, 1);
       expect(child1Kernel.cancelledQueued, ['q-live']);
+      expect(child1Kernel.stopSequence, ['cancelQueued:q-live', 'cancel']);
 
       child1Kernel.emit((seq) => TurnEnded(seq, 't1', interrupted: true));
       await Future<void>.delayed(const Duration(milliseconds: 250));
@@ -1044,6 +1053,84 @@ void main() {
       links.stop('child-1');
       linksDisposed = true;
       links.dispose();
+    },
+  );
+
+  test(
+    'stop(id) on a session_new child suppresses auto-report while preserving '
+    'idle kernel release',
+    () async {
+      const projectPath = '/tmp/idle-release-project';
+      final catalog = _StubCatalog(const []);
+      final created = <_DriveKernel>[];
+      late final KernelDescriptor kernel;
+      kernel = KernelDescriptor(
+        id: 'stub',
+        label: 'Stub',
+        icon: Icons.bolt,
+        description: '',
+        catalog: catalog,
+        create: (context) {
+          final k = _DriveKernel(kernel, sessionId: context.resume?.id);
+          created.add(k);
+          return k;
+        },
+      );
+
+      final workspace = Workspace(
+        kernels: [kernel],
+        projects: [Project('rel', projectPath)],
+      );
+      addTearDown(workspace.dispose);
+      await workspace.load();
+      final previousSetting = SessionToolsSetting.current;
+      SessionToolsSetting.current = () => true;
+      addTearDown(() => SessionToolsSetting.current = previousSetting);
+      final previousDelay = SessionTools.backgroundIdleReleaseDelay;
+      SessionTools.backgroundIdleReleaseDelay = const Duration(
+        milliseconds: 40,
+      );
+      addTearDown(
+        () => SessionTools.backgroundIdleReleaseDelay = previousDelay,
+      );
+      SessionTools.register(workspace);
+      addTearDown(SessionTools.unregister);
+
+      workspace.create(project: workspace.projects.single);
+      final leadKernel = created.first..sessionId = 'lead-rel';
+      final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+      addTearDown(links.dispose);
+
+      // Spawn child via session_new so _Reports owns its background release.
+      final res = await ClaudeSdkTools.handle({
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/call',
+        'params': {
+          'name': 'session_new',
+          'arguments': {'text': 'run task', 'title': 'BgChild'},
+        },
+      }, const ClaudeSdkCall(cwd: projectPath, sessionId: 'lead-rel'));
+      final text =
+          (((res['result'] as Map)['content'] as List).single as Map)['text']
+              as String;
+      final childId = RegExp(r'^Started: (\S+)').firstMatch(text)![1]!;
+      final child = SessionTools.threadOf(workspace, childId)!;
+      final childKernel = created.last..sessionId = childId;
+
+      childKernel.emit((seq) => TurnStarted(seq, 't1'));
+      await Future<void>.delayed(Duration.zero);
+      expect(child.session.isStreaming, isTrue);
+
+      // Stop from strip: suppresses report AND keeps _backgroundOwned alive.
+      leadKernel.sentTurns.clear();
+      links.stop(childId);
+      expect(childKernel.cancelCount, 1);
+      childKernel.emit((seq) => TurnEnded(seq, 't1', interrupted: true));
+
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(leadKernel.sentTurns, isEmpty);
+      expect(childKernel.releaseCount, greaterThan(0));
     },
   );
 }
