@@ -1,5 +1,7 @@
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/panels/activity_strip.dart';
+import 'package:baocode/chat/session_links.dart';
+import 'package:baocode/chat/widgets/shimmer_text.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/app_localizations.dart';
@@ -166,6 +168,93 @@ void main() {
     expect(
       find.byWidgetPredicate(
         (widget) => widget is Text && (widget.data?.startsWith('· ') ?? false),
+      ),
+      findsNothing,
+    );
+  });
+
+  testWidgets('running command/task/handed labels render with ShimmerText while '
+      'waiting and settled handed rows stay static', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: SizedBox(
+              width: 600,
+              child: ActivityStrip(
+                tasks: [
+                  for (var i = 1; i <= 4; i++)
+                    task(
+                      id: 'cmd-$i',
+                      description: 'flutter test $i',
+                      kind: KernelTaskKind.command,
+                    ),
+                ],
+                handed: const [
+                  HandedConversation(
+                    id: 'h-run',
+                    title: 'Running worker',
+                    status: HandedStatus.running,
+                  ),
+                  HandedConversation(
+                    id: 'h-wait',
+                    title: 'Waiting worker',
+                    status: HandedStatus.waiting,
+                  ),
+                  HandedConversation(
+                    id: 'h-done',
+                    title: 'Done worker',
+                    status: HandedStatus.done,
+                  ),
+                ],
+                changes: const [],
+                onKeep: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // Running command rows and grouped running tasks header use ShimmerText.
+    expect(
+      find.ancestor(
+        of: find.text('flutter test 1'),
+        matching: find.byType(ShimmerText),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.ancestor(
+        of: find.text('4 background tasks running'),
+        matching: find.byType(ShimmerText),
+      ),
+      findsOneWidget,
+    );
+
+    // Running handed conversation shimmers; waiting and done ones stay static.
+    expect(
+      find.ancestor(
+        of: find.text('Running worker'),
+        matching: find.byType(ShimmerText),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.ancestor(
+        of: find.text('Waiting worker'),
+        matching: find.byType(ShimmerText),
+      ),
+      findsNothing,
+    );
+    expect(
+      find.ancestor(
+        of: find.text('Done worker'),
+        matching: find.byType(ShimmerText),
       ),
       findsNothing,
     );

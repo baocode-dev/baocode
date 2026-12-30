@@ -7,6 +7,7 @@ import 'package:baocode/chat/widgets/agent_message_block.dart'
 import 'package:baocode/chat/widgets/edge_fade_mask.dart';
 import 'package:baocode/chat/widgets/pixel_loader.dart';
 import 'package:baocode/chat/widgets/scroll_edge_fade.dart';
+import 'package:baocode/chat/widgets/shimmer_text.dart';
 import 'package:baocode/icons/brand_logos.dart' show BrandLogo, ClaudeColorLogo;
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
@@ -2614,6 +2615,81 @@ void main() {
         );
         await tester.pump();
         expect(find.text('需登录'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'OrchestratorRunningBar shimmers running count label while workers run and keeps alert-only label static',
+      (tester) async {
+        final host = _TestHostDelegate();
+        final runtime = OrchestratorRuntime(
+          runtimeId: 'rt-running-shimmer',
+          sessionId: 'coord-running-shimmer',
+          host: host,
+          boardStore: OrchestratorBoardStore(
+            storage: MemoryOrchestratorBoardStorage(),
+          ),
+          clock: () => DateTime.utc(2026, 12, 30, 12, 0),
+        );
+        addTearDown(runtime.dispose);
+        runtime.restoreEnabled(true);
+        await runtime.setTitle('编排扫光验证');
+        await runtime.recordSpawn(
+          name: 'worker-1',
+          sessionId: 's-w1',
+          agent: 'antigravity',
+          model: 'gemini-4-neon',
+          brief: 'Build',
+        );
+        host.setProbe(
+          'worker-1',
+          const OrchestratorLiveProbe(isOpen: true, isStreaming: true),
+        );
+        runtime.notifyLiveChanged();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SizedBox(
+                width: 600,
+                child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(
+          find.byWidgetPredicate(
+            (w) =>
+                w is ShimmerText &&
+                w.key == const ValueKey('orchestrator-running-label'),
+          ),
+          findsOneWidget,
+        );
+
+        // When no worker is running (alert-only state), label stays static.
+        host.setProbe(
+          'worker-1',
+          const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+        );
+        runtime.recordStallAlert(
+          OrchestratorStallAlert(
+            seq: 1,
+            reason: '等待确认',
+            createdAt: DateTime.utc(2026, 12, 30, 12, 1),
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(ShimmerText), findsNothing);
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-alert-label')),
+          findsOneWidget,
+        );
       },
     );
   });
