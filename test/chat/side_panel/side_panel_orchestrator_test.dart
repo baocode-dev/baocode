@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:baocode/chat/agent_view.dart' show SubagentHeader;
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/session_links.dart';
@@ -7,6 +8,7 @@ import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/side_panel/side_panel_controller.dart';
 import 'package:baocode/chat/side_panel/side_panel_view.dart';
 import 'package:baocode/ide/file_service.dart';
+import 'package:baocode/ide/ide_back_button.dart';
 import 'package:baocode/ide/ide_notifications.dart';
 import 'package:baocode/ide/tab_strip_scroll.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
@@ -25,9 +27,11 @@ import 'package:baocode/window/window_settings.dart';
 import 'package:baocode/workbench.dart';
 import 'package:baocode/workspace/chat_grid.dart' show PaneSide;
 import 'package:baocode/workspace/preference_store.dart';
+import 'package:baocode/workspace/session_tools.dart' show SessionTools;
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../ide/git/fake_git.dart';
@@ -1008,6 +1012,281 @@ void main() {
       }
       expect(find.byType(OrchestratorSidePanel), findsNothing);
       expect(area.panel.isShown, isFalse);
+    },
+  );
+
+  testWidgets(
+    'Workbench opens orchestrator workers as a second-level layer inside the coordinator card without refreshing the right Orchestrator side panel',
+    (tester) async {
+      tester.view.physicalSize = const Size(1600, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final workspace = Workspace.mock();
+      addTearDown(workspace.dispose);
+      final coordinator = workspace.current!;
+      final project = coordinator.project;
+      final coordSession = coordinator.session;
+      final coordId = SessionTools.idOf(coordinator);
+
+      // Register two real sidebar-hidden worker threads owned by coordinator.
+      final worker1 = workspace.ensureOrchestratorWorkerThread(
+        project,
+        sessionId: 'sid-rev-neon-b3',
+        title: 'rev-neon-b3',
+        parentSessionId: coordId,
+        hideFromSidebar: true,
+      )!;
+      final worker2 = workspace.ensureOrchestratorWorkerThread(
+        project,
+        sessionId: 'sid-rev-ds-b3',
+        title: 'rev-ds-b3',
+        parentSessionId: coordId,
+        hideFromSidebar: true,
+      )!;
+
+      coordSession.enterOrchestratorMode();
+      await coordSession.orchestrator.setTitle('二级切换联调');
+      await coordSession.orchestrator.recordSpawn(
+        name: 'rev-neon-b3',
+        sessionId: 'sid-rev-neon-b3',
+        agent: 'gemini',
+        model: 'gemini-4-neon',
+        brief: 'review batch 3',
+      );
+      await coordSession.orchestrator.recordSpawn(
+        name: 'rev-ds-b3',
+        sessionId: 'sid-rev-ds-b3',
+        agent: 'deepseek',
+        model: 'deepseek-v4.1-flash',
+        brief: 'blind review batch 3',
+      );
+      await coordSession.orchestrator.postMessage(
+        from: orchestratorCoordinatorName,
+        text: '请两位盲审成员核对改动',
+      );
+      // Raise an alert so OrchestratorRunningBar is shown immediately.
+      coordSession.orchestrator.recordStallAlert(
+        OrchestratorStallAlert(
+          seq: 1,
+          reason: '等待确认',
+          createdAt: DateTime.utc(2026, 12, 30, 12, 0),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Workbench(workspace: workspace),
+        ),
+      );
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+
+      // Open the right Orchestrator side panel.
+      await tester.tap(find.byKey(const ValueKey('orchestrator-running-bar')));
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+
+      final coordChatFinder = find.byWidgetPredicate(
+        (w) => w is ChatScreen && identical(w.session, coordSession),
+      );
+      expect(coordChatFinder, findsOneWidget);
+
+      final panelStateBefore = tester.state(find.byType(OrchestratorSidePanel));
+      final coordChatStateBefore = tester.state(coordChatFinder);
+
+      // 1. Tap worker1 in the right Orchestrator panel -> mounts inside
+      //    coordinator's card as a second-level layer without switching
+      //    workspace.current or refreshing OrchestratorSidePanel.
+      await tester.tap(
+        find.byKey(const ValueKey('orchestrator-member-rev-neon-b3')),
+      );
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+
+      expect(identical(workspace.current, coordinator), isTrue);
+      expect(workspace.grid.length, 1);
+      expect(workspace.grid.contains(coordinator), isTrue);
+      expect(
+        identical(
+          tester.state(find.byType(OrchestratorSidePanel)),
+          panelStateBefore,
+        ),
+        isTrue,
+      );
+      expect(
+        identical(tester.state(coordChatFinder), coordChatStateBefore),
+        isTrue,
+      );
+
+      final worker1ChatFinder = find.byWidgetPredicate(
+        (w) => w is ChatScreen && identical(w.session, worker1.session),
+      );
+      expect(
+        find.descendant(of: coordChatFinder, matching: worker1ChatFinder),
+        findsOneWidget,
+      );
+      expect(find.byType(SubagentHeader), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byType(SubagentHeader),
+          matching: find.text('rev-neon-b3'),
+        ),
+        findsOneWidget,
+      );
+
+      // 2. Tap worker2 directly while worker1 is open -> swaps inner layer
+      //    cleanly in-place while side panel & coordinator state stay identical.
+      await tester.tap(
+        find.byKey(const ValueKey('orchestrator-member-rev-ds-b3')),
+      );
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+
+      expect(identical(workspace.current, coordinator), isTrue);
+      expect(
+        identical(
+          tester.state(find.byType(OrchestratorSidePanel)),
+          panelStateBefore,
+        ),
+        isTrue,
+      );
+      expect(
+        identical(tester.state(coordChatFinder), coordChatStateBefore),
+        isTrue,
+      );
+      expect(worker1ChatFinder, findsNothing);
+      final worker2ChatFinder = find.byWidgetPredicate(
+        (w) => w is ChatScreen && identical(w.session, worker2.session),
+      );
+      expect(
+        find.descendant(of: coordChatFinder, matching: worker2ChatFinder),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(SubagentHeader),
+          matching: find.text('rev-ds-b3'),
+        ),
+        findsOneWidget,
+      );
+
+      // 3. Tap SubagentHeader back button -> slides back to coordinator,
+      //    preserving both OrchestratorSidePanel and coordinator ChatScreen.
+      await tester.tap(
+        find.descendant(
+          of: find.byType(SubagentHeader),
+          matching: find.byType(IdeBackButton),
+        ),
+      );
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+
+      expect(worker2ChatFinder, findsNothing);
+      expect(find.byType(SubagentHeader), findsNothing);
+      expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+      expect(
+        identical(
+          tester.state(find.byType(OrchestratorSidePanel)),
+          panelStateBefore,
+        ),
+        isTrue,
+      );
+      expect(
+        identical(tester.state(coordChatFinder), coordChatStateBefore),
+        isTrue,
+      );
+
+      // 4. Opening a worker via SessionLinks (e.g. ActivityStrip handed row)
+      //    also opens inline without refreshing OrchestratorSidePanel.
+      final links = SessionLinks.of(tester.element(coordChatFinder))!;
+      links.open('sid-rev-neon-b3');
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(identical(workspace.current, coordinator), isTrue);
+      expect(
+        find.descendant(of: coordChatFinder, matching: worker1ChatFinder),
+        findsOneWidget,
+      );
+      expect(
+        identical(
+          tester.state(find.byType(OrchestratorSidePanel)),
+          panelStateBefore,
+        ),
+        isTrue,
+      );
+
+      // 5. Pressing Esc inside the secondary worker closes it and returns to
+      //    coordinator while leaving the Orchestrator side panel untouched.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(worker1ChatFinder, findsNothing);
+      expect(find.byType(SubagentHeader), findsNothing);
+      expect(
+        identical(
+          tester.state(find.byType(OrchestratorSidePanel)),
+          panelStateBefore,
+        ),
+        isTrue,
+      );
+
+      // 6. Reopen worker1, then deleting the currently inspected worker clears
+      //    the secondary layer cleanly with zero exceptions.
+      await tester.tap(
+        find.byKey(const ValueKey('orchestrator-member-rev-neon-b3')),
+      );
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(
+        find.descendant(of: coordChatFinder, matching: worker1ChatFinder),
+        findsOneWidget,
+      );
+      workspace.delete(worker1);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(worker1ChatFinder, findsNothing);
+      expect(find.byType(SubagentHeader), findsNothing);
+      expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // 7. Reopen worker2, begin slide-out via Esc, then delete worker2
+      //    mid-animation -> leaving layer drops immediately without touching a
+      //    disposed ChatSession.
+      await tester.tap(
+        find.byKey(const ValueKey('orchestrator-member-rev-ds-b3')),
+      );
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(
+        find.descendant(of: coordChatFinder, matching: worker2ChatFinder),
+        findsOneWidget,
+      );
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump(const Duration(milliseconds: 60));
+      workspace.delete(worker2);
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      expect(worker2ChatFinder, findsNothing);
+      expect(find.byType(SubagentHeader), findsNothing);
+      expect(find.byType(OrchestratorSidePanel), findsOneWidget);
+      expect(tester.takeException(), isNull);
     },
   );
 }

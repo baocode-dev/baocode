@@ -134,11 +134,13 @@ class OrchestratorSidePanel extends StatefulWidget {
     required this.runtime,
     this.stateKey,
     this.onOpenMember,
+    this.onOpenCoordinator,
   });
 
   final OrchestratorRuntime? runtime;
   final Object? stateKey;
   final ValueChanged<OrchestratorMemberView>? onOpenMember;
+  final VoidCallback? onOpenCoordinator;
 
   @visibleForTesting
   static Widget debugBuildNameActivityRow({
@@ -343,14 +345,17 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
   }
 
   void _openByName(BuildContext context, String name) {
+    if (isOrchestratorCoordinatorName(name)) {
+      widget.onOpenCoordinator?.call();
+      return;
+    }
     final runtime = widget.runtime;
     final match = runtime?.snapshot.memberByNameOrSession(name);
     if (match != null) {
       _openMember(context, match);
       return;
     }
-    if (!isOrchestratorCoordinatorName(name) &&
-        !isOrchestratorSystemName(name)) {
+    if (!isOrchestratorSystemName(name)) {
       SessionLinks.of(context)?.open(name);
     }
   }

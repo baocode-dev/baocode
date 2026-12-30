@@ -114,12 +114,17 @@ class WorkspaceSessionLinks extends ChangeNotifier
     return false;
   }
 
-  AgentThread? _lookupInIndex(Map<String, AgentThread> index, String id) {
+  AgentThread? _lookupInIndex(
+    Map<String, AgentThread> index,
+    String id, {
+    String? scopeSessionId,
+  }) {
     if (index[id] case final thread?) return thread;
     final bridge = SessionTools.orchestratorBridge;
     if (bridge != null) {
+      final scope = scopeSessionId ?? workspace.current?.id;
       final resolved =
-          bridge.resolveMemberSessionId(workspace.current?.id, id) ??
+          bridge.resolveMemberSessionId(scope, id) ??
           bridge.resolveMemberSessionId(null, id);
       if (resolved != null && resolved != id) {
         return index[resolved];
@@ -128,27 +133,37 @@ class WorkspaceSessionLinks extends ChangeNotifier
     return null;
   }
 
-  AgentThread? _threadFor(String id) {
+  AgentThread? _threadFor(String id, {String? scopeSessionId}) {
     if (id.isEmpty) return null;
     final index = _ensureThreadIndex();
-    if (_lookupInIndex(index, id) case final thread?) {
+    if (_lookupInIndex(index, id, scopeSessionId: scopeSessionId)
+        case final thread?) {
       if (!thread.isOpen ||
           !_indexedOpenIds.containsKey(thread) ||
           _indexedOpenIds[thread] == thread.id) {
         return thread;
       }
-      return _lookupInIndex(_rebuildThreadIndex(), id);
+      return _lookupInIndex(
+        _rebuildThreadIndex(),
+        id,
+        scopeSessionId: scopeSessionId,
+      );
     }
     if (_hasOpenThreadIdDrift()) {
-      return _lookupInIndex(_rebuildThreadIndex(), id);
+      return _lookupInIndex(
+        _rebuildThreadIndex(),
+        id,
+        scopeSessionId: scopeSessionId,
+      );
     }
     return null;
   }
 
-  String _resolvedId(String id) {
+  String _resolvedId(String id, {String? scopeSessionId}) {
     final bridge = SessionTools.orchestratorBridge;
     if (bridge == null) return id;
-    return bridge.resolveMemberSessionId(workspace.current?.id, id) ??
+    final scope = scopeSessionId ?? workspace.current?.id;
+    return bridge.resolveMemberSessionId(scope, id) ??
         bridge.resolveMemberSessionId(null, id) ??
         id;
   }
@@ -184,27 +199,27 @@ class WorkspaceSessionLinks extends ChangeNotifier
     null => null,
   };
 
-  @override
-  void open(String id) {
-    if (_threadFor(id) case final thread?) {
-      onOpen(thread);
-      return;
+  /// Resolves an existing thread for [id], or ensures a lazy sidebar-hidden
+  /// worker thread exists for a persisted orchestrator member descriptor.
+  AgentThread? resolveOrEnsureThread(String id, {String? scopeSessionId}) {
+    if (_threadFor(id, scopeSessionId: scopeSessionId) case final thread?) {
+      return thread;
     }
     final bridge = SessionTools.orchestratorBridge;
-    if (bridge == null) return;
-    final resolved = _resolvedId(id);
+    if (bridge == null) return null;
+    final resolved = _resolvedId(id, scopeSessionId: scopeSessionId);
     final desc =
         bridge.workerDescriptor(resolved) ?? bridge.workerDescriptor(id);
-    if (desc == null) return;
+    if (desc == null) return null;
     final projectPath = desc.projectPath ?? desc.cwd;
     final project = (projectPath != null && projectPath.isNotEmpty)
         ? workspace.projectAt(projectPath)
         : (workspace.current?.project ?? workspace.projects.firstOrNull);
-    if (project == null) return;
+    if (project == null) return null;
     final kernel = desc.agentId == null
         ? null
         : SessionTools.kernelNamed(workspace, desc.agentId!);
-    final thread = workspace.ensureOrchestratorWorkerThread(
+    return workspace.ensureOrchestratorWorkerThread(
       project,
       sessionId: desc.sessionId,
       title: desc.title,
@@ -213,7 +228,13 @@ class WorkspaceSessionLinks extends ChangeNotifier
       parentSessionId: desc.parentSessionId,
       hideFromSidebar: !desc.adopted,
     );
-    if (thread != null) onOpen(thread);
+  }
+
+  @override
+  void open(String id) {
+    if (resolveOrEnsureThread(id) case final thread?) {
+      onOpen(thread);
+    }
   }
 
   @override
