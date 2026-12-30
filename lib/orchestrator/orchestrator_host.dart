@@ -1735,6 +1735,35 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     if (hadWakes) _runtime?.notifyLiveChanged(structural: true);
   }
 
+  void _reconcileAdoptedMember(
+    OrchestratorRuntime runtime,
+    OrchestratorMemberView member,
+    AgentThread thread,
+  ) {
+    final needsAttach =
+        !identical(_workerThreads[member.name], thread) ||
+        !_workerListeners.containsKey(member.name) ||
+        !_adoptedMemberNames.contains(member.name) ||
+        !_adoptedThreads.contains(thread);
+    if (!needsAttach) return;
+    SessionTools.unwatchReports(thread);
+    _adoptedMemberNames.add(member.name);
+    _adoptedThreads.add(thread);
+    final session = thread.session;
+    if (session.isStreaming &&
+        runtime.isScopeActive &&
+        !runtime.snapshot.closed &&
+        member.postsCount == 0 &&
+        session.pendingInteraction == null &&
+        !session.canStartPlan &&
+        !session.lastTurnUserStopped &&
+        _latestWorkerErrorNotice(session) == null &&
+        _interruptedTurnError(session) == null) {
+      _adoptedAwaitingFirstTurnEndPosts[member.name] = member.postsCount;
+    }
+    attachWorkerThread(member.name, thread, worktreePath: member.worktreePath);
+  }
+
   @override
   Future<List<String>> adoptHandedMembers() async {
     final runtime = _runtime;
@@ -1782,21 +1811,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       if (thread == null || !thread.isOpen || thread.session.isDisposed) {
         continue;
       }
-      final needsAttach =
-          !identical(_workerThreads[member.name], thread) ||
-          !_workerListeners.containsKey(member.name) ||
-          !_adoptedMemberNames.contains(member.name) ||
-          !_adoptedThreads.contains(thread);
-      if (needsAttach) {
-        SessionTools.unwatchReports(thread);
-        _adoptedMemberNames.add(member.name);
-        _adoptedThreads.add(thread);
-        attachWorkerThread(
-          member.name,
-          thread,
-          worktreePath: member.worktreePath,
-        );
-      }
+      _reconcileAdoptedMember(runtime, member, thread);
     }
 
     if (handed.isEmpty) return adoptedNames;
@@ -1835,21 +1850,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             existingMatch.status != OrchestratorLiveStatus.killed &&
             thread.isOpen &&
             !thread.session.isDisposed) {
-          final needsAttach =
-              !identical(_workerThreads[existingMatch.name], thread) ||
-              !_workerListeners.containsKey(existingMatch.name) ||
-              !_adoptedMemberNames.contains(existingMatch.name) ||
-              !_adoptedThreads.contains(thread);
-          if (needsAttach) {
-            SessionTools.unwatchReports(thread);
-            _adoptedMemberNames.add(existingMatch.name);
-            _adoptedThreads.add(thread);
-            attachWorkerThread(
-              existingMatch.name,
-              thread,
-              worktreePath: existingMatch.worktreePath,
-            );
-          }
+          _reconcileAdoptedMember(runtime, existingMatch, thread);
         }
         continue;
       }

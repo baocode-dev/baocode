@@ -713,11 +713,12 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// Whether the coordinator has queued board wakes waiting to be delivered.
   bool get hasPendingCoordinatorWakes => host.hasPendingCoordinatorWakes;
 
-  /// Whether at least one worker is currently streaming.
-  bool get hasRunningMembers => runningMemberCount > 0;
+  /// Whether at least one member (including adopted user conversations) is
+  /// currently streaming — used for UI live state indicators.
+  bool get hasRunningMembers => snapshot.runningCount > 0;
 
-  /// Whether this session has any recorded board events or live running workers.
-  bool get hasActivity => _events.isNotEmpty || runningMemberCount > 0;
+  /// Whether this session has any recorded board events or live running members.
+  bool get hasActivity => _events.isNotEmpty || snapshot.runningCount > 0;
 
   /// Whether the board has been explicitly closed (e.g. coordinator posted
   /// `[done]` without `@mentions`).

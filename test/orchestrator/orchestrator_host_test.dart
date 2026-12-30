@@ -4025,6 +4025,21 @@ void main() {
       expect(runtime.snapshot.members.length, 1);
       expect(host.threadForMember('Race-Child'), same(childThread));
       expect(runtime.events.length, eventsBeforeReenter);
+      expect(runtime.hasRunningMembers, isTrue);
+      expect(runtime.runningMemberCount, 0);
+
+      // When the still-running original in-flight turn completes after
+      // re-enter, the coordinator receives its completion receipt.
+      childKernel.finishLastTurn(reply: 'Race done.');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(
+        runtime.snapshot.messages.any(
+          (m) =>
+              !m.isBrief &&
+              m.text.contains('finished its in-flight turn: Race done.'),
+        ),
+        isTrue,
+      );
     });
 
     test('adopted first in-flight turn ending with error or user stop does not post finished receipt', () async {

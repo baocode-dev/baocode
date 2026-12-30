@@ -1407,11 +1407,12 @@ void main() {
     rt.updateMemberSessionId('handed-live', 'real-uuid-adopted-1');
     await rt.flushPendingWrites();
 
-    // While active: both `runningCount` and `snapshot.runningCount` see adopted,
-    // while `runningMemberCount` (used by Stop button / confirm dialog) excludes it.
+    // While active: `snapshot.runningCount` and `hasRunningMembers` stay live
+    // for adopted streaming chats, while `runningMemberCount` (used by Stop
+    // button / confirm dialog) excludes them because `stopAllMembers()` skips them.
     expect(rt.snapshot.runningCount, 1);
+    expect(rt.hasRunningMembers, isTrue);
     expect(rt.runningMemberCount, 0);
-    expect(rt.hasRunningMembers, isFalse);
 
     // Name-collision check: a sessionId matching a member NAME must NOT be
     // misclassified as that worker.
@@ -1465,12 +1466,17 @@ void main() {
     expect(rt.isWorkerSessionId('worker-int-1'), isTrue);
 
     // P2: Synchronous throw from host.adoptHandedMembers() must NOT trigger
-    // LateInitializationError inside _adoptHandedSafely().
+    // LateInitializationError inside _adoptHandedSafely(). Drain the initial
+    // adopt triggered by enter() first so the next call genuinely invokes the host.
     rt.enter();
+    await rt.adoptHandedMembers();
+    final callsBeforeThrow = host.adoptCalls;
     host.syncThrowOnAdopt = true;
     await expectLater(rt.adoptHandedMembers(), completion(isEmpty));
+    expect(host.syncThrows, 1);
     host.syncThrowOnAdopt = false;
     expect(await rt.adoptHandedMembers(), isEmpty);
+    expect(host.adoptCalls, callsBeforeThrow + 1);
   });
 }
 
@@ -1478,6 +1484,7 @@ class _AdoptRecordingHost extends NoopOrchestratorHostDelegate {
   _AdoptRecordingHost({super.probes});
 
   int adoptCalls = 0;
+  int syncThrows = 0;
   int scopeExitCalls = 0;
   bool syncThrowOnAdopt = false;
   OrchestratorLiveProbe Function(String name)? overrideProbe;
@@ -1494,6 +1501,7 @@ class _AdoptRecordingHost extends NoopOrchestratorHostDelegate {
   @override
   Future<List<String>> adoptHandedMembers() {
     if (syncThrowOnAdopt) {
+      syncThrows++;
       throw StateError('sync boom');
     }
     adoptCalls++;
