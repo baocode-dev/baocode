@@ -141,7 +141,15 @@ class AttentionService {
     var running = 0;
     final waiting = <AgentThread>[];
     final threads = workspace.threads;
+    final liveThreads = <AgentThread>{};
     for (final thread in threads) {
+      // A bot's conversation (see Bots) is the phone's, never shown here:
+      // not counted, nor told of. Skip BEFORE touching thread.session so
+      // closed, archived, or bot threads are never lazily opened.
+      if (thread.archived || workspace.isAppFolder(thread.project.path)) {
+        continue;
+      }
+      liveThreads.add(thread);
       // Hold back completion while background subagents, orchestrator workers,
       // or queued coordinator wakes are still active, so a main/coordinator
       // agent notifies once after truly settling (without blocking on
@@ -156,17 +164,14 @@ class AttentionService {
       final hadBlockSnapshot = _coordinatorBlocks.containsKey(thread);
       final beforeBlock = _coordinatorBlocks[thread];
       final wasSwarm = _wasSwarm[thread] ?? false;
-      final isSwarmNow = thread.session.isOrchestratorMode;
-      final currentBlock = thread.session.orchestratorOrNull?.coordinatorBlock;
+      final isOpen = thread.isOpen;
+      final isSwarmNow = isOpen && thread.session.isOrchestratorMode;
+      final currentBlock = isOpen
+          ? thread.session.orchestratorOrNull?.coordinatorBlock
+          : null;
 
       _statuses[thread] = status;
       _coordinatorBlocks[thread] = currentBlock;
-      // A bot's conversation (see Bots) is the phone's, never shown here:
-      // not counted, nor told of.
-      if (thread.archived || workspace.isAppFolder(thread.project.path)) {
-        _wasSwarm[thread] = isSwarmNow;
-        continue;
-      }
       final isWorker = workspace.isOrchestratorWorkerThread(thread);
       final isChild = isWorker || workspace.isDelegatedChildThread(thread);
       switch (status) {
@@ -198,16 +203,24 @@ class AttentionService {
         // Always notify when user action is required, even for a worker or
         // delegated child blocked on approval/input.
         _notify(thread, AttentionEvent.needsInput);
-        _notifyWebhookForThread(
-          thread,
-          isWorker || isSwarmNow || wasSwarm
-              ? WebhookEvent.swarmBlocked
-              : WebhookEvent.interactionRequired,
-        );
+        // Avoid double-emitting swarm_blocked when a new coordinatorBlock was
+        // already emitted on this tick, or when a coordinator is already blocked.
+        if (!hasNewCoordinatorBlock && (isWorker || currentBlock == null)) {
+          _notifyWebhookForThread(
+            thread,
+            isWorker || isSwarmNow || wasSwarm
+                ? WebhookEvent.swarmBlocked
+                : WebhookEvent.interactionRequired,
+          );
+        }
       } else if (!isChild &&
           before == ThreadStatus.running &&
-          (status == ThreadStatus.unread || status == ThreadStatus.idle)) {
-        if (!thread.session.lastTurnInterrupted) {
+          (status == ThreadStatus.unread || status == ThreadStatus.idle) &&
+          isOpen) {
+        if (currentBlock != null || hasNewCoordinatorBlock) {
+          // Coordinator entered or remains in blocked state; suppress
+          // turn_error / turn_done / swarm_done alongside swarm_blocked.
+        } else if (!thread.session.lastTurnInterrupted) {
           // What the agent did about a background subagent's report (a
           // turn it took up on its own): shown, but without a sound.
           _notify(
@@ -223,18 +236,17 @@ class AttentionService {
                   : WebhookEvent.turnDone,
             );
           }
-        } else if (!thread.session.lastTurnUserStopped &&
-            !hasNewCoordinatorBlock) {
+        } else if (!thread.session.lastTurnUserStopped) {
           _notifyWebhookForThread(thread, WebhookEvent.turnError);
         }
       }
       _wasSwarm[thread] = isSwarmNow;
     }
-    if (_statuses.length > threads.length) {
-      _statuses.removeWhere((thread, _) => !threads.contains(thread));
-      _coordinatorBlocks.removeWhere((thread, _) => !threads.contains(thread));
-      _wasSwarm.removeWhere((thread, _) => !threads.contains(thread));
-    }
+    _statuses.removeWhere((thread, _) => !liveThreads.contains(thread));
+    _coordinatorBlocks.removeWhere(
+      (thread, _) => !liveThreads.contains(thread),
+    );
+    _wasSwarm.removeWhere((thread, _) => !liveThreads.contains(thread));
     if (badge != _badge) {
       _badge = badge;
       unawaited(host.setBadge(badge));
@@ -334,7 +346,7 @@ class AttentionService {
       return;
     }
     final l10n = this.l10n();
-    final sessionId = thread.session.sessionId;
+    final sessionId = thread.isOpen ? thread.session.sessionId : thread.id;
     dispatcher.notify(
       WebhookMessage(
         event: event,
@@ -361,6 +373,7 @@ class AttentionService {
     if (webhookSettings.when == NotifyWhen.unfocused &&
         task.sessionId != null) {
       for (final thread in workspace.threads) {
+        if (!thread.isOpen) continue;
         if (thread.session.sessionId == task.sessionId && _inView(thread)) {
           return;
         }

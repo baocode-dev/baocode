@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import '../network/network_proxy_io.dart';
 import '../network/tls.dart';
@@ -9,16 +10,23 @@ import 'webhook_transport.dart';
 
 typedef WebhookDnsLookup = Future<List<InternetAddress>> Function(String host);
 typedef WebhookProxyResolver = String Function(Uri uri);
-typedef WebhookHttpClientFactory = HttpClient Function();
+typedef WebhookHttpClientFactory = HttpClient Function(
+  SecurityContext? context,
+);
 
 /// Hardened `dart:io` webhook transport:
-/// - Validates static URL policy and DNS results before connecting;
-/// - Pins direct TCP/TLS connections to the validated [InternetAddress] via
-///   [HttpClient.connectionFactory] to block DNS rebinding (TOCTOU) while
-///   preserving original hostname SNI and certificate verification;
-/// - Disables HTTP redirects (`followRedirects = false`);
-/// - Enforces header injection validation, connect/total timeouts, and a
-///   4 KB response drain ceiling.
+/// - Validates static URL policy and DNS results on BOTH direct and proxy
+///   paths (fail-closed, preventing proxy-side SSRF and plaintext public HTTP
+///   downgrades);
+/// - Pins direct TCP/TLS connections to validated [InternetAddress]es (up to
+///   4 candidates for dual-stack resilience) via [HttpClient.connectionFactory]
+///   to block DNS rebinding (TOCTOU) while preserving original hostname SNI and
+///   certificate verification;
+/// - Mounts [upstreamSecurityContext] on BOTH direct and proxy clients;
+/// - Disables HTTP redirects (`followRedirects = false`, `maxRedirects = 0`);
+/// - Enforces header injection validation, an active deadline timer that
+///   aborts in-flight requests, cancels response subscriptions, destroys raw
+///   sockets, and force-closes the client on timeout, and a 4 KB drain cap.
 class IoWebhookTransport implements WebhookTransport {
   IoWebhookTransport({
     WebhookDnsLookup? lookup,
@@ -27,8 +35,10 @@ class IoWebhookTransport implements WebhookTransport {
     Future<SecurityContext> Function()? securityContext,
   }) : _lookup = lookup ?? InternetAddress.lookup,
        _findProxy = findProxy ?? NetworkProxy.instance.findProxy,
-       _clientFactory = clientFactory ?? HttpClient.new,
+       _clientFactory = clientFactory ?? ((ctx) => HttpClient(context: ctx)),
        _securityContext = securityContext ?? upstreamSecurityContext;
+
+  static const int maxPinnedAddressAttempts = 4;
 
   final WebhookDnsLookup _lookup;
   final WebhookProxyResolver _findProxy;
@@ -37,14 +47,14 @@ class IoWebhookTransport implements WebhookTransport {
 
   @override
   Future<WebhookResponse> post(WebhookRequest request) async {
-    // 1. Static SSRF & scheme check.
+    // 1. Static SSRF, scheme, and port check.
     final validatedUri = WebhookSecurity.validateWebhookUri(
       request.uri.toString(),
       allowPrivateNetwork: request.allowPrivateNetwork,
     );
 
     // 2. Validate outgoing headers against CR/LF/NUL injection before opening
-    //    any network socket.
+    //    any socket or DNS query.
     final validatedHeaders = <String, String>{};
     for (final MapEntry(:key, :value) in request.headers.entries) {
       WebhookSecurity.validateHeaderName(key);
@@ -61,7 +71,7 @@ class IoWebhookTransport implements WebhookTransport {
       request,
       isDirect: isDirect,
       proxyDirective: rawDirective,
-    ).timeout(request.totalTimeout);
+    );
   }
 
   Future<WebhookResponse> _send(
@@ -71,79 +81,184 @@ class IoWebhookTransport implements WebhookTransport {
     required bool isDirect,
     required String proxyDirective,
   }) async {
-    InternetAddress? pinnedAddress;
-    String? effectiveProxy;
+    final deadline = DateTime.now().add(request.totalTimeout);
+    var timedOut = false;
+    final timeoutCompleter = Completer<Never>();
 
-    if (isDirect) {
-      pinnedAddress = await _resolveAndValidateDirect(
-        uri,
-        allowPrivateNetwork: request.allowPrivateNetwork,
-        timeout: request.connectTimeout,
-      );
-    } else {
-      // Strip any trailing "; DIRECT" fallback so proxy failure cannot drop
-      // down to an unpinned direct connection.
-      effectiveProxy = stripDirectProxyFallback(proxyDirective);
-      if (effectiveProxy.isEmpty || effectiveProxy.toUpperCase() == 'DIRECT') {
-        pinnedAddress = await _resolveAndValidateDirect(
-          uri,
-          allowPrivateNetwork: request.allowPrivateNetwork,
-          timeout: request.connectTimeout,
-        );
-        effectiveProxy = null;
+    HttpClient? client;
+    HttpClientRequest? httpRequest;
+    StreamSubscription<List<int>>? responseSub;
+    Socket? activeRawSocket;
+
+    void abortAll([Object? reason]) {
+      final raw = activeRawSocket;
+      activeRawSocket = null;
+      raw?.destroy();
+      final sub = responseSub;
+      responseSub = null;
+      if (sub != null) {
+        unawaited(sub.cancel());
       }
+      final req = httpRequest;
+      httpRequest = null;
+      if (req != null) {
+        try {
+          req.abort(reason);
+        } on Object {
+          // Request may already be closed or aborted.
+        }
+      }
+      final c = client;
+      client = null;
+      c?.close(force: true);
     }
 
-    final client = _clientFactory()..connectionTimeout = request.connectTimeout;
-    try {
+    final timer = Timer(request.totalTimeout, () {
+      if (timedOut) return;
+      timedOut = true;
+      final err = TimeoutException('Webhook delivery timed out.');
+      abortAll(err);
+      if (!timeoutCompleter.isCompleted) {
+        timeoutCompleter.completeError(err);
+      }
+    });
+
+    Duration remaining() {
+      final left = deadline.difference(DateTime.now());
+      if (timedOut || left <= Duration.zero) {
+        throw TimeoutException('Webhook delivery timed out.');
+      }
+      return left;
+    }
+
+    Duration capped(Duration maxDuration) {
+      final left = remaining();
+      return left < maxDuration ? left : maxDuration;
+    }
+
+    Future<WebhookResponse> run() async {
+      // Strip any "; DIRECT" fallback so a proxy failure cannot silently drop
+      // to an unpinned direct connection.
+      String? effectiveProxy;
+      if (!isDirect) {
+        final stripped = stripDirectProxyFallback(proxyDirective);
+        if (stripped.isNotEmpty && stripped.toUpperCase() != 'DIRECT') {
+          effectiveProxy = stripped;
+        }
+      }
+
+      // Fail-closed DNS + IP policy check on BOTH direct AND proxy paths so
+      // neither path can reach loopback/IMDS/private ranges or downgrade a
+      // public hostname to plaintext http://.
+      final resolvedAddresses = await _resolveAndValidate(
+        uri,
+        allowPrivateNetwork: request.allowPrivateNetwork,
+        timeout: capped(request.connectTimeout),
+      );
+      if (timedOut) {
+        throw TimeoutException('Webhook delivery timed out.');
+      }
+
+      final SecurityContext? context = uri.scheme.toLowerCase() == 'https'
+          ? await _securityContext().timeout(remaining())
+          : null;
+      if (timedOut) {
+        throw TimeoutException('Webhook delivery timed out.');
+      }
+
+      final activeClient = _clientFactory(context)
+        ..connectionTimeout = capped(request.connectTimeout);
+      client = activeClient;
+
       if (effectiveProxy != null) {
         final directive = effectiveProxy;
-        client.findProxy = (_) => directive;
+        activeClient.findProxy = (_) => directive;
       } else {
         final targetHost = uri.host.toLowerCase();
         final targetScheme = uri.scheme.toLowerCase();
-        final pinned = pinnedAddress!;
-        client.findProxy = (_) => 'DIRECT';
-        client.connectionFactory = (target, proxyHost, proxyPort) =>
+        final candidates = resolvedAddresses.length > maxPinnedAddressAttempts
+            ? resolvedAddresses.sublist(0, maxPinnedAddressAttempts)
+            : resolvedAddresses;
+        activeClient.findProxy = (_) => 'DIRECT';
+        activeClient.connectionFactory = (target, proxyHost, proxyPort) =>
             _pinnedConnect(
               target,
               proxyHost: proxyHost,
               proxyPort: proxyPort,
               expectedScheme: targetScheme,
               expectedHost: targetHost,
-              pinnedAddress: pinned,
+              candidates: candidates,
               connectTimeout: request.connectTimeout,
+              remainingTimeout: remaining,
+              securityContext: context,
+              isTimedOut: () => timedOut,
+              onRawSocket: (socket) {
+                if (timedOut) {
+                  socket?.destroy();
+                  activeRawSocket = null;
+                } else {
+                  activeRawSocket = socket;
+                }
+              },
             );
       }
 
-      final httpRequest = await client.postUrl(uri);
-      httpRequest.followRedirects = false;
-      httpRequest.maxRedirects = 0;
+      final req = await activeClient.postUrl(uri);
+      if (timedOut) {
+        try {
+          req.abort(TimeoutException('Webhook delivery timed out.'));
+        } on Object {
+          // Already closing.
+        }
+        throw TimeoutException('Webhook delivery timed out.');
+      }
+      httpRequest = req;
+      req.followRedirects = false;
+      req.maxRedirects = 0;
       for (final MapEntry(:key, :value) in headers.entries) {
-        httpRequest.headers.set(key, value);
+        req.headers.set(key, value);
       }
       final bodyBytes = utf8.encode(request.body);
-      httpRequest.contentLength = bodyBytes.length;
-      httpRequest.add(bodyBytes);
+      req.contentLength = bodyBytes.length;
+      req.add(bodyBytes);
 
-      final response = await httpRequest.close();
+      final response = await req.close();
+      if (timedOut) {
+        throw TimeoutException('Webhook delivery timed out.');
+      }
       final statusCode = response.statusCode;
       final redirected = statusCode >= 300 && statusCode < 400;
       final truncated = await drainResponseCapped(
         response,
         maxBytes: request.maxResponseBytes,
+        onSubscription: (sub) {
+          if (timedOut) {
+            unawaited(sub.cancel());
+          } else {
+            responseSub = sub;
+          }
+        },
       );
+      responseSub = null;
       return WebhookResponse(
         statusCode: statusCode,
         redirected: redirected,
         responseTruncated: truncated,
       );
+    }
+
+    try {
+      return await Future.any<WebhookResponse>([
+        run(),
+        timeoutCompleter.future,
+      ]);
     } finally {
-      client.close(force: true);
+      timer.cancel();
+      abortAll();
     }
   }
 
-  Future<InternetAddress> _resolveAndValidateDirect(
+  Future<List<InternetAddress>> _resolveAndValidate(
     Uri uri, {
     required bool allowPrivateNetwork,
     required Duration timeout,
@@ -156,14 +271,25 @@ class IoWebhookTransport implements WebhookTransport {
       WebhookSecurity.validateResolvedAddresses(uri, [
         literal.address,
       ], allowPrivateNetwork: allowPrivateNetwork);
-      return literal;
+      return [literal];
     }
 
-    final addresses = await _lookup(normalizedHost).timeout(timeout);
+    final List<InternetAddress> addresses;
+    try {
+      addresses = await _lookup(normalizedHost).timeout(timeout);
+    } on TimeoutException {
+      rethrow;
+    } on Object {
+      // Fail closed when DNS resolution fails (including on proxy paths).
+      throw const WebhookValidationException(
+        WebhookUrlError.missingHost,
+        'Webhook host could not be resolved.',
+      );
+    }
     WebhookSecurity.validateResolvedAddresses(uri, [
       for (final address in addresses) address.address,
     ], allowPrivateNetwork: allowPrivateNetwork);
-    return addresses.first;
+    return addresses;
   }
 
   Future<ConnectionTask<Socket>> _pinnedConnect(
@@ -172,8 +298,12 @@ class IoWebhookTransport implements WebhookTransport {
     required int? proxyPort,
     required String expectedScheme,
     required String expectedHost,
-    required InternetAddress pinnedAddress,
+    required List<InternetAddress> candidates,
     required Duration connectTimeout,
+    required Duration Function() remainingTimeout,
+    required SecurityContext? securityContext,
+    required bool Function() isTimedOut,
+    required void Function(Socket? socket) onRawSocket,
   }) async {
     if (proxyHost != null) {
       throw const WebhookValidationException(
@@ -192,36 +322,100 @@ class IoWebhookTransport implements WebhookTransport {
         ? target.port
         : (expectedScheme == 'https' ? 443 : 80);
 
-    if (expectedScheme == 'http') {
-      return Socket.startConnect(pinnedAddress, port);
-    }
-
-    // Connect TCP directly to the validated IP, then upgrade to TLS using the
-    // original hostname so SNI and certificate hostname verification stay intact.
     var cancelled = false;
     Socket? rawSocket;
-    final secureFuture = () async {
-      final socket = await Socket.connect(
-        pinnedAddress,
-        port,
-        timeout: connectTimeout,
-      );
-      rawSocket = socket;
-      if (cancelled) {
-        socket.destroy();
-        throw const SocketException('Webhook connection cancelled.');
-      }
-      final context = await _securityContext();
-      if (cancelled) {
-        socket.destroy();
-        throw const SocketException('Webhook connection cancelled.');
-      }
-      return SecureSocket.secure(socket, host: expectedHost, context: context);
-    }();
-    return ConnectionTask.fromSocket(secureFuture, () {
+
+    void cancelSocket() {
       cancelled = true;
-      rawSocket?.destroy();
-    });
+      final socket = rawSocket;
+      rawSocket = null;
+      onRawSocket(null);
+      socket?.destroy();
+    }
+
+    final socketFuture = () async {
+      Object? lastError;
+      final attempts = math.min(candidates.length, maxPinnedAddressAttempts);
+      for (var i = 0; i < attempts; i++) {
+        if (cancelled || isTimedOut()) {
+          throw const SocketException('Webhook connection cancelled.');
+        }
+        final rem = remainingTimeout();
+        final perAttempt = rem < connectTimeout ? rem : connectTimeout;
+        final address = candidates[i];
+        Socket? connected;
+        try {
+          connected = await Socket.connect(
+            address,
+            port,
+            timeout: perAttempt,
+          ).timeout(perAttempt);
+          rawSocket = connected;
+          onRawSocket(connected);
+          if (cancelled || isTimedOut()) {
+            connected.destroy();
+            rawSocket = null;
+            onRawSocket(null);
+            throw const SocketException('Webhook connection cancelled.');
+          }
+          if (expectedScheme == 'http') {
+            return connected;
+          }
+          final tlsTimeout = remainingTimeout();
+          final context =
+              securityContext ?? await _securityContext().timeout(tlsTimeout);
+          if (cancelled || isTimedOut()) {
+            connected.destroy();
+            rawSocket = null;
+            onRawSocket(null);
+            throw const SocketException('Webhook connection cancelled.');
+          }
+          final secure = await SecureSocket.secure(
+            connected,
+            host: expectedHost,
+            context: context,
+          ).timeout(remainingTimeout());
+          if (cancelled || isTimedOut()) {
+            secure.destroy();
+            rawSocket = null;
+            onRawSocket(null);
+            throw const SocketException('Webhook connection cancelled.');
+          }
+          rawSocket = secure;
+          onRawSocket(secure);
+          return secure;
+        } on TimeoutException catch (error) {
+          connected?.destroy();
+          rawSocket = null;
+          onRawSocket(null);
+          lastError = error;
+          // Deadline exhausted or cancelled: do not spin through more IPs.
+          if (cancelled || isTimedOut()) rethrow;
+          try {
+            remainingTimeout();
+          } on TimeoutException {
+            rethrow;
+          }
+        } on HandshakeException catch (error) {
+          connected?.destroy();
+          rawSocket = null;
+          onRawSocket(null);
+          lastError = error;
+          // TLS validation/handshake failure should not retry blindly unless
+          // multiple addresses exist; rethrow immediately on cert failure.
+          rethrow;
+        } on Object catch (error) {
+          connected?.destroy();
+          rawSocket = null;
+          onRawSocket(null);
+          lastError = error;
+        }
+      }
+      throw lastError ??
+          const SocketException('Failed to connect to webhook endpoint.');
+    }();
+
+    return ConnectionTask.fromSocket(socketFuture, cancelSocket);
   }
 }
 
@@ -243,6 +437,7 @@ String stripDirectProxyFallback(String directive) {
 Future<bool> drainResponseCapped(
   Stream<List<int>> stream, {
   int maxBytes = WebhookRequest.defaultMaxResponseBytes,
+  void Function(StreamSubscription<List<int>> subscription)? onSubscription,
 }) async {
   var received = 0;
   var truncated = false;
@@ -265,6 +460,7 @@ Future<bool> drainResponseCapped(
     },
     cancelOnError: true,
   );
+  onSubscription?.call(subscription);
   await completer.future;
   return truncated;
 }
@@ -281,5 +477,5 @@ String localDesktopName() {
   } on Object {
     // Fall back to static label when hostname lookup fails.
   }
-  return 'BaoCode Desktop';
+  return 'BaoCode';
 }

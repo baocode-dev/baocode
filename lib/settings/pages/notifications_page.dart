@@ -104,6 +104,14 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
 
   bool _secretsLoaded = false;
   bool _secretsLoading = false;
+  int _secretLoadGeneration = 0;
+  bool _urlDirty = false;
+  bool _tokenDirty = false;
+  bool _urlCommittedDuringLoad = false;
+  bool _tokenCommittedDuringLoad = false;
+  bool _suppressTextTracking = false;
+  String _pendingUrlText = '';
+  String _pendingTokenText = '';
   bool _showToken = false;
   bool _testingWebhook = false;
   String? _savedUrl;
@@ -119,6 +127,8 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
     super.initState();
     _urlFocus.addListener(_urlFocusChanged);
     _tokenFocus.addListener(_tokenFocusChanged);
+    _urlController.addListener(_trackUrlText);
+    _tokenController.addListener(_trackTokenText);
     unawaited(
       NotificationSound.systemSounds().then((sounds) {
         if (mounted) setState(() => _systemSounds = sounds);
@@ -132,15 +142,131 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
     }
   }
 
+  void _trackUrlText() {
+    if (_suppressTextTracking) return;
+    final next = _urlController.text;
+    if (next != _pendingUrlText) {
+      _pendingUrlText = next;
+      _urlDirty = true;
+    }
+  }
+
+  void _trackTokenText() {
+    if (_suppressTextTracking) return;
+    final next = _tokenController.text;
+    if (next != _pendingTokenText) {
+      _pendingTokenText = next;
+      _tokenDirty = true;
+    }
+  }
+
+  void _setControllerTextSilently(
+    TextEditingController controller,
+    String text, {
+    required bool isUrl,
+  }) {
+    _suppressTextTracking = true;
+    try {
+      controller.text = text;
+      if (isUrl) {
+        _pendingUrlText = text;
+      } else {
+        _pendingTokenText = text;
+      }
+    } finally {
+      _suppressTextTracking = false;
+    }
+  }
+
   @override
   void dispose() {
+    final pendingUrl = _pendingUrlText;
+    final pendingToken = _pendingTokenText;
+    final urlDirty = _urlDirty;
+    final tokenDirty = _tokenDirty;
+    final savedUrl = _savedUrl;
+    final savedToken = _savedToken;
+    final webhook = _currentWebhook();
+    final secrets = _secrets;
+
     _urlFocus.removeListener(_urlFocusChanged);
     _urlFocus.dispose();
+    _urlController.removeListener(_trackUrlText);
     _urlController.dispose();
     _tokenFocus.removeListener(_tokenFocusChanged);
     _tokenFocus.dispose();
+    _tokenController.removeListener(_trackTokenText);
     _tokenController.dispose();
+
+    // Safely persist valid dirty edits that were not yet blurred before close,
+    // without touching disposed controllers or widget state.
+    if (urlDirty) {
+      unawaited(
+        _persistUrlOnDispose(
+          secrets: secrets,
+          raw: pendingUrl,
+          savedUrl: savedUrl,
+          allowPrivateNetwork: webhook.allowPrivateNetwork,
+        ),
+      );
+    }
+    if (tokenDirty && webhook.preset.supportsAuthToken) {
+      unawaited(
+        _persistTokenOnDispose(
+          secrets: secrets,
+          raw: pendingToken,
+          savedToken: savedToken,
+        ),
+      );
+    }
     super.dispose();
+  }
+
+  static Future<void> _persistUrlOnDispose({
+    required SecretStore secrets,
+    required String raw,
+    required String? savedUrl,
+    required bool allowPrivateNetwork,
+  }) async {
+    try {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) {
+        if ((savedUrl ?? '').isNotEmpty) {
+          await secrets.delete(WebhookSettings.urlSecretKey);
+        }
+        return;
+      }
+      WebhookSecurity.validateWebhookUri(
+        raw,
+        allowPrivateNetwork: allowPrivateNetwork,
+      );
+      if (trimmed != (savedUrl ?? '')) {
+        await secrets.write(WebhookSettings.urlSecretKey, trimmed);
+      }
+    } on Object {
+      // Best-effort flush during dispose; never surface unhandled async errors.
+    }
+  }
+
+  static Future<void> _persistTokenOnDispose({
+    required SecretStore secrets,
+    required String raw,
+    required String? savedToken,
+  }) async {
+    try {
+      final validated = WebhookSecurity.validateToken(raw);
+      if (validated == null) {
+        if ((savedToken ?? '').isNotEmpty) {
+          await secrets.delete(WebhookSettings.tokenSecretKey);
+        }
+        return;
+      }
+      if (validated != (savedToken ?? '')) {
+        await secrets.write(WebhookSettings.tokenSecretKey, validated);
+      }
+    } on Object {
+      // Best-effort flush during dispose; never surface unhandled async errors.
+    }
   }
 
   void _urlFocusChanged() {
@@ -158,23 +284,40 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
   Future<void> _loadWebhookSecrets() async {
     if (_secretsLoaded || _secretsLoading) return;
     _secretsLoading = true;
+    final generation = ++_secretLoadGeneration;
+    _urlCommittedDuringLoad = false;
+    _tokenCommittedDuringLoad = false;
     try {
       final url = await _secrets.read(WebhookSettings.urlSecretKey);
       final token = await _secrets.read(WebhookSettings.tokenSecretKey);
-      if (!mounted) return;
+      if (!mounted || generation != _secretLoadGeneration) return;
       setState(() {
         _secretsLoaded = true;
         _secretsLoading = false;
         _secretStoreError = null;
-        _savedUrl = url;
-        _savedToken = token;
-        if (!_urlFocus.hasFocus) _urlController.text = url ?? '';
-        if (!_tokenFocus.hasFocus) _tokenController.text = token ?? '';
+        if (!_urlDirty && !_urlCommittedDuringLoad) {
+          _savedUrl = url;
+          if (!_urlFocus.hasFocus) {
+            _setControllerTextSilently(_urlController, url ?? '', isUrl: true);
+          }
+        }
+        if (!_tokenDirty && !_tokenCommittedDuringLoad) {
+          _savedToken = token;
+          if (!_tokenFocus.hasFocus) {
+            _setControllerTextSilently(
+              _tokenController,
+              token ?? '',
+              isUrl: false,
+            );
+          }
+        }
       });
     } on SecretStoreException {
-      if (!mounted) return;
+      if (!mounted || generation != _secretLoadGeneration) return;
       setState(() {
-        _secretsLoaded = true;
+        // Leave _secretsLoaded false so subsequent retries can succeed once the
+        // keychain unlocks.
+        _secretsLoaded = false;
         _secretsLoading = false;
         _secretStoreError = context.l10n.webhookErrorKeychain;
       });
@@ -207,12 +350,18 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) {
       if (_urlError != null && mounted) setState(() => _urlError = null);
-      if ((_savedUrl ?? '').isEmpty) return true;
+      if ((_savedUrl ?? '').isEmpty) {
+        _urlDirty = false;
+        _urlCommittedDuringLoad = true;
+        return true;
+      }
       try {
         await _secrets.delete(WebhookSettings.urlSecretKey);
         if (!mounted) return true;
         setState(() {
           _savedUrl = null;
+          _urlDirty = false;
+          _urlCommittedDuringLoad = true;
           _urlError = null;
           _secretStoreError = null;
         });
@@ -240,6 +389,8 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
     }
 
     if (trimmed == (_savedUrl ?? '')) {
+      _urlDirty = false;
+      _urlCommittedDuringLoad = true;
       if (_urlError != null && mounted) setState(() => _urlError = null);
       return true;
     }
@@ -249,6 +400,8 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
       if (!mounted) return true;
       setState(() {
         _savedUrl = trimmed;
+        _urlDirty = false;
+        _urlCommittedDuringLoad = true;
         _urlError = null;
         _secretStoreError = null;
       });
@@ -276,12 +429,18 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
 
     if (validated == null) {
       if (_tokenError != null && mounted) setState(() => _tokenError = null);
-      if ((_savedToken ?? '').isEmpty) return true;
+      if ((_savedToken ?? '').isEmpty) {
+        _tokenDirty = false;
+        _tokenCommittedDuringLoad = true;
+        return true;
+      }
       try {
         await _secrets.delete(WebhookSettings.tokenSecretKey);
         if (!mounted) return true;
         setState(() {
           _savedToken = null;
+          _tokenDirty = false;
+          _tokenCommittedDuringLoad = true;
           _tokenError = null;
           _secretStoreError = null;
         });
@@ -294,6 +453,8 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
     }
 
     if (validated == (_savedToken ?? '')) {
+      _tokenDirty = false;
+      _tokenCommittedDuringLoad = true;
       if (_tokenError != null && mounted) setState(() => _tokenError = null);
       return true;
     }
@@ -303,6 +464,8 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
       if (!mounted) return true;
       setState(() {
         _savedToken = validated;
+        _tokenDirty = false;
+        _tokenCommittedDuringLoad = true;
         _tokenError = null;
         _secretStoreError = null;
       });
@@ -328,6 +491,16 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
         allowPrivateNetwork: allowPrivateNetwork,
       );
       if (_urlError != null && mounted) setState(() => _urlError = null);
+      // When enabling LAN access makes the currently entered URL valid, persist
+      // it to SecretStore right away rather than only clearing the error.
+      if (allowPrivateNetwork && text.trim() != (_savedUrl ?? '')) {
+        unawaited(
+          _commitWebhookUrl(
+            text,
+            allowPrivateNetworkOverride: allowPrivateNetwork,
+          ),
+        );
+      }
     } on WebhookValidationException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -336,14 +509,27 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
     }
   }
 
-  Future<void> _sendWebhookTest(WebhookSettings webhook) async {
+  Future<void> _sendWebhookTest() async {
     if (_testingWebhook) return;
     final l10n = context.l10n;
+    // Always read the latest settings snapshot rather than a stale closure
+    // from an earlier build().
+    final latestWebhook = _currentWebhook();
     final urlText = _urlController.text;
-    if (urlText.trim().isNotEmpty) {
+    final tokenText = _tokenController.text;
+    final trimmedUrl = urlText.trim();
+    final trimmedToken = tokenText.trim();
+
+    setState(() {
+      _testingWebhook = true;
+      _testStatus = null;
+      _testFailed = false;
+    });
+    WebhookDispatcher? dispatcher;
+    try {
       final urlOk = await _commitWebhookUrl(
         urlText,
-        allowPrivateNetworkOverride: webhook.allowPrivateNetwork,
+        allowPrivateNetworkOverride: latestWebhook.allowPrivateNetwork,
       );
       if (!urlOk) {
         if (!mounted) return;
@@ -353,52 +539,48 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
         });
         return;
       }
-    }
-    if (webhook.preset.supportsAuthToken && _tokenController.text.isNotEmpty) {
-      final tokenOk = await _commitWebhookToken(_tokenController.text);
-      if (!tokenOk) {
-        if (!mounted) return;
-        setState(() {
-          _testFailed = true;
-          _testStatus = _secretStoreError ?? _tokenError;
-        });
-        return;
+      if (latestWebhook.preset.supportsAuthToken) {
+        final tokenOk = await _commitWebhookToken(tokenText);
+        if (!tokenOk) {
+          if (!mounted) return;
+          setState(() {
+            _testFailed = true;
+            _testStatus = _secretStoreError ?? _tokenError;
+          });
+          return;
+        }
       }
-    }
-    if (!mounted) return;
-    setState(() {
-      _testingWebhook = true;
-      _testStatus = null;
-      _testFailed = false;
-    });
-    final dispatcher = WebhookDispatcher(
-      settings: () => webhook,
-      secrets: _secrets,
-      transport: widget.webhookTransport,
-    );
-    try {
+      if (!mounted) return;
+      dispatcher = WebhookDispatcher(
+        settings: _currentWebhook,
+        secrets: _secrets,
+        transport: widget.webhookTransport,
+      );
       final result = await dispatcher.sendTest(
         summary: l10n.webhookTestSummary,
-        presetOverride: webhook.preset,
-        urlOverride: urlText.trim().isNotEmpty ? urlText.trim() : null,
+        presetOverride: latestWebhook.preset,
+        useUrlOverride: true,
+        urlOverride: trimmedUrl,
+        useTokenOverride: true,
         tokenOverride:
-            webhook.preset.supportsAuthToken &&
-                _tokenController.text.trim().isNotEmpty
-            ? _tokenController.text.trim()
+            latestWebhook.preset.supportsAuthToken && trimmedToken.isNotEmpty
+            ? trimmedToken
             : null,
-        allowPrivateNetworkOverride: webhook.allowPrivateNetwork,
+        allowPrivateNetworkOverride: latestWebhook.allowPrivateNetwork,
       );
       if (!mounted) return;
       final message = result.ok
           ? l10n.webhookTestSuccess(result.statusCode ?? 200)
           : _localizedTestFailure(l10n, result);
       setState(() {
-        _testingWebhook = false;
         _testFailed = !result.ok;
         _testStatus = message;
       });
     } finally {
-      dispatcher.dispose();
+      dispatcher?.dispose();
+      if (mounted) {
+        setState(() => _testingWebhook = false);
+      }
     }
   }
 
@@ -771,6 +953,9 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
                 WebhookSettings.allowPrivateNetworkKey,
                 value ? true : null,
               );
+              if (value && !_secretsLoaded && !_secretsLoading) {
+                unawaited(_loadWebhookSecrets());
+              }
               _revalidateUrlForPolicy(value);
             },
           ),
@@ -791,7 +976,7 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
               spinning: _testingWebhook,
               onPressed: _testingWebhook
                   ? null
-                  : () => unawaited(_sendWebhookTest(webhook)),
+                  : () => unawaited(_sendWebhookTest()),
             ),
           ),
         ],

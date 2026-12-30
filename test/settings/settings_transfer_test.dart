@@ -112,6 +112,24 @@ void main() {
 
       expect(SettingsTransfer.parse('{"settings": {}}'), isNull);
       expect(SettingsTransfer.parse('not json'), isNull);
+
+      // parse() also strips machine-local allowPrivateNetwork even if a
+      // hand-crafted import file attempts to enable it.
+      final crafted = SettingsTransfer.parse(
+        jsonEncode({
+          'kind': SettingsTransfer.kind,
+          'version': SettingsTransfer.version,
+          'settings': {
+            WebhookSettings.enabledKey: true,
+            WebhookSettings.allowPrivateNetworkKey: true,
+          },
+        }),
+      )!;
+      expect(crafted.settings[WebhookSettings.enabledKey], isTrue);
+      expect(
+        crafted.settings.containsKey(WebhookSettings.allowPrivateNetworkKey),
+        isFalse,
+      );
     },
   );
 

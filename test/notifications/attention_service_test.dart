@@ -1294,6 +1294,73 @@ void main() {
       },
     );
 
+    test('does not double-emit turn_error alongside coordinatorBlock on the '
+        'same transition', () async {
+      final project = liveWorkspace.projectAt('/Users/dev/baocode');
+      final coord = liveWorkspace.startAgent(project);
+      coord.session.enterOrchestratorMode();
+      final coordKernel = spawned.last;
+
+      coord.session.send(const ComposerMessage(text: 'coordinate'));
+      await _pumpMicrotasks();
+
+      // Set coordinatorBlock while the turn fails with interrupted: true.
+      coord.session.orchestrator.setCoordinatorBlock(
+        OrchestratorCoordinatorBlock(
+          kind: OrchestratorCoordinatorBlockKind.auth,
+          reason: 'Auth expired',
+          detectedAt: DateTime.utc(2026, 12, 30),
+        ),
+      );
+      coordKernel.failLastTurnWithoutStart('Auth expired');
+      await _pumpMicrotasks();
+      await dispatcher.drain();
+      expect(sentEvents(), ['swarm_blocked']);
+    });
+
+    test(
+      'never lazily opens closed historical threads during _update()',
+      () async {
+        final catalog = _ClosedHistoryCatalog();
+        final createdIds = <String?>[];
+        late KernelDescriptor histDescriptor;
+        histDescriptor = KernelDescriptor(
+          id: 'fake-hist',
+          label: 'Fake Hist',
+          icon: Icons.smart_toy_rounded,
+          description: '',
+          catalog: catalog,
+          create: (_, {sessionId, resume = false, cwd, project}) {
+            createdIds.add(sessionId);
+            return _FakeKernel(histDescriptor, sessionId: sessionId);
+          },
+        );
+        final histWorkspace = Workspace(kernels: [histDescriptor]);
+        await histWorkspace.load();
+        final closed = histWorkspace.threads.firstWhere(
+          (thread) => thread.record?.id == 'hist-1',
+        );
+        expect(closed.isOpen, isFalse);
+        final createdBefore = createdIds.length;
+
+        final histService = AttentionService(
+          workspace: histWorkspace,
+          host: _FakeHost(),
+          settings: () => const AttentionSettings(enabled: true),
+          l10n: () => englishLocalizations,
+          onOpen: (_) {},
+          focused: () => false,
+          webhook: dispatcher,
+        )..start();
+        histService.refresh();
+        expect(closed.isOpen, isFalse);
+        expect(createdIds, hasLength(createdBefore));
+
+        histService.dispose();
+        histWorkspace.dispose();
+      },
+    );
+
     test(
       'emits schedule_done and schedule_failed without leaking task prompt',
       () async {
@@ -1375,4 +1442,27 @@ class _RecordingWebhookTransport implements WebhookTransport {
     requests.add(request);
     return const WebhookResponse(statusCode: 200);
   }
+}
+
+class _ClosedHistoryCatalog implements SessionCatalog {
+  @override
+  Future<List<ProjectRecord>> projects() async => [
+    ProjectRecord(
+      path: '/Users/dev/history',
+      sessions: [
+        SessionRecord(
+          id: 'hist-1',
+          title: 'Old conversation',
+          updatedAt: DateTime(2026, 1, 1),
+          cwd: '/Users/dev/history',
+        ),
+      ],
+    ),
+  ];
+
+  @override
+  Future<List<SessionRecord>> sessionsIn(String cwd) async => const [];
+
+  @override
+  Future<void> delete(String id) async {}
 }

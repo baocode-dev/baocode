@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -26,8 +27,13 @@ class _FakeWebhookTransport implements WebhookTransport {
 }
 
 class _FailingSecretStore implements SecretStore {
+  int readAttempts = 0;
+
   @override
-  Future<String?> read(String id) async => null;
+  Future<String?> read(String id) {
+    readAttempts++;
+    return Future.error(const SecretStoreException('keychain unavailable'));
+  }
 
   @override
   Future<void> write(String id, String value) =>
@@ -35,6 +41,25 @@ class _FailingSecretStore implements SecretStore {
 
   @override
   Future<void> delete(String id) async {}
+}
+
+class _DelayedSecretStore implements SecretStore {
+  _DelayedSecretStore(this.gate, this._values);
+
+  final Future<void> gate;
+  final Map<String, String> _values;
+
+  @override
+  Future<String?> read(String id) async {
+    await gate;
+    return _values[id];
+  }
+
+  @override
+  Future<void> write(String id, String value) async => _values[id] = value;
+
+  @override
+  Future<void> delete(String id) async => _values.remove(id);
 }
 
 class _FakeHost implements AttentionHost {
@@ -343,5 +368,107 @@ void main() {
     final rawAfterError = File(p.join(data.path, 'settings.json'))
         .readAsStringSync();
     expect(rawAfterError, isNot(contains('hooks.example.com/other')));
+  });
+
+  testWidgets('late SecretStore.read does not overwrite edits; clearing token '
+      'deletes it and test omits stale Authorization; LAN switch auto-commits '
+      'valid URL; failed read retries', (tester) async {
+    tester.view.physicalSize = const Size(900, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    await tester.runAsync(
+      () => settings.update(WebhookSettings.enabledKey, true),
+    );
+    final loadGate = Completer<void>();
+    final delayed = _DelayedSecretStore(loadGate.future, {
+      WebhookSettings.urlSecretKey: 'https://old.example.com/hook',
+      WebhookSettings.tokenSecretKey: 'old_token_123',
+    });
+    final transport = _FakeWebhookTransport();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: NotificationsSettingsPage(
+            settings: settings,
+            host: host,
+            secrets: delayed,
+            webhookTransport: transport,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // User enters a new LAN URL before initial SecretStore.read resolves.
+    final inputs = find.byType(IdeInputBox);
+    final urlField = find.descendant(
+      of: inputs.first,
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(urlField, 'http://192.168.1.50:8080/topic');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+
+    // Late read completes: must NOT overwrite the user's edited LAN URL.
+    loadGate.complete();
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(urlField).controller!.text,
+      'http://192.168.1.50:8080/topic',
+    );
+
+    // Enabling LAN auto-commits the now-valid URL directly to SecretStore.
+    await tester.tap(find.text('Allow LAN self-hosted endpoints'));
+    await settle(
+      tester,
+      () => settings[WebhookSettings.allowPrivateNetworkKey] == true,
+    );
+    await tester.pumpAndSettle();
+    expect(
+      await delayed.read(WebhookSettings.urlSecretKey),
+      'http://192.168.1.50:8080/topic',
+    );
+
+    // Clearing token and clicking Send test deletes old token and sends NO
+    // Authorization header.
+    final tokenField = find.descendant(
+      of: inputs.last,
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(tokenField, '');
+    await tester.tap(find.text('Send test notification'));
+    await tester.pumpAndSettle();
+    expect(await delayed.read(WebhookSettings.tokenSecretKey), isNull);
+    expect(transport.requests, hasLength(1));
+    expect(
+      transport.requests.single.headers.containsKey('Authorization'),
+      isFalse,
+    );
+
+    // Failed initial read does not lock out retries when LAN toggles on.
+    await tester.runAsync(
+      () => settings.update(WebhookSettings.allowPrivateNetworkKey, null),
+    );
+    final failing = _FailingSecretStore();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: NotificationsSettingsPage(
+            key: const ValueKey('retry-store'),
+            settings: settings,
+            host: host,
+            secrets: failing,
+            webhookTransport: transport,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final attemptsBefore = failing.readAttempts;
+    expect(attemptsBefore, greaterThanOrEqualTo(1));
+    await tester.tap(find.text('Allow LAN self-hosted endpoints'));
+    await tester.pumpAndSettle();
+    expect(failing.readAttempts, greaterThan(attemptsBefore));
   });
 }

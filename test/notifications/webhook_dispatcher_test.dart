@@ -352,6 +352,100 @@ void main() {
       secretError.failureKind,
       WebhookDeliveryFailureKind.secretStoreUnavailable,
     );
+    expect(secretError.detail, 'secret_store_error');
+  });
+
+  test('omits OS hostname when includeTitle is false, drops queued events when '
+      'disabled, handles clock rollback, and honors explicit empty token override', () async {
+    var settings = const WebhookSettings(enabled: true, includeTitle: false);
+    final transport = _RecordingTransport();
+    final secrets = MemorySecretStore({
+      WebhookSettings.urlSecretKey: 'https://hooks.example.com/notify',
+      WebhookSettings.tokenSecretKey: 'stale_keychain_token',
+    });
+    var now = DateTime.utc(2026, 12, 30, 12, 0, 0);
+    final dispatcher = WebhookDispatcher(
+      settings: () => settings,
+      secrets: secrets,
+      transport: transport,
+      desktopName: () => 'Alice-Private-MacBook',
+      clock: () => now,
+      maxConcurrency: 1,
+      maxPerMinute: 2,
+      dedupeWindow: const Duration(seconds: 15),
+    );
+    addTearDown(dispatcher.dispose);
+
+    // Default privacy mode omits real OS hostname.
+    dispatcher.notify(
+      const WebhookMessage(
+        event: WebhookEvent.turnDone,
+        targetId: 's1',
+        summary: 'Turn completed',
+      ),
+    );
+    await dispatcher.drain();
+    final payloadMin = jsonDecode(transport.requests.single.body) as Map;
+    expect(payloadMin['desktopName'], 'BaoCode');
+    expect(transport.requests.single.body, isNot(contains('Alice-Private')));
+
+    // Backward clock jump clears future timestamps so throttling never locks.
+    now = now.subtract(const Duration(hours: 2));
+    dispatcher.notify(
+      const WebhookMessage(
+        event: WebhookEvent.turnDone,
+        targetId: 's1',
+        summary: 'Turn completed',
+      ),
+    );
+    await dispatcher.drain();
+    expect(transport.requests, hasLength(2));
+
+    // useTokenOverride: true with null token NEVER reads stale keychain token.
+    final testRes = await dispatcher.sendTest(
+      summary: 'Test',
+      useUrlOverride: true,
+      urlOverride: 'https://hooks.example.com/notify',
+      useTokenOverride: true,
+      tokenOverride: null,
+    );
+    expect(testRes.ok, isTrue);
+    expect(
+      transport.requests.last.headers.containsKey('Authorization'),
+      isFalse,
+    );
+
+    // Disabling webhook drops already-queued notifications before transport.
+    final gate = Completer<WebhookResponse>();
+    final gatedTransport = _AsyncGateTransport(gate.future);
+    final gated = WebhookDispatcher(
+      settings: () => settings,
+      secrets: secrets,
+      transport: gatedTransport,
+      maxConcurrency: 1,
+      maxPerMinute: 10,
+      dedupeWindow: Duration.zero,
+    );
+    addTearDown(gated.dispose);
+    gated.notify(
+      const WebhookMessage(
+        event: WebhookEvent.turnDone,
+        targetId: 'g1',
+        summary: 'First',
+      ),
+    );
+    gated.notify(
+      const WebhookMessage(
+        event: WebhookEvent.turnDone,
+        targetId: 'g2',
+        summary: 'Queued',
+      ),
+    );
+    expect(gated.queuedCount, 1);
+    settings = const WebhookSettings(enabled: false);
+    gate.complete(const WebhookResponse(statusCode: 200));
+    await gated.drain();
+    expect(gated.queuedCount, 0);
   });
 }
 

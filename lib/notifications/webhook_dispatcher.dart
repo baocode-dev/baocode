@@ -50,8 +50,8 @@ class WebhookMessage {
 
 /// Sanitized outcome of a webhook delivery attempt.
 ///
-/// Never contains the full endpoint URL, auth token, headers, or upstream
-/// response body.
+/// Never contains the full endpoint URL, auth token, headers, upstream
+/// response body, or raw exception messages.
 enum WebhookDeliveryFailureKind {
   disabled,
   missingUrl,
@@ -251,6 +251,7 @@ class WebhookDispatcher {
        _desktopName = desktopName ?? localDesktopName,
        _log = log ?? _defaultLog;
 
+  static const String defaultPrivacyDesktopName = 'BaoCode';
   static const Duration defaultDedupeWindow = Duration(seconds: 15);
   static const int defaultMaxPerMinute = 12;
   static const int defaultMaxQueueSize = 16;
@@ -316,7 +317,7 @@ class WebhookDispatcher {
       }
 
       if (_recentSends.length >= maxPerMinute) {
-        _log('rate limited (${event.wireName})');
+        _log('rate_limited (${event.wireName})');
         return;
       }
 
@@ -328,23 +329,29 @@ class WebhookDispatcher {
       if (_queue.length >= maxQueueSize) {
         _queue.removeFirst();
         _droppedCount++;
-        _log('queue full; dropped oldest (total=$_droppedCount)');
+        _log('queue_full dropped_oldest total=$_droppedCount');
       }
       _queue.addLast(message);
       _pump();
     } on Object catch (error) {
-      _log('enqueue failed: ${WebhookSecurity.sanitizeLogMessage('$error')}');
+      _log('enqueue_failed: ${WebhookSecurity.safeErrorCategory(error)}');
     }
   }
 
   /// Sends an immediate test notification, bypassing cooldown, global rate
   /// limit, and focus suppression.
+  ///
+  /// Set [useUrlOverride] / [useTokenOverride] to `true` to pass explicit
+  /// values (including empty/`null` to clear) without falling back to
+  /// [secrets].
   Future<WebhookDeliveryResult> sendTest({
     required String summary,
     String? title,
     WebhookPreset? presetOverride,
     String? urlOverride,
+    bool useUrlOverride = false,
     String? tokenOverride,
+    bool useTokenOverride = false,
     bool? allowPrivateNetworkOverride,
   }) async {
     final current = settings();
@@ -361,7 +368,9 @@ class WebhookDispatcher {
       includeTitle: title != null && title.trim().isNotEmpty,
       allowPrivateNetwork: allowPrivate,
       urlOverride: urlOverride,
+      useUrlOverride: useUrlOverride || urlOverride != null,
       tokenOverride: tokenOverride,
+      useTokenOverride: useTokenOverride || tokenOverride != null,
     );
   }
 
@@ -371,6 +380,12 @@ class WebhookDispatcher {
         _queue.isNotEmpty) {
       final message = _queue.removeFirst();
       final current = settings();
+      final event = message.event;
+      // Re-check enabled state and event subscription at dequeue time so
+      // disabling webhooks immediately drops already-queued notifications.
+      if (!message.isTest && (event == null || !current.notifies(event))) {
+        continue;
+      }
       late final Future<void> task;
       task =
           _deliver(
@@ -399,32 +414,42 @@ class WebhookDispatcher {
     required bool includeTitle,
     required bool allowPrivateNetwork,
     String? urlOverride,
+    bool useUrlOverride = false,
     String? tokenOverride,
+    bool useTokenOverride = false,
   }) async {
-    String? rawUrl = urlOverride;
-    String? rawToken = tokenOverride;
+    if (!message.isTest) {
+      final current = settings();
+      final event = message.event;
+      if (_disposed || event == null || !current.notifies(event)) {
+        return const WebhookDeliveryResult(
+          ok: false,
+          failureKind: WebhookDeliveryFailureKind.disabled,
+        );
+      }
+    }
+
+    String? rawUrl = useUrlOverride ? urlOverride : null;
+    String? rawToken = useTokenOverride ? tokenOverride : null;
 
     try {
-      rawUrl ??= await secrets.read(WebhookSettings.urlSecretKey);
-      if (preset.supportsAuthToken && rawToken == null) {
+      if (!useUrlOverride) {
+        rawUrl = await secrets.read(WebhookSettings.urlSecretKey);
+      }
+      if (preset.supportsAuthToken && !useTokenOverride) {
         rawToken = await secrets.read(WebhookSettings.tokenSecretKey);
       }
-    } on SecretStoreException catch (error) {
-      final detail = WebhookSecurity.sanitizeLogMessage(
-        error.message,
-        secretUrl: rawUrl,
-        secretToken: rawToken,
-      );
-      _log('secret store read failed (${message.wireEvent}): $detail');
-      return WebhookDeliveryResult(
+    } on SecretStoreException {
+      _log('secret_store_error (${message.wireEvent})');
+      return const WebhookDeliveryResult(
         ok: false,
         failureKind: WebhookDeliveryFailureKind.secretStoreUnavailable,
-        detail: detail,
+        detail: 'secret_store_error',
       );
     }
 
     if (rawUrl == null || rawUrl.trim().isEmpty) {
-      _log('skipped (${message.wireEvent}): no endpoint URL configured');
+      _log('skipped (${message.wireEvent}): missing_url');
       return const WebhookDeliveryResult(
         ok: false,
         failureKind: WebhookDeliveryFailureKind.missingUrl,
@@ -443,11 +468,14 @@ class WebhookDispatcher {
         ok: false,
         failureKind: WebhookDeliveryFailureKind.invalidUrl,
         validationError: error.error,
-        detail: error.message,
+        detail: error.error.name,
       );
     }
 
     final origin = WebhookSecurity.safeOrigin(uri);
+    final effectiveDesktopName = includeTitle
+        ? _desktopName()
+        : defaultPrivacyDesktopName;
     final WebhookRequest request;
     try {
       request = buildWebhookRequest(
@@ -455,7 +483,7 @@ class WebhookDispatcher {
         uri: uri,
         token: preset.supportsAuthToken ? rawToken : null,
         message: message,
-        desktopName: _desktopName(),
+        desktopName: effectiveDesktopName,
         includeTitle: includeTitle,
         allowPrivateNetwork: allowPrivateNetwork,
         timestamp: message.timestamp ?? _clock(),
@@ -467,7 +495,7 @@ class WebhookDispatcher {
         failureKind: WebhookDeliveryFailureKind.invalidToken,
         validationError: error.error,
         safeOrigin: origin,
-        detail: error.message,
+        detail: error.error.name,
       );
     }
 
@@ -475,8 +503,8 @@ class WebhookDispatcher {
       final response = await transport.post(request);
       if (response.redirected) {
         _log(
-          'failed (${message.wireEvent}) $origin: redirect blocked '
-          '(${response.statusCode})',
+          'failed (${message.wireEvent}) $origin: redirect_blocked '
+          'status=${response.statusCode}',
         );
         return WebhookDeliveryResult(
           ok: false,
@@ -487,7 +515,8 @@ class WebhookDispatcher {
       }
       if (!response.isSuccess) {
         _log(
-          'failed (${message.wireEvent}) $origin: HTTP ${response.statusCode}',
+          'failed (${message.wireEvent}) $origin: http_error '
+          'status=${response.statusCode}',
         );
         return WebhookDeliveryResult(
           ok: false,
@@ -496,7 +525,9 @@ class WebhookDispatcher {
           safeOrigin: origin,
         );
       }
-      _log('delivered (${message.wireEvent}) $origin: ${response.statusCode}');
+      _log(
+        'delivered (${message.wireEvent}) $origin: status=${response.statusCode}',
+      );
       return WebhookDeliveryResult(
         ok: true,
         statusCode: response.statusCode,
@@ -509,7 +540,7 @@ class WebhookDispatcher {
         failureKind: WebhookDeliveryFailureKind.invalidUrl,
         validationError: error.error,
         safeOrigin: origin,
-        detail: error.message,
+        detail: error.error.name,
       );
     } on TimeoutException {
       _log('failed (${message.wireEvent}) $origin: timeout');
@@ -517,31 +548,31 @@ class WebhookDispatcher {
         ok: false,
         failureKind: WebhookDeliveryFailureKind.timeout,
         safeOrigin: origin,
+        detail: 'timeout',
       );
     } on Object catch (error) {
-      final detail = WebhookSecurity.sanitizeLogMessage(
-        '$error',
-        secretUrl: rawUrl,
-        secretToken: rawToken,
-      );
-      _log('failed (${message.wireEvent}) $origin: $detail');
+      final category = WebhookSecurity.safeErrorCategory(error);
+      _log('failed (${message.wireEvent}) $origin: $category');
       return WebhookDeliveryResult(
         ok: false,
         failureKind: WebhookDeliveryFailureKind.networkError,
         safeOrigin: origin,
-        detail: detail,
+        detail: category,
       );
     }
   }
 
   void _pruneHistory(DateTime now) {
     final minuteCutoff = now.subtract(const Duration(minutes: 1));
-    while (_recentSends.isNotEmpty &&
-        !_recentSends.first.isAfter(minuteCutoff)) {
-      _recentSends.removeFirst();
-    }
+    // Also drop future timestamps so a backward system clock jump cannot
+    // lock rate limiting or deduplication.
+    _recentSends.removeWhere(
+      (ts) => ts.isAfter(now) || !ts.isAfter(minuteCutoff),
+    );
     final dedupeCutoff = now.subtract(dedupeWindow);
-    _lastSentByKey.removeWhere((_, time) => !time.isAfter(dedupeCutoff));
+    _lastSentByKey.removeWhere(
+      (_, ts) => ts.isAfter(now) || !ts.isAfter(dedupeCutoff),
+    );
   }
 
   void dispose() {

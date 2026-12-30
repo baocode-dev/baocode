@@ -151,8 +151,21 @@ void main() {
         'https://0177.0.0.1/hook',
         'https://127.1/hook',
       ];
+      // IPv4/IPv6 documentation, transition, discard, site-local, local NAT64
+      const extraBlocked = [
+        'https://[2001::1]/hook',
+        'https://[::ffff:0:0:1]/hook',
+        'https://[64:ff9b:1::1]/hook',
+        'https://[fec0::1]/hook',
+        'https://[100::1]/hook',
+        'https://[2001:db8::1]/hook',
+        'https://[3fff::1]/hook',
+        'https://192.0.2.1/hook',
+        'https://198.51.100.1/hook',
+        'https://203.0.113.1/hook',
+      ];
       for (final allowLan in [false, true]) {
-        for (final url in permanentBlocked) {
+        for (final url in permanentBlocked.followedBy(extraBlocked)) {
           expect(
             () => WebhookSecurity.validateWebhookUri(
               url,
@@ -163,7 +176,53 @@ void main() {
           );
         }
       }
+
+      // 198.18.0.0/15 is intentionally NOT blocked (Clash/Surge/Mihomo
+      // default fake-ip pool).
+      expect(
+        WebhookSecurity.validateWebhookUri(
+          'https://198.18.0.1/hook',
+          allowPrivateNetwork: false,
+        ),
+        isA<Uri>(),
+      );
     });
+
+    test(
+      'rejects invalid ports and preserves non-default port in safeOrigin',
+      () {
+        for (final bad in [
+          'https://example.com:0/hook',
+          'https://example.com:65536/hook',
+          'https://example.com:99999/hook',
+        ]) {
+          expect(
+            () => WebhookSecurity.validateWebhookUri(
+              bad,
+              allowPrivateNetwork: false,
+            ),
+            throwsA(isA<WebhookValidationException>()),
+            reason: 'Expected port rejection for "$bad"',
+          );
+        }
+        expect(
+          WebhookSecurity.safeOrigin(
+            Uri.parse('https://example.com:8443/secret'),
+          ),
+          'https://example.com:8443',
+        );
+        expect(
+          WebhookSecurity.safeOrigin(
+            Uri.parse('https://example.com:443/secret'),
+          ),
+          'https://example.com',
+        );
+        expect(
+          WebhookSecurity.safeOrigin(Uri.parse('http://10.0.0.1:8080/secret')),
+          'http://10.0.0.1:8080',
+        );
+      },
+    );
 
     test('blocks private networks by default and allows them only when '
         'allowPrivateNetwork is enabled', () {
@@ -308,7 +367,7 @@ void main() {
       final transport = IoWebhookTransport(
         lookup: (_) async => [InternetAddress('127.0.0.1')],
         findProxy: (_) => 'DIRECT',
-        clientFactory: () {
+        clientFactory: (_) {
           clientCreated = true;
           return HttpClient();
         },
@@ -335,7 +394,7 @@ void main() {
       final privateTransport = IoWebhookTransport(
         lookup: (_) async => [InternetAddress('10.20.30.40')],
         findProxy: (_) => 'DIRECT',
-        clientFactory: () {
+        clientFactory: (_) {
           clientCreated = true;
           return HttpClient();
         },
@@ -372,7 +431,7 @@ void main() {
         final transport = IoWebhookTransport(
           lookup: (_) async => [InternetAddress('192.168.10.20')],
           findProxy: (_) => 'DIRECT',
-          clientFactory: () => _FakeHttpClient(
+          clientFactory: (_) => _FakeHttpClient(
             statusCode: HttpStatus.found,
             onConnectionFactory: (f) => capturedFactory = f,
             onFollowRedirects: (follow) => sawFollowRedirects = follow,
@@ -417,6 +476,147 @@ void main() {
       },
     );
 
+    test(
+      'proxy path enforces DNS SSRF, blocks plaintext public HTTP downgrade, '
+      'fails closed on DNS error, and mounts SecurityContext',
+      () async {
+        var clientCreated = false;
+        final loopbackProxy = IoWebhookTransport(
+          lookup: (_) async => [InternetAddress('127.0.0.1')],
+          findProxy: (_) => 'PROXY proxy.corp:8080',
+          clientFactory: (_) {
+            clientCreated = true;
+            return HttpClient();
+          },
+        );
+        await expectLater(
+          loopbackProxy.post(
+            WebhookRequest(
+              uri: Uri.parse('https://evil.example.com/hook'),
+              headers: const {'Content-Type': 'application/json'},
+              body: '{}',
+              allowPrivateNetwork: true,
+            ),
+          ),
+          throwsA(
+            isA<WebhookValidationException>().having(
+              (e) => e.error,
+              'error',
+              WebhookUrlError.loopbackBlocked,
+            ),
+          ),
+        );
+        expect(clientCreated, isFalse);
+
+        final failedDnsProxy = IoWebhookTransport(
+          lookup: (_) => Future.error(const SocketException('nxdomain')),
+          findProxy: (_) => 'PROXY proxy.corp:8080',
+          clientFactory: (_) {
+            clientCreated = true;
+            return HttpClient();
+          },
+        );
+        await expectLater(
+          failedDnsProxy.post(
+            WebhookRequest(
+              uri: Uri.parse('https://unknown.example.com/hook'),
+              headers: const {'Content-Type': 'application/json'},
+              body: '{}',
+              allowPrivateNetwork: true,
+            ),
+          ),
+          throwsA(isA<WebhookValidationException>()),
+        );
+        expect(clientCreated, isFalse);
+
+        final downgradeProxy = IoWebhookTransport(
+          lookup: (_) async => [InternetAddress('93.184.216.34')],
+          findProxy: (_) => 'PROXY proxy.corp:8080',
+          clientFactory: (_) {
+            clientCreated = true;
+            return HttpClient();
+          },
+        );
+        await expectLater(
+          downgradeProxy.post(
+            WebhookRequest(
+              uri: Uri.parse('http://public.example.com/hook'),
+              headers: const {'Content-Type': 'application/json'},
+              body: '{}',
+              allowPrivateNetwork: true,
+            ),
+          ),
+          throwsA(
+            isA<WebhookValidationException>().having(
+              (e) => e.error,
+              'error',
+              WebhookUrlError.httpsRequired,
+            ),
+          ),
+        );
+        expect(clientCreated, isFalse);
+
+        SecurityContext? receivedContext;
+        final expectedContext = SecurityContext(withTrustedRoots: false);
+        final okProxy = IoWebhookTransport(
+          lookup: (_) async => [InternetAddress('93.184.216.34')],
+          findProxy: (_) => 'PROXY proxy.corp:8080; DIRECT',
+          securityContext: () async => expectedContext,
+          clientFactory: (ctx) {
+            receivedContext = ctx;
+            return _FakeHttpClient(
+              statusCode: HttpStatus.ok,
+              onConnectionFactory: (_) {},
+              onFollowRedirects: (_) {},
+              onMaxRedirects: (_) {},
+              onBody: (_) {},
+            );
+          },
+        );
+        final res = await okProxy.post(
+          WebhookRequest(
+            uri: Uri.parse('https://public.example.com/hook'),
+            headers: const {'Content-Type': 'application/json'},
+            body: '{}',
+            allowPrivateNetwork: false,
+          ),
+        );
+        expect(res.isSuccess, isTrue);
+        expect(receivedContext, same(expectedContext));
+      },
+    );
+
+    test('timeout actively aborts request and force-closes client without late '
+        'delivery', () async {
+      var aborted = false;
+      var closedForce = false;
+      final hang = Completer<HttpClientResponse>();
+      final transport = IoWebhookTransport(
+        lookup: (_) async => [InternetAddress('93.184.216.34')],
+        findProxy: (_) => 'DIRECT',
+        securityContext: () async => SecurityContext(withTrustedRoots: false),
+        clientFactory: (_) => _HangingHttpClient(
+          responseFuture: hang.future,
+          onAbort: () => aborted = true,
+          onClose: ({required bool force}) => closedForce = force,
+        ),
+      );
+      await expectLater(
+        transport.post(
+          WebhookRequest(
+            uri: Uri.parse('https://slow.example.com/hook'),
+            headers: const {'Content-Type': 'application/json'},
+            body: '{}',
+            allowPrivateNetwork: false,
+            totalTimeout: const Duration(milliseconds: 50),
+          ),
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(aborted, isTrue);
+      expect(closedForce, isTrue);
+    });
+
     test('stripDirectProxyFallback removes DIRECT fallback entries', () {
       expect(
         stripDirectProxyFallback('PROXY 127.0.0.1:7890; DIRECT'),
@@ -454,22 +654,57 @@ void main() {
     test('redacts common secret patterns and truncates titles to 80 chars', () {
       const raw =
           'Fix sk-abc1234567890 ghp_1234567890abcd gho_0987654321abcd '
-          'AIzaSyD123456789012 AKIAIOSFODNN7EXAMPLE Bearer my.secret.token '
-          'xoxb-123456789012-abc';
+          'AIzaSyD123456789012 AKIAIOSFODNN7EXAMPLE ASIAIOSFODNN7EXAMPLE '
+          'Bearer my.secret.token xoxb-123456789012-abc '
+          'tk_abcdef123456789 SCT987654SECRET '
+          'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U '
+          'https://hooks.example.com/secret/path?token=xyz';
       final redacted = WebhookSecurity.redactSecrets(raw);
       expect(redacted, isNot(contains('sk-abc')));
       expect(redacted, isNot(contains('ghp_123')));
       expect(redacted, isNot(contains('gho_098')));
       expect(redacted, isNot(contains('AIzaSyD')));
       expect(redacted, isNot(contains('AKIAIOS')));
+      expect(redacted, isNot(contains('ASIAIOS')));
       expect(redacted, isNot(contains('my.secret.token')));
       expect(redacted, isNot(contains('xoxb-123')));
+      expect(redacted, isNot(contains('tk_abcdef')));
+      expect(redacted, isNot(contains('SCT987654')));
+      expect(redacted, isNot(contains('eyJhbGci')));
+      expect(redacted, isNot(contains('/secret/path')));
+      expect(redacted, contains('https://hooks.example.com'));
       expect(redacted, contains('Bearer [REDACTED]'));
 
       final longTitle = '${'a' * 120} sk-shouldredact12345';
       final sanitized = WebhookSecurity.sanitizeTitle(longTitle);
       expect(sanitized.length, lessThanOrEqualTo(80));
       expect(sanitized, isNot(contains('sk-shouldredact')));
+
+      // UTF-16 surrogate pair safety: emoji at truncation boundary must not
+      // produce a lone high surrogate.
+      final emojiTitle = '${'a' * 78}😀tail';
+      final safeEmoji = WebhookSecurity.sanitizeTitle(emojiTitle);
+      expect(safeEmoji.length, lessThanOrEqualTo(80));
+      for (var i = 0; i < safeEmoji.length; i++) {
+        final unit = safeEmoji.codeUnitAt(i);
+        if (unit >= 0xD800 && unit <= 0xDBFF) {
+          expect(i + 1, lessThan(safeEmoji.length));
+          final next = safeEmoji.codeUnitAt(i + 1);
+          expect(next, inInclusiveRange(0xDC00, 0xDFFF));
+          i++;
+        }
+      }
+
+      expect(
+        WebhookSecurity.safeErrorCategory(
+          const SocketException('proxy user:pass@10.0.0.1 failed'),
+        ),
+        'network_error',
+      );
+      expect(
+        WebhookSecurity.safeErrorCategory(TimeoutException('secret url')),
+        'timeout',
+      );
     });
 
     test('sanitizeLogMessage strips secret URLs, queries, and tokens', () {
@@ -494,6 +729,10 @@ void main() {
       expect(ascii, 'BaoCode Done');
       expect(ascii, isNot(contains('\r')));
       expect(ascii, isNot(contains('\n')));
+
+      final longAscii = WebhookSecurity.encodeNtfyTitle('A' * 120);
+      expect(longAscii.length, lessThanOrEqualTo(80));
+      expect(longAscii, endsWith('...'));
 
       final zh = WebhookSecurity.encodeNtfyTitle('BaoCode · 任务已完成\r\n注入');
       expect(zh, startsWith('=?UTF-8?B?'));
@@ -629,6 +868,70 @@ class _FakeHttpHeaders implements HttpHeaders {
   void set(String name, Object value, {bool preserveHeaderCase = false}) {
     _values[name.toLowerCase()] = ['$value'];
   }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _HangingHttpClient implements HttpClient {
+  _HangingHttpClient({
+    required this.responseFuture,
+    required this.onAbort,
+    required this.onClose,
+  });
+
+  final Future<HttpClientResponse> responseFuture;
+  final void Function() onAbort;
+  final void Function({required bool force}) onClose;
+
+  @override
+  Duration? connectionTimeout;
+
+  @override
+  set findProxy(String Function(Uri url)? f) {}
+
+  @override
+  set connectionFactory(
+    Future<ConnectionTask<Socket>> Function(Uri, String?, int?)? f,
+  ) {}
+
+  @override
+  Future<HttpClientRequest> postUrl(Uri url) async =>
+      _HangingRequest(responseFuture: responseFuture, onAbort: onAbort);
+
+  @override
+  void close({bool force = false}) => onClose(force: force);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _HangingRequest implements HttpClientRequest {
+  _HangingRequest({required this.responseFuture, required this.onAbort});
+
+  final Future<HttpClientResponse> responseFuture;
+  final void Function() onAbort;
+
+  @override
+  final HttpHeaders headers = _FakeHttpHeaders();
+
+  @override
+  set followRedirects(bool value) {}
+
+  @override
+  set maxRedirects(int value) {}
+
+  @override
+  set contentLength(int value) {}
+
+  @override
+  void add(List<int> data) {}
+
+  @override
+  Future<HttpClientResponse> close() => responseFuture;
+
+  @override
+  void abort([Object? exception, StackTrace? stackTrace]) => onAbort();
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

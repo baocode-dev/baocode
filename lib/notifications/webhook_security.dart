@@ -38,8 +38,9 @@ enum WebhookIpClass {
 }
 
 /// Pure-Dart security guards for outbound webhook notifications:
-/// URL scheme/host/IP validation, DNS result enforcement, header injection
-/// protection, RFC 2047 ntfy title encoding, and secret/log redaction.
+/// URL scheme/host/IP/port validation, DNS result enforcement, header injection
+/// protection, RFC 2047 ntfy title encoding, UTF-16-safe truncation, and
+/// secret/log redaction.
 abstract final class WebhookSecurity {
   static const int maxTitleLength = 80;
   static const int maxNtfyHeaderEncodedLength = 240;
@@ -73,14 +74,23 @@ abstract final class WebhookSecurity {
       RegExp(r'\bBasic\s+[A-Za-z0-9+/=]{8,}', caseSensitive: false),
       'Basic [REDACTED]',
     ),
+    // JWTs (header.payload.signature)
+    (
+      RegExp(r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}'),
+      '[REDACTED]',
+    ),
     (RegExp(r'\bgithub_pat_[A-Za-z0-9_]{8,}'), '[REDACTED]'),
     (RegExp(r'\bgh[pousr]_[A-Za-z0-9]{8,}'), '[REDACTED]'),
     (RegExp(r'\bsk-[A-Za-z0-9_-]{8,}'), '[REDACTED]'),
     (RegExp(r'\bAIza[A-Za-z0-9_-]{12,}'), '[REDACTED]'),
-    (RegExp(r'\bAKIA[0-9A-Z]{12,}'), '[REDACTED]'),
+    (RegExp(r'\b(?:AKIA|ASIA)[0-9A-Z]{12,}'), '[REDACTED]'),
     (RegExp(r'\bxox[abprs]-[A-Za-z0-9-]{8,}'), '[REDACTED]'),
     (RegExp(r'\bglpat-[A-Za-z0-9_-]{8,}'), '[REDACTED]'),
     (RegExp(r'\bnpm_[A-Za-z0-9]{8,}'), '[REDACTED]'),
+    // ntfy access tokens
+    (RegExp(r'\btk_[A-Za-z0-9]{12,}'), '[REDACTED]'),
+    // ServerChan SendKeys
+    (RegExp(r'\bSCT[A-Za-z0-9]{8,}'), '[REDACTED]'),
   ];
 
   static const Set<String> _permanentBlockedHosts = {
@@ -89,11 +99,37 @@ abstract final class WebhookSecurity {
     'metadata.goog',
   };
 
-  /// Returns only `scheme://host` for safe logging and error messages.
+  /// Returns only `scheme://host[:port]` for safe logging and error messages.
   static String safeOrigin(Uri uri) {
     final scheme = uri.scheme.toLowerCase();
     final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+    if (uri.hasPort) {
+      final isDefault =
+          (scheme == 'https' && uri.port == 443) ||
+          (scheme == 'http' && uri.port == 80);
+      if (!isDefault && uri.port >= 1 && uri.port <= 65535) {
+        return '$scheme://$host:${uri.port}';
+      }
+    }
     return '$scheme://$host';
+  }
+
+  /// Maps an arbitrary thrown error to a fixed, non-sensitive category code.
+  /// Never includes exception messages, URLs, paths, or credentials.
+  static String safeErrorCategory(Object error) {
+    if (error is WebhookValidationException) {
+      return 'validation_error:${error.error.name}';
+    }
+    final typeName = error.runtimeType.toString();
+    return switch (typeName) {
+      'TimeoutException' => 'timeout',
+      'HandshakeException' || 'TlsException' => 'tls_error',
+      'SocketException' || 'OSError' => 'network_error',
+      'HttpException' => 'http_error',
+      'SecretStoreException' => 'secret_store_error',
+      'FormatException' => 'format_error',
+      _ => 'network_error',
+    };
   }
 
   /// Validates a raw webhook endpoint URL statically before saving or sending.
@@ -135,10 +171,16 @@ abstract final class WebhookSecurity {
       );
     }
     if (uri.userInfo.isNotEmpty ||
-        trimmed.contains('@') && _hasAuthorityAt(trimmed)) {
+        (trimmed.contains('@') && _hasAuthorityAt(trimmed))) {
       throw const WebhookValidationException(
         WebhookUrlError.userInfoNotAllowed,
         'Webhook URL must not include embedded credentials.',
+      );
+    }
+    if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) {
+      throw const WebhookValidationException(
+        WebhookUrlError.invalidUrl,
+        'Webhook URL port must be between 1 and 65535.',
       );
     }
     if (uri.host.isEmpty) {
@@ -339,6 +381,18 @@ abstract final class WebhookSecurity {
     if (a == 100 && b == 100 && c == 100 && d == 200) {
       return WebhookIpClass.linkLocalOrMetadata;
     }
+    // Documentation / benchmark ranges (RFC 5737): TEST-NET-1/2/3.
+    // Intentionally does NOT block 198.18.0.0/15 because Clash/Surge/Mihomo
+    // use it as the default fake-ip pool on desktop networks.
+    if (a == 192 && b == 0 && c == 2) {
+      return WebhookIpClass.reservedOrMulticast;
+    }
+    if (a == 198 && b == 51 && c == 100) {
+      return WebhookIpClass.reservedOrMulticast;
+    }
+    if (a == 203 && b == 0 && c == 113) {
+      return WebhookIpClass.reservedOrMulticast;
+    }
     // 224.0.0.0/4 (multicast) and 240.0.0.0/4 (reserved / broadcast)
     if (a >= 224) return WebhookIpClass.reservedOrMulticast;
     // 10.0.0.0/8 (RFC1918)
@@ -385,6 +439,22 @@ abstract final class WebhookSecurity {
       return _classifyIpv4(b[12], b[13], b[14], b[15]);
     }
 
+    // ::ffff:0:0:0/96 (IPv4-translated IPv6, RFC 2765)
+    var first8Zero = true;
+    for (var i = 0; i < 8; i++) {
+      if (b[i] != 0) {
+        first8Zero = false;
+        break;
+      }
+    }
+    if (first8Zero &&
+        b[8] == 0xff &&
+        b[9] == 0xff &&
+        b[10] == 0 &&
+        b[11] == 0) {
+      return WebhookIpClass.reservedOrMulticast;
+    }
+
     // ::/96 (deprecated IPv4-compatible IPv6; :: and ::1 handled above)
     if (first10Zero && b[10] == 0 && b[11] == 0) {
       return _classifyIpv4(b[12], b[13], b[14], b[15]);
@@ -406,6 +476,43 @@ abstract final class WebhookSecurity {
       return _classifyIpv4(b[12], b[13], b[14], b[15]);
     }
 
+    // 64:ff9b:1::/48 (local-use NAT64, RFC 8215)
+    if (b[0] == 0x00 &&
+        b[1] == 0x64 &&
+        b[2] == 0xff &&
+        b[3] == 0x9b &&
+        b[4] == 0x00 &&
+        b[5] == 0x01) {
+      return WebhookIpClass.reservedOrMulticast;
+    }
+
+    // 100::/64 (discard-only, RFC 6666)
+    if (b[0] == 0x01 &&
+        b[1] == 0x00 &&
+        b[2] == 0 &&
+        b[3] == 0 &&
+        b[4] == 0 &&
+        b[5] == 0 &&
+        b[6] == 0 &&
+        b[7] == 0) {
+      return WebhookIpClass.reservedOrMulticast;
+    }
+
+    // 2001:0000::/32 (Teredo, RFC 4380)
+    if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) {
+      return WebhookIpClass.reservedOrMulticast;
+    }
+
+    // 2001:db8::/32 (documentation, RFC 3849)
+    if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) {
+      return WebhookIpClass.reservedOrMulticast;
+    }
+
+    // 3fff::/20 (documentation, RFC 9637)
+    if (b[0] == 0x3f && b[1] == 0xff && (b[2] & 0xf0) == 0x00) {
+      return WebhookIpClass.reservedOrMulticast;
+    }
+
     // 2002::/16 (6to4 embedding IPv4 in bytes 2..5)
     if (b[0] == 0x20 && b[1] == 0x02) {
       return _classifyIpv4(b[2], b[3], b[4], b[5]);
@@ -417,6 +524,11 @@ abstract final class WebhookSecurity {
     // fe80::/10 (link-local)
     if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) {
       return WebhookIpClass.linkLocalOrMetadata;
+    }
+
+    // fec0::/10 (deprecated site-local, RFC 3879)
+    if (b[0] == 0xfe && (b[1] & 0xc0) == 0xc0) {
+      return WebhookIpClass.reservedOrMulticast;
     }
 
     // fc00::/7 (unique local address)
@@ -554,25 +666,22 @@ abstract final class WebhookSecurity {
 
   /// Strips control characters and encodes non-ASCII titles as RFC 2047 UTF-8
   /// Base64 so `ntfy` `Title` headers are injection-safe and accepted by
-  /// `dart:io` `HttpHeaders`.
+  /// `dart:io` `HttpHeaders`. Truncated ASCII titles stay strictly
+  /// `<= maxTitleLength` (80) characters.
   static String encodeNtfyTitle(String raw) {
     final cleaned = stripControlChars(raw)
         .replaceAll(_whitespacePattern, ' ')
         .trim();
     if (cleaned.isEmpty) return 'BaoCode';
     if (_printableAsciiPattern.hasMatch(cleaned)) {
-      return cleaned.length <= maxTitleLength
-          ? cleaned
-          : '${cleaned.substring(0, maxTitleLength - 1).trimRight()}...';
+      if (cleaned.length <= maxTitleLength) return cleaned;
+      return '${cleaned.substring(0, maxTitleLength - 3).trimRight()}...';
     }
-    var truncated = cleaned;
-    if (truncated.length > maxTitleLength) {
-      truncated = truncated.substring(0, maxTitleLength).trimRight();
-    }
+    var truncated = truncateSafe(cleaned, maxTitleLength);
     var encoded = _rfc2047Utf8(truncated);
     while (encoded.length > maxNtfyHeaderEncodedLength &&
-        truncated.length > 1) {
-      truncated = truncated.substring(0, truncated.length - 1).trimRight();
+        truncated.runes.length > 1) {
+      truncated = truncateByRunes(truncated, truncated.runes.length - 1);
       encoded = _rfc2047Utf8(truncated);
     }
     return encoded;
@@ -585,9 +694,39 @@ abstract final class WebhookSecurity {
   static String stripControlChars(String raw) =>
       raw.replaceAll(_controlCharPattern, ' ');
 
+  /// Truncates [text] to at most [maxLength] UTF-16 code units without
+  /// splitting surrogate pairs (e.g. emojis).
+  static String truncateSafe(
+    String text,
+    int maxLength, {
+    String ellipsis = '',
+  }) {
+    if (maxLength <= 0) return '';
+    if (text.length <= maxLength) return text;
+    final budget = maxLength - ellipsis.length;
+    if (budget <= 0) return ellipsis.substring(0, maxLength);
+    var end = budget;
+    if (end > 0 && end < text.length) {
+      final prev = text.codeUnitAt(end - 1);
+      if (prev >= 0xD800 && prev <= 0xDBFF) {
+        end--;
+      }
+    }
+    return '${text.substring(0, end).trimRight()}$ellipsis';
+  }
+
+  /// Truncates [text] to at most [maxRunes] Unicode scalar values.
+  static String truncateByRunes(String text, int maxRunes) {
+    if (maxRunes <= 0) return '';
+    final runes = text.runes;
+    if (runes.length <= maxRunes) return text;
+    return String.fromCharCodes(runes.take(maxRunes)).trimRight();
+  }
+
   /// Normalizes a session/task title for optional inclusion in outbound
-  /// webhook payloads: strips control chars, redacts common API/auth secret
-  /// patterns, and truncates to [maxLength] characters.
+  /// webhook payloads: strips control chars, redacts embedded URLs and common
+  /// API/auth secret patterns, and truncates safely to [maxLength] UTF-16
+  /// code units without splitting surrogate pairs.
   static String sanitizeTitle(String raw, {int maxLength = maxTitleLength}) {
     final collapsed = stripControlChars(raw)
         .replaceAll(_whitespacePattern, ' ')
@@ -595,12 +734,17 @@ abstract final class WebhookSecurity {
     if (collapsed.isEmpty) return '';
     final redacted = redactSecrets(collapsed);
     if (redacted.length <= maxLength) return redacted;
-    return '${redacted.substring(0, maxLength - 1).trimRight()}…';
+    return truncateSafe(redacted, maxLength, ellipsis: '…');
   }
 
-  /// Redacts common credential/token patterns from [text].
+  /// Redacts embedded URLs (leaving only `scheme://host[:port]`) and common
+  /// credential/token patterns from [text].
   static String redactSecrets(String text) {
-    var result = text;
+    var result = text.replaceAllMapped(_httpUrlPattern, (match) {
+      final parsed = Uri.tryParse(match.group(0)!);
+      if (parsed == null || parsed.host.isEmpty) return '[REDACTED_URL]';
+      return safeOrigin(parsed);
+    });
     for (final (pattern, replacement) in _secretRedactions) {
       result = result.replaceAll(pattern, replacement);
     }
@@ -627,11 +771,6 @@ abstract final class WebhookSecurity {
     if (token != null && token.isNotEmpty) {
       result = result.replaceAll(token, '[REDACTED]');
     }
-    result = result.replaceAllMapped(_httpUrlPattern, (match) {
-      final parsed = Uri.tryParse(match.group(0)!);
-      if (parsed == null || parsed.host.isEmpty) return '[REDACTED_URL]';
-      return safeOrigin(parsed);
-    });
     return redactSecrets(result);
   }
 
