@@ -317,7 +317,6 @@ int computeOrchestratorVisibleIconCap({
     OrchestratorRunningBar.maxVisibleIcons,
   );
   if (!availableWidth.isFinite) return maxCap;
-  if (availableWidth <= 0) return 1;
 
   const badgeSize = _KernelBadgeStack.badgeSize;
   const step = _KernelBadgeStack.step;
@@ -328,24 +327,47 @@ int computeOrchestratorVisibleIconCap({
   const chevronReserve = 22.0;
   const maxStackWidthRatio = 0.31;
 
+  double occupiedWidth(int k) {
+    final stackWidth = badgeSize + (k - 1) * step;
+    return stackWidth + (k < runningCount ? overflowReserve : 0.0);
+  }
+
+  // Never shrink to a smaller cap whose "+N · " overflow tag makes the
+  // icon+overflow cluster wider than simply rendering all running badges
+  // (e.g., 1 badge + "+1 · " = 62px vs. 2 badges = 37px, or 3 badges = 52px).
+  var narrowestCap = 1;
+  var narrowestWidth = occupiedWidth(1);
+  for (var k = 2; k <= maxCap; k++) {
+    final width = occupiedWidth(k);
+    if (width < narrowestWidth) {
+      narrowestWidth = width;
+      narrowestCap = k;
+    }
+  }
+  if (availableWidth <= 0) return narrowestCap;
+
+  // On wide bars (>= 330px inner width) reserve the full 110px for the title;
+  // on narrow bars let the title yield smoothly (matching titleSlot's <42px
+  // auto-hide) instead of starving icons into an unnecessary "+N" overflow.
+  final effectiveTitleReserve = hasTitle
+      ? math.min(titleReserve, math.max(0.0, availableWidth - 220.0))
+      : 0.0;
   final fixedReserve =
       countLabelReserve +
-      (hasTitle ? titleReserve : 0.0) +
+      effectiveTitleReserve +
       (hasWarning ? warningReserve : 0.0) +
       (interactive ? chevronReserve : 0.0);
   final ratioLimit = availableWidth * maxStackWidthRatio;
 
-  for (var k = maxCap; k >= 1; k--) {
+  for (var k = maxCap; k >= narrowestCap; k--) {
     final stackWidth = badgeSize + (k - 1) * step;
     if (stackWidth > ratioLimit) continue;
-    final needsOverflow = k < runningCount;
-    final totalNeeded =
-        fixedReserve + stackWidth + (needsOverflow ? overflowReserve : 0.0);
+    final totalNeeded = fixedReserve + occupiedWidth(k);
     if (totalNeeded <= availableWidth) {
       return k;
     }
   }
-  return 1;
+  return narrowestCap;
 }
 
 /// Minimalist running-state pill bar docked above the composer.

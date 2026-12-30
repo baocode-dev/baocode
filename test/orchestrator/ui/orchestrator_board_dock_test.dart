@@ -2947,6 +2947,34 @@ void main() {
         interactive: true,
       );
       expect(capWithTitleAndWarn, lessThan(capPlain));
+
+      // Never invert width on narrow bars by dropping from 2 or 3 running
+      // icons to 1 icon + "+1/+2 · " (which would be wider than showing all
+      // running icons directly without an overflow tag).
+      for (final narrowWidth in const [140.0, 180.0, 241.0]) {
+        expect(
+          computeOrchestratorVisibleIconCap(
+            availableWidth: narrowWidth,
+            candidateCount: 10,
+            runningCount: 2,
+            hasTitle: true,
+            hasWarning: true,
+            interactive: true,
+          ),
+          greaterThanOrEqualTo(2),
+        );
+        expect(
+          computeOrchestratorVisibleIconCap(
+            availableWidth: narrowWidth,
+            candidateCount: 10,
+            runningCount: 3,
+            hasTitle: true,
+            hasWarning: true,
+            interactive: true,
+          ),
+          greaterThanOrEqualTo(3),
+        );
+      }
     });
 
     testWidgets(
@@ -3093,7 +3121,8 @@ void main() {
           findsNothing,
         );
 
-        // 4) Very narrow width (280px): shrinks below runningCount=2 -> shows 1 badge + "+1" overflow.
+        // 4) Narrow width (280px): title yields smoothly so both running icons
+        // stay visible (never degrading to 1 icon + wider "+1 · " overflow).
         await tester.pumpWidget(
           _wrapBar(
             width: 280,
@@ -3103,16 +3132,21 @@ void main() {
         );
         await _settleDock(tester);
         expect(tester.takeException(), isNull);
-        expect(badgeCount(), 1);
+        final count280 = badgeCount();
+        expect(count280, greaterThanOrEqualTo(2));
+        expect(count280, lessThanOrEqualTo(count360));
         expect(
           find.byKey(const ValueKey('orchestrator-running-badge-run-1')),
           findsOneWidget,
         );
         expect(
-          find.byKey(const ValueKey('orchestrator-running-overflow')),
+          find.byKey(const ValueKey('orchestrator-running-badge-run-2')),
           findsOneWidget,
         );
-        expect(find.text('+1'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-overflow')),
+          findsNothing,
+        );
 
         // 5) Adding a warning at 440px tightens icon count further without overflow.
         host.setProbe(
@@ -3140,6 +3174,32 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('1 异常'), findsOneWidget);
+
+        // 6) When running count genuinely exceeds narrow width budget (e.g. 6
+        // running at 280px), "+N" overflow appears accurately for hidden running workers.
+        for (var i = 1; i <= 4; i++) {
+          host.setProbe(
+            'wait-$i',
+            const OrchestratorLiveProbe(isOpen: true, isStreaming: true),
+          );
+        }
+        runtime.notifyLiveChanged();
+        await tester.pumpWidget(
+          _wrapBar(
+            width: 280,
+            locale: const Locale('zh'),
+            child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+          ),
+        );
+        await _settleDock(tester);
+        expect(tester.takeException(), isNull);
+        final narrowRunningDisplayed = badgeCount();
+        expect(narrowRunningDisplayed, lessThan(6));
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-overflow')),
+          findsOneWidget,
+        );
+        expect(find.text('+${6 - narrowRunningDisplayed}'), findsOneWidget);
       },
     );
   });
