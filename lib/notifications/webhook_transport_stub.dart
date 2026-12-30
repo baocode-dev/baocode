@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'webhook_security.dart';
 import 'webhook_transport.dart';
 
 class _StubWebhookTransport implements WebhookTransport {
@@ -12,4 +15,13 @@ class _StubWebhookTransport implements WebhookTransport {
 
 WebhookTransport defaultWebhookTransport() => const _StubWebhookTransport();
 
-String localDesktopName() => 'BaoCode Desktop';
+String localDesktopName() => 'BaoCode';
+
+String classifyTransportError(Object error) {
+  if (error is WebhookValidationException) {
+    return 'validation_error:${error.error.name}';
+  }
+  if (error is TimeoutException) return 'timeout';
+  if (error is FormatException) return 'format_error';
+  return 'network_error';
+}

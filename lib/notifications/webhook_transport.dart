@@ -56,3 +56,9 @@ WebhookTransport defaultWebhookTransport() =>
 
 /// Platform display name / hostname for the `desktopName` payload field.
 String localDesktopName() => platform.localDesktopName();
+
+/// Maps an arbitrary transport error to a fixed, non-sensitive category code
+/// using real runtime type checks (resilient to private SDK subclasses such as
+/// `_HttpException` and code obfuscation).
+String classifyTransportError(Object error) =>
+    platform.classifyTransportError(error);

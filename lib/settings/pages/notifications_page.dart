@@ -270,13 +270,13 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
   }
 
   void _urlFocusChanged() {
-    if (!_urlFocus.hasFocus) {
+    if (!_urlFocus.hasFocus && _urlDirty) {
       unawaited(_commitWebhookUrl(_urlController.text));
     }
   }
 
   void _tokenFocusChanged() {
-    if (!_tokenFocus.hasFocus) {
+    if (!_tokenFocus.hasFocus && _tokenDirty) {
       unawaited(_commitWebhookToken(_tokenController.text));
     }
   }
@@ -297,13 +297,13 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
         _secretStoreError = null;
         if (!_urlDirty && !_urlCommittedDuringLoad) {
           _savedUrl = url;
-          if (!_urlFocus.hasFocus) {
+          if (!_urlFocus.hasFocus || _urlController.text.isEmpty) {
             _setControllerTextSilently(_urlController, url ?? '', isUrl: true);
           }
         }
         if (!_tokenDirty && !_tokenCommittedDuringLoad) {
           _savedToken = token;
-          if (!_tokenFocus.hasFocus) {
+          if (!_tokenFocus.hasFocus || _tokenController.text.isEmpty) {
             _setControllerTextSilently(
               _tokenController,
               token ?? '',
@@ -350,17 +350,18 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) {
       if (_urlError != null && mounted) setState(() => _urlError = null);
-      if ((_savedUrl ?? '').isEmpty) {
-        _urlDirty = false;
-        _urlCommittedDuringLoad = true;
+      // If the user explicitly cleared the field (even before initial keychain
+      // load completed), delete unconditionally so no stale URL stays behind.
+      if (!_urlDirty && (_savedUrl ?? '').isEmpty) {
         return true;
       }
       try {
         await _secrets.delete(WebhookSettings.urlSecretKey);
         if (!mounted) return true;
+        final stillEmpty = _urlController.text.trim().isEmpty;
         setState(() {
           _savedUrl = null;
-          _urlDirty = false;
+          if (stillEmpty) _urlDirty = false;
           _urlCommittedDuringLoad = true;
           _urlError = null;
           _secretStoreError = null;
@@ -389,7 +390,9 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
     }
 
     if (trimmed == (_savedUrl ?? '')) {
-      _urlDirty = false;
+      if (_urlController.text.trim() == trimmed) {
+        _urlDirty = false;
+      }
       _urlCommittedDuringLoad = true;
       if (_urlError != null && mounted) setState(() => _urlError = null);
       return true;
@@ -398,9 +401,10 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
     try {
       await _secrets.write(WebhookSettings.urlSecretKey, trimmed);
       if (!mounted) return true;
+      final unchanged = _urlController.text.trim() == trimmed;
       setState(() {
         _savedUrl = trimmed;
-        _urlDirty = false;
+        if (unchanged) _urlDirty = false;
         _urlCommittedDuringLoad = true;
         _urlError = null;
         _secretStoreError = null;
@@ -429,17 +433,18 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
 
     if (validated == null) {
       if (_tokenError != null && mounted) setState(() => _tokenError = null);
-      if ((_savedToken ?? '').isEmpty) {
-        _tokenDirty = false;
-        _tokenCommittedDuringLoad = true;
+      // If the user explicitly cleared the field (even before initial keychain
+      // load completed), delete unconditionally so no stale token stays behind.
+      if (!_tokenDirty && (_savedToken ?? '').isEmpty) {
         return true;
       }
       try {
         await _secrets.delete(WebhookSettings.tokenSecretKey);
         if (!mounted) return true;
+        final stillEmpty = _tokenController.text.trim().isEmpty;
         setState(() {
           _savedToken = null;
-          _tokenDirty = false;
+          if (stillEmpty) _tokenDirty = false;
           _tokenCommittedDuringLoad = true;
           _tokenError = null;
           _secretStoreError = null;
@@ -453,7 +458,9 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
     }
 
     if (validated == (_savedToken ?? '')) {
-      _tokenDirty = false;
+      if (_tokenController.text.trim() == validated) {
+        _tokenDirty = false;
+      }
       _tokenCommittedDuringLoad = true;
       if (_tokenError != null && mounted) setState(() => _tokenError = null);
       return true;
@@ -462,9 +469,10 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
     try {
       await _secrets.write(WebhookSettings.tokenSecretKey, validated);
       if (!mounted) return true;
+      final unchanged = _tokenController.text.trim() == validated;
       setState(() {
         _savedToken = validated;
-        _tokenDirty = false;
+        if (unchanged) _tokenDirty = false;
         _tokenCommittedDuringLoad = true;
         _tokenError = null;
         _secretStoreError = null;
@@ -485,15 +493,18 @@ class _NotificationsSettingsPageState extends State<NotificationsSettingsPage> {
       if (_urlError != null && mounted) setState(() => _urlError = null);
       return;
     }
+    final hadUrlError = _urlError != null;
     try {
       WebhookSecurity.validateWebhookUri(
         text,
         allowPrivateNetwork: allowPrivateNetwork,
       );
-      if (_urlError != null && mounted) setState(() => _urlError = null);
-      // When enabling LAN access makes the currently entered URL valid, persist
-      // it to SecretStore right away rather than only clearing the error.
-      if (allowPrivateNetwork && text.trim() != (_savedUrl ?? '')) {
+      if (hadUrlError && mounted) setState(() => _urlError = null);
+      // Only auto-commit when enabling LAN access genuinely cleared a prior
+      // validation error on the currently entered URL.
+      if (allowPrivateNetwork &&
+          hadUrlError &&
+          text.trim() != (_savedUrl ?? '')) {
         unawaited(
           _commitWebhookUrl(
             text,

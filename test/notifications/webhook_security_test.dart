@@ -5,7 +5,8 @@ import 'dart:typed_data';
 
 import 'package:baocode/notifications/webhook_security.dart';
 import 'package:baocode/notifications/webhook_transport.dart';
-import 'package:baocode/notifications/webhook_transport_io.dart';
+import 'package:baocode/notifications/webhook_transport_io.dart'
+    hide classifyTransportError;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -586,6 +587,87 @@ void main() {
       },
     );
 
+    test(
+      'private LAN targets bypass proxy and force pinned direct connection',
+      () async {
+        Future<ConnectionTask<Socket>> Function(Uri, String?, int?)?
+        capturedFactory;
+        String? capturedProxy;
+        final transport = IoWebhookTransport(
+          lookup: (_) async => [InternetAddress('192.168.1.50')],
+          findProxy: (_) => 'PROXY proxy.corp:8080',
+          clientFactory: (_) => _SpyProxyHttpClient(
+            statusCode: HttpStatus.ok,
+            onConnectionFactory: (f) => capturedFactory = f,
+            onFindProxy: (f) =>
+                capturedProxy = f(Uri.parse('http://ntfy.home.local')),
+          ),
+        );
+        final res = await transport.post(
+          WebhookRequest(
+            uri: Uri.parse('http://ntfy.home.local/topic'),
+            headers: const {'Content-Type': 'text/plain; charset=utf-8'},
+            body: 'hi',
+            allowPrivateNetwork: true,
+          ),
+        );
+        expect(res.isSuccess, isTrue);
+        expect(capturedFactory, isNotNull);
+        expect(capturedProxy, 'DIRECT');
+      },
+    );
+
+    test('drainResponseCapped completes cleanly with TimeoutException when '
+        'aborted during stalled body', () async {
+      final controller = StreamController<List<int>>();
+      addTearDown(controller.close);
+      void Function(Object error)? abortFn;
+      final drainFuture = drainResponseCapped(
+        controller.stream,
+        onRegisterAbort: (fn) => abortFn = fn,
+      );
+      expect(abortFn, isNotNull);
+      abortFn!(TimeoutException('aborted'));
+      await expectLater(drainFuture, throwsA(isA<TimeoutException>()));
+    });
+
+    test('awaitSocketWithTimeout cancels and destroys late-arriving socket', () async {
+      var cancelled = false;
+      var destroyed = false;
+      final lateSocketCompleter = Completer<Socket>();
+      final future = awaitSocketWithTimeout<Socket>(
+        lateSocketCompleter.future,
+        timeout: const Duration(milliseconds: 20),
+        isCancelled: () => false,
+        onCancel: () => cancelled = true,
+        onLateSocket: (_) => destroyed = true,
+      );
+      await expectLater(future, throwsA(isA<TimeoutException>()));
+      expect(cancelled, isTrue);
+      // Complete late socket after timeout: must call onLateSocket to destroy.
+      lateSocketCompleter.complete(_DummySocket());
+      await Future<void>.delayed(Duration.zero);
+      expect(destroyed, isTrue);
+    });
+
+    test('classifyTransportError uses real SDK types without leaking URLs', () {
+      expect(
+        classifyTransportError(
+          const HttpException('failed https://secret.example/path?k=v'),
+        ),
+        'http_error',
+      );
+      expect(
+        classifyTransportError(const HandshakeException('cert failed')),
+        'tls_error',
+      );
+      expect(
+        classifyTransportError(const SocketException('refused')),
+        'network_error',
+      );
+      expect(classifyTransportError(TimeoutException('slow')), 'timeout');
+    });
+
     test('timeout actively aborts request and force-closes client without late '
         'delivery', () async {
       var aborted = false;
@@ -932,6 +1014,56 @@ class _HangingRequest implements HttpClientRequest {
 
   @override
   void abort([Object? exception, StackTrace? stackTrace]) => onAbort();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _SpyProxyHttpClient implements HttpClient {
+  _SpyProxyHttpClient({
+    required this.statusCode,
+    required this.onConnectionFactory,
+    required this.onFindProxy,
+  });
+
+  final int statusCode;
+  final void Function(
+    Future<ConnectionTask<Socket>> Function(Uri, String?, int?)?,
+  )
+  onConnectionFactory;
+  final void Function(String Function(Uri url)) onFindProxy;
+
+  @override
+  Duration? connectionTimeout;
+
+  @override
+  set findProxy(String Function(Uri url)? f) {
+    if (f != null) onFindProxy(f);
+  }
+
+  @override
+  set connectionFactory(
+    Future<ConnectionTask<Socket>> Function(Uri, String?, int?)? f,
+  ) => onConnectionFactory(f);
+
+  @override
+  Future<HttpClientRequest> postUrl(Uri url) async => _FakeHttpClientRequest(
+    statusCode: statusCode,
+    onFollowRedirects: (_) {},
+    onMaxRedirects: (_) {},
+    onBody: (_) {},
+  );
+
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _DummySocket implements Socket {
+  @override
+  void destroy() {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

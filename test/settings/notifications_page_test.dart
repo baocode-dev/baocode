@@ -471,4 +471,177 @@ void main() {
     await tester.pumpAndSettle();
     expect(failing.readAttempts, greaterThan(attemptsBefore));
   });
+
+  testWidgets('focus without typing before load completes backfills and does '
+      'not delete; explicit clear before load deletes; typing during async '
+      'write keeps dirty edit', (tester) async {
+    tester.view.physicalSize = const Size(900, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    await tester.runAsync(
+      () => settings.update(WebhookSettings.enabledKey, true),
+    );
+    final loadGate = Completer<void>();
+    final delayed = _DelayedSecretStore(loadGate.future, {
+      WebhookSettings.urlSecretKey: 'https://keep.example.com/hook',
+      WebhookSettings.tokenSecretKey: 'keep_tok',
+    });
+    final transport = _FakeWebhookTransport();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: NotificationsSettingsPage(
+            key: const ValueKey('focus-before-load'),
+            settings: settings,
+            host: host,
+            secrets: delayed,
+            webhookTransport: transport,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // 1. Focus URL field before load resolves, do NOT type, then blur.
+    final inputs = find.byType(IdeInputBox);
+    final urlField = find.descendant(
+      of: inputs.first,
+      matching: find.byType(TextField),
+    );
+    final tokenField = find.descendant(
+      of: inputs.last,
+      matching: find.byType(TextField),
+    );
+    await tester.tap(urlField);
+    await tester.pump();
+    await tester.tap(tokenField);
+    await tester.pump();
+
+    // Secret must NOT have been deleted!
+    loadGate.complete();
+    await tester.pumpAndSettle();
+    expect(
+      await delayed.read(WebhookSettings.urlSecretKey),
+      'https://keep.example.com/hook',
+    );
+    // Focused empty token field also gets backfilled on load completion.
+    expect(tester.widget<TextField>(tokenField).controller!.text, 'keep_tok');
+
+    // 2. Explicit clear before load completes MUST call delete().
+    final loadGate2 = Completer<void>();
+    final clearStore = _TrackingSecretStore(loadGate2.future, {
+      WebhookSettings.urlSecretKey: 'https://stale.example.com/hook',
+    });
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: NotificationsSettingsPage(
+            key: const ValueKey('clear-before-load'),
+            settings: settings,
+            host: host,
+            secrets: clearStore,
+            webhookTransport: transport,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    final urlField2 = find.descendant(
+      of: find.byType(IdeInputBox).first,
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(urlField2, 'x');
+    await tester.enterText(urlField2, '');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(clearStore.deletedKeys, contains(WebhookSettings.urlSecretKey));
+    loadGate2.complete();
+    await tester.pumpAndSettle();
+    expect(await clearStore.read(WebhookSettings.urlSecretKey), isNull);
+
+    // 3. Typing during an in-flight async write keeps dirty=true so dispose()
+    // persists the latest value instead of losing it.
+    final writeGate = Completer<void>();
+    final slowWriteStore = _SlowWriteSecretStore(writeGate.future);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: NotificationsSettingsPage(
+            key: const ValueKey('slow-write'),
+            settings: settings,
+            host: host,
+            secrets: slowWriteStore,
+            webhookTransport: transport,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final urlField3 = find.descendant(
+      of: find.byType(IdeInputBox).first,
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(urlField3, 'https://first.example.com/hook');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    // Keep typing while the first write is still awaiting.
+    await tester.enterText(urlField3, 'https://latest.example.com/hook');
+    await tester.pump();
+    writeGate.complete();
+    await tester.pumpAndSettle();
+    // Unmount page -> dispose() flushes the retained dirty latest edit.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    expect(
+      await slowWriteStore.read(WebhookSettings.urlSecretKey),
+      'https://latest.example.com/hook',
+    );
+  });
+}
+
+class _SlowWriteSecretStore implements SecretStore {
+  _SlowWriteSecretStore(this._firstWriteGate);
+
+  final Future<void> _firstWriteGate;
+  bool _gatedOnce = false;
+  final Map<String, String> _values = {};
+
+  @override
+  Future<String?> read(String id) async => _values[id];
+
+  @override
+  Future<void> write(String id, String value) async {
+    if (!_gatedOnce) {
+      _gatedOnce = true;
+      await _firstWriteGate;
+    }
+    _values[id] = value;
+  }
+
+  @override
+  Future<void> delete(String id) async => _values.remove(id);
+}
+
+class _TrackingSecretStore implements SecretStore {
+  _TrackingSecretStore(this.gate, this._values);
+
+  final Future<void> gate;
+  final Map<String, String> _values;
+  final List<String> deletedKeys = [];
+
+  @override
+  Future<String?> read(String id) async {
+    await gate;
+    return _values[id];
+  }
+
+  @override
+  Future<void> write(String id, String value) async => _values[id] = value;
+
+  @override
+  Future<void> delete(String id) async {
+    deletedKeys.add(id);
+    _values.remove(id);
+  }
 }

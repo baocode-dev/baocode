@@ -415,38 +415,76 @@ void main() {
       isFalse,
     );
 
-    // Disabling webhook drops already-queued notifications before transport.
+    // Disabling webhook drops already-queued notifications before transport
+    // and refunds their reserved dedupe/rate-limit slot so re-enabling delivers.
     final gate = Completer<WebhookResponse>();
-    final gatedTransport = _AsyncGateTransport(gate.future);
-    final gated = WebhookDispatcher(
+    var sendCount = 0;
+    final countingTransport = _CountingGateTransport(
+      gate.future,
+      onPost: () => sendCount++,
+    );
+    final gatedRefund = WebhookDispatcher(
       settings: () => settings,
       secrets: secrets,
-      transport: gatedTransport,
+      transport: countingTransport,
+      clock: () => now,
       maxConcurrency: 1,
-      maxPerMinute: 10,
-      dedupeWindow: Duration.zero,
+      maxPerMinute: 2,
+      dedupeWindow: const Duration(seconds: 15),
     );
-    addTearDown(gated.dispose);
-    gated.notify(
+    addTearDown(gatedRefund.dispose);
+    settings = const WebhookSettings(enabled: true);
+    gatedRefund.notify(
       const WebhookMessage(
         event: WebhookEvent.turnDone,
         targetId: 'g1',
         summary: 'First',
       ),
     );
-    gated.notify(
+    gatedRefund.notify(
       const WebhookMessage(
         event: WebhookEvent.turnDone,
         targetId: 'g2',
         summary: 'Queued',
       ),
     );
-    expect(gated.queuedCount, 1);
+    expect(gatedRefund.queuedCount, 1);
     settings = const WebhookSettings(enabled: false);
     gate.complete(const WebhookResponse(statusCode: 200));
-    await gated.drain();
-    expect(gated.queuedCount, 0);
+    await gatedRefund.drain();
+    expect(gatedRefund.queuedCount, 0);
+    expect(sendCount, 1);
+
+    // Re-enabling immediately delivers g2 because its dedupe/rate slot was refunded.
+    settings = const WebhookSettings(enabled: true);
+    gatedRefund.notify(
+      const WebhookMessage(
+        event: WebhookEvent.turnDone,
+        targetId: 'g2',
+        summary: 'Queued again',
+      ),
+    );
+    await gatedRefund.drain();
+    expect(sendCount, 2);
+
+    // Also verify sendTest returns disabled after dispose().
+    gatedRefund.dispose();
+    final afterDispose = await gatedRefund.sendTest(summary: 'After dispose');
+    expect(afterDispose.ok, isFalse);
+    expect(afterDispose.failureKind, WebhookDeliveryFailureKind.disabled);
   });
+}
+
+class _CountingGateTransport implements WebhookTransport {
+  _CountingGateTransport(this._gate, {required this.onPost});
+  final Future<WebhookResponse> _gate;
+  final void Function() onPost;
+
+  @override
+  Future<WebhookResponse> post(WebhookRequest request) {
+    onPost();
+    return _gate;
+  }
 }
 
 class _AsyncGateTransport implements WebhookTransport {

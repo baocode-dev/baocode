@@ -232,6 +232,18 @@ String _ntfyTags(WebhookMessage message) {
   };
 }
 
+class _QueuedWebhookEntry {
+  const _QueuedWebhookEntry({
+    required this.message,
+    required this.dedupeKey,
+    required this.reservedAt,
+  });
+
+  final WebhookMessage message;
+  final String dedupeKey;
+  final DateTime reservedAt;
+}
+
 /// Asynchronous, bounded, rate-limited, privacy-hardened webhook dispatcher.
 class WebhookDispatcher {
   WebhookDispatcher({
@@ -271,7 +283,7 @@ class WebhookDispatcher {
   final int maxQueueSize;
   final int maxConcurrency;
 
-  final Queue<WebhookMessage> _queue = Queue<WebhookMessage>();
+  final Queue<_QueuedWebhookEntry> _queue = Queue<_QueuedWebhookEntry>();
   final Map<String, DateTime> _lastSentByKey = {};
   final Queue<DateTime> _recentSends = Queue<DateTime>();
   final Set<Future<void>> _inFlight = {};
@@ -327,15 +339,29 @@ class WebhookDispatcher {
       _recentSends.addLast(now);
 
       if (_queue.length >= maxQueueSize) {
-        _queue.removeFirst();
+        final dropped = _queue.removeFirst();
+        _refundReservation(dropped);
         _droppedCount++;
         _log('queue_full dropped_oldest total=$_droppedCount');
       }
-      _queue.addLast(message);
+      _queue.addLast(
+        _QueuedWebhookEntry(
+          message: message,
+          dedupeKey: dedupeKey,
+          reservedAt: now,
+        ),
+      );
       _pump();
     } on Object catch (error) {
-      _log('enqueue_failed: ${WebhookSecurity.safeErrorCategory(error)}');
+      _log('enqueue_failed: ${classifyTransportError(error)}');
     }
+  }
+
+  void _refundReservation(_QueuedWebhookEntry entry) {
+    if (_lastSentByKey[entry.dedupeKey] == entry.reservedAt) {
+      _lastSentByKey.remove(entry.dedupeKey);
+    }
+    _recentSends.remove(entry.reservedAt);
   }
 
   /// Sends an immediate test notification, bypassing cooldown, global rate
@@ -354,6 +380,12 @@ class WebhookDispatcher {
     bool useTokenOverride = false,
     bool? allowPrivateNetworkOverride,
   }) async {
+    if (_disposed) {
+      return const WebhookDeliveryResult(
+        ok: false,
+        failureKind: WebhookDeliveryFailureKind.disabled,
+      );
+    }
     final current = settings();
     final preset = presetOverride ?? current.preset;
     final allowPrivate =
@@ -378,12 +410,15 @@ class WebhookDispatcher {
     while (!_disposed &&
         _inFlight.length < maxConcurrency &&
         _queue.isNotEmpty) {
-      final message = _queue.removeFirst();
+      final entry = _queue.removeFirst();
+      final message = entry.message;
       final current = settings();
       final event = message.event;
       // Re-check enabled state and event subscription at dequeue time so
-      // disabling webhooks immediately drops already-queued notifications.
+      // disabling webhooks immediately drops already-queued notifications and
+      // refunds their reserved dedupe/rate-limit slot.
       if (!message.isTest && (event == null || !current.notifies(event))) {
+        _refundReservation(entry);
         continue;
       }
       late final Future<void> task;
@@ -393,6 +428,7 @@ class WebhookDispatcher {
                 preset: current.preset,
                 includeTitle: current.includeTitle,
                 allowPrivateNetwork: current.allowPrivateNetwork,
+                onDropped: () => _refundReservation(entry),
               )
               .catchError(
                 (Object _) => const WebhookDeliveryResult(
@@ -417,11 +453,13 @@ class WebhookDispatcher {
     bool useUrlOverride = false,
     String? tokenOverride,
     bool useTokenOverride = false,
+    void Function()? onDropped,
   }) async {
     if (!message.isTest) {
       final current = settings();
       final event = message.event;
       if (_disposed || event == null || !current.notifies(event)) {
+        onDropped?.call();
         return const WebhookDeliveryResult(
           ok: false,
           failureKind: WebhookDeliveryFailureKind.disabled,
@@ -551,7 +589,7 @@ class WebhookDispatcher {
         detail: 'timeout',
       );
     } on Object catch (error) {
-      final category = WebhookSecurity.safeErrorCategory(error);
+      final category = classifyTransportError(error);
       _log('failed (${message.wireEvent}) $origin: $category');
       return WebhookDeliveryResult(
         ok: false,
