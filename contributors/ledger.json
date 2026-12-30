@@ -5,20 +5,20 @@
     "leookun",
     "kun6687"
   ],
-  "updatedAt": "2026-12-30T07:48:22.224Z",
+  "updatedAt": "2026-12-30T09:03:52.365Z",
   "summary": {
-    "totalContributors": 100,
-    "totalContributions": 361,
+    "totalContributors": 101,
+    "totalContributions": 362,
     "totalPrs": 186,
     "totalMergedPrs": 186,
-    "totalIssues": 175,
+    "totalIssues": 176,
     "totalRootCauseIssues": 49,
-    "totalPoints": 13626.3,
+    "totalPoints": 13631.3,
     "tiers": {
       "S": 10,
       "A": 14,
       "B": 20,
-      "C": 56
+      "C": 57
     }
   },
   "contributors": [
@@ -2412,6 +2412,24 @@
       "highlights": []
     },
     {
+      "login": "juneix",
+      "tier": "C",
+      "totalPoints": 5,
+      "prPoints": 0,
+      "issuePoints": 5,
+      "prCount": 0,
+      "mergedPrCount": 0,
+      "supersededPrCount": 0,
+      "issueCount": 1,
+      "rootCauseIssueCount": 0,
+      "avgQuality": null,
+      "avgDesign": null,
+      "cleanMergeRate": null,
+      "specialties": [],
+      "lastActiveAt": "2026-12-30T09:00:24Z",
+      "highlights": []
+    },
+    {
       "login": "k23223",
       "tier": "C",
       "totalPoints": 5,
@@ -2791,6 +2809,24 @@
     }
   ],
   "contributions": [
+    {
+      "id": "issue#1974",
+      "kind": "issue",
+      "number": 1974,
+      "author": "juneix",
+      "title": "feat(notify): 为长后台任务（Swarm / baocode-schedule）补充可选的桌面端 Webhook / 推送通知",
+      "state": "closed",
+      "createdAt": "2026-12-30T08:06:16Z",
+      "closedAt": "2026-12-30T09:00:24Z",
+      "labels": [
+        "accepted"
+      ],
+      "tier": "issue_standard",
+      "scoringMode": "ai",
+      "scoredBy": "gemini-4-neon",
+      "summary": "清晰完整的桌面端后台任务可选 Webhook/推送通知产品提案，明确事件集、轻量通道与默认隐私防打扰边界并已采纳落地（#1979）。",
+      "points": 5
+    },
     {
       "id": "pr#1964",
       "kind": "pr",
