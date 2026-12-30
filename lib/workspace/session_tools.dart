@@ -299,7 +299,7 @@ abstract final class SessionTools {
     for (final MapEntry(key: refId, value: refTitle) in refs.entries) {
       AgentThread? target;
       for (final thread in workspace.threads) {
-        if (_idsOf(thread).contains(refId)) {
+        if (_threadMatchesId(thread, refId)) {
           target = thread;
           break;
         }
@@ -564,7 +564,7 @@ abstract final class SessionTools {
 
     AgentThread? findThreadById(String candidate) {
       for (final thread in workspace.threads) {
-        if (_idsOf(thread).contains(candidate)) {
+        if (_threadMatchesId(thread, candidate)) {
           return thread;
         }
       }
@@ -1802,6 +1802,13 @@ abstract final class SessionTools {
   /// from run to run), else the one it goes by until then.
   static String idOf(AgentThread thread) => thread.id ?? BotTools.idOf(thread);
 
+  static bool _threadMatchesId(AgentThread thread, String id) {
+    if (id.isEmpty) return false;
+    if (thread.id == id) return true;
+    if (BotTools.idOf(thread) == id) return true;
+    return BotTools.syntheticAliasOf(thread) == id;
+  }
+
   static Iterable<String> _idsOf(AgentThread thread) sync* {
     final primary = thread.id;
     if (primary != null && primary.isNotEmpty) yield primary;
@@ -1845,7 +1852,7 @@ abstract final class SessionTools {
 
     // Tier 1: Exact ID match (including synthetic new-* aliases).
     for (final thread in list) {
-      if (_idsOf(thread).contains(query)) return thread;
+      if (_threadMatchesId(thread, query)) return thread;
     }
 
     final lower = query.toLowerCase();
@@ -1937,8 +1944,9 @@ abstract final class SessionTools {
   /// The conversation [id] names ([idOf], the one it went by before its
   /// session started, or an orchestrator short name); null for none.
   static AgentThread? threadOf(Workspace workspace, String id) {
+    if (id.isEmpty) return null;
     for (final thread in workspace.threads) {
-      if (_idsOf(thread).contains(id)) return thread;
+      if (_threadMatchesId(thread, id)) return thread;
     }
     final bridge = orchestratorBridge;
     if (bridge != null) {
@@ -1947,7 +1955,7 @@ abstract final class SessionTools {
           bridge.resolveMemberSessionId(null, id);
       if (resolved != null && resolved != id) {
         for (final thread in workspace.threads) {
-          if (_idsOf(thread).contains(resolved)) {
+          if (_threadMatchesId(thread, resolved)) {
             return thread;
           }
         }
@@ -1956,29 +1964,45 @@ abstract final class SessionTools {
     return null;
   }
 
+  /// The child or peer conversation id referenced by [item] for the handed-work
+  /// strip (`session_new`, `session_send`, or `<agent-message>`), or `null` if
+  /// [item] carries no handed reference.
+  static String? handedIdOf(ChatItem item) => switch (item) {
+    ToolCallItem(tool: 'session_new', :final output?) => _started.firstMatch(
+      output,
+    )?[1],
+    ToolCallItem(tool: 'session_send', :final input) =>
+      switch (input['session']) {
+        final String id => id,
+        _ => null,
+      },
+    UserMessageItem(fromSession: final id?) => id,
+    _ => null,
+  };
+
+  /// Whether [item] is an in-flight `session_new` call whose output may later
+  /// populate a handed session id without changing [ChatSession.itemCount].
+  static bool isPendingHandedItem(ChatItem item) =>
+      item is ToolCallItem && item.tool == 'session_new' && item.output == null;
+
   /// The conversations [session] handed work to (session_new,
   /// session_send) or heard from, in the order it first did: as its steps
   /// and messages say, from run to run.
   static List<AgentThread> handedFrom(
     ChatSession session,
-    Workspace workspace,
-  ) {
+    Workspace workspace, {
+    AgentThread? Function(String id)? lookup,
+  }) {
     final ids = <String>{};
     for (var i = 0; i < session.itemCount; i++) {
-      switch (session.itemAt(i)) {
-        case ToolCallItem(tool: 'session_new', :final output?):
-          if (_started.firstMatch(output)?[1] case final id?) ids.add(id);
-        case ToolCallItem(tool: 'session_send', :final input):
-          if (input['session'] case final String id) ids.add(id);
-        case UserMessageItem(fromSession: final id?):
-          ids.add(id);
-        default:
-      }
+      if (handedIdOf(session.itemAt(i)) case final id?) ids.add(id);
     }
+    if (ids.isEmpty) return const [];
+    final resolve = lookup ?? (String id) => threadOf(workspace, id);
+    final seen = Set<AgentThread>.identity();
     final threads = <AgentThread>[];
     for (final id in ids) {
-      if (threadOf(workspace, id) case final thread?
-          when !threads.contains(thread)) {
+      if (resolve(id) case final thread? when seen.add(thread)) {
         threads.add(thread);
       }
     }

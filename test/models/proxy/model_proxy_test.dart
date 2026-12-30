@@ -2415,4 +2415,223 @@ void main() {
       );
     });
   });
+
+  group('off-thread translation offload', () {
+    late FakeUpstream offloadUpstream;
+    late ModelProxy offloadProxy;
+    late ModelProvider chatProvider;
+    late ModelProvider responsesProvider;
+
+    setUp(() async {
+      offloadUpstream = await FakeUpstream.start();
+      chatProvider = ModelProvider(
+        id: 'chat',
+        name: 'Chat',
+        protocol: ProviderProtocol.openaiChat,
+        baseUrl: offloadUpstream.base,
+        models: const [ProviderModel(id: 'gpt-5')],
+      );
+      responsesProvider = ModelProvider(
+        id: 'resp',
+        name: 'Responses',
+        protocol: ProviderProtocol.openaiResponses,
+        baseUrl: offloadUpstream.base,
+        models: const [ProviderModel(id: 'gpt-5')],
+      );
+      offloadProxy = ModelProxy(
+        provider: (id) => switch (id) {
+          'chat' => chatProvider,
+          'resp' => responsesProvider,
+          _ => null,
+        },
+        key: (_) async => 'sk-test',
+        token: 'tok',
+      );
+    });
+
+    tearDown(() async {
+      await offloadProxy.close();
+      await offloadUpstream.close();
+    });
+
+    Future<Uri> urlFor(String id) async =>
+        Uri.parse('${(await offloadProxy.endpoint(id)).baseUrl}/v1/messages');
+
+    test('offloads large OpenAI Chat and Responses request translation + '
+        'encoding while keeping small requests inline', () async {
+      offloadUpstream.reply = (_) => (
+        200,
+        [
+          jsonEncode({
+            'id': 'chatcmpl-1',
+            'model': 'gpt-5',
+            'choices': [
+              {
+                'index': 0,
+                'message': {'role': 'assistant', 'content': 'short reply'},
+                'finish_reason': 'stop',
+              },
+            ],
+            'usage': {'prompt_tokens': 10, 'completion_tokens': 3},
+          }),
+        ],
+      );
+
+      final chatUrl = await urlFor('chat');
+      final smallRes = await post(
+        chatUrl,
+        {
+          'model': 'gpt-5',
+          'stream': false,
+          'messages': [
+            {'role': 'user', 'content': 'hello'},
+          ],
+          'tools': tools,
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(smallRes.status, 200);
+      expect(offloadProxy.offThreadTranslationCountForTesting, 0);
+
+      // Exceed offThreadThresholdBytes (64 KiB) to trigger Isolate.run for
+      // decode + translate + encode and non-stream response translation.
+      final largeText = 'x' * (ModelProxy.offThreadThresholdBytes + 8192);
+      final largeRes = await post(
+        chatUrl,
+        {
+          'model': 'gpt-5(high)',
+          'stream': false,
+          'messages': [
+            {'role': 'user', 'content': largeText},
+          ],
+          'tools': tools,
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(largeRes.status, 200);
+      expect(
+        offloadProxy.offThreadTranslationCountForTesting,
+        greaterThanOrEqualTo(2),
+      );
+      final sentChat = offloadUpstream.requests.last.body! as Map;
+      expect(sentChat['model'], 'gpt-5');
+      expect(sentChat['reasoning_effort'], 'high');
+      final sentMessages = sentChat['messages'] as List;
+      expect((sentMessages.last as Map)['content'], largeText);
+      final decodedAnswer = jsonDecode(largeRes.text) as Map;
+      expect(
+        ((decodedAnswer['content'] as List).first as Map)['text'],
+        'short reply',
+      );
+
+      // Large OpenAI Responses request + large non-stream response.
+      final bigReplyText = 'r' * (ModelProxy.offThreadThresholdBytes + 4096);
+      offloadUpstream.reply = (_) => (
+        200,
+        [
+          'data: ${jsonEncode({
+            'type': 'response.completed',
+            'response': {
+              'id': 'resp_1',
+              'model': 'gpt-5',
+              'status': 'completed',
+              'output': [
+                {
+                  'type': 'message',
+                  'role': 'assistant',
+                  'content': [
+                    {'type': 'output_text', 'text': bigReplyText},
+                  ],
+                },
+              ],
+              'usage': {'input_tokens': 20, 'output_tokens': 500},
+            },
+          })}',
+          '',
+        ],
+      );
+      final beforeResponses = offloadProxy.offThreadTranslationCountForTesting;
+      final respRes = await post(
+        await urlFor('resp'),
+        {
+          'model': 'gpt-5(medium)',
+          'stream': false,
+          'messages': [
+            {'role': 'user', 'content': largeText},
+          ],
+          'tools': tools,
+        },
+        headers: {'x-api-key': 'tok'},
+      );
+      expect(respRes.status, 200);
+      expect(
+        offloadProxy.offThreadTranslationCountForTesting - beforeResponses,
+        greaterThanOrEqualTo(2),
+      );
+      final sentResp = offloadUpstream.requests.last.body! as Map;
+      expect(sentResp['model'], 'gpt-5');
+      expect((sentResp['reasoning'] as Map)['effort'], 'medium');
+      final decodedResp = jsonDecode(respRes.text) as Map;
+      expect(
+        ((decodedResp['content'] as List).first as Map)['text'],
+        bigReplyText,
+      );
+    });
+
+    test('handles 5 concurrent large requests off-thread without slot '
+        'cross-talk', () async {
+      offloadUpstream.reply = (body) {
+        final messages = (body! as Map)['messages'] as List;
+        final content = (messages.last as Map)['content'] as String;
+        final tag = content.substring(0, 12);
+        return (
+          200,
+          [
+            jsonEncode({
+              'id': 'chatcmpl-$tag',
+              'model': 'gpt-5',
+              'choices': [
+                {
+                  'index': 0,
+                  'message': {'role': 'assistant', 'content': 'ack:$tag'},
+                  'finish_reason': 'stop',
+                },
+              ],
+              'usage': {'prompt_tokens': 5, 'completion_tokens': 2},
+            }),
+          ],
+        );
+      };
+
+      final chatUrl = await urlFor('chat');
+      final padding = 'p' * (ModelProxy.offThreadThresholdBytes + 4096);
+      final answers = await Future.wait([
+        for (var i = 0; i < 5; i++)
+          post(
+            chatUrl,
+            {
+              'model': 'gpt-5',
+              'stream': false,
+              'messages': [
+                {'role': 'user', 'content': 'req-tag-000$i:$padding'},
+              ],
+            },
+            headers: {'x-api-key': 'tok'},
+          ),
+      ]);
+
+      for (var i = 0; i < 5; i++) {
+        expect(answers[i].status, 200);
+        final decoded = jsonDecode(answers[i].text) as Map;
+        expect(
+          ((decoded['content'] as List).first as Map)['text'],
+          'ack:req-tag-000$i',
+        );
+      }
+      expect(
+        offloadProxy.offThreadTranslationCountForTesting,
+        greaterThanOrEqualTo(5),
+      );
+    });
+  });
 }

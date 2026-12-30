@@ -205,6 +205,13 @@ class ModelProxy {
   /// active upstream requests immediately.
   final Map<String, Set<_Slot>> _pluginSlots = {};
 
+  /// Number of request/response translations offloaded to a background isolate
+  /// (for tests).
+  @visibleForTesting
+  int get offThreadTranslationCountForTesting => _offThreadTranslations;
+
+  int _offThreadTranslations = 0;
+
   /// Ensures the loopback server is bound and returns its port.
   Future<int> ensureServer() async {
     final server = await (_server ??= _bind());
@@ -1086,53 +1093,31 @@ class ModelProxy {
     final cacheKey = sessionOverride != null
         ? promptCacheKeyOf(sessionOverride)
         : promptCacheKey(body, header: sessionHeader);
-    Map<String, Object?>? outgoing;
-    if (provider.protocol == ProviderProtocol.openaiChat) {
-      outgoing = convertClaudeRequestToOpenAI(
-        modelId,
-        body,
-        stream,
-        preserveThinking: provider.preserveThinking,
-      );
-      if (thinking) {
-        outgoing['reasoning_effort'] = effort;
-      } else {
-        outgoing.remove('reasoning_effort');
-      }
-      if (stream) outgoing['stream_options'] = {'include_usage': true};
-    } else {
-      outgoing = convertClaudeRequestToResponses(
-        modelId,
-        body,
-        reasoning: thinking,
-      );
-      if (thinking) {
-        outgoing['reasoning'] = {'effort': effort, 'summary': reasoningSummary};
-      }
-      if (fast &&
-          (provider.protocol == ProviderProtocol.openaiResponses ||
-              provider.protocol == ProviderProtocol.codex) &&
-          !body.containsKey('service_tier') &&
-          !body.containsKey('speed')) {
-        outgoing['service_tier'] = 'priority';
-      }
-    }
-    if (provider.promptCacheKey && cacheKey != null) {
-      outgoing['prompt_cache_key'] = cacheKey;
-    }
-    body = null;
+    final offload = _slot?.large ?? false;
 
     if (provider.protocol == ProviderProtocol.codex) {
+      final requestBody = body;
+      body = null;
+      if (offload) _offThreadTranslations++;
+      final translated = await _translateResponsesRequest(
+        modelId: modelId,
+        body: requestBody,
+        thinking: thinking,
+        effort: effort,
+        fast: fast,
+        sendPromptCacheKey: provider.promptCacheKey,
+        cacheKey: cacheKey,
+        offload: offload,
+      );
       final codexFuture = _openCodex(
         provider,
-        outgoing,
+        translated,
         response,
         modelId,
         session,
         cacheKey,
         meter,
       );
-      outgoing = null;
       final opened = await codexFuture;
       if (opened == null) return null;
       return _OpenedResponses(
@@ -1147,16 +1132,29 @@ class ModelProxy {
 
     final url = UpstreamUrls.conversation(provider);
     if (url == null) {
+      body = null;
       await _fail(response, 400, '${provider.name} has no valid base URL');
       return null;
     }
     final client = await _upstream();
     final key = await _awaitWhileClient(_key(provider.id));
-    final encodeFuture = _encodeJson(
-      outgoing,
+    final requestBody = body;
+    body = null;
+    if (offload) _offThreadTranslations++;
+    final encodeFuture = _translateAndEncodeForward(
+      protocol: provider.protocol,
+      modelId: modelId,
+      body: requestBody,
+      stream: stream,
+      preserveThinking: provider.preserveThinking,
+      thinking: thinking,
+      effort: effort,
+      fast: fast,
+      sendPromptCacheKey: provider.promptCacheKey,
+      cacheKey: cacheKey,
       keepPayload: meter?.trace != null,
+      offload: offload,
     );
-    outgoing = null;
     var (payload, payloadLength, encoded) = await encodeFuture;
     final sendFuture = _sendUpstream(
       client,
@@ -1254,12 +1252,16 @@ class ModelProxy {
       );
       trace?.upstreamText(text);
       meter?.upstreamLine(text);
-      final message = convertOpenAIResponseToClaudeNonStream(
+      final offload =
+          text.length >= offThreadThresholdBytes || (_slot?.large ?? false);
+      if (offload) _offThreadTranslations++;
+      final message = await _convertOpenAINonStream(
         opened.requestMeta,
         text,
+        offload: offload,
       );
       meter?.message(message);
-      return _json(response, 200, message);
+      return _json(response, 200, message, offThread: offload);
     }
     final lines = _watchUpstreamLines(
       opened.upstream,
@@ -1328,9 +1330,13 @@ class ModelProxy {
           meter?.fail(message);
           return _fail(response, status, message);
         }
-        final message = convertResponsesResponseToClaudeNonStream(
+        final offload =
+            data.length >= offThreadThresholdBytes || (_slot?.large ?? false);
+        if (offload) _offThreadTranslations++;
+        final message = await _convertResponsesNonStream(
           opened.requestMeta,
           data,
+          offload: offload,
         );
         if (message != null) {
           meter?.message(message);
@@ -1338,7 +1344,7 @@ class ModelProxy {
               !_searched(provider, probe, jsonEncode(message))) {
             return _searchHere(probe.search, response);
           }
-          return _json(response, 200, message);
+          return _json(response, 200, message, offThread: offload);
         }
       }
       meter?.fail('${provider.name} ended without a reply');
@@ -2037,21 +2043,21 @@ class ModelProxy {
         modelId,
         effort.isEmpty ? null : effort,
       );
-      Map<String, Object?>? request = convertClaudeRequestToAntigravity(
-        body,
+      final offload = _slot?.large ?? false;
+      if (offload) _offThreadTranslations++;
+      final encodeFuture = _translateAndEncodeAntigravity(
+        body: body,
         model: sent,
+        project: project,
         effort: effort.isEmpty ? null : effort,
-        store: _signatures,
-      )..['sessionId'] = conversation;
-      final encodeFuture = _encodeJsonGzipped({
-        'model': sent,
-        'project': project,
-        'userAgent': 'antigravity',
-        'requestType': 'agent',
-        'requestId': 'agent-${_uuid()}',
-        'request': request,
-      }, keepPayload: meter?.trace != null);
-      request = null;
+        conversation: conversation,
+        requestId: 'agent-${_uuid()}',
+        signatures: offload
+            ? _snapshotSignatureStore(body, _signatures)
+            : _signatures,
+        keepPayload: meter?.trace != null,
+        offload: offload,
+      );
       final (payload, payloadLength, encoded, gzipped) = await encodeFuture;
       String? rejected;
       var waited = false;
@@ -2226,23 +2232,25 @@ class ModelProxy {
       return null;
     }
     final displayModel = '${body!['model'] ?? modelId}';
-    Map<String, Object?>? outgoing = convertClaudeRequestToGemini(
-      body,
-      model: modelId,
-      effort: effort.isEmpty ? null : effort,
-      store: _signatures,
-    );
-    body = null;
     final client = await _upstream();
     final key = await _awaitWhileClient(_key(provider.id));
     final expectsSse =
         url.path.endsWith(':streamGenerateContent') &&
         url.queryParameters['alt'] == 'sse';
-    final encodeFuture = _encodeJson(
-      outgoing,
+    final requestBody = body;
+    body = null;
+    final offload = _slot?.large ?? false;
+    if (offload) _offThreadTranslations++;
+    final encodeFuture = _translateAndEncodeGemini(
+      body: requestBody,
+      modelId: modelId,
+      effort: effort.isEmpty ? null : effort,
+      signatures: offload
+          ? _snapshotSignatureStore(requestBody, _signatures)
+          : _signatures,
       keepPayload: meter?.trace != null,
+      offload: offload,
     );
-    outgoing = null;
     var (payload, payloadLength, encoded) = await encodeFuture;
     final sendFuture = _sendUpstream(
       client,
@@ -2512,10 +2520,310 @@ class ModelProxy {
       ..headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
   }
 
-  /// From this size, a request's JSON is decoded and encoded off the UI
-  /// isolate, which the proxy answers on: a long session's requests are
-  /// megabytes, ~70ms of it each, at every call the agent makes.
-  static const _offThread = 256 * 1024;
+  /// From this size, a request's JSON decode, protocol translation, and encode
+  /// run off the UI isolate, which the proxy answers on: even mid-sized agent
+  /// requests (~64 KiB with tool schemas) stack up under multi-agent
+  /// concurrency and stall UI frames when translated on the main thread.
+  @visibleForTesting
+  static const offThreadThresholdBytes = 64 * 1024;
+
+  static MemorySignatureStore? _snapshotSignatureStore(
+    Map<String, Object?> body,
+    SignatureStore? store,
+  ) {
+    if (store == null) return null;
+    if (store is MemorySignatureStore) return store;
+    final messages = body['messages'];
+    if (messages is! List) return null;
+    MemorySignatureStore? snapshot;
+    for (final message in messages) {
+      if (message is! Map) continue;
+      final content = message['content'];
+      if (content is! List) continue;
+      for (final block in content) {
+        if (block is! Map) continue;
+        final rawId = switch (block['type']) {
+          'tool_use' => block['id'],
+          'tool_result' => block['tool_use_id'],
+          _ => null,
+        };
+        if (rawId is! String || rawId.isEmpty) continue;
+        final (_, signature) = unsignedToolId(rawId, store);
+        if (signature != null) {
+          (snapshot ??= MemorySignatureStore()).keep(signature);
+        }
+      }
+    }
+    return snapshot;
+  }
+
+  static Future<Map<String, Object?>> _translateResponsesRequest({
+    required String modelId,
+    required Map<String, Object?> body,
+    required bool thinking,
+    required String effort,
+    required bool fast,
+    required bool sendPromptCacheKey,
+    required String? cacheKey,
+    required bool offload,
+  }) async {
+    Map<String, Object?> run() => _translateResponsesRequestSync(
+      modelId: modelId,
+      body: body,
+      thinking: thinking,
+      effort: effort,
+      fast: fast,
+      sendPromptCacheKey: sendPromptCacheKey,
+      cacheKey: cacheKey,
+    );
+    return offload ? Isolate.run(run) : run();
+  }
+
+  static Future<(String?, int, List<int>)> _translateAndEncodeForward({
+    required ProviderProtocol protocol,
+    required String modelId,
+    required Map<String, Object?> body,
+    required bool stream,
+    required bool preserveThinking,
+    required bool thinking,
+    required String effort,
+    required bool fast,
+    required bool sendPromptCacheKey,
+    required String? cacheKey,
+    required bool keepPayload,
+    required bool offload,
+  }) async {
+    (String?, int, List<int>) run() => _translateAndEncodeForwardSync(
+      protocol: protocol,
+      modelId: modelId,
+      body: body,
+      stream: stream,
+      preserveThinking: preserveThinking,
+      thinking: thinking,
+      effort: effort,
+      fast: fast,
+      sendPromptCacheKey: sendPromptCacheKey,
+      cacheKey: cacheKey,
+      keepPayload: keepPayload,
+    );
+    return offload ? Isolate.run(run) : run();
+  }
+
+  static Future<(String?, int, List<int>)> _translateAndEncodeGemini({
+    required Map<String, Object?> body,
+    required String modelId,
+    required String? effort,
+    required SignatureStore? signatures,
+    required bool keepPayload,
+    required bool offload,
+  }) async {
+    (String?, int, List<int>) run() => _translateAndEncodeGeminiSync(
+      body: body,
+      modelId: modelId,
+      effort: effort,
+      signatures: signatures,
+      keepPayload: keepPayload,
+    );
+    return offload ? Isolate.run(run) : run();
+  }
+
+  static Future<(String?, int, List<int>, bool)>
+  _translateAndEncodeAntigravity({
+    required Map<String, Object?> body,
+    required String model,
+    required String project,
+    required String? effort,
+    required String conversation,
+    required String requestId,
+    required SignatureStore? signatures,
+    required bool keepPayload,
+    required bool offload,
+  }) async {
+    (String?, int, List<int>, bool) run() => _translateAndEncodeAntigravitySync(
+      body: body,
+      model: model,
+      project: project,
+      effort: effort,
+      conversation: conversation,
+      requestId: requestId,
+      signatures: signatures,
+      keepPayload: keepPayload,
+    );
+    return offload ? Isolate.run(run) : run();
+  }
+
+  static Future<Map<String, Object?>> _convertOpenAINonStream(
+    Map<String, Object?> requestMeta,
+    String text, {
+    required bool offload,
+  }) async {
+    Map<String, Object?> run() =>
+        convertOpenAIResponseToClaudeNonStream(requestMeta, text);
+    return offload ? Isolate.run(run) : run();
+  }
+
+  static Future<Map<String, Object?>?> _convertResponsesNonStream(
+    Map<String, Object?> requestMeta,
+    String data, {
+    required bool offload,
+  }) async {
+    Map<String, Object?>? run() =>
+        convertResponsesResponseToClaudeNonStream(requestMeta, data);
+    return offload ? Isolate.run(run) : run();
+  }
+
+  static Map<String, Object?> _translateResponsesRequestSync({
+    required String modelId,
+    required Map<String, Object?> body,
+    required bool thinking,
+    required String effort,
+    required bool fast,
+    required bool sendPromptCacheKey,
+    required String? cacheKey,
+  }) {
+    final outgoing = convertClaudeRequestToResponses(
+      modelId,
+      body,
+      reasoning: thinking,
+    );
+    if (thinking) {
+      outgoing['reasoning'] = {'effort': effort, 'summary': reasoningSummary};
+    }
+    if (fast &&
+        !body.containsKey('service_tier') &&
+        !body.containsKey('speed')) {
+      outgoing['service_tier'] = 'priority';
+    }
+    if (sendPromptCacheKey && cacheKey != null) {
+      outgoing['prompt_cache_key'] = cacheKey;
+    }
+    return outgoing;
+  }
+
+  static (String?, int, List<int>) _encodePayloadSync(
+    Object? json, {
+    required bool keepPayload,
+  }) {
+    if (!keepPayload) {
+      final encoded = JsonUtf8Encoder(null, null, 65536).convert(json);
+      return (null, encoded.length, encoded);
+    }
+    final text = jsonEncode(json);
+    final encoded = utf8.encode(text);
+    final kept = text.length > UsageTraceMessage.maxBody
+        ? text.substring(0, UsageTraceMessage.maxBody)
+        : text;
+    return (kept, text.length, encoded);
+  }
+
+  static (String?, int, List<int>, bool) _encodePayloadGzippedSync(
+    Object? json, {
+    required bool keepPayload,
+  }) {
+    final String? kept;
+    final int textLength;
+    final List<int> bytes;
+    if (keepPayload) {
+      final text = jsonEncode(json);
+      textLength = text.length;
+      kept = text.length > UsageTraceMessage.maxBody
+          ? text.substring(0, UsageTraceMessage.maxBody)
+          : text;
+      bytes = utf8.encode(text);
+    } else {
+      kept = null;
+      bytes = JsonUtf8Encoder(null, null, 65536).convert(json);
+      textLength = bytes.length;
+    }
+    if (bytes.length < 16 * 1024) return (kept, textLength, bytes, false);
+    return (kept, textLength, _gzipChunked(bytes, level: 1), true);
+  }
+
+  static (String?, int, List<int>) _translateAndEncodeForwardSync({
+    required ProviderProtocol protocol,
+    required String modelId,
+    required Map<String, Object?> body,
+    required bool stream,
+    required bool preserveThinking,
+    required bool thinking,
+    required String effort,
+    required bool fast,
+    required bool sendPromptCacheKey,
+    required String? cacheKey,
+    required bool keepPayload,
+  }) {
+    final Map<String, Object?> outgoing;
+    if (protocol == ProviderProtocol.openaiChat) {
+      outgoing = convertClaudeRequestToOpenAI(
+        modelId,
+        body,
+        stream,
+        preserveThinking: preserveThinking,
+      );
+      if (thinking) {
+        outgoing['reasoning_effort'] = effort;
+      } else {
+        outgoing.remove('reasoning_effort');
+      }
+      if (stream) outgoing['stream_options'] = {'include_usage': true};
+      if (sendPromptCacheKey && cacheKey != null) {
+        outgoing['prompt_cache_key'] = cacheKey;
+      }
+    } else {
+      outgoing = _translateResponsesRequestSync(
+        modelId: modelId,
+        body: body,
+        thinking: thinking,
+        effort: effort,
+        fast: fast && protocol == ProviderProtocol.openaiResponses,
+        sendPromptCacheKey: sendPromptCacheKey,
+        cacheKey: cacheKey,
+      );
+    }
+    return _encodePayloadSync(outgoing, keepPayload: keepPayload);
+  }
+
+  static (String?, int, List<int>) _translateAndEncodeGeminiSync({
+    required Map<String, Object?> body,
+    required String modelId,
+    required String? effort,
+    required SignatureStore? signatures,
+    required bool keepPayload,
+  }) {
+    final outgoing = convertClaudeRequestToGemini(
+      body,
+      model: modelId,
+      effort: effort,
+      store: signatures,
+    );
+    return _encodePayloadSync(outgoing, keepPayload: keepPayload);
+  }
+
+  static (String?, int, List<int>, bool) _translateAndEncodeAntigravitySync({
+    required Map<String, Object?> body,
+    required String model,
+    required String project,
+    required String? effort,
+    required String conversation,
+    required String requestId,
+    required SignatureStore? signatures,
+    required bool keepPayload,
+  }) {
+    final request = convertClaudeRequestToAntigravity(
+      body,
+      model: model,
+      effort: effort,
+      store: signatures,
+    )..['sessionId'] = conversation;
+    return _encodePayloadGzippedSync({
+      'model': model,
+      'project': project,
+      'userAgent': 'antigravity',
+      'requestType': 'agent',
+      'requestId': requestId,
+      'request': request,
+    }, keepPayload: keepPayload);
+  }
 
   /// [request]'s body, decoded; raw text (capped at [UsageTraceMessage.maxBody])
   /// is returned only when [keepText] is true so non-traced requests never copy
@@ -2546,7 +2854,7 @@ class ModelProxy {
       return (text.length, kept, parsed);
     }
 
-    if (read.length < _offThread) return decode();
+    if (read.length < offThreadThresholdBytes) return decode();
     _slot?.large = true;
     return Isolate.run(decode);
   }
@@ -2557,51 +2865,9 @@ class ModelProxy {
     Object? json, {
     required bool keepPayload,
   }) async {
-    (String?, int, List<int>) encode() {
-      if (!keepPayload) {
-        final encoded = JsonUtf8Encoder(null, null, 65536).convert(json);
-        return (null, encoded.length, encoded);
-      }
-      final text = jsonEncode(json);
-      final encoded = utf8.encode(text);
-      final kept = text.length > UsageTraceMessage.maxBody
-          ? text.substring(0, UsageTraceMessage.maxBody)
-          : text;
-      return (kept, text.length, encoded);
-    }
-
-    return _slot?.large ?? false ? Isolate.run(encode) : encode();
-  }
-
-  /// [json] as [_encodeJson] gives it, its bytes chunk-gzipped (and true) when
-  /// large enough to be worth it: for an upstream that takes a gzipped
-  /// request (Antigravity), whose long conversations, their screenshots
-  /// sent again each turn, run to megabytes.
-  static Future<(String?, int, List<int>, bool)> _encodeJsonGzipped(
-    Object? json, {
-    required bool keepPayload,
-  }) async {
-    (String?, int, List<int>, bool) encode() {
-      final String? kept;
-      final int textLength;
-      final List<int> bytes;
-      if (keepPayload) {
-        final text = jsonEncode(json);
-        textLength = text.length;
-        kept = text.length > UsageTraceMessage.maxBody
-            ? text.substring(0, UsageTraceMessage.maxBody)
-            : text;
-        bytes = utf8.encode(text);
-      } else {
-        kept = null;
-        bytes = JsonUtf8Encoder(null, null, 65536).convert(json);
-        textLength = bytes.length;
-      }
-      if (bytes.length < 16 * 1024) return (kept, textLength, bytes, false);
-      return (kept, textLength, _gzipChunked(bytes, level: 1), true);
-    }
-
-    return _slot?.large ?? false ? Isolate.run(encode) : encode();
+    return _slot?.large ?? false
+        ? Isolate.run(() => _encodePayloadSync(json, keepPayload: keepPayload))
+        : _encodePayloadSync(json, keepPayload: keepPayload);
   }
 
   /// Compresses [bytes] in 64 KiB slices so zlib never allocates a single
@@ -2628,9 +2894,12 @@ class ModelProxy {
   static Future<void> _json(
     HttpResponse response,
     int status,
-    Object? body,
-  ) async {
-    final text = jsonEncode(body);
+    Object? body, {
+    bool offThread = false,
+  }) async {
+    final text = offThread
+        ? await Isolate.run(() => jsonEncode(body))
+        : jsonEncode(body);
     _trace?.answerText(text);
     response
       ..statusCode = status
