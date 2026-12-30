@@ -439,7 +439,7 @@ void main() {
     );
 
     testWidgets(
-      'Graph tab viewport-culls 250 nodes and skips caption regex & layout recomputation on live ticks, hover, and status changes',
+      'Graph tab viewport-culls 250 nodes and skips layout recomputation on live ticks, hover, and status changes',
       (tester) async {
         final fixture = await _buildLargeBoardFixture(
           sessionId: 'perf-graph-1',
@@ -449,7 +449,6 @@ void main() {
         final host = fixture.host;
         addTearDown(runtime.dispose);
 
-        OrchestratorGraphView.debugCaptionComputeCount = 0;
         OrchestratorGraphView.debugLayoutComputeCount = 0;
 
         await tester.pumpWidget(_wrapLargePanel(runtime));
@@ -463,15 +462,12 @@ void main() {
         expect(mountedNodes, greaterThan(4));
         expect(mountedNodes, lessThan(45));
 
-        final captionCountAfterInit =
-            OrchestratorGraphView.debugCaptionComputeCount;
         final layoutCountAfterInit =
             OrchestratorGraphView.debugLayoutComputeCount;
-        expect(captionCountAfterInit, greaterThan(0));
         expect(layoutCountAfterInit, greaterThan(0));
 
         // 25 live streaming activity / step-count ticks MUST trigger ZERO
-        // caption regex recomputes and ZERO graph layout recomputes.
+        // graph layout recomputes.
         for (var i = 1; i <= 25; i++) {
           host.setProbe(
             'w-001',
@@ -486,16 +482,12 @@ void main() {
           await tester.pump();
         }
         expect(
-          OrchestratorGraphView.debugCaptionComputeCount,
-          captionCountAfterInit,
-        );
-        expect(
           OrchestratorGraphView.debugLayoutComputeCount,
           layoutCountAfterInit,
         );
 
-        // Hovering a visible node and leaving MUST trigger ZERO caption regex
-        // recomputes and ZERO layout recomputes (hover paints via notifier).
+        // Hovering a visible node and leaving MUST trigger ZERO layout
+        // recomputes (hover paints via notifier).
         final visibleNode = find
             .byWidgetPredicate(
               (w) =>
@@ -514,16 +506,12 @@ void main() {
         await tester.pump();
 
         expect(
-          OrchestratorGraphView.debugCaptionComputeCount,
-          captionCountAfterInit,
-        );
-        expect(
           OrchestratorGraphView.debugLayoutComputeCount,
           layoutCountAfterInit,
         );
 
         // Single member status change (working -> waiting) with no new board
-        // messages MUST NOT re-run caption regex or full graph layout!
+        // messages MUST NOT re-run full graph layout!
         host.setProbe(
           'w-002',
           const OrchestratorLiveProbe(
@@ -537,16 +525,12 @@ void main() {
         await tester.pump();
 
         expect(
-          OrchestratorGraphView.debugCaptionComputeCount,
-          captionCountAfterInit,
-        );
-        expect(
           OrchestratorGraphView.debugLayoutComputeCount,
           layoutCountAfterInit,
         );
 
         // Panning across the 250-node canvas keeps mounted nodes bounded and
-        // never re-runs caption regex or layout!
+        // never re-runs layout!
         final viewerRect = tester.getRect(find.byType(InteractiveViewer));
         await tester.dragFrom(
           Offset(viewerRect.left + 20, viewerRect.top + 12),
@@ -556,35 +540,17 @@ void main() {
 
         expect(_countKeyPrefix(tester, 'graph-node-'), lessThan(45));
         expect(
-          OrchestratorGraphView.debugCaptionComputeCount,
-          captionCountAfterInit,
-        );
-        expect(
           OrchestratorGraphView.debugLayoutComputeCount,
           layoutCountAfterInit,
         );
 
-        // Replay stepping works cleanly on a 3000-event board.
-        await tester.tap(find.byKey(const ValueKey('graph-replay-start')));
-        await tester.pump();
+        // Replay scrubber bar is removed on the 3000-event board as well.
         expect(
-          tester
-              .widget<Text>(find.byKey(const ValueKey('graph-replay-counter')))
-              .data,
-          startsWith('0/'),
+          find.byKey(const ValueKey('graph-replay-caption')),
+          findsNothing,
         );
-
-        await tester.tap(find.byKey(const ValueKey('graph-replay-next')));
-        await tester.pump();
-        expect(
-          tester
-              .widget<Text>(find.byKey(const ValueKey('graph-replay-counter')))
-              .data,
-          startsWith('1/'),
-        );
-
-        await tester.tap(find.byKey(const ValueKey('graph-replay-live')));
-        await _pumpFrames(tester);
+        expect(find.byKey(const ValueKey('graph-replay-slider')), findsNothing);
+        expect(find.byKey(const ValueKey('graph-replay-live')), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );

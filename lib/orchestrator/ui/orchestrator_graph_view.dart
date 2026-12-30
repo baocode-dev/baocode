@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
@@ -72,8 +71,8 @@ enum _PortSide {
   };
 }
 
-/// Interactive communication topology graph + timeline replay scrubber for the
-/// Orchestrator dock's `关系图` tab.
+/// Interactive live communication topology graph for the Orchestrator side
+/// panel's `关系图` tab.
 ///
 /// Restores BaoCode v2's refined canvas craft — dot-grid backdrop synced to the
 /// camera, optical glass node cards with [ThicknessBorderDecoration] &
@@ -100,14 +99,9 @@ class OrchestratorGraphView extends StatefulWidget {
   final bool coordinatorStreaming;
 
   /// When true (e.g. inside the full-height right side panel), lets the graph
-  /// canvas expand to occupy all vertical space above the caption and replay
-  /// scrubber instead of capping at [_preferredCanvasHeight].
+  /// canvas expand to occupy all available vertical space instead of capping
+  /// at [_preferredCanvasHeight].
   final bool fillHeight;
-
-  /// Incremented on caption regex/format cache misses; exposed for regression
-  /// tests verifying repeated rebuilds do not re-run caption regexes.
-  @visibleForTesting
-  static int debugCaptionComputeCount = 0;
 
   /// Incremented when full graph layout runs; exposed for regression tests.
   @visibleForTesting
@@ -124,7 +118,6 @@ class OrchestratorGraphView extends StatefulWidget {
 
 class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   static const double _preferredCanvasHeight = 208.0;
-  static const double _bottomChromeReserve = 56.0;
   static const double _nodeWidth = 168.0;
   static const double _nodeHeight = 52.0;
   static const double _scenePad = 64.0;
@@ -133,9 +126,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   static const double _maxUserScale = 2.4;
   static const double _nodeCullMarginX = 120.0;
   static const double _nodeCullMarginY = 64.0;
-  static const int _maxCaptionSnippetChars = 320;
 
-  static final RegExp _whitespacePattern = RegExp(r'\s+');
   static final ValueNotifier<Matrix4> _identityMatrix = ValueNotifier<Matrix4>(
     Matrix4.identity(),
   );
@@ -159,11 +150,6 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   ]);
   final _EdgeCountTextCache _edgeCountTextCache = _EdgeCountTextCache();
 
-  bool _isLive = true;
-  int _replayIndex = 0;
-  bool _isPlaying = false;
-  Timer? _playTimer;
-
   final Map<String, Offset> _dragOffsets = <String, Offset>{};
   int _dragRevision = 0;
   String? _draggingNodeCanonical;
@@ -174,22 +160,10 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
 
   _GraphModel? _cachedModel;
   OrchestratorSnapshot? _cachedSnapshot;
-  bool? _cachedIsLive;
-  int? _cachedReplayIndex;
   List<OrchestratorBoardMessage>? _cachedMessagesRef;
   List<OrchestratorEdge>? _cachedEdgesRef;
   int _nextTopologyKey = 1;
   int _nextEdgesKey = 1;
-
-  // Incremental replay state so stepping forward by 1 is O(1) instead of
-  // rescanning 0..step messages.
-  List<OrchestratorBoardMessage>? _replaySourceMessagesRef;
-  List<String>? _replayNodeCanonicals;
-  int _replayAccStep = -1;
-  Map<String, int> _replayAllBroadcasts = <String, int>{};
-  Map<String, int> _replayPostCounts = <String, int>{};
-  Map<(String, String), _MutableEdge> _replayEdgeMap =
-      <(String, String), _MutableEdge>{};
 
   // Two-tier layout cache: base column placement (depends only on topology +
   // viewport) and drag-shifted geometry + prepared edges.
@@ -207,14 +181,6 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   // ONLY when the visible set actually changes).
   List<String> _visibleNodeCanonicals = const <String>[];
 
-  // Cached formatted caption text.
-  bool? _cachedCaptionIsLive;
-  int? _cachedCaptionReplayIndex;
-  int _cachedCaptionMessageCount = -1;
-  int? _cachedCaptionMsgSeq;
-  String? _cachedCaptionMsgText;
-  String _cachedCaption = '';
-
   @override
   void initState() {
     super.initState();
@@ -222,29 +188,8 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (!TickerMode.valuesOf(context).enabled && _isPlaying) {
-      _stopPlayback();
-    }
-  }
-
-  @override
-  void didUpdateWidget(covariant OrchestratorGraphView oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    final total = widget.snapshot.messages.length;
-    if (_replayIndex > total) {
-      _replayIndex = total;
-    }
-    if (total == 0 && _isPlaying) {
-      _stopPlayback();
-    }
-  }
-
-  @override
   void dispose() {
     _camera.removeListener(_onCameraChanged);
-    _playTimer?.cancel();
     _camera.dispose();
     _hoveredNodeNotifier.dispose();
     _visibleNodesVersion.dispose();
@@ -326,94 +271,6 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       result.add(dragging);
     }
     return result;
-  }
-
-  int get _effectiveIndex =>
-      _isLive ? widget.snapshot.messages.length : _replayIndex;
-
-  void _stopPlayback() {
-    _playTimer?.cancel();
-    _playTimer = null;
-    _isPlaying = false;
-  }
-
-  void _jumpStart() {
-    setState(() {
-      _stopPlayback();
-      _isLive = false;
-      _replayIndex = 0;
-    });
-  }
-
-  void _stepBack() {
-    final total = widget.snapshot.messages.length;
-    if (total == 0) return;
-    setState(() {
-      _stopPlayback();
-      final current = _effectiveIndex;
-      _isLive = false;
-      _replayIndex = (current - 1).clamp(0, total);
-    });
-  }
-
-  void _stepForward() {
-    final total = widget.snapshot.messages.length;
-    if (total == 0) return;
-    setState(() {
-      _stopPlayback();
-      final current = _effectiveIndex;
-      final next = (current + 1).clamp(0, total);
-      _isLive = false;
-      _replayIndex = next;
-    });
-  }
-
-  void _togglePlay() {
-    final total = widget.snapshot.messages.length;
-    if (total == 0) return;
-    if (_isPlaying) {
-      setState(_stopPlayback);
-      return;
-    }
-    setState(() {
-      if (_isLive || _replayIndex >= total || _replayIndex == 0) {
-        _replayIndex = 1;
-      }
-      _isLive = false;
-      _isPlaying = _replayIndex < total;
-    });
-    _playTimer?.cancel();
-    if (!_isPlaying) return;
-    _playTimer = Timer.periodic(const Duration(milliseconds: 900), (_) {
-      if (!mounted) return;
-      final maxLen = widget.snapshot.messages.length;
-      if (_replayIndex >= maxLen) {
-        setState(_stopPlayback);
-        return;
-      }
-      setState(() {
-        _replayIndex = (_replayIndex + 1).clamp(0, maxLen);
-        if (_replayIndex >= maxLen) {
-          _stopPlayback();
-        }
-      });
-    });
-  }
-
-  void _setScrubIndex(int index) {
-    final total = widget.snapshot.messages.length;
-    setState(() {
-      _stopPlayback();
-      _isLive = false;
-      _replayIndex = index.clamp(0, total);
-    });
-  }
-
-  void _goLive() {
-    setState(() {
-      _stopPlayback();
-      _isLive = true;
-    });
   }
 
   void _zoomBy(double factor) {
@@ -542,20 +399,14 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   _GraphModel _getModel() {
     final snapshot = widget.snapshot;
     final cached = _cachedModel;
-    if (cached != null &&
-        _cachedIsLive == _isLive &&
-        _cachedReplayIndex == _replayIndex &&
-        identical(_cachedSnapshot, snapshot)) {
+    if (cached != null && identical(_cachedSnapshot, snapshot)) {
       return cached;
     }
 
-    // Fast path: messages, edges, and replay cursor did not change (e.g. a
-    // live probe update on a worker). Refresh only member view attachments on
-    // nodes and preserve topologyKey/edgesKey so layout and edge painting are
-    // completely skipped!
+    // Fast path: messages and edges did not change (e.g. a live probe update on
+    // a worker). Refresh only member view attachments on nodes and preserve
+    // topologyKey/edgesKey so layout and edge painting are completely skipped.
     if (cached != null &&
-        _cachedIsLive == _isLive &&
-        _cachedReplayIndex == _replayIndex &&
         _sameMessages(_cachedMessagesRef, snapshot.messages) &&
         _sameEdges(_cachedEdgesRef, snapshot.edges)) {
       final membersByCanonical = <String, OrchestratorMemberView>{};
@@ -615,10 +466,6 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
           edges: cached.edges,
           topologyDirectPairs: cached.topologyDirectPairs,
           activePosters: cached.activePosters,
-          activeMessage: cached.activeMessage,
-          activeSenderCanonical: cached.activeSenderCanonical,
-          activeTargetCanonicals: cached.activeTargetCanonicals,
-          isReplayFocus: cached.isReplayFocus,
           topologyKey: cached.topologyKey,
           edgesKey: cached.edgesKey,
         );
@@ -631,189 +478,18 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     final built = _buildModel(previous: cached);
     _cachedModel = built;
     _cachedSnapshot = snapshot;
-    _cachedIsLive = _isLive;
-    _cachedReplayIndex = _replayIndex;
     _cachedMessagesRef = snapshot.messages;
     _cachedEdgesRef = snapshot.edges;
     return built;
   }
 
-  void _applyReplayMessage(
-    OrchestratorBoardMessage m, {
-    required Map<String, String> idByCanonical,
-    required Map<String, int> postCounts,
-    required Map<String, int> allBroadcasts,
-    required Map<(String, String), _MutableEdge> edgeMap,
-  }) {
-    final fromC = _canonicalOf(m.from);
-    postCounts[fromC] = (postCounts[fromC] ?? 0) + 1;
-    if (m.isAll) {
-      allBroadcasts[fromC] = (allBroadcasts[fromC] ?? 0) + 1;
-    }
-    if (!idByCanonical.containsKey(fromC)) return;
-    final directTargets = <String>{};
-    for (final t in m.mentions) {
-      final toC = _canonicalOf(t);
-      if (toC == fromC || !idByCanonical.containsKey(toC)) continue;
-      directTargets.add(toC);
-      final entry = edgeMap.putIfAbsent((
-        fromC,
-        toC,
-      ), () => _MutableEdge(fromC, toC));
-      entry.directCount += 1;
-    }
-    if (m.isAll && !m.isDone) {
-      final targets = m.broadcastTargets != null
-          ? <String>[
-              if (fromC != 'coordinator') 'coordinator',
-              for (final bt in m.broadcastTargets!) _canonicalOf(bt),
-            ]
-          : idByCanonical.keys;
-      for (final otherC in targets) {
-        if (otherC == fromC ||
-            directTargets.contains(otherC) ||
-            !idByCanonical.containsKey(otherC)) {
-          continue;
-        }
-        final entry = edgeMap.putIfAbsent((
-          fromC,
-          otherC,
-        ), () => _MutableEdge(fromC, otherC));
-        entry.viaAllCount += 1;
-      }
-    }
-  }
-
   _GraphModel _buildModel({_GraphModel? previous}) {
     final snapshot = widget.snapshot;
     final messages = snapshot.messages;
-    final step = _effectiveIndex.clamp(0, messages.length);
 
     final membersByCanonical = <String, OrchestratorMemberView>{};
     for (final m in snapshot.members) {
       membersByCanonical[m.name.toLowerCase()] = m;
-    }
-
-    // Fast replay-cursor path: when scrubbing/stepping on the exact same
-    // snapshot, node roster & full-graph topologyDirectPairs are invariant;
-    // skip rescanning all 3,000 messages and advance replay accumulators in O(1).
-    if (!_isLive && previous != null && identical(_cachedSnapshot, snapshot)) {
-      final nodeIds = [for (final n in previous.nodes) n.id];
-      final idByCanonical = <String, String>{
-        for (final n in previous.nodes) n.canonicalId: n.id,
-      };
-      final canonicalList = [for (final n in previous.nodes) n.canonicalId];
-      final canStepForward =
-          identical(_replaySourceMessagesRef, messages) &&
-          _replayNodeCanonicals != null &&
-          listEquals(_replayNodeCanonicals, canonicalList) &&
-          _replayAccStep >= 0 &&
-          step >= _replayAccStep;
-      if (canStepForward) {
-        for (var i = _replayAccStep; i < step; i++) {
-          _applyReplayMessage(
-            messages[i],
-            idByCanonical: idByCanonical,
-            postCounts: _replayPostCounts,
-            allBroadcasts: _replayAllBroadcasts,
-            edgeMap: _replayEdgeMap,
-          );
-        }
-        _replayAccStep = step;
-      } else {
-        _replaySourceMessagesRef = messages;
-        _replayNodeCanonicals = canonicalList;
-        _replayPostCounts = <String, int>{};
-        _replayAllBroadcasts = <String, int>{};
-        _replayEdgeMap = <(String, String), _MutableEdge>{};
-        for (var i = 0; i < step; i++) {
-          _applyReplayMessage(
-            messages[i],
-            idByCanonical: idByCanonical,
-            postCounts: _replayPostCounts,
-            allBroadcasts: _replayAllBroadcasts,
-            edgeMap: _replayEdgeMap,
-          );
-        }
-        _replayAccStep = step;
-      }
-
-      final OrchestratorBoardMessage? activeMessage = step > 0
-          ? messages[step - 1]
-          : null;
-      final activeEdges = <(String, String)>{};
-      final activeTargets = <String>{};
-      String? activeSenderCanonical;
-      if (activeMessage != null) {
-        final fromC = _canonicalOf(activeMessage.from);
-        activeSenderCanonical = fromC;
-        for (final t in activeMessage.mentions) {
-          final toC = _canonicalOf(t);
-          if (toC != fromC && idByCanonical.containsKey(toC)) {
-            activeEdges.add((fromC, toC));
-            activeTargets.add(toC);
-          }
-        }
-        if (activeMessage.isAll && !activeMessage.isDone) {
-          final targets = activeMessage.broadcastTargets != null
-              ? <String>[
-                  if (fromC != 'coordinator') 'coordinator',
-                  for (final bt in activeMessage.broadcastTargets!)
-                    _canonicalOf(bt),
-                ]
-              : idByCanonical.keys;
-          for (final otherC in targets) {
-            if (otherC != fromC && idByCanonical.containsKey(otherC)) {
-              activeEdges.add((fromC, otherC));
-              activeTargets.add(otherC);
-            }
-          }
-        }
-      }
-
-      final nodes = <_GraphNodeData>[
-        for (final id in nodeIds)
-          _GraphNodeData(
-            id: id,
-            canonicalId: _canonicalOf(id),
-            displayName: _isCoordinatorName(id) ? '指挥官' : id,
-            isCoordinator: _isCoordinatorName(id),
-            member: membersByCanonical[_canonicalOf(id)],
-            allBroadcastCount: _replayAllBroadcasts[_canonicalOf(id)] ?? 0,
-            postsCount: _replayPostCounts[_canonicalOf(id)] ?? 0,
-          ),
-      ];
-      final nodeByCanonical = <String, _GraphNodeData>{
-        for (final n in nodes) n.canonicalId: n,
-      };
-      final edges = <_GraphEdgeData>[
-        for (final e in _replayEdgeMap.values)
-          if (e.directCount > 0 || e.viaAllCount > 0)
-            _GraphEdgeData(
-              fromCanonical: e.from,
-              toCanonical: e.to,
-              directCount: e.directCount,
-              viaAllCount: e.viaAllCount,
-              isActive: activeEdges.contains((e.from, e.to)),
-            ),
-      ];
-      final edgesKey = listEquals(previous.edges, edges)
-          ? previous.edgesKey
-          : _nextEdgesKey++;
-
-      return _GraphModel(
-        nodes: nodes,
-        nodeByCanonical: nodeByCanonical,
-        edges: edges,
-        topologyDirectPairs: previous.topologyDirectPairs,
-        activePosters: previous.activePosters,
-        activeMessage: activeMessage,
-        activeSenderCanonical: activeSenderCanonical,
-        activeTargetCanonicals: activeTargets,
-        isReplayFocus: activeMessage != null,
-        topologyKey: previous.topologyKey,
-        edgesKey: edgesKey,
-      );
     }
 
     final nodeIds = <String>[];
@@ -851,12 +527,10 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         if (_isCoordinatorName(target)) coordReferenced = true;
         msgParticipantOrder.add(target);
       }
-      if (_isLive) {
-        final fromC = fromIsCoord ? 'coordinator' : m.from.trim().toLowerCase();
-        livePostCounts[fromC] = (livePostCounts[fromC] ?? 0) + 1;
-        if (m.isAll) {
-          liveAllBroadcasts[fromC] = (liveAllBroadcasts[fromC] ?? 0) + 1;
-        }
+      final fromC = fromIsCoord ? 'coordinator' : m.from.trim().toLowerCase();
+      livePostCounts[fromC] = (livePostCounts[fromC] ?? 0) + 1;
+      if (m.isAll) {
+        liveAllBroadcasts[fromC] = (liveAllBroadcasts[fromC] ?? 0) + 1;
       }
     }
     if (!coordReferenced) {
@@ -949,96 +623,11 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       return map;
     }
 
-    // Full-graph direct peer pairs are used solely for stable topological
-    // column placement so node positions never jump while scrubbing replay.
     final fullEdgeMap = collectFullEdges();
     final topologyDirectPairs = <(String, String)>{
       for (final e in fullEdgeMap.values)
         if (e.directCount > 0) (e.from, e.to),
     };
-
-    final Map<String, int> allBroadcasts;
-    final Map<String, int> postCounts;
-    final Map<(String, String), _MutableEdge> edgeMap;
-
-    if (_isLive) {
-      allBroadcasts = liveAllBroadcasts;
-      postCounts = livePostCounts;
-      edgeMap = fullEdgeMap;
-      _replayAccStep = -1;
-    } else {
-      final canonicalList = [for (final id in nodeIds) _canonicalOf(id)];
-      final canStepForward =
-          identical(_replaySourceMessagesRef, messages) &&
-          _replayNodeCanonicals != null &&
-          listEquals(_replayNodeCanonicals, canonicalList) &&
-          _replayAccStep >= 0 &&
-          step >= _replayAccStep;
-      if (canStepForward) {
-        for (var i = _replayAccStep; i < step; i++) {
-          _applyReplayMessage(
-            messages[i],
-            idByCanonical: idByCanonical,
-            postCounts: _replayPostCounts,
-            allBroadcasts: _replayAllBroadcasts,
-            edgeMap: _replayEdgeMap,
-          );
-        }
-        _replayAccStep = step;
-      } else {
-        _replaySourceMessagesRef = messages;
-        _replayNodeCanonicals = canonicalList;
-        _replayPostCounts = <String, int>{};
-        _replayAllBroadcasts = <String, int>{};
-        _replayEdgeMap = <(String, String), _MutableEdge>{};
-        for (var i = 0; i < step; i++) {
-          _applyReplayMessage(
-            messages[i],
-            idByCanonical: idByCanonical,
-            postCounts: _replayPostCounts,
-            allBroadcasts: _replayAllBroadcasts,
-            edgeMap: _replayEdgeMap,
-          );
-        }
-        _replayAccStep = step;
-      }
-      allBroadcasts = _replayAllBroadcasts;
-      postCounts = _replayPostCounts;
-      edgeMap = _replayEdgeMap;
-    }
-
-    final OrchestratorBoardMessage? activeMessage = (!_isLive && step > 0)
-        ? messages[step - 1]
-        : null;
-    final activeEdges = <(String, String)>{};
-    final activeTargets = <String>{};
-    String? activeSenderCanonical;
-    if (activeMessage != null) {
-      final fromC = _canonicalOf(activeMessage.from);
-      activeSenderCanonical = fromC;
-      for (final t in activeMessage.mentions) {
-        final toC = _canonicalOf(t);
-        if (toC != fromC && idByCanonical.containsKey(toC)) {
-          activeEdges.add((fromC, toC));
-          activeTargets.add(toC);
-        }
-      }
-      if (activeMessage.isAll && !activeMessage.isDone) {
-        final targets = activeMessage.broadcastTargets != null
-            ? <String>[
-                if (fromC != 'coordinator') 'coordinator',
-                for (final bt in activeMessage.broadcastTargets!)
-                  _canonicalOf(bt),
-              ]
-            : idByCanonical.keys;
-        for (final otherC in targets) {
-          if (otherC != fromC && idByCanonical.containsKey(otherC)) {
-            activeEdges.add((fromC, otherC));
-            activeTargets.add(otherC);
-          }
-        }
-      }
-    }
 
     final nodes = <_GraphNodeData>[
       for (final id in nodeIds)
@@ -1048,8 +637,8 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
           displayName: _isCoordinatorName(id) ? '指挥官' : id,
           isCoordinator: _isCoordinatorName(id),
           member: membersByCanonical[_canonicalOf(id)],
-          allBroadcastCount: allBroadcasts[_canonicalOf(id)] ?? 0,
-          postsCount: postCounts[_canonicalOf(id)] ?? 0,
+          allBroadcastCount: liveAllBroadcasts[_canonicalOf(id)] ?? 0,
+          postsCount: livePostCounts[_canonicalOf(id)] ?? 0,
         ),
     ];
     final nodeByCanonical = <String, _GraphNodeData>{
@@ -1057,14 +646,13 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     };
 
     final edges = <_GraphEdgeData>[
-      for (final e in edgeMap.values)
+      for (final e in fullEdgeMap.values)
         if (e.directCount > 0 || e.viaAllCount > 0)
           _GraphEdgeData(
             fromCanonical: e.from,
             toCanonical: e.to,
             directCount: e.directCount,
             viaAllCount: e.viaAllCount,
-            isActive: activeEdges.contains((e.from, e.to)),
           ),
     ];
 
@@ -1094,10 +682,6 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       edges: edges,
       topologyDirectPairs: topologyDirectPairs,
       activePosters: activePosters,
-      activeMessage: activeMessage,
-      activeSenderCanonical: activeSenderCanonical,
-      activeTargetCanonicals: activeTargets,
-      isReplayFocus: activeMessage != null,
       topologyKey: topologyKey,
       edgesKey: edgesKey,
     );
@@ -1456,69 +1040,6 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     );
   }
 
-  static String _truncateSurrogateSafe(String raw, int maxLen) {
-    if (raw.length <= maxLen) return raw;
-    var end = maxLen;
-    final unit = raw.codeUnitAt(end - 1);
-    if (unit >= 0xD800 && unit <= 0xDBFF) {
-      end -= 1;
-    }
-    return raw.substring(0, end);
-  }
-
-  String _captionText(_GraphModel model) {
-    final messages = widget.snapshot.messages;
-    final msg = messages.isEmpty
-        ? null
-        : (_isLive ? messages.last : model.activeMessage);
-    if (_cachedCaptionIsLive == _isLive &&
-        _cachedCaptionReplayIndex == _replayIndex &&
-        _cachedCaptionMessageCount == messages.length &&
-        _cachedCaptionMsgSeq == msg?.seq &&
-        identical(_cachedCaptionMsgText, msg?.text)) {
-      return _cachedCaption;
-    }
-
-    OrchestratorGraphView.debugCaptionComputeCount += 1;
-
-    final String computed;
-    if (messages.isEmpty) {
-      computed = '暂无消息往来';
-    } else if (!_isLive && _replayIndex == 0) {
-      computed = '起始状态 · 0/${messages.length} 条消息';
-    } else if (msg == null) {
-      computed = '共 ${messages.length} 条消息';
-    } else {
-      final sender = _isCoordinatorName(msg.from) ? '指挥官' : msg.from;
-      final target = msg.isAll
-          ? '@all'
-          : msg.mentions.isNotEmpty
-          ? msg.mentions
-                .map((m) => '@${_isCoordinatorName(m) ? '指挥官' : m}')
-                .join(' ')
-          : '';
-      // Caption is rendered as a single ellipsized line; cap raw input before
-      // collapsing whitespace so multi-KB messages never trigger regex jank.
-      final clipped = _truncateSurrogateSafe(
-        msg.text.trimLeft(),
-        _maxCaptionSnippetChars,
-      );
-      final snippet = clipped.replaceAll(_whitespacePattern, ' ').trim();
-      final prefix = target.isNotEmpty
-          ? '#${msg.seq} $sender → $target'
-          : '#${msg.seq} $sender';
-      computed = snippet.isEmpty ? prefix : '$prefix: $snippet';
-    }
-
-    _cachedCaptionIsLive = _isLive;
-    _cachedCaptionReplayIndex = _replayIndex;
-    _cachedCaptionMessageCount = messages.length;
-    _cachedCaptionMsgSeq = msg?.seq;
-    _cachedCaptionMsgText = msg?.text;
-    _cachedCaption = computed;
-    return computed;
-  }
-
   @override
   Widget build(BuildContext context) {
     final model = _getModel();
@@ -1530,12 +1051,9 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         }
       });
     }
-    final total = widget.snapshot.messages.length;
-    final current = _effectiveIndex.clamp(0, total);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final dotColor = AppColors.text.withValues(alpha: isDark ? 0.095 : 0.11);
     final accent = AppColors.accent;
-    final pass = AppColors.added;
     final edgeBase = AppColors.textMuted;
     final countFontSize = MediaQuery.textScalerOf(context).scale(9.5);
 
@@ -1546,10 +1064,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         final double boundedCanvasHeight = outerConstraints.maxHeight.isFinite
             ? math.min(
                 _preferredCanvasHeight,
-                math.max(
-                  96.0,
-                  outerConstraints.maxHeight - _bottomChromeReserve,
-                ),
+                math.max(96.0, outerConstraints.maxHeight),
               )
             : _preferredCanvasHeight;
 
@@ -1640,13 +1155,9 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                   rects: layout.rects,
                                   edges: model.edges,
                                   preparedEdges: layout.preparedEdges,
-                                  isReplayFocus: model.isReplayFocus,
-                                  activeMsgIsDone:
-                                      model.activeMessage?.isDone ?? false,
                                   hoveredNode: _hoveredNodeNotifier,
                                   isDark: isDark,
                                   accentColor: accent,
-                                  passColor: pass,
                                   edgeColor: edgeBase,
                                   labelBgColor: AppColors.surfaceRaised,
                                   labelBorderColor: AppColors.partBorder,
@@ -1758,7 +1269,6 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                                       'graph-node-${node.id}',
                                                     ),
                                                     node: node,
-                                                    isReplay: !_isLive,
                                                     coordinatorAgent:
                                                         widget.coordinatorAgent,
                                                     coordinatorModel:
@@ -1774,15 +1284,6 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                                     dragging:
                                                         _draggingNodeCanonical ==
                                                         node.canonicalId,
-                                                    isActiveSender:
-                                                        model
-                                                            .activeSenderCanonical ==
-                                                        node.canonicalId,
-                                                    isActiveTarget: model
-                                                        .activeTargetCanonicals
-                                                        .contains(
-                                                          node.canonicalId,
-                                                        ),
                                                     clickable:
                                                         !node.isCoordinator &&
                                                         widget.onTapNode !=
@@ -1852,111 +1353,9 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                 },
               );
 
-        return Column(
-          mainAxisSize: expandCanvas ? MainAxisSize.max : MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (expandCanvas)
-              Expanded(child: canvasChild)
-            else
-              SizedBox(height: boundedCanvasHeight, child: canvasChild),
-
-            // 1-line active message caption
-            Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 3.5,
-              ),
-              decoration: BoxDecoration(
-                border: Border(
-                  top: BorderSide(
-                    color: AppColors.partBorder.withValues(alpha: 0.55),
-                    width: 0.5,
-                  ),
-                ),
-              ),
-              child: Text(
-                _captionText(model),
-                key: const ValueKey('graph-replay-caption'),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: _isLive ? AppColors.textMuted : AppColors.textPrimary,
-                  fontSize: 11,
-                  fontFeatures: const [FontFeature.tabularFigures()],
-                ),
-              ),
-            ),
-
-            // Compact replay scrubber bar
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 0, 10, 6),
-              child: SizedBox(
-                height: 26,
-                child: Row(
-                  children: [
-                    _ScrubberIconButton(
-                      key: const ValueKey('graph-replay-start'),
-                      tooltip: '回到起点',
-                      label: '|<',
-                      enabled: total > 0,
-                      onTap: _jumpStart,
-                    ),
-                    _ScrubberIconButton(
-                      key: const ValueKey('graph-replay-prev'),
-                      tooltip: '上一条',
-                      icon: Codicons.chevronLeft,
-                      enabled: total > 0 && current > 0,
-                      onTap: _stepBack,
-                    ),
-                    _ScrubberIconButton(
-                      key: const ValueKey('graph-replay-play'),
-                      tooltip: _isPlaying ? '暂停回放' : '播放回放',
-                      icon: _isPlaying
-                          ? Codicons.debugPause
-                          : Codicons.debugStart,
-                      enabled: total > 0,
-                      onTap: _togglePlay,
-                    ),
-                    _ScrubberIconButton(
-                      key: const ValueKey('graph-replay-next'),
-                      tooltip: '下一条',
-                      icon: Codicons.chevronRight,
-                      enabled: total > 0 && current < total,
-                      onTap: _stepForward,
-                    ),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: _GraphReplayScrubberTrack(
-                        key: const ValueKey('graph-replay-slider'),
-                        value: total > 0 ? current : 0,
-                        max: total,
-                        isLive: _isLive,
-                        onChanged: total == 0 ? null : _setScrubIndex,
-                      ),
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      '$current/$total',
-                      key: const ValueKey('graph-replay-counter'),
-                      style: TextStyle(
-                        color: AppColors.textFaint,
-                        fontSize: 10.5,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    _LivePill(
-                      key: const ValueKey('graph-replay-live'),
-                      active: _isLive,
-                      onTap: _goLive,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        );
+        return expandCanvas
+            ? SizedBox.expand(child: canvasChild)
+            : SizedBox(height: boundedCanvasHeight, child: canvasChild);
       },
     );
   }
@@ -2103,10 +1502,6 @@ class _GraphModel {
     required this.edges,
     required this.topologyDirectPairs,
     required this.activePosters,
-    required this.activeMessage,
-    required this.activeSenderCanonical,
-    required this.activeTargetCanonicals,
-    required this.isReplayFocus,
     required this.topologyKey,
     required this.edgesKey,
   });
@@ -2116,10 +1511,6 @@ class _GraphModel {
   final List<_GraphEdgeData> edges;
   final Set<(String, String)> topologyDirectPairs;
   final Set<String> activePosters;
-  final OrchestratorBoardMessage? activeMessage;
-  final String? activeSenderCanonical;
-  final Set<String> activeTargetCanonicals;
-  final bool isReplayFocus;
   final int topologyKey;
   final int edgesKey;
 }
@@ -2297,14 +1688,12 @@ class _GraphEdgeData {
     required this.toCanonical,
     required this.directCount,
     required this.viaAllCount,
-    required this.isActive,
   });
 
   final String fromCanonical;
   final String toCanonical;
   final int directCount;
   final int viaAllCount;
-  final bool isActive;
 
   int get totalCount => directCount + viaAllCount;
 
@@ -2315,17 +1704,11 @@ class _GraphEdgeData {
           other.fromCanonical == fromCanonical &&
           other.toCanonical == toCanonical &&
           other.directCount == directCount &&
-          other.viaAllCount == viaAllCount &&
-          other.isActive == isActive;
+          other.viaAllCount == viaAllCount;
 
   @override
-  int get hashCode => Object.hash(
-    fromCanonical,
-    toCanonical,
-    directCount,
-    viaAllCount,
-    isActive,
-  );
+  int get hashCode =>
+      Object.hash(fromCanonical, toCanonical, directCount, viaAllCount);
 }
 
 /// v2-styled optical glass node card (`OpticalControlSurface` +
@@ -2336,7 +1719,6 @@ class _GraphNodeCard extends StatelessWidget {
   const _GraphNodeCard({
     super.key,
     required this.node,
-    required this.isReplay,
     required this.coordinatorAgent,
     required this.coordinatorModel,
     required this.coordinatorEffort,
@@ -2344,15 +1726,12 @@ class _GraphNodeCard extends StatelessWidget {
     required this.coordinatorPaused,
     required this.teamRunning,
     required this.dragging,
-    required this.isActiveSender,
-    required this.isActiveTarget,
     required this.clickable,
     required this.ports,
     required this.onHoverChanged,
   });
 
   final _GraphNodeData node;
-  final bool isReplay;
   final String? coordinatorAgent;
   final String? coordinatorModel;
   final String? coordinatorEffort;
@@ -2360,8 +1739,6 @@ class _GraphNodeCard extends StatelessWidget {
   final bool coordinatorPaused;
   final bool teamRunning;
   final bool dragging;
-  final bool isActiveSender;
-  final bool isActiveTarget;
   final bool clickable;
   final Set<_PortSide> ports;
   final ValueChanged<bool> onHoverChanged;
@@ -2386,7 +1763,6 @@ class _GraphNodeCard extends StatelessWidget {
         member!.failure!.trim().isNotEmpty;
     final failureIsQuota = member?.failureIsQuota ?? false;
     final isWorking =
-        !isReplay &&
         !killed &&
         !paused &&
         (node.isCoordinator
@@ -2406,11 +1782,7 @@ class _GraphNodeCard extends StatelessWidget {
     final reject = AppColors.removed;
 
     final Color? statusBorderOverride;
-    if (isActiveSender) {
-      statusBorderOverride = accent.withValues(alpha: isDark ? 0.65 : 0.60);
-    } else if (isActiveTarget) {
-      statusBorderOverride = accent.withValues(alpha: isDark ? 0.42 : 0.38);
-    } else if (hasFailure) {
+    if (hasFailure) {
       statusBorderOverride = (failureIsQuota ? warn : reject).withValues(
         alpha: 0.45,
       );
@@ -2466,14 +1838,8 @@ class _GraphNodeCard extends StatelessWidget {
       subtitle = '';
     }
 
-    final selection = colors['list.activeSelectionBackground'];
-    final active = isActiveSender;
-    final fill = active
-        ? Color.alphaBlend(selection, AppColors.bubbleFill)
-        : AppColors.bubbleFill;
-    final hoveredFill = active
-        ? Color.alphaBlend(selection, fill)
-        : Color.alphaBlend(AppColors.bubbleHover, fill);
+    final fill = AppColors.bubbleFill;
+    final hoveredFill = Color.alphaBlend(AppColors.bubbleHover, fill);
 
     const radius = BorderRadius.all(Radius.circular(11));
 
@@ -2487,25 +1853,19 @@ class _GraphNodeCard extends StatelessWidget {
             ? SystemMouseCursors.click
             : SystemMouseCursors.grab,
         builder: (context, hovered) {
-          final primaryFg = active
-              ? colors['list.activeSelectionForeground']
-              : style != null && hovered
+          final primaryFg = style != null && hovered
               ? AppColors.textPrimary
               : AppColors.text;
-          final secondaryFg = active
-              ? primaryFg.withValues(alpha: 0.78)
-              : AppColors.textMuted;
-          final faintFg = active
-              ? primaryFg.withValues(alpha: 0.62)
-              : AppColors.textFaint;
+          final secondaryFg = AppColors.textMuted;
+          final faintFg = AppColors.textFaint;
 
-          final tint = active ? colors['focusBorder'] : statusBorderOverride;
+          final tint = statusBorderOverride;
           final borderStrong = AppColors.borderStrong.a > 0
               ? AppColors.borderStrong
               : AppColors.text.withValues(alpha: isDark ? 0.18 : 0.20);
           final portColor =
               tint ??
-              ((isWorking || (node.isCoordinator && teamRunning && !isReplay))
+              ((isWorking || (node.isCoordinator && teamRunning))
                   ? accent
                   : hovered
                   ? borderStrong
@@ -2513,34 +1873,23 @@ class _GraphNodeCard extends StatelessWidget {
 
           Widget? trailingStatus;
           if (isWorking) {
-            trailingStatus = PixelLoader.subagent(
-              size: 11.5,
-              color: active ? primaryFg : accent,
-            );
+            trailingStatus = PixelLoader.subagent(size: 11.5, color: accent);
           } else if (hasFailure) {
             trailingStatus = Icon(
               Codicons.error,
               size: 11.5,
-              color: active ? primaryFg : (failureIsQuota ? warn : reject),
+              color: failureIsQuota ? warn : reject,
             );
           } else if (paused) {
-            trailingStatus = Icon(
-              Codicons.debugPause,
-              size: 11,
-              color: active ? primaryFg : warn,
-            );
+            trailingStatus = Icon(Codicons.debugPause, size: 11, color: warn);
           } else if (isDone) {
-            trailingStatus = Icon(
-              Codicons.check,
-              size: 11.5,
-              color: active ? primaryFg : pass,
-            );
+            trailingStatus = Icon(Codicons.check, size: 11.5, color: pass);
           }
 
           Widget card = OpticalControlSurface(
-            tier: active ? OpticalControlTier.chip : OpticalControlTier.glass,
+            tier: OpticalControlTier.glass,
             hovered: hovered,
-            selected: active,
+            selected: false,
             borderRadius: radius,
             width: double.infinity,
             height: double.infinity,
@@ -2549,7 +1898,7 @@ class _GraphNodeCard extends StatelessWidget {
               color: hovered ? hoveredFill : fill,
               borderRadius: 11,
               isDark: isDark,
-              emphasized: hovered || active || isActiveTarget,
+              emphasized: hovered,
               tint: tint,
               tintStrength: 0.65,
             ),
@@ -2609,15 +1958,13 @@ class _GraphNodeCard extends StatelessWidget {
                           vertical: 0.5,
                         ),
                         decoration: BoxDecoration(
-                          color: (active ? primaryFg : accent).withValues(
-                            alpha: 0.14,
-                          ),
+                          color: accent.withValues(alpha: 0.14),
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
                           '@all ${node.allBroadcastCount}',
                           style: TextStyle(
-                            color: active ? primaryFg : accent,
+                            color: accent,
                             fontSize: 9,
                             fontWeight: FontWeight.w600,
                             fontFeatures: const [FontFeature.tabularFigures()],
@@ -2794,12 +2141,9 @@ class _GraphEdgesPainter extends CustomPainter {
     required this.rects,
     required this.edges,
     required this.preparedEdges,
-    required this.isReplayFocus,
-    required this.activeMsgIsDone,
     required this.hoveredNode,
     required this.isDark,
     required this.accentColor,
-    required this.passColor,
     required this.edgeColor,
     required this.labelBgColor,
     required this.labelBorderColor,
@@ -2813,12 +2157,9 @@ class _GraphEdgesPainter extends CustomPainter {
   final Map<String, Rect> rects;
   final List<_GraphEdgeData> edges;
   final List<_PreparedEdge> preparedEdges;
-  final bool isReplayFocus;
-  final bool activeMsgIsDone;
   final ValueListenable<String?> hoveredNode;
   final bool isDark;
   final Color accentColor;
-  final Color passColor;
   final Color edgeColor;
   final Color labelBgColor;
   final Color labelBorderColor;
@@ -2837,10 +2178,9 @@ class _GraphEdgesPainter extends CustomPainter {
       size,
     )?.inflate(48.0);
     final hoveredCanonical = hoveredNode.value;
-    final hoverActive = !isReplayFocus && hoveredCanonical != null;
+    final hoverActive = hoveredCanonical != null;
 
     bool isEdgeHighlighted(_GraphEdgeData e) {
-      if (isReplayFocus) return e.isActive;
       if (hoverActive) {
         return e.fromCanonical == hoveredCanonical ||
             e.toCanonical == hoveredCanonical;
@@ -2868,17 +2208,9 @@ class _GraphEdgesPainter extends CustomPainter {
     void paintEdge(_PreparedEdge pe, {required bool highlighted}) {
       final edge = pe.edge;
       final dashedOnly = pe.dashedOnly;
-      final dimmed = (isReplayFocus || hoverActive) && !highlighted;
+      final dimmed = hoverActive && !highlighted;
       final strokeWidth = highlighted ? pe.baseWeight + 0.55 : pe.baseWeight;
-
-      final Color baseHue;
-      if (highlighted) {
-        baseHue = (isReplayFocus && activeMsgIsDone && !dashedOnly)
-            ? passColor
-            : accentColor;
-      } else {
-        baseHue = edgeColor;
-      }
+      final baseHue = highlighted ? accentColor : edgeColor;
 
       final double alpha;
       if (highlighted) {
@@ -2995,11 +2327,8 @@ class _GraphEdgesPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _GraphEdgesPainter oldDelegate) {
     if (identical(oldDelegate, this)) return false;
-    return oldDelegate.isReplayFocus != isReplayFocus ||
-        oldDelegate.activeMsgIsDone != activeMsgIsDone ||
-        oldDelegate.isDark != isDark ||
+    return oldDelegate.isDark != isDark ||
         oldDelegate.accentColor != accentColor ||
-        oldDelegate.passColor != passColor ||
         oldDelegate.edgeColor != edgeColor ||
         oldDelegate.labelBgColor != labelBgColor ||
         oldDelegate.labelBorderColor != labelBorderColor ||
@@ -3081,281 +2410,6 @@ class _CanvasZoomControls extends StatelessWidget {
           ),
         ],
       ],
-    );
-  }
-}
-
-class _ScrubberIconButton extends StatelessWidget {
-  const _ScrubberIconButton({
-    super.key,
-    required this.tooltip,
-    required this.enabled,
-    required this.onTap,
-    this.icon,
-    this.label,
-  });
-
-  final String tooltip;
-  final bool enabled;
-  final VoidCallback onTap;
-  final IconData? icon;
-  final String? label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: HoverBuilder(
-        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-        builder: (context, hovered) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: enabled ? onTap : null,
-          child: Container(
-            width: 22,
-            height: 22,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: enabled && hovered
-                  ? AppColors.bubbleHover
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(5),
-            ),
-            child: icon != null
-                ? Icon(
-                    icon,
-                    size: 13,
-                    color: enabled
-                        ? AppColors.textPrimary
-                        : AppColors.textFaint,
-                  )
-                : Text(
-                    label ?? '',
-                    style: TextStyle(
-                      color: enabled
-                          ? AppColors.textPrimary
-                          : AppColors.textFaint,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w600,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _LivePill extends StatelessWidget {
-  const _LivePill({super.key, required this.active, required this.onTap});
-
-  final bool active;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return HoverBuilder(
-      cursor: SystemMouseCursors.click,
-      builder: (context, hovered) => GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6.5, vertical: 2),
-          decoration: BoxDecoration(
-            color: active
-                ? AppColors.added.withValues(alpha: 0.15)
-                : hovered
-                ? AppColors.bubbleHover
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: active
-                  ? AppColors.added.withValues(alpha: 0.45)
-                  : AppColors.partBorder,
-              width: 0.75,
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 5,
-                height: 5,
-                decoration: BoxDecoration(
-                  color: active ? AppColors.added : AppColors.textFaint,
-                  shape: BoxShape.circle,
-                ),
-              ),
-              const SizedBox(width: 4),
-              Text(
-                'Live',
-                style: TextStyle(
-                  color: active ? AppColors.added : AppColors.textMuted,
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w500,
-                  height: 1.1,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Lightweight custom replay scrubber track without Material [Slider]'s
-/// permanent [OverlayPortal], preventing Flutter desktop `ui::AXTree`
-/// corruption when the dock collapses and expands inside [Offstage].
-class _GraphReplayScrubberTrack extends StatelessWidget {
-  const _GraphReplayScrubberTrack({
-    super.key,
-    required this.value,
-    required this.max,
-    required this.isLive,
-    required this.onChanged,
-  });
-
-  final int value;
-  final int max;
-  final bool isLive;
-  final ValueChanged<int>? onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = onChanged != null && max > 0;
-    final fraction = max > 0 ? (value / max).clamp(0.0, 1.0) : 0.0;
-    final thumbRadius = enabled ? 4.5 : 3.5;
-    final thumbColor = !enabled
-        ? AppColors.partBorder
-        : isLive
-        ? AppColors.textMuted
-        : AppColors.accent;
-
-    void seekAt(double dx, double width) {
-      if (!enabled) return;
-      final usable = math.max(1.0, width - thumbRadius * 2);
-      final ratio = ((dx - thumbRadius) / usable).clamp(0.0, 1.0);
-      final next = (ratio * max).round().clamp(0, max);
-      if (next != value) {
-        onChanged!(next);
-      }
-    }
-
-    void stepBy(int delta) {
-      if (!enabled) return;
-      final next = (value + delta).clamp(0, max);
-      if (next != value) {
-        onChanged!(next);
-      }
-    }
-
-    return Semantics(
-      slider: true,
-      enabled: enabled,
-      value: '$value/$max',
-      increasedValue: enabled && value < max ? '${value + 1}/$max' : null,
-      decreasedValue: enabled && value > 0 ? '${value - 1}/$max' : null,
-      onIncrease: enabled && value < max ? () => stepBy(1) : null,
-      onDecrease: enabled && value > 0 ? () => stepBy(-1) : null,
-      child: Focus(
-        canRequestFocus: enabled,
-        onKeyEvent: enabled
-            ? (_, event) {
-                if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
-                  return KeyEventResult.ignored;
-                }
-                if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-                  stepBy(-1);
-                  return KeyEventResult.handled;
-                }
-                if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-                  stepBy(1);
-                  return KeyEventResult.handled;
-                }
-                if (event.logicalKey == LogicalKeyboardKey.home) {
-                  if (value != 0) onChanged!(0);
-                  return KeyEventResult.handled;
-                }
-                if (event.logicalKey == LogicalKeyboardKey.end) {
-                  if (value != max) onChanged!(max);
-                  return KeyEventResult.handled;
-                }
-                return KeyEventResult.ignored;
-              }
-            : null,
-        child: HoverBuilder(
-          cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
-          builder: (context, hovered) => LayoutBuilder(
-            builder: (context, constraints) {
-              final width = constraints.maxWidth.isFinite
-                  ? constraints.maxWidth
-                  : 120.0;
-              final usable = math.max(0.0, width - thumbRadius * 2);
-              final thumbCenterX = thumbRadius + usable * fraction;
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTapDown: enabled
-                    ? (d) => seekAt(d.localPosition.dx, width)
-                    : null,
-                onHorizontalDragUpdate: enabled
-                    ? (d) => seekAt(d.localPosition.dx, width)
-                    : null,
-                child: SizedBox(
-                  height: 20,
-                  child: Stack(
-                    alignment: Alignment.centerLeft,
-                    children: [
-                      Positioned(
-                        left: thumbRadius,
-                        right: thumbRadius,
-                        child: Container(
-                          height: 2,
-                          decoration: BoxDecoration(
-                            color: AppColors.partBorder,
-                            borderRadius: BorderRadius.circular(1),
-                          ),
-                        ),
-                      ),
-                      if (enabled && fraction > 0)
-                        Positioned(
-                          left: thumbRadius,
-                          width: usable * fraction,
-                          child: Container(
-                            height: 2,
-                            decoration: BoxDecoration(
-                              color: AppColors.accent,
-                              borderRadius: BorderRadius.circular(1),
-                            ),
-                          ),
-                        ),
-                      Positioned(
-                        left: thumbCenterX - thumbRadius,
-                        child: Container(
-                          width: thumbRadius * 2,
-                          height: thumbRadius * 2,
-                          decoration: BoxDecoration(
-                            color: thumbColor,
-                            shape: BoxShape.circle,
-                            boxShadow: hovered && enabled
-                                ? [
-                                    BoxShadow(
-                                      color: thumbColor.withValues(alpha: 0.3),
-                                      spreadRadius: 2.5,
-                                    ),
-                                  ]
-                                : null,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-      ),
     );
   }
 }
