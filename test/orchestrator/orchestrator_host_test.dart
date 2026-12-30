@@ -4134,6 +4134,281 @@ void main() {
       );
       expect(postTexts.any((t) => t.contains('[error]')), isTrue);
     });
+
+    test('Issue #1941: cold-start _reviveWorkerThread routes cross-local and '
+        'cross-SSH workers back to original project/host with legacy fallback', () async {
+      final storage = MemoryOrchestratorBoardStorage();
+      final store = OrchestratorBoardStore(storage: storage);
+      final launchedContexts = <String, KernelContext>{};
+      final spawned = <String, _FakeKernel>{};
+      late KernelDescriptor claudeDesc;
+      var seq = 0;
+      claudeDesc = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.bolt_rounded,
+        description: '',
+        create: (context) {
+          final id = context.resume?.id ?? 'revived-${++seq}';
+          launchedContexts[id] = context;
+          final k = _FakeKernel(claudeDesc, sessionId: id, syncEvents: true);
+          spawned[id] = k;
+          return k;
+        },
+      );
+
+      // Seed board.jsonl with cross-local, cross-SSH, cross-SSH-worktree,
+      // and legacy (no projectPath) workers.
+      final writer = OrchestratorRuntime(
+        host: NoopOrchestratorHostDelegate(),
+        boardStore: store,
+        sessionId: 'coord-1941-revive',
+        cwd: '/coord-repo',
+      );
+      await writer.recordSpawn(
+        name: 'local-w',
+        sessionId: 'uuid-local-1',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        projectPath: '/other-repo',
+        brief: 'Cross-local worker',
+      );
+      await writer.recordSpawn(
+        name: 'ssh-w',
+        sessionId: 'uuid-ssh-1',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        projectPath: 'ssh://user@remote/srv/repo',
+        brief: 'Cross-SSH worker',
+      );
+      await writer.recordSpawn(
+        name: 'ssh-wt-w',
+        sessionId: 'uuid-ssh-wt-1',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        projectPath: 'ssh://user@remote/srv/repo',
+        worktreeBranch: 'feat/remote',
+        worktreePath: '/srv/repo-wt',
+        brief: 'Cross-SSH worktree worker',
+      );
+      await writer.recordSpawn(
+        name: 'legacy-w',
+        sessionId: 'uuid-legacy-1',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'Legacy worker without projectPath',
+      );
+      writer.dispose();
+      OrchestratorRuntimeRegistry.clear();
+
+      // Simulate app restart with coordinator on /coord-repo.
+      const coordProj = Project('coord', '/coord-repo');
+      final ws = Workspace(kernels: [claudeDesc], projects: [coordProj]);
+      addTearDown(ws.dispose);
+      final coordThread = ws.startAgent(coordProj);
+      ws.select(coordThread);
+
+      final host = WorkspaceOrchestratorHost(
+        workspace: ws,
+        coordinatorSessionId: 'coord-1941-revive',
+        cwd: '/coord-repo',
+        stallDelay: const Duration(seconds: 60),
+      );
+      final restored = OrchestratorRuntime(
+        host: host,
+        boardStore: store,
+        sessionId: 'coord-1941-revive',
+        cwd: '/coord-repo',
+      );
+      addTearDown(() {
+        restored.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      restored.enter();
+      await restored.loadFromDisk('coord-1941-revive');
+
+      // 1. @mention wakes cross-local worker -> revived in /other-repo.
+      await restored.postMessage(
+        from: orchestratorCoordinatorName,
+        text: '@local-w check build status',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final localThread = host.threadForMember('local-w');
+      expect(localThread, isNotNull);
+      expect(localThread!.project.path, '/other-repo');
+      expect(launchedContexts['uuid-local-1']?.cwd, '/other-repo');
+      expect(launchedContexts['uuid-local-1']?.resume?.cwd, '/other-repo');
+      expect(launchedContexts['uuid-local-1']?.resume?.id, 'uuid-local-1');
+
+      // 2. @mention wakes cross-SSH worker -> revived on ssh://user@remote/srv/repo.
+      await restored.postMessage(
+        from: orchestratorCoordinatorName,
+        text: '@ssh-w check remote logs',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final sshThread = host.threadForMember('ssh-w');
+      expect(sshThread, isNotNull);
+      expect(sshThread!.project.path, 'ssh://user@remote/srv/repo');
+      expect(sshThread.project.host, 'user@remote');
+      expect(launchedContexts['uuid-ssh-1']?.cwd, 'ssh://user@remote/srv/repo');
+      expect(
+        launchedContexts['uuid-ssh-1']?.resume?.cwd,
+        'ssh://user@remote/srv/repo',
+      );
+      expect(launchedContexts['uuid-ssh-1']?.resume?.id, 'uuid-ssh-1');
+
+      // 3. resumeMember wakes cross-SSH worktree worker -> qualified remote worktree cwd.
+      await restored.resumeMember('ssh-wt-w', text: 'continue worktree');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final sshWtThread = host.threadForMember('ssh-wt-w');
+      expect(sshWtThread, isNotNull);
+      expect(sshWtThread!.project.path, 'ssh://user@remote/srv/repo');
+      expect(
+        launchedContexts['uuid-ssh-wt-1']?.cwd,
+        'ssh://user@remote/srv/repo-wt',
+      );
+      expect(
+        launchedContexts['uuid-ssh-wt-1']?.resume?.cwd,
+        'ssh://user@remote/srv/repo-wt',
+      );
+
+      // 4. Legacy worker without projectPath falls back to coordinator project.
+      // Finish one active worker first to free a revive slot if needed.
+      spawned['uuid-local-1']?.finishLastTurn(reply: 'ok');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await restored.postMessage(
+        from: orchestratorCoordinatorName,
+        text: '@legacy-w report status',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final legacyThread = host.threadForMember('legacy-w');
+      expect(legacyThread, isNotNull);
+      expect(legacyThread!.project.path, '/coord-repo');
+      expect(launchedContexts['uuid-legacy-1']?.cwd, '/coord-repo');
+      expect(launchedContexts['uuid-legacy-1']?.resume?.cwd, '/coord-repo');
+    });
+
+    test(
+      'Issue #1941: cross-kernel _spawnReplacementWorker creates replacement '
+      'in original cross-local and cross-SSH project instead of coordinator',
+      () async {
+        final storage = MemoryOrchestratorBoardStorage();
+        final store = OrchestratorBoardStore(storage: storage);
+        final replacementContexts = <(String kernelId, KernelContext ctx)>[];
+        late KernelDescriptor claudeDesc;
+        late KernelDescriptor codexDesc;
+        var seq = 0;
+
+        claudeDesc = KernelDescriptor(
+          id: 'claude-code',
+          label: 'Claude Code',
+          icon: Icons.bolt_rounded,
+          description: '',
+          create: (context) => _FakeKernel(
+            claudeDesc,
+            sessionId: context.resume?.id ?? 'claude-${++seq}',
+            syncEvents: true,
+          ),
+        );
+        codexDesc = KernelDescriptor(
+          id: 'codex',
+          label: 'Codex',
+          icon: Icons.terminal,
+          description: '',
+          create: (context) {
+            replacementContexts.add(('codex', context));
+            return _FakeKernel(
+              codexDesc,
+              sessionId: context.resume?.id ?? 'codex-${++seq}',
+              modelOptions: const [
+                KernelOption('gpt-5.4-codex', 'GPT-5.4 Codex', Icons.code, ''),
+              ],
+              initialModelId: 'gpt-5.4-codex',
+              syncEvents: true,
+            );
+          },
+        );
+
+        const coordProj = Project('coord', '/coord-repo');
+        final ws = Workspace(
+          kernels: [claudeDesc, codexDesc],
+          projects: [coordProj],
+        );
+        addTearDown(ws.dispose);
+        final coordThread = ws.startAgent(coordProj);
+        ws.select(coordThread);
+
+        final host = WorkspaceOrchestratorHost(
+          workspace: ws,
+          coordinatorSessionId: 'coord-1941-replace',
+          cwd: '/coord-repo',
+          stallDelay: const Duration(seconds: 60),
+        );
+        final runtime = OrchestratorRuntime(
+          host: host,
+          boardStore: store,
+          sessionId: 'coord-1941-replace',
+          cwd: '/coord-repo',
+        );
+        addTearDown(() {
+          runtime.dispose();
+          OrchestratorRuntimeRegistry.clear();
+        });
+        runtime.enter();
+
+        await runtime.recordSpawn(
+          name: 'local-w',
+          sessionId: 'orig-local-1',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          projectPath: '/other-repo',
+          brief: 'Cross-local task',
+        );
+        await runtime.recordSpawn(
+          name: 'ssh-w',
+          sessionId: 'orig-ssh-1',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          projectPath: 'ssh://user@remote/srv/repo',
+          brief: 'Cross-SSH task',
+        );
+
+        // Cross-kernel switch for cross-local worker.
+        await runtime.switchMemberModel(
+          nameOrSession: 'local-w',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          reason: 'rate limit failover',
+        );
+        final replacedLocal = host.threadForMember('local-w');
+        expect(replacedLocal, isNotNull);
+        expect(replacedLocal!.project.path, '/other-repo');
+        expect(replacementContexts.last.$1, 'codex');
+        expect(replacementContexts.last.$2.cwd, '/other-repo');
+        expect(
+          runtime.snapshot.memberByNameOrSession('local-w')!.projectPath,
+          '/other-repo',
+        );
+
+        // Cross-kernel switch for cross-SSH worker.
+        await runtime.switchMemberModel(
+          nameOrSession: 'ssh-w',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          reason: 'rate limit failover',
+        );
+        final replacedSsh = host.threadForMember('ssh-w');
+        expect(replacedSsh, isNotNull);
+        expect(replacedSsh!.project.path, 'ssh://user@remote/srv/repo');
+        expect(replacedSsh.project.host, 'user@remote');
+        expect(replacementContexts.last.$1, 'codex');
+        expect(replacementContexts.last.$2.cwd, 'ssh://user@remote/srv/repo');
+        expect(
+          runtime.snapshot.memberByNameOrSession('ssh-w')!.projectPath,
+          'ssh://user@remote/srv/repo',
+        );
+      },
+    );
   });
 }
 

@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart'
     show debugPrint, immutable, listEquals, visibleForTesting;
 
+import '../remote/remote_location.dart' show RemoteLocation;
 import 'orchestrator_board_stub.dart'
     if (dart.library.io) 'orchestrator_board_io.dart'
     as storage_impl;
@@ -143,19 +144,87 @@ String _foldScopeSegments(String raw) {
   return body.isEmpty ? '.' : body;
 }
 
+String _stripTrailingScopeSlash(String path) {
+  var s = path;
+  while (s.endsWith('/') &&
+      s.length > 1 &&
+      !RegExp(r'^[A-Za-z]:/$').hasMatch(s)) {
+    s = s.substring(0, s.length - 1);
+  }
+  return s;
+}
+
+/// Resolves a worker's effective location `cwd` from optional [worktreePath],
+/// [projectPath], and [fallbackCwd].
+///
+/// Prefers [worktreePath], then [projectPath], then [fallbackCwd]. When
+/// [worktreePath] is a bare path on a remote host (e.g. `/remote/repo-wt`
+/// under `ssh://user@host/remote/repo`), qualifies it with that remote host
+/// prefix so `KernelContext.cwd` and `SessionRecord.cwd` route to the remote
+/// host instead of falling back to the local machine.
+String? resolveOrchestratorLocationCwd({
+  String? worktreePath,
+  String? projectPath,
+  String? fallbackCwd,
+}) {
+  final trimmedProject = projectPath?.trim();
+  final effectiveProject = (trimmedProject != null && trimmedProject.isNotEmpty)
+      ? trimmedProject
+      : null;
+  final trimmedFallback = fallbackCwd?.trim();
+  final effectiveFallback =
+      (trimmedFallback != null && trimmedFallback.isNotEmpty)
+      ? trimmedFallback
+      : null;
+  final trimmedWorktree = worktreePath?.trim();
+  if (trimmedWorktree != null && trimmedWorktree.isNotEmpty) {
+    if (RemoteLocation.isRemote(trimmedWorktree)) {
+      return trimmedWorktree;
+    }
+    final hostSource = effectiveProject ?? effectiveFallback ?? '';
+    final remoteHost = RemoteLocation.hostOf(hostSource);
+    if (remoteHost != null && remoteHost.isNotEmpty) {
+      return RemoteLocation.of(remoteHost, trimmedWorktree);
+    }
+    return trimmedWorktree;
+  }
+  return effectiveProject ?? effectiveFallback;
+}
+
+/// Resolves the effective location `cwd` for an orchestrator [member].
+String? resolveOrchestratorMemberCwd(
+  OrchestratorMemberView member, {
+  String? fallbackCwd,
+}) => resolveOrchestratorLocationCwd(
+  worktreePath: member.worktreePath,
+  projectPath: member.projectPath,
+  fallbackCwd: fallbackCwd,
+);
+
 /// Canonicalizes a repository or worktree root directory (folding `.`/`..`/`//`
-/// and resolving symlinks such as `/tmp` -> `/private/tmp`).
+/// and resolving symlinks such as `/tmp` -> `/private/tmp`). Preserves remote
+/// location prefixes (`ssh://`, `peer://`) without probing the local filesystem.
 String canonicalizeScopeRoot(String raw) {
-  final folded = _foldScopeSegments(raw);
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return '';
+  if (RemoteLocation.isRemote(trimmed)) {
+    final host = RemoteLocation.hostOf(trimmed);
+    if (host != null && host.isNotEmpty) {
+      final remotePath = _foldScopeSegments(RemoteLocation.pathOf(trimmed));
+      final normalized = RemoteLocation.of(host, remotePath);
+      final rootMinLen = RemoteLocation.of(host, '/').length;
+      var s = normalized;
+      while (s.endsWith('/') && s.length > rootMinLen) {
+        s = s.substring(0, s.length - 1);
+      }
+      return s;
+    }
+  }
+  final folded = _foldScopeSegments(trimmed);
   if (folded.isEmpty) return '';
   var resolved = storage_impl.resolveRealPathSync(folded).replaceAll('\\', '/');
   resolved = _foldScopeSegments(resolved);
-  while (resolved.endsWith('/') &&
-      resolved.length > 1 &&
-      !RegExp(r'^[A-Za-z]:/$').hasMatch(resolved)) {
-    resolved = resolved.substring(0, resolved.length - 1);
-  }
-  return resolved;
+  return _stripTrailingScopeSlash(resolved);
 }
 
 /// Normalizes a repo-relative path, directory, or glob scope for `files_owned`
@@ -214,16 +283,57 @@ String? resolveScopePathAgainstRoot(
   required String rootPath,
   String? cwd,
 }) {
-  final trimmed = rawFilePath.trim().replaceAll('\\', '/');
-  if (trimmed.isEmpty) return null;
-  final canonRoot = canonicalizeScopeRoot(rootPath);
+  final rawTrimmed = rawFilePath.trim();
+  if (rawTrimmed.isEmpty) return null;
+  final rawRoot = rootPath.trim();
+  if (rawRoot.isEmpty) return null;
+  final rawCwd = cwd?.trim() ?? '';
+
+  final rootHost = RemoteLocation.hostOf(rawRoot);
+  final fileHost = RemoteLocation.isRemote(rawTrimmed)
+      ? RemoteLocation.hostOf(rawTrimmed)
+      : (rawCwd.isNotEmpty ? RemoteLocation.hostOf(rawCwd) : null);
+  if (rootHost != fileHost) return null;
+
+  if (rootHost != null) {
+    final remoteRoot = _stripTrailingScopeSlash(
+      _foldScopeSegments(RemoteLocation.pathOf(rawRoot)),
+    );
+    if (remoteRoot.isEmpty) return null;
+    final remoteFile = RemoteLocation.isRemote(rawTrimmed)
+        ? RemoteLocation.pathOf(rawTrimmed)
+        : rawTrimmed.replaceAll('\\', '/');
+    final String candidate;
+    if (isAbsoluteScopePath(remoteFile)) {
+      candidate = remoteFile;
+    } else {
+      if (rawCwd.isEmpty) return null;
+      final remoteCwd = RemoteLocation.pathOf(rawCwd);
+      candidate = '$remoteCwd/$remoteFile';
+    }
+    final cleanCandidate = _stripTrailingScopeSlash(
+      _foldScopeSegments(candidate),
+    );
+    if (cleanCandidate.isEmpty) return null;
+    if (cleanCandidate == remoteRoot) return '.';
+    final rootPrefix = remoteRoot.endsWith('/') ? remoteRoot : '$remoteRoot/';
+    if (cleanCandidate.startsWith(rootPrefix)) {
+      return normalizeOrchestratorScopePath(
+        cleanCandidate.substring(rootPrefix.length),
+      );
+    }
+    return null;
+  }
+
+  final trimmed = rawTrimmed.replaceAll('\\', '/');
+  final canonRoot = canonicalizeScopeRoot(rawRoot);
   if (canonRoot.isEmpty) return null;
 
   final String candidate;
   if (isAbsoluteScopePath(trimmed)) {
     candidate = trimmed;
   } else {
-    final cleanCwd = cwd?.trim().replaceAll('\\', '/') ?? '';
+    final cleanCwd = rawCwd.replaceAll('\\', '/');
     if (cleanCwd.isEmpty) return null;
     candidate = '$cleanCwd/$trimmed';
   }
@@ -231,12 +341,7 @@ String? resolveScopePathAgainstRoot(
   if (foldedCandidate.isEmpty) return null;
 
   final resolvedCandidate = _resolveWithGlobPrefix(foldedCandidate);
-  final cleanCandidate =
-      resolvedCandidate.endsWith('/') &&
-          resolvedCandidate.length > 1 &&
-          !RegExp(r'^[A-Za-z]:/$').hasMatch(resolvedCandidate)
-      ? resolvedCandidate.substring(0, resolvedCandidate.length - 1)
-      : resolvedCandidate;
+  final cleanCandidate = _stripTrailingScopeSlash(resolvedCandidate);
 
   if (cleanCandidate == canonRoot) return '.';
   if (cleanCandidate.startsWith('$canonRoot/')) {
@@ -263,23 +368,54 @@ bool scopeEditOverlapsOwned(
   final trimmedOwned = owned.trim();
   if (trimmedFile.isEmpty || trimmedOwned.isEmpty) return false;
 
-  if (isAbsoluteScopePath(trimmedOwned)) {
+  final normRoot = ownedRoot.trim();
+  final normEditCwd = editCwd?.trim() ?? '';
+  final ownedHost = RemoteLocation.isRemote(trimmedOwned)
+      ? RemoteLocation.hostOf(trimmedOwned)
+      : (normRoot.isNotEmpty ? RemoteLocation.hostOf(normRoot) : null);
+  final editHost = RemoteLocation.isRemote(trimmedFile)
+      ? RemoteLocation.hostOf(trimmedFile)
+      : (normEditCwd.isNotEmpty ? RemoteLocation.hostOf(normEditCwd) : null);
+  if (ownedHost != editHost) return false;
+
+  if (isAbsoluteScopePath(trimmedOwned) ||
+      RemoteLocation.isRemote(trimmedOwned)) {
+    if (ownedHost != null) {
+      final cleanOwned = _foldScopeSegments(
+        RemoteLocation.isRemote(trimmedOwned)
+            ? RemoteLocation.pathOf(trimmedOwned)
+            : trimmedOwned,
+      );
+      final remoteFile = RemoteLocation.isRemote(trimmedFile)
+          ? RemoteLocation.pathOf(trimmedFile)
+          : trimmedFile;
+      final String absEdit;
+      if (isAbsoluteScopePath(remoteFile)) {
+        absEdit = _foldScopeSegments(remoteFile);
+      } else {
+        if (normEditCwd.isEmpty) return false;
+        absEdit = _foldScopeSegments(
+          '${RemoteLocation.pathOf(normEditCwd)}/$remoteFile',
+        );
+      }
+      if (absEdit.isEmpty || cleanOwned.isEmpty) return false;
+      return orchestratorPathsOverlap(absEdit, cleanOwned);
+    }
+
     final cleanOwned = _resolveWithGlobPrefix(_foldScopeSegments(trimmedOwned));
     final String absEdit;
     if (isAbsoluteScopePath(trimmedFile)) {
       absEdit = _resolveWithGlobPrefix(_foldScopeSegments(trimmedFile));
     } else {
-      final cleanCwd = editCwd?.trim() ?? '';
-      if (cleanCwd.isEmpty) return false;
+      if (normEditCwd.isEmpty) return false;
       absEdit = _resolveWithGlobPrefix(
-        _foldScopeSegments('$cleanCwd/$trimmedFile'),
+        _foldScopeSegments('$normEditCwd/$trimmedFile'),
       );
     }
     if (absEdit.isEmpty || cleanOwned.isEmpty) return false;
     return orchestratorPathsOverlap(absEdit, cleanOwned);
   }
 
-  final normRoot = ownedRoot.trim();
   final relFile = normRoot.isNotEmpty
       ? resolveScopePathAgainstRoot(
           trimmedFile,

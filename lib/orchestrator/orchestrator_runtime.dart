@@ -1218,6 +1218,11 @@ class OrchestratorRuntime extends ChangeNotifier {
     }
     validateSpawn(
       filesOwned: normalizedFiles,
+      rootPath: resolveOrchestratorLocationCwd(
+        worktreePath: worktreePath,
+        projectPath: projectPath,
+        fallbackCwd: _cwd,
+      ),
       excludingReservation: reservation,
     );
 
@@ -2454,6 +2459,7 @@ class OrchestratorRuntime extends ChangeNotifier {
   void validateSpawn({
     String? callerSessionId,
     List<String> filesOwned = const [],
+    String? rootPath,
     OrchestratorSpawnReservation? excludingReservation,
   }) {
     final caller = _nonEmpty(callerSessionId);
@@ -2478,10 +2484,24 @@ class OrchestratorRuntime extends ChangeNotifier {
     ];
     if (normalizedFiles.isEmpty) return;
 
+    final reqRoot = (rootPath != null && rootPath.trim().isNotEmpty)
+        ? canonicalizeScopeRoot(rootPath)
+        : '';
+
     for (final active in snapshot.members) {
       if (!active.holdsWriteLock) continue;
+      final activeRoot = canonicalizeScopeRoot(
+        resolveOrchestratorMemberCwd(active, fallbackCwd: _cwd) ?? '',
+      );
+      final distinctRoots =
+          reqRoot.isNotEmpty && activeRoot.isNotEmpty && reqRoot != activeRoot;
       for (final req in normalizedFiles) {
         for (final owned in active.filesOwned) {
+          if (distinctRoots &&
+              !isAbsoluteScopePath(req) &&
+              !isAbsoluteScopePath(owned)) {
+            continue;
+          }
           if (orchestratorPathsOverlap(req, owned)) {
             throw OrchestratorOwnershipConflictException(
               requestedPath: req,
@@ -2530,49 +2550,38 @@ class OrchestratorRuntime extends ChangeNotifier {
         ? snap.memberByNameOrSession(editorName)
         : snap.memberByNameOrSession(workerSessionId);
 
-    final editorRoot = editor?.worktreePath ?? _cwd;
-    final relPath = (editorRoot != null && editorRoot.trim().isNotEmpty)
-        ? resolveScopePathAgainstRoot(
-            trimmedPath,
-            rootPath: editorRoot,
-            cwd: editorRoot,
-          )
-        : normalizeOrchestratorScopePath(trimmedPath);
+    final editorRoot = editor != null
+        ? resolveOrchestratorMemberCwd(editor, fallbackCwd: _cwd)
+        : _cwd;
 
     for (final other in snap.members) {
       if (!other.holdsWriteLock) continue;
       if (editor != null && other.name == editor.name) continue;
-      final ownedRoot = other.worktreePath ?? _cwd ?? '';
+      final ownedRoot =
+          resolveOrchestratorMemberCwd(other, fallbackCwd: _cwd) ?? '';
       for (final owned in other.filesOwned) {
-        final bool overlaps;
-        final String displayPath;
-        if (isAbsoluteScopePath(owned)) {
-          overlaps = scopeEditOverlapsOwned(
-            trimmedPath,
-            owned,
-            ownedRoot: ownedRoot,
-            editCwd: editorRoot,
-          );
-          displayPath = normalizeOrchestratorScopePath(trimmedPath);
-        } else {
-          if (relPath == null || relPath.isEmpty) continue;
-          final normOwned = ownedRoot.trim().isNotEmpty
-              ? (resolveScopePathAgainstRoot(
-                      owned,
-                      rootPath: ownedRoot,
-                      cwd: ownedRoot,
-                    ) ??
-                    normalizeOrchestratorScopePath(owned))
-              : normalizeOrchestratorScopePath(owned);
-          overlaps = orchestratorPathsOverlap(relPath, normOwned);
-          displayPath = relPath;
+        if (!scopeEditOverlapsOwned(
+          trimmedPath,
+          owned,
+          ownedRoot: ownedRoot,
+          editCwd: editorRoot,
+        )) {
+          continue;
         }
-        if (overlaps) {
-          return 'Blocked edit to "$displayPath" (Claude Code edit hook): locked '
-              'by active worker "${other.name}" (files_owned: "$owned"). '
-              'Coordinate via board_post("@${other.name} ...") or wait until '
-              '"${other.name}" posts [done].';
-        }
+        final displayPath = isAbsoluteScopePath(owned)
+            ? normalizeOrchestratorScopePath(trimmedPath)
+            : (ownedRoot.trim().isNotEmpty
+                  ? (resolveScopePathAgainstRoot(
+                          trimmedPath,
+                          rootPath: ownedRoot,
+                          cwd: editorRoot,
+                        ) ??
+                        normalizeOrchestratorScopePath(trimmedPath))
+                  : normalizeOrchestratorScopePath(trimmedPath));
+        return 'Blocked edit to "$displayPath" (Claude Code edit hook): locked '
+            'by active worker "${other.name}" (files_owned: "$owned"). '
+            'Coordinate via board_post("@${other.name} ...") or wait until '
+            '"${other.name}" posts [done].';
       }
     }
     return null;
