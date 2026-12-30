@@ -10,6 +10,8 @@ import 'plugin_comments.dart';
 import 'plugin_manifest.dart';
 
 const _timeout = Duration(seconds: 10);
+const _totalDeadline = Duration(seconds: 20);
+const _maxRedirects = 3;
 const _maxCommentsBytes = 512 * 1024;
 const _githubApiVersion = '2022-11-28';
 
@@ -50,14 +52,21 @@ class PluginCommentsService {
   Future<List<PluginComment>> fetchComments(
     PluginFeedbackRef ref, {
     String? pluginAuthor,
-    int limit = 50,
+    int limit = 100,
   }) async {
     final perPage = limit.clamp(1, 100);
     final url = _commentsUri(ref, query: {'per_page': '$perPage'});
     final api = _githubApi();
 
     if (api != null) {
-      return _fetchAuthenticated(api, url, pluginAuthor: pluginAuthor);
+      try {
+        return await _fetchAuthenticated(api, url, pluginAuthor: pluginAuthor);
+      } on PluginCommentsException catch (error) {
+        if (error.requiresAuth) {
+          return _fetchPublic(url, pluginAuthor: pluginAuthor);
+        }
+        rethrow;
+      }
     }
     return _fetchPublic(url, pluginAuthor: pluginAuthor);
   }
@@ -189,36 +198,106 @@ class PluginCommentsService {
     String? pluginAuthor,
   }) async {
     final httpClient = _client()..connectionTimeout = _timeout;
-    try {
-      final request = await httpClient.getUrl(url).timeout(_timeout);
-      _headers().forEach(request.headers.set);
-      request.headers.set(HttpHeaders.userAgentHeader, 'BaoCode');
-      final response = await request.close().timeout(_timeout);
-      final remaining = response.headers.value('x-ratelimit-remaining');
-      final builder = BytesBuilder(copy: false);
-      var tooLarge = false;
-      await for (final chunk in response.timeout(_timeout)) {
-        builder.add(chunk);
-        if (builder.length > _maxCommentsBytes) {
-          tooLarge = true;
-          break;
-        }
-      }
-      final body = utf8.decode(builder.takeBytes(), allowMalformed: true);
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw _exceptionForStatus(
-          response.statusCode,
-          body: body,
-          authenticated: false,
-          rateLimitRemaining: remaining,
-        );
-      }
-      if (tooLarge) {
+    final deadline = DateTime.now().add(_totalDeadline);
+    Duration remaining() {
+      final rem = deadline.difference(DateTime.now());
+      if (rem <= Duration.zero) {
         throw const PluginCommentsException(
-          'GitHub comments response exceeded maximum allowed size.',
+          'Timed out while loading comments from GitHub.',
         );
       }
-      return _parseCommentList(body, pluginAuthor: pluginAuthor);
+      return rem < _timeout ? rem : _timeout;
+    }
+
+    try {
+      var currentUrl = url;
+      for (var hop = 0; hop <= _maxRedirects; hop++) {
+        final request = await httpClient
+            .getUrl(currentUrl)
+            .timeout(remaining());
+        request.followRedirects = false;
+        _headers().forEach(request.headers.set);
+        request.headers.set(HttpHeaders.userAgentHeader, 'BaoCode');
+        final response = await request.close().timeout(remaining());
+
+        if (_isRedirectStatus(response.statusCode)) {
+          final location = response.headers.value(HttpHeaders.locationHeader);
+          await _safeDrain(response);
+          if (location == null || location.isEmpty || hop >= _maxRedirects) {
+            throw const PluginCommentsException(
+              'GitHub API returned too many or invalid redirects.',
+            );
+          }
+          final next = currentUrl.resolve(location);
+          if (!next.isScheme('https') ||
+              next.host.isEmpty ||
+              next.userInfo.isNotEmpty) {
+            throw const PluginCommentsException(
+              'Refused unsafe redirect from GitHub API.',
+            );
+          }
+          currentUrl = next;
+          continue;
+        }
+
+        final remainingHeader = response.headers.value('x-ratelimit-remaining');
+        if (response.statusCode >= 200 &&
+            response.statusCode < 300 &&
+            response.contentLength > _maxCommentsBytes) {
+          await _safeDrain(response);
+          throw const PluginCommentsException(
+            'GitHub comments response exceeded maximum allowed size.',
+          );
+        }
+
+        final totalRem = deadline.difference(DateTime.now());
+        if (totalRem <= Duration.zero) {
+          await _safeDrain(response);
+          throw const PluginCommentsException(
+            'Timed out while loading comments from GitHub.',
+          );
+        }
+
+        Future<({String body, bool tooLarge})> readBody() async {
+          final builder = BytesBuilder(copy: false);
+          var tooLarge = false;
+          await for (final chunk in response.timeout(_timeout)) {
+            if (DateTime.now().isAfter(deadline)) {
+              throw const PluginCommentsException(
+                'Timed out while loading comments from GitHub.',
+              );
+            }
+            builder.add(chunk);
+            if (builder.length > _maxCommentsBytes) {
+              tooLarge = true;
+              break;
+            }
+          }
+          return (
+            body: utf8.decode(builder.takeBytes(), allowMalformed: true),
+            tooLarge: tooLarge,
+          );
+        }
+
+        final (:body, :tooLarge) = await readBody().timeout(totalRem);
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          throw _exceptionForStatus(
+            response.statusCode,
+            body: body,
+            authenticated: false,
+            rateLimitRemaining: remainingHeader,
+          );
+        }
+        if (tooLarge) {
+          throw const PluginCommentsException(
+            'GitHub comments response exceeded maximum allowed size.',
+          );
+        }
+        return _parseCommentList(body, pluginAuthor: pluginAuthor);
+      }
+      throw const PluginCommentsException(
+        'GitHub API returned too many redirects.',
+      );
     } on PluginCommentsException {
       rethrow;
     } on TimeoutException {
@@ -235,6 +314,21 @@ class PluginCommentsService {
       httpClient.close(force: true);
     }
   }
+
+  static Future<void> _safeDrain(HttpClientResponse response) async {
+    try {
+      await response.drain<void>().timeout(_timeout);
+    } on Object {
+      // Ignore drain errors on rejected or redirected responses.
+    }
+  }
+
+  static bool _isRedirectStatus(int statusCode) =>
+      statusCode == HttpStatus.movedPermanently ||
+      statusCode == HttpStatus.found ||
+      statusCode == HttpStatus.seeOther ||
+      statusCode == HttpStatus.temporaryRedirect ||
+      statusCode == HttpStatus.permanentRedirect;
 
   Future<String> _readToken(ForgeApi api) async {
     try {
@@ -300,9 +394,7 @@ class PluginCommentsService {
     final isRateLimited =
         status == HttpStatus.tooManyRequests ||
         (status == HttpStatus.forbidden &&
-            (rateLimitRemaining == '0' ||
-                lower.contains('rate limit') ||
-                !authenticated));
+            (rateLimitRemaining == '0' || lower.contains('rate limit')));
     if (status == HttpStatus.unauthorized) {
       return PluginCommentsException(
         apiMessage ?? 'GitHub authentication required or expired.',

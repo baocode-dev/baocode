@@ -316,6 +316,32 @@ void main() {
       );
     });
 
+    test('rejects bundled: true and official GitHub repository sources', () {
+      final bad = [
+        {..._validCommunityJson(id: 'fake-bundled'), 'bundled': true},
+        _validCommunityJson(
+          id: 'official-src',
+          source: 'github:baocode-dev/baocode#$_commitV1',
+          commit: _commitV1,
+        ),
+        _validCommunityJson(
+          id: 'official-src-case',
+          source: 'github:BaoCode-Dev/BaoCode#$_commitV1',
+          commit: _commitV1,
+        ),
+        _validCommunityJson(
+          id: 'official-remote',
+          source: 'github:alice/community-plugin#$_commitV1',
+          remoteSource: 'github:baocode-dev/baocode#$_commitV1',
+          commit: _commitV1,
+        ),
+      ];
+      expect(
+        CommunityPluginsCatalog.parseList(bad).map((e) => e.id).toList(),
+        isEmpty,
+      );
+    });
+
     test('rejects unsafe icon, readme paths, and non-https URLs', () {
       final bad = [
         _validCommunityJson(id: 'i1', icon: {'svg': '../evil.svg'}),
@@ -848,5 +874,213 @@ void main() {
       await manager.uninstall('workbuddy');
       expect(manager.availableUpdateCount, 0);
     });
+
+    test('retries immediately after offline cache fallback and prevents same-commit loop or downgrade prompt', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      var online = false;
+      var hits = 0;
+      var servedList = <Map<String, Object?>>[
+        _validCommunityJson(
+          id: 'same-commit',
+          source: 'github:alice/same-commit#$_commitV1',
+          commit: _commitV1,
+          version: '1.5.0',
+        ),
+        _validCommunityJson(
+          id: 'older-remote',
+          source: 'github:alice/older-remote#$_commitV2',
+          commit: _commitV2,
+          version: '1.0.0',
+        ),
+      ];
+      server.listen((req) async {
+        hits++;
+        if (!online) {
+          req.response.statusCode = HttpStatus.internalServerError;
+          await req.response.close();
+          return;
+        }
+        if (req.uri.path == '/community-plugins/index.json') {
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..write(jsonEncode({'plugins': servedList}));
+        } else {
+          req.response.statusCode = HttpStatus.notFound;
+        }
+        await req.response.close();
+      });
+
+      final kernelsDir = p.join(tempDir.path, 'kernels-retry');
+      final cacheDir = p.join(tempDir.path, 'community-cache-retry');
+      await Directory(kernelsDir).create(recursive: true);
+      final now = DateTime.utc(2026, 12, 30, 12);
+      await File(p.join(kernelsDir, 'installed.json')).writeAsString(
+        jsonEncode({
+          'version': 1,
+          'plugins': [
+            InstalledPluginRecord(
+              id: 'same-commit',
+              name: 'baocode-plugin-same-commit',
+              version: '1.0.0',
+              source: 'github:alice/same-commit#$_commitV1',
+              resolvedRef: _commitV1,
+              enabled: true,
+              installedAt: now,
+              manifest: const KernelPluginManifest(
+                id: 'same-commit',
+                name: 'baocode-plugin-same-commit',
+                version: '1.0.0',
+                label: 'Same Commit',
+                description: 'Version drift on same commit',
+                entry: 'src/index.ts',
+              ),
+            ).toJson(),
+            InstalledPluginRecord(
+              id: 'older-remote',
+              name: 'baocode-plugin-older-remote',
+              version: '2.0.0',
+              source: 'github:alice/older-remote#$_commitV1',
+              resolvedRef: _commitV1,
+              enabled: true,
+              installedAt: now,
+              manifest: const KernelPluginManifest(
+                id: 'older-remote',
+                name: 'baocode-plugin-older-remote',
+                version: '2.0.0',
+                label: 'Older Remote',
+                description: 'Local version newer than catalog',
+                entry: 'src/index.ts',
+              ),
+            ).toJson(),
+          ],
+        }),
+      );
+
+      final feedUri = Uri.parse(
+        'http://127.0.0.1:${server.port}/community-plugins/index.json',
+      );
+      final assets = _FakeAssets(const []);
+      final manager = IoKernelPluginManager(
+        secrets: MemorySecretStore(),
+        bun: _FakeBun(),
+        kernelsDir: kernelsDir,
+        runtimeAssets: assets,
+        installer: _FakeInstaller(
+          kernelsDir: kernelsDir,
+          runtimeAssets: assets,
+        ),
+        communityPrimaryFeed: feedUri,
+        communityFallbackFeed: feedUri,
+        communityCacheDir: cacheDir,
+        communityHttpClient: HttpClient.new,
+        autoCheckCommunity: false,
+        clock: () => now,
+      );
+      addTearDown(manager.dispose);
+
+      await manager.initialize();
+
+      // Offline failure falls back to cache and must NOT start 15m TTL.
+      await manager.refreshCommunityCatalog();
+      final hitsAfterOffline = hits;
+      expect(hitsAfterOffline, greaterThan(0));
+      expect(manager.communityCatalog, isEmpty);
+
+      // Next non-force refresh retries immediately when back online.
+      online = true;
+      await manager.refreshCommunityCatalog();
+      expect(hits, greaterThan(hitsAfterOffline));
+      expect(manager.communityCatalog, hasLength(2));
+
+      // Same commit must NOT loop even if catalog version is higher;
+      // older catalog version must NOT prompt downgrade even at new commit.
+      expect(manager.availableUpdateCount, 0);
+      expect(manager.availableUpdates, isEmpty);
+    });
+
+    test(
+      'rejects unsafe HTTP redirect and ancestor symlink in icon cache',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        server.listen((req) async {
+          if (req.uri.path == '/redirect/index.json') {
+            req.response
+              ..statusCode = HttpStatus.found
+              ..headers.set(
+                HttpHeaders.locationHeader,
+                'http://127.0.0.1:${server.port}/target/index.json',
+              );
+          } else if (req.uri.path == '/sym/index.json') {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..write(
+                jsonEncode({
+                  'plugins': [
+                    _validCommunityJson(
+                      icon: {'svg': 'icons/sub/nested/evil.svg'},
+                    ),
+                  ],
+                }),
+              );
+          } else if (req.uri.path == '/sym/icons/sub/nested/evil.svg') {
+            req.response
+              ..statusCode = HttpStatus.ok
+              ..write('<svg></svg>');
+          } else {
+            req.response.statusCode = HttpStatus.ok;
+            req.response.write(
+              jsonEncode({
+                'plugins': [_validCommunityJson()],
+              }),
+            );
+          }
+          await req.response.close();
+        });
+
+        final redirectCache = p.join(tempDir.path, 'cache-redirect');
+        final redirectResult = await fetchCommunityCatalog(
+          primaryFeed: Uri.parse(
+            'http://127.0.0.1:${server.port}/redirect/index.json',
+          ),
+          fallbackFeed: Uri.parse(
+            'http://127.0.0.1:${server.port}/redirect/index.json',
+          ),
+          cacheDir: redirectCache,
+          client: HttpClient.new,
+        );
+        expect(redirectResult.fromCache, isTrue);
+        expect(redirectResult.entries, isEmpty);
+
+        // Place an ancestor symlink icons/sub -> outsideDir.
+        final outsideDir = Directory(p.join(tempDir.path, 'outside'))
+          ..createSync(recursive: true);
+        final symCache = p.join(tempDir.path, 'cache-sym');
+        final iconsDir = Directory(p.join(symCache, 'icons'))
+          ..createSync(recursive: true);
+        await Link(p.join(iconsDir.path, 'sub')).create(outsideDir.path);
+
+        final symResult = await fetchCommunityCatalog(
+          primaryFeed: Uri.parse(
+            'http://127.0.0.1:${server.port}/sym/index.json',
+          ),
+          fallbackFeed: Uri.parse(
+            'http://127.0.0.1:${server.port}/sym/index.json',
+          ),
+          cacheDir: symCache,
+          client: HttpClient.new,
+        );
+        expect(symResult.fromCache, isFalse);
+        expect(
+          Directory(p.join(outsideDir.path, 'nested')).existsSync(),
+          isFalse,
+        );
+        expect(
+          File(p.join(outsideDir.path, 'nested', 'evil.svg')).existsSync(),
+          isFalse,
+        );
+      },
+    );
   });
 }

@@ -364,5 +364,96 @@ void main() {
         ),
       );
     });
+
+    test(
+      'falls back to public comments when authenticated fetch returns 401',
+      () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        var publicHits = 0;
+        server.listen((req) async {
+          publicHits++;
+          expect(req.headers.value(HttpHeaders.authorizationHeader), isNull);
+          req.response
+            ..statusCode = HttpStatus.ok
+            ..write(jsonEncode([sampleCommentJson(id: 77, login: 'bob')]));
+          await req.response.close();
+        });
+
+        final fakeHttp = _FakeForgeHttp((method, url, headers, json) async {
+          if (url.path == '/user') {
+            return ForgeResponse(200, jsonEncode({'login': 'alice'}));
+          }
+          return ForgeResponse(401, jsonEncode({'message': 'Bad credentials'}));
+        });
+        final accounts = ForgeAccounts(
+          http: fakeHttp,
+          secrets: MemorySecretStore(),
+        );
+        await accounts.signInWithToken(
+          ForgeKind.github,
+          'github.com',
+          'ghp_expired',
+        );
+
+        final service = PluginCommentsService(
+          accounts: accounts,
+          client: HttpClient.new,
+          apiBaseUrl: Uri.parse('http://127.0.0.1:${server.port}'),
+        );
+        final comments = await service.fetchComments(feedbackRef);
+        expect(publicHits, 1);
+        expect(comments.single.id, 77);
+        expect(comments.single.author, 'bob');
+      },
+    );
+
+    test('treats non-rate-limit unauthenticated 403 as regular error and blocks unsafe redirects', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      var redirectMode = false;
+      server.listen((req) async {
+        if (redirectMode) {
+          req.response
+            ..statusCode = HttpStatus.found
+            ..headers.set(
+              HttpHeaders.locationHeader,
+              'http://127.0.0.1:${server.port}/other',
+            );
+        } else {
+          req.response
+            ..statusCode = HttpStatus.forbidden
+            ..headers.set('x-ratelimit-remaining', '50')
+            ..write(jsonEncode({'message': 'Repository access blocked'}));
+        }
+        await req.response.close();
+      });
+
+      final service = PluginCommentsService(
+        accounts: ForgeAccounts(
+          http: _FakeForgeHttp(
+            (_, _, _, _) async => const ForgeResponse(500, ''),
+          ),
+          secrets: MemorySecretStore(),
+        ),
+        client: HttpClient.new,
+        apiBaseUrl: Uri.parse('http://127.0.0.1:${server.port}'),
+      );
+
+      await expectLater(
+        service.fetchComments(feedbackRef),
+        throwsA(
+          isA<PluginCommentsException>()
+              .having((e) => e.statusCode, 'statusCode', 403)
+              .having((e) => e.rateLimited, 'rateLimited', isFalse),
+        ),
+      );
+
+      redirectMode = true;
+      await expectLater(
+        service.fetchComments(feedbackRef),
+        throwsA(isA<PluginCommentsException>()),
+      );
+    });
   });
 }

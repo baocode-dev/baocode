@@ -12,6 +12,8 @@ import 'plugin_manifest.dart';
 
 const _connectTimeout = Duration(seconds: 5);
 const _readTimeout = Duration(seconds: 8);
+const _totalDeadline = Duration(seconds: 20);
+const _maxRedirects = 3;
 const _maxIndexBytes = 512 * 1024;
 const _maxIconBytes = 256 * 1024;
 const _maxReadmeBytes = 256 * 1024;
@@ -283,6 +285,7 @@ Future<void> _downloadIcon(
       bytes = await tryUrl(otherFeed);
     }
     if (bytes == null) return;
+    if (!_isSafeWriteTarget(iconsDir, destPath)) return;
     await destFile.parent.create(recursive: true);
     if (!_isSafeWriteTarget(iconsDir, destPath)) return;
     await writeBytesAtomically(destFile, bytes);
@@ -294,12 +297,21 @@ Future<void> _downloadIcon(
 bool _isSafeWriteTarget(String rootDir, String targetPath) {
   try {
     final realRoot = Directory(rootDir).resolveSymbolicLinksSync();
-    final parent = Directory(p.dirname(targetPath));
-    if (parent.existsSync()) {
-      final realParent = parent.resolveSymbolicLinksSync();
-      if (realParent != realRoot && !p.isWithin(realRoot, realParent)) {
-        return false;
+    final absRoot = p.normalize(p.absolute(rootDir));
+    var current = p.normalize(p.absolute(p.dirname(targetPath)));
+    while (current != absRoot) {
+      if (!p.isWithin(absRoot, current)) return false;
+      if (FileSystemEntity.isLinkSync(current)) return false;
+      if (Directory(current).existsSync()) {
+        final realCurrent = Directory(current).resolveSymbolicLinksSync();
+        if (realCurrent != realRoot && !p.isWithin(realRoot, realCurrent)) {
+          return false;
+        }
+        break;
       }
+      final parent = p.dirname(current);
+      if (parent == current) return false;
+      current = parent;
     }
     if (FileSystemEntity.isLinkSync(targetPath)) return false;
     return true;
@@ -347,18 +359,79 @@ Future<String?> _readTextBounded(File file, int maxBytes) async {
   }
 }
 
+Future<void> _safeDrain(HttpClientResponse response) async {
+  try {
+    await response.drain<void>().timeout(_readTimeout);
+  } on Object {
+    // Ignore drain failures on rejected or redirected responses.
+  }
+}
+
+bool _isRedirectStatus(int statusCode) =>
+    statusCode == HttpStatus.movedPermanently ||
+    statusCode == HttpStatus.found ||
+    statusCode == HttpStatus.seeOther ||
+    statusCode == HttpStatus.temporaryRedirect ||
+    statusCode == HttpStatus.permanentRedirect;
+
 Future<Uint8List?> _getBytes(HttpClient client, Uri url, int maxBytes) async {
-  final request = await client.getUrl(url).timeout(_readTimeout);
-  request.headers.set(HttpHeaders.userAgentHeader, 'BaoCode');
-  final response = await request.close().timeout(_readTimeout);
-  if (response.statusCode != HttpStatus.ok) {
-    await response.drain<void>();
-    return null;
+  final deadline = DateTime.now().add(_totalDeadline);
+  Duration remaining() {
+    final rem = deadline.difference(DateTime.now());
+    if (rem <= Duration.zero) {
+      throw TimeoutException('Request exceeded total deadline.');
+    }
+    return rem < _readTimeout ? rem : _readTimeout;
   }
-  final builder = BytesBuilder(copy: false);
-  await for (final chunk in response.timeout(_readTimeout)) {
-    builder.add(chunk);
-    if (builder.length > maxBytes) return null;
+
+  var currentUrl = url;
+  for (var hop = 0; hop <= _maxRedirects; hop++) {
+    final request = await client.getUrl(currentUrl).timeout(remaining());
+    request.followRedirects = false;
+    request.headers.set(HttpHeaders.userAgentHeader, 'BaoCode');
+    final response = await request.close().timeout(remaining());
+
+    if (_isRedirectStatus(response.statusCode)) {
+      final location = response.headers.value(HttpHeaders.locationHeader);
+      await _safeDrain(response);
+      if (location == null || location.isEmpty || hop >= _maxRedirects) {
+        return null;
+      }
+      final next = currentUrl.resolve(location);
+      if (!next.isScheme('https') ||
+          next.host.isEmpty ||
+          next.userInfo.isNotEmpty) {
+        return null;
+      }
+      currentUrl = next;
+      continue;
+    }
+
+    if (response.statusCode != HttpStatus.ok) {
+      await _safeDrain(response);
+      return null;
+    }
+    if (response.contentLength > maxBytes) {
+      await _safeDrain(response);
+      return null;
+    }
+
+    final totalRem = deadline.difference(DateTime.now());
+    if (totalRem <= Duration.zero) {
+      await _safeDrain(response);
+      return null;
+    }
+    Future<Uint8List?> readBody() async {
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in response.timeout(_readTimeout)) {
+        if (DateTime.now().isAfter(deadline)) return null;
+        builder.add(chunk);
+        if (builder.length > maxBytes) return null;
+      }
+      return builder.takeBytes();
+    }
+
+    return await readBody().timeout(totalRem);
   }
-  return builder.takeBytes();
+  return null;
 }

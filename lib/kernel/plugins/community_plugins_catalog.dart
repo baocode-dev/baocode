@@ -75,23 +75,26 @@ abstract final class CommunityPluginsCatalog {
     // Strict id check and reserved / official collision guard.
     if (!KernelPluginManifest.idPattern.hasMatch(raw.id)) return null;
     if (forbiddenIds.contains(raw.id)) return null;
+    if (raw.bundled) return null;
 
     // Pinned 40-char commit SHA is mandatory.
     final commit = raw.commit;
     if (commit == null || !commitPattern.hasMatch(commit)) return null;
 
-    // Source MUST be a GitHub source pinned to the exact commit SHA.
+    // Source MUST be a non-official GitHub source pinned to the exact commit.
     final PluginSource parsedSource;
     try {
       parsedSource = PluginSource.parse(raw.source);
     } on FormatException {
       return null;
     }
-    if (parsedSource is! GitHubPluginSource || parsedSource.ref != commit) {
+    if (parsedSource is! GitHubPluginSource ||
+        parsedSource.isOfficial ||
+        parsedSource.ref != commit) {
       return null;
     }
 
-    // If remoteSource is present, it must satisfy the same pinned invariant.
+    // If remoteSource is present, it must satisfy the same invariants.
     if (raw.remoteSource case final remote?) {
       final PluginSource parsedRemote;
       try {
@@ -99,7 +102,9 @@ abstract final class CommunityPluginsCatalog {
       } on FormatException {
         return null;
       }
-      if (parsedRemote is! GitHubPluginSource || parsedRemote.ref != commit) {
+      if (parsedRemote is! GitHubPluginSource ||
+          parsedRemote.isOfficial ||
+          parsedRemote.ref != commit) {
         return null;
       }
     }

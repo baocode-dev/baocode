@@ -203,6 +203,7 @@ class IoKernelPluginManager extends KernelPluginManager {
   bool _communityCatalogLoading = false;
   DateTime? _lastCommunityRefreshAt;
   Future<void>? _communityRefreshInFlight;
+  bool _communityForceQueued = false;
   final Map<String, PluginUpdateInfo> _availableUpdates = {};
   Map<String, PluginCliProbe> _cliProbes = const {};
   final Map<String, PluginProcess> _processes = {};
@@ -561,15 +562,26 @@ class IoKernelPluginManager extends KernelPluginManager {
   @override
   Future<void> refreshCommunityCatalog({bool force = false}) {
     final inFlight = _communityRefreshInFlight;
-    if (inFlight != null) return inFlight;
+    if (inFlight != null) {
+      if (force) _communityForceQueued = true;
+      return inFlight;
+    }
     late final Future<void> future;
-    future = _refreshCommunityCatalog(force: force).whenComplete(() {
+    future = _drainCommunityRefresh(force: force).whenComplete(() {
       if (identical(_communityRefreshInFlight, future)) {
         _communityRefreshInFlight = null;
       }
     });
     _communityRefreshInFlight = future;
     return future;
+  }
+
+  Future<void> _drainCommunityRefresh({required bool force}) async {
+    await _refreshCommunityCatalog(force: force);
+    while (_communityForceQueued && !_disposed) {
+      _communityForceQueued = false;
+      await _refreshCommunityCatalog(force: true);
+    }
   }
 
   Future<void> _refreshCommunityCatalog({required bool force}) async {
@@ -612,13 +624,13 @@ class IoKernelPluginManager extends KernelPluginManager {
         client: _communityHttpClient,
       );
       if (_disposed) return;
-      _lastCommunityRefreshAt = _clock();
       final prevIconDir = _communityCatalogIconDir;
       if (!result.fromCache || _communityCatalog.isEmpty) {
         _communityCatalog = result.entries;
         _communityCatalogIconDir = result.iconDir;
       }
       if (!result.fromCache) {
+        _lastCommunityRefreshAt = _clock();
         if (prevIconDir != null) invalidatePluginIconCache(prevIconDir);
         if (result.iconDir case final dir? when dir != prevIconDir) {
           invalidatePluginIconCache(dir);
@@ -674,12 +686,10 @@ class IoKernelPluginManager extends KernelPluginManager {
       if (!PluginUpdateInfo.isSameGitHubPackage(record.source, entry.source)) {
         continue;
       }
-      final refChanged = record.resolvedRef != commit;
-      final newerVersion = PluginUpdateInfo.isNewerVersion(
-        entry.version,
-        record.version,
-      );
-      if (!refChanged && !newerVersion) continue;
+      if (record.resolvedRef == commit) continue;
+      if (PluginUpdateInfo.isNewerVersion(record.version, entry.version)) {
+        continue;
+      }
       _availableUpdates[record.id] = PluginUpdateInfo(
         pluginId: record.id,
         currentVersion: record.version,

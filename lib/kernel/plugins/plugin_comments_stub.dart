@@ -13,7 +13,7 @@ class PluginCommentsService {
   Future<List<PluginComment>> fetchComments(
     PluginFeedbackRef ref, {
     String? pluginAuthor,
-    int limit = 50,
+    int limit = 100,
   }) => Future.error(
     UnsupportedError('Plugin comments are only available on desktop.'),
   );
