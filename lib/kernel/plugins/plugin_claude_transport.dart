@@ -8,8 +8,10 @@ import 'package:bao_agent/bao_agent.dart'
     show
         AgentPaths,
         ForeignBrief,
+        HostMcpSessionLease,
         Hunk,
         McpBridge,
+        McpManager,
         SessionStore,
         newUuid,
         patchJson;
@@ -26,6 +28,9 @@ import 'package:bao_remote/local.dart'
 import 'package:path/path.dart' as p;
 
 import '../../chat/chat_models.dart';
+import '../../mcp/host_mcp_hub_io.dart';
+import '../../network/network_proxy_io.dart';
+import '../../network/tls.dart' show nodeCertificatesEnvironment;
 import '../../platform/data_dir.dart';
 import '../agent_kernel.dart';
 import '../claude_code/claude_code_translator.dart' show ClaudeTranslator;
@@ -562,8 +567,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   final Map<String, McpEndpoint> _mcpEndpoints = {};
   McpHttpServer? _mcpHttpServer;
   Future<McpHttpServer?>? _openingMcpServer;
+  HostMcpSessionLease? _mcpHubLease;
   McpBridge? _mcpBridge;
-  Future<McpBridge?>? _openingMcpBridge;
+  Future<void>? _openingLocalMcp;
+  bool _localMcpLoaded = false;
   Map<String, Object?> _flagSettings;
   Set<String> _disabledServers;
   Map<String, Set<String>> _disabledTools;
@@ -900,7 +907,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         if (_closed) return;
         _respond(id, {
           'mcpServers': _filterInternalMcpStatuses(
-            _mergeMcpStatuses(pluginServers, bridged),
+            _mergeMcpStatuses(
+              pluginServers,
+              bridged,
+              hubUrls: _activeHubUrls(),
+            ),
           ),
         });
       case 'mcp_toggle':
@@ -1070,13 +1081,34 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     Object? name, {
     required bool authenticate,
   }) async {
+    if (name is! String || name.trim().isEmpty || name == _remoteServerName) {
+      _refuse(id, 'MCP server unavailable');
+      return;
+    }
+    var hubReconnected = false;
+    if (!authenticate) {
+      await _ensureLocalMcp();
+      if (_closed) return;
+      final lease = _mcpHubLease;
+      if (lease != null && lease.hubServerConfigs.containsKey(name)) {
+        try {
+          await lease.reconnect(name);
+          hubReconnected = true;
+        } on Object {
+          if (!_closed) _refuse(id, 'MCP operation failed');
+          return;
+        }
+        if (_closed) return;
+      }
+    }
     final plugin = _plugin;
     if (plugin is! ManagesMcpServers ||
-        !_hasCapability(plugin, KernelCapability.mcp) ||
-        name is! String ||
-        name.trim().isEmpty ||
-        name == _remoteServerName) {
-      _refuse(id, 'MCP server unavailable');
+        !_hasCapability(plugin, KernelCapability.mcp)) {
+      if (hubReconnected) {
+        _respond(id);
+      } else {
+        _refuse(id, 'MCP server unavailable');
+      }
       return;
     }
     final source = plugin as ManagesMcpServers;
@@ -1117,6 +1149,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       }
       _respond(id);
     } on Object {
+      if (hubReconnected && !_closed) {
+        _respond(id);
+        return;
+      }
       // OAuth and transport errors may contain sensitive URLs.
       if (!_closed) _refuse(id, 'MCP operation failed');
     }
@@ -3475,6 +3511,16 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         disabledTools: _disabledTools,
         deniedRules: _deniedRules,
       );
+      if (_mcpHubLease case final lease?) {
+        await lease
+            .updateFilters(
+              disabledServers: _disabledServers,
+              disabledTools: _disabledTools,
+              deniedRules: _deniedRules,
+            )
+            .catchError((Object _) {});
+        if (_closed) return;
+      }
     }
     final touchesBrief = settings.keys.any(
       (key) => !_nonBriefFlagKeys.contains(key),
@@ -3493,30 +3539,44 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
   }
 
-  Future<McpBridge?> _ensureMcpBridge() {
+  Future<void> _ensureLocalMcp() {
     if (_closed ||
         isRemote ||
         _remoteWorkspace != null ||
-        _mcpServersLoader != null) {
-      return Future.value(null);
+        _mcpServersLoader != null ||
+        _localMcpLoaded) {
+      return Future.value();
     }
-    if (_mcpBridge case final existing?) return Future.value(existing);
-    return _openingMcpBridge ??=
+    return _openingLocalMcp ??=
         () async {
           final base = _environment ?? await ClaudeEnvironment.of();
-          if (_closed) return null;
-          final merged = {...base, ...ClaudeEnvironment.stateDirectory(base)};
+          if (_closed) return;
+          final Map<String, String> merged;
+          if (_environment != null) {
+            merged = {...base, ...ClaudeEnvironment.stateDirectory(base)};
+          } else {
+            final proxy = await NetworkProxy.instance.environment();
+            final certificates = await nodeCertificatesEnvironment(base);
+            if (_closed) return;
+            merged = {
+              ...base,
+              ...proxy,
+              ...certificates,
+              ...ClaudeEnvironment.stateDirectory(base),
+            };
+          }
           final strict = launch.tools != null && !launch.userServers;
           final extraServers = strict
               ? const <String, Map<String, Object?>>{}
               : enabledPluginMcpServers();
-          final bridge = McpBridge.discover(
+          final reg = await DesktopMcpHub.registerLocalSession(
             environment: merged,
             cwd: launch.cwd,
             flagSettings: Map<String, Object?>.of(_flagSettings),
             strictMcpConfig: strict,
             extraServers: extraServers,
             additionalRoots: launch.directories,
+            excludeServers: _sdkServers.toSet(),
             disabledServers: Set<String>.of(_disabledServers),
             disabledTools: {
               for (final entry in _disabledTools.entries)
@@ -3525,19 +3585,54 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             deniedRules: Set<String>.of(_deniedRules),
           );
           if (_closed) {
-            await bridge.close().catchError((Object _) {});
-            return null;
+            await reg.lease?.dispose().catchError((Object _) {});
+            return;
           }
-          // Re-apply in case `apply_flag_settings` arrived while reading env.
-          bridge.updateDisabled(
-            disabledServers: _disabledServers,
-            disabledTools: _disabledTools,
-            deniedRules: _deniedRules,
-          );
-          _mcpBridge = bridge;
-          return bridge;
+          if (reg.lease case final lease?) {
+            // Re-apply in case `apply_flag_settings` arrived while reading env.
+            await lease
+                .updateFilters(
+                  disabledServers: _disabledServers,
+                  disabledTools: _disabledTools,
+                  deniedRules: _deniedRules,
+                )
+                .catchError((Object _) {});
+            if (_closed) {
+              await lease.dispose().catchError((Object _) {});
+              return;
+            }
+            _mcpHubLease = lease;
+          }
+          if (reg.remoteServers.isNotEmpty) {
+            final bridge = McpBridge(
+              servers: reg.remoteServers,
+              cwd: launch.cwd,
+              environment: reg.environment,
+              commandEnvironment: reg.commandEnvironment,
+              roots: [launch.cwd, ...launch.directories],
+              oauthStoreFile: reg.oauthStoreFile,
+              projectDisabledServers: reg.projectDisabledServers,
+              disabledServers: Set<String>.of(_disabledServers),
+              disabledTools: {
+                for (final entry in _disabledTools.entries)
+                  entry.key: Set<String>.of(entry.value),
+              },
+              deniedRules: Set<String>.of(_deniedRules),
+            );
+            if (_closed) {
+              await bridge.close().catchError((Object _) {});
+              return;
+            }
+            bridge.updateDisabled(
+              disabledServers: _disabledServers,
+              disabledTools: _disabledTools,
+              deniedRules: _deniedRules,
+            );
+            _mcpBridge = bridge;
+          }
+          _localMcpLoaded = true;
         }().whenComplete(() {
-          _openingMcpBridge = null;
+          _openingLocalMcp = null;
         });
   }
 
@@ -3555,23 +3650,51 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   }
 
   Future<List<Map<String, Object?>>> _bridgedMcpStatuses() async {
-    final McpBridge? bridge;
     try {
-      bridge = await _ensureMcpBridge();
+      await _ensureLocalMcp();
     } on Object {
       return const [];
     }
-    if (bridge == null || _closed) return const [];
-    return [
-      for (final status in bridge.statuses())
-        if (!_sdkServers.contains(status['name'])) status,
-    ];
+    if (_closed) return const [];
+    final out = <Map<String, Object?>>[];
+    if (_mcpHubLease case final lease?) {
+      try {
+        for (final status in await lease.statuses()) {
+          if (!_sdkServers.contains(status['name'])) out.add(status);
+        }
+      } on Object {
+        // Non-fatal: keep any remote statuses.
+      }
+    }
+    if (_mcpBridge case final bridge?) {
+      for (final status in bridge.statuses()) {
+        if (!_sdkServers.contains(status['name'])) out.add(status);
+      }
+    }
+    return out;
+  }
+
+  Iterable<String> _activeHubUrls() =>
+      _mcpHubLease?.hubServerConfigs.values
+          .map((cfg) => cfg['url'])
+          .whereType<String>() ??
+      const [];
+
+  static String _redactHubError(String text, Iterable<String> hubUrls) {
+    var out = McpManager.redactHubText(text);
+    for (final url in hubUrls) {
+      if (url.isNotEmpty) {
+        out = McpManager.redactHubText(out, hubUrl: url);
+      }
+    }
+    return out;
   }
 
   static List<Map<String, Object?>> _mergeMcpStatuses(
     Object? pluginRaw,
-    List<Map<String, Object?>> bridged,
-  ) {
+    List<Map<String, Object?>> bridged, {
+    Iterable<String> hubUrls = const [],
+  }) {
     final out = <Map<String, Object?>>[];
     final indexByName = <String, int>{};
     if (pluginRaw is List) {
@@ -3581,6 +3704,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           for (final MapEntry(:key, :value) in item.entries)
             if (key is String) key: value,
         };
+        if (map['error'] case final String err) {
+          map['error'] = _redactHubError(err, hubUrls);
+        }
         final name = map['name'];
         if (name is String && name.isNotEmpty) {
           indexByName[name] = out.length;
@@ -3594,7 +3720,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       final existingIndex = indexByName[name];
       if (existingIndex == null) {
         indexByName[name] = out.length;
-        out.add(entry);
+        final copy = Map<String, Object?>.of(entry);
+        if (copy['error'] case final String err) {
+          copy['error'] = _redactHubError(err, hubUrls);
+        }
+        out.add(copy);
         continue;
       }
       final existing = out[existingIndex];
@@ -3626,8 +3756,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           hostTools.isNotEmpty) {
         merged['tools'] = hostTools;
       }
-      if (merged['config'] == null && entry['config'] != null) {
+      if (entry['config'] != null) {
         merged['config'] = entry['config'];
+      }
+      if (merged['error'] case final String err) {
+        merged['error'] = _redactHubError(err, hubUrls);
       }
       out[existingIndex] = merged;
     }
@@ -3660,8 +3793,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         return const [];
       }
     }
-    final bridge = await _ensureMcpBridge();
+    await _ensureLocalMcp();
     if (_closed) return const [];
+    final bridge = _mcpBridge;
+    final hubLease = _mcpHubLease;
     final remoteName = _remoteServerName;
     final remoteHandler = _remoteMcpHandler;
     final hasRemoteMcp = remoteName != null && remoteHandler != null;
@@ -3705,6 +3840,18 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             ),
           );
           out.add(_encodeMcpEndpoint(name, endpoint));
+        }
+      }
+    }
+    if (hubLease != null) {
+      for (final entry in hubLease.endpoints) {
+        final name = entry['name'];
+        if (name is String &&
+            name.isNotEmpty &&
+            !_sdkServers.contains(name) &&
+            name != remoteName &&
+            seen.add(name)) {
+          out.add(entry);
         }
       }
     }
@@ -4187,12 +4334,41 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       }
     }
     try {
+      var hubReconnected = false;
+      if (subtype == 'mcp_reconnect') {
+        final serverName = request['serverName'];
+        if (serverName is String &&
+            serverName.trim().isNotEmpty &&
+            serverName != _remoteServerName) {
+          await _ensureLocalMcp();
+          if (_closed) return;
+          final lease = _mcpHubLease;
+          if (lease != null && lease.hubServerConfigs.containsKey(serverName)) {
+            await lease.reconnect(serverName);
+            hubReconnected = true;
+            if (_closed) return;
+          }
+        }
+      }
       final plugin = _ensurePlugin();
       if (plugin is! PluginKernel) {
-        _refuse(id, 'Not supported by $label');
+        if (hubReconnected) {
+          _respond(id);
+        } else {
+          _refuse(id, 'Not supported by $label');
+        }
         return;
       }
-      final response = await plugin.rawControl(subtype, request, requestId: id);
+      Map<String, Object?>? response;
+      try {
+        response = await plugin.rawControl(subtype, request, requestId: id);
+      } on Object {
+        if (hubReconnected && !_closed) {
+          _respond(id);
+          return;
+        }
+        rethrow;
+      }
       if (_closed) return;
       if (subtype == 'mcp_status') {
         final bridged = await _bridgedMcpStatuses();
@@ -4211,7 +4387,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
                     )
                   : <String, Object?>{};
               payload['mcpServers'] = _filterInternalMcpStatuses(
-                _mergeMcpStatuses(payload['mcpServers'], bridged),
+                _mergeMcpStatuses(
+                  payload['mcpServers'],
+                  bridged,
+                  hubUrls: _activeHubUrls(),
+                ),
               );
               _emit({
                 ...response,
@@ -4222,7 +4402,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           } else {
             final payload = Map<String, Object?>.of(response);
             payload['mcpServers'] = _filterInternalMcpStatuses(
-              _mergeMcpStatuses(payload['mcpServers'], bridged),
+              _mergeMcpStatuses(
+                payload['mcpServers'],
+                bridged,
+                hubUrls: _activeHubUrls(),
+              ),
             );
             _respond(id, payload);
             return;
@@ -5355,6 +5539,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     _mcpEndpoints.clear();
     for (final endpoint in endpoints) {
       unawaited(endpoint.close().catchError((Object _) {}));
+    }
+    final hubLease = _mcpHubLease;
+    _mcpHubLease = null;
+    if (hubLease != null) {
+      unawaited(hubLease.dispose().catchError((Object _) {}));
     }
     final mcpBridge = _mcpBridge;
     _mcpBridge = null;

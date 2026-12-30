@@ -5,6 +5,7 @@ import 'package:bao_agent/bao_agent.dart';
 import 'package:path/path.dart' as p;
 
 import '../../bash_exe/bao_bash.dart';
+import '../../mcp/host_mcp_hub_io.dart';
 import '../../models/launch_environment.dart';
 import '../../network/network_proxy_io.dart';
 import '../../network/tls.dart';
@@ -19,10 +20,11 @@ import 'core_ripgrep_io.dart';
 /// isolate of its own, speaking what the CLI speaks on its stdin and
 /// stdout, started as [ClaudeLaunch] would start the CLI.
 class DartCoreTransport implements ClaudeCodeTransport {
-  DartCoreTransport._(this._agent) {
+  DartCoreTransport._(this._agent, [this._mcpLease]) {
     _agent.messages.listen(
       _messages.add,
       onDone: () {
+        _releaseMcpLease();
         if (_messages.isClosed) return;
         _messages
           ..add(ClaudeExit.message(0, _agent.errors.join('\n')))
@@ -32,17 +34,56 @@ class DartCoreTransport implements ClaudeCodeTransport {
   }
 
   final AgentIsolate _agent;
+  HostMcpSessionLease? _mcpLease;
+  Future<void>? _pendingHubOp;
+  bool _closed = false;
   final StreamController<Map<String, Object?>> _messages =
       StreamController.broadcast();
+
+  void _releaseMcpLease() {
+    _closed = true;
+    final lease = _mcpLease;
+    _mcpLease = null;
+    if (lease != null) {
+      unawaited(lease.dispose().catchError((Object _) {}));
+    }
+  }
 
   static Future<ClaudeCodeTransport> start(ClaudeLaunch launch) async {
     if (!Directory(launch.cwd).existsSync()) {
       throw ClaudeFolderGone(launch.cwd);
     }
-    final options = await engineOptions(launch);
+    var options = await engineOptions(launch);
+    HostMcpSessionLease? lease;
     try {
-      return DartCoreTransport._(await AgentIsolate.spawn(options));
+      lease = await DesktopMcpHub.registerStdioSession(
+        environment: options.environment,
+        cwd: options.cwd,
+        configDir: options.configDir,
+        flagSettings: options.flagSettings,
+        strictMcpConfig: options.strictMcpConfig,
+        additionalRoots: options.directories,
+        excludeServers: options.sdkServers.toSet(),
+        disabledServers: launch.switches.disabledServers,
+        disabledTools: launch.switches.disabledTools,
+        deniedRules: {
+          ...McpBridge.deniedRulesFromSettings(options.flagSettings),
+          ...launch.switches.denyRules,
+        },
+      );
+    } on Object {
+      // Non-fatal: fall back to direct per-session stdio MCP if hub fails.
+      lease = null;
+    }
+    if (lease != null && lease.hubServerConfigs.isNotEmpty) {
+      options = options.withHubMcpServers(lease.hubServerConfigs);
+    }
+    try {
+      return DartCoreTransport._(await AgentIsolate.spawn(options), lease);
     } on Object catch (error) {
+      if (lease != null) {
+        unawaited(lease.dispose().catchError((Object _) {}));
+      }
       throw ClaudeUnavailable(
         'The built-in Claude Code core could not start',
         detail: '$error',
@@ -147,10 +188,84 @@ class DartCoreTransport implements ClaudeCodeTransport {
   Stream<Map<String, Object?>> get messages => _messages.stream;
 
   @override
-  void write(Map<String, Object?> message) => _agent.write(message);
+  void write(Map<String, Object?> message) {
+    if (_closed) return;
+    Future<void> Function()? preOp;
+    if (_mcpLease case final lease?) {
+      if (message case {
+        'type': 'control_request',
+        'request': {
+          'subtype': 'apply_flag_settings',
+          'settings': final Map<Object?, Object?> rawSettings,
+        },
+      }) {
+        final settings = <String, Object?>{
+          for (final MapEntry(:key, :value) in rawSettings.entries)
+            if (key is String) key: value,
+        };
+        final hasPerms = settings.containsKey('permissions');
+        final hasServers = settings.containsKey(McpBridge.disabledServersKey);
+        final hasTools = settings.containsKey(McpBridge.disabledToolsKey);
+        if (hasPerms || hasServers || hasTools) {
+          preOp = () => lease
+              .updateFilters(
+                deniedRules: hasPerms
+                    ? McpBridge.deniedRulesFromSettings(settings)
+                    : null,
+                disabledServers: hasServers
+                    ? McpBridge.disabledServersFromSettings(settings)
+                    : (hasPerms ? const {} : null),
+                disabledTools: hasTools
+                    ? McpBridge.disabledToolsFromSettings(settings)
+                    : (hasPerms ? const {} : null),
+              )
+              .catchError((Object _) {});
+        }
+      } else if (message
+          case {
+            'type': 'control_request',
+            'request': {
+              'subtype': 'mcp_toggle',
+              'serverName': final String serverName,
+              'enabled': final bool enabled,
+            },
+          }
+          when lease.hubServerConfigs.containsKey(serverName)) {
+        preOp = () => lease
+            .setProjectServerEnabled(serverName, enabled)
+            .catchError((Object _) {});
+      }
+    }
+    if (preOp == null && _pendingHubOp == null) {
+      _agent.write(message);
+      return;
+    }
+    final previous = _pendingHubOp;
+    late final Future<void> run;
+    run =
+        () async {
+          if (previous != null) {
+            await previous.catchError((Object _) {});
+          }
+          if (preOp != null && !_closed) {
+            await preOp();
+          }
+          if (!_closed) {
+            _agent.write(message);
+          }
+        }().whenComplete(() {
+          if (identical(_pendingHubOp, run)) {
+            _pendingHubOp = null;
+          }
+        });
+    _pendingHubOp = run;
+  }
 
   @override
-  void close() => _agent.close();
+  void close() {
+    _releaseMcpLease();
+    _agent.close();
+  }
 
   @override
   Future<void> get exited => _agent.exited;

@@ -48,6 +48,7 @@ class EngineOptions {
     this.extraSkillDirs = const [],
     this.flagSettings = const {},
     this.sdkServers = const [],
+    this.hubMcpServers,
     this.appendSystemPrompt,
     this.promptSuggestions = false,
     this.environment = const {},
@@ -77,6 +78,14 @@ class EngineOptions {
     extraSkillDirs: [...asList(json['extraSkillDirs']).whereType<String>()],
     flagSettings: asMap(json['flagSettings']),
     sdkServers: [...asList(json['sdkServers']).whereType<String>()],
+    hubMcpServers: json['hubMcpServers'] is Map
+        ? {
+            for (final MapEntry(:key, :value) in asMap(
+              json['hubMcpServers'],
+            ).entries)
+              if (value is Map) key: asMap(value),
+          }
+        : null,
     appendSystemPrompt: asString(json['appendSystemPrompt']),
     promptSuggestions: json['promptSuggestions'] == true,
     environment: {
@@ -129,6 +138,11 @@ class EngineOptions {
   /// The host's own MCP servers.
   final List<String> sdkServers;
 
+  /// Optional per-server Streamable HTTP endpoint overrides provided by
+  /// `HostMcpHub` (replacing local stdio transports with shared pooled lazy
+  /// endpoints while preserving server names and scopes).
+  final Map<String, Map<String, Object?>>? hubMcpServers;
+
   /// Added to the system prompt (`--append-system-prompt`).
   final String? appendSystemPrompt;
   final bool promptSuggestions;
@@ -172,6 +186,38 @@ class EngineOptions {
   /// are not offered.
   final bool canAsk;
 
+  /// Returns a copy of these options with [hubMcpServers] set.
+  EngineOptions withHubMcpServers(Map<String, Map<String, Object?>>? servers) =>
+      EngineOptions(
+        cwd: cwd,
+        resume: resume,
+        sessionId: sessionId,
+        model: model,
+        permissionMode: permissionMode,
+        effort: effort,
+        thinkingDisplay: thinkingDisplay,
+        autocompact: autocompact,
+        persist: persist,
+        directories: directories,
+        extraSkillDirs: extraSkillDirs,
+        flagSettings: flagSettings,
+        sdkServers: sdkServers,
+        hubMcpServers: servers,
+        appendSystemPrompt: appendSystemPrompt,
+        promptSuggestions: promptSuggestions,
+        environment: environment,
+        rootCertificates: rootCertificates,
+        configDir: configDir,
+        productName: productName,
+        systemPrompt: systemPrompt,
+        coreSystemPrompt: coreSystemPrompt,
+        tools: tools,
+        maxTurns: maxTurns,
+        strictMcpConfig: strictMcpConfig,
+        slashCommands: slashCommands,
+        canAsk: canAsk,
+      );
+
   Map<String, Object?> toJson() => {
     'cwd': cwd,
     'resume': ?resume,
@@ -186,6 +232,7 @@ class EngineOptions {
     'extraSkillDirs': extraSkillDirs,
     'flagSettings': flagSettings,
     'sdkServers': sdkServers,
+    'hubMcpServers': ?hubMcpServers,
     'appendSystemPrompt': ?appendSystemPrompt,
     'promptSuggestions': promptSuggestions,
     'environment': environment,

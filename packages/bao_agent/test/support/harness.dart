@@ -29,6 +29,8 @@ class Harness {
     List<String> directories = const [],
     String? model,
     List<String> sdkServers = const [],
+    Map<String, Map<String, Object?>>? hubMcpServers,
+    List<String> projectDisabledMcpServers = const [],
     List<String>? tools,
     String? effort,
     String? thinkingDisplay,
@@ -55,6 +57,15 @@ class Harness {
     if (settings.isNotEmpty) {
       File(p.join(config, 'settings.json')).writeAsStringSync(_json(settings));
     }
+    if (projectDisabledMcpServers.isNotEmpty) {
+      File(p.join(config, '.claude.json')).writeAsStringSync(
+        _json({
+          'projects': {
+            cwd: {'disabledMcpServers': projectDisabledMcpServers},
+          },
+        }),
+      );
+    }
     final fake = FakeModel(script, errands)..firstParty = firstParty;
     final harness = Harness._(root, cwd, config, fake);
     harness.engine = AgentEngine(
@@ -67,6 +78,7 @@ class Harness {
         directories: directories,
         model: model,
         sdkServers: sdkServers,
+        hubMcpServers: hubMcpServers,
         tools: tools,
         effort: effort,
         thinkingDisplay: thinkingDisplay,
