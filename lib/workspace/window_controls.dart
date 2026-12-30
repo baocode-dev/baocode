@@ -14,6 +14,7 @@ import '../chat/composer/file_drop.dart';
 import '../platform/app_platform.dart';
 import '../platform/event_log.dart';
 import '../platform/native_path.dart';
+import '../platform/uuremote_paste.dart';
 import '../theme/app_theme.dart' show AppMetrics;
 
 /// One of the window's own buttons, over a header the app draws itself: the
@@ -653,9 +654,17 @@ abstract final class WindowControls {
       _images('readPasteboardImages');
 
   /// Files and folders copied to the clipboard (in Finder, Explorer, the
-  /// IDE's explorer…).
-  static Future<List<ComposerFile>> readPasteboardFiles() =>
-      _files('readPasteboardFiles');
+  /// IDE's explorer…). When [materialize] is true (the default, for an actual
+  /// paste), macOS UU Remote 0-byte lazy-transfer sentinels are materialized
+  /// into their real files; pass `materialize: false` for non-paste probes
+  /// (such as context menu enablement).
+  static Future<List<ComposerFile>> readPasteboardFiles({
+    bool materialize = true,
+  }) async {
+    final files = await _files('readPasteboardFiles');
+    if (!materialize || files.isEmpty || !AppPlatform.isMacOS) return files;
+    return resolveUuRemotePasteFiles(files);
+  }
 
   /// Puts [paths] on the clipboard as files, as Finder and Explorer copy
   /// them: pasted there, they are copied; pasted in the composer, they are
