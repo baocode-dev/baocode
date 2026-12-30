@@ -742,7 +742,22 @@ class OrchestratorSnapshot {
        messages = List.unmodifiable(messages),
        edges = List.unmodifiable(edges);
 
+  const OrchestratorSnapshot._prebuilt({
+    required this.title,
+    required this.head,
+    required this.closed,
+    required this.coordinatorPaused,
+    required this.members,
+    required this.messages,
+    required this.edges,
+    required this.stallAlert,
+    required this.coordinatorBlock,
+  });
+
   static final empty = OrchestratorSnapshot();
+  static final Expando<_SnapshotIndex> _indexCache = Expando(
+    'orchestrator snapshot index',
+  );
 
   final String title;
   final int head;
@@ -754,49 +769,57 @@ class OrchestratorSnapshot {
   final OrchestratorStallAlert? stallAlert;
   final OrchestratorCoordinatorBlock? coordinatorBlock;
 
-  int get runningCount =>
-      members.where((m) => m.status == OrchestratorLiveStatus.working).length;
+  _SnapshotIndex get _index =>
+      _indexCache[this] ??= _SnapshotIndex.fromMembers(members);
 
-  int get waitingCount =>
-      members.where((m) => m.status == OrchestratorLiveStatus.waiting).length;
+  int get runningCount => _index.runningCount;
 
-  int get pausedCount => members
-      .where((m) => m.paused && m.status != OrchestratorLiveStatus.killed)
-      .length;
+  int get waitingCount => _index.waitingCount;
+
+  int get pausedCount => _index.pausedCount;
 
   bool get hasPausedMembers => pausedCount > 0 || coordinatorPaused;
 
-  int get activeMemberCount =>
-      members.where((m) => m.status != OrchestratorLiveStatus.killed).length;
+  int get activeMemberCount => _index.activeMemberCount;
+
+  bool get hasRunningUnpausedWorkers => _index.hasRunningUnpausedWorkers;
+
+  int get failedActiveCount => _index.failedActiveCount;
+
+  bool get hasQuotaFailure => _index.hasQuotaFailure;
 
   OrchestratorMemberView? memberByNameOrSession(String query) {
     final trimmed = query.trim();
-    if (trimmed.isEmpty) return null;
-    for (final m in members) {
-      if (m.name == trimmed) return m;
+    if (trimmed.isEmpty || members.isEmpty) return null;
+    if (members.length <= 8) {
+      for (final m in members) {
+        if (m.name == trimmed) return m;
+      }
+      for (final m in members) {
+        if (m.sessionId != null && m.sessionId == trimmed) return m;
+      }
+      final lower = trimmed.toLowerCase();
+      for (final m in members) {
+        if (m.name.toLowerCase() == lower) return m;
+      }
+      return null;
     }
-    for (final m in members) {
-      if (m.sessionId != null && m.sessionId == trimmed) return m;
-    }
-    final lower = trimmed.toLowerCase();
-    for (final m in members) {
-      if (m.name.toLowerCase() == lower) return m;
-    }
-    return null;
+    return _index.lookup(trimmed);
   }
 
   @override
   bool operator ==(Object other) =>
+      identical(this, other) ||
       other is OrchestratorSnapshot &&
-      other.title == title &&
-      other.head == head &&
-      other.closed == closed &&
-      other.coordinatorPaused == coordinatorPaused &&
-      listEquals(other.members, members) &&
-      listEquals(other.messages, messages) &&
-      listEquals(other.edges, edges) &&
-      other.stallAlert == stallAlert &&
-      other.coordinatorBlock == coordinatorBlock;
+          other.title == title &&
+          other.head == head &&
+          other.closed == closed &&
+          other.coordinatorPaused == coordinatorPaused &&
+          listEquals(other.members, members) &&
+          listEquals(other.messages, messages) &&
+          listEquals(other.edges, edges) &&
+          other.stallAlert == stallAlert &&
+          other.coordinatorBlock == coordinatorBlock;
 
   @override
   int get hashCode => Object.hash(
@@ -810,6 +833,91 @@ class OrchestratorSnapshot {
     stallAlert,
     coordinatorBlock,
   );
+}
+
+final class _SnapshotIndex {
+  _SnapshotIndex._({
+    required this.members,
+    required this.runningCount,
+    required this.waitingCount,
+    required this.pausedCount,
+    required this.activeMemberCount,
+    required this.hasRunningUnpausedWorkers,
+    required this.failedActiveCount,
+    required this.hasQuotaFailure,
+  });
+
+  factory _SnapshotIndex.fromMembers(List<OrchestratorMemberView> members) {
+    var running = 0;
+    var waiting = 0;
+    var paused = 0;
+    var active = 0;
+    var runningUnpaused = false;
+    var failedActive = 0;
+    var quotaFailure = false;
+    for (final m in members) {
+      final isKilled = m.status == OrchestratorLiveStatus.killed;
+      if (!isKilled) {
+        active++;
+        if (m.paused) paused++;
+        if (m.failure case final f? when f.trim().isNotEmpty) {
+          failedActive++;
+          if (m.failureIsQuota) quotaFailure = true;
+        }
+      }
+      if (m.status == OrchestratorLiveStatus.working) {
+        running++;
+        if (!m.paused) runningUnpaused = true;
+      } else if (m.status == OrchestratorLiveStatus.waiting) {
+        waiting++;
+      }
+    }
+    return _SnapshotIndex._(
+      members: members,
+      runningCount: running,
+      waitingCount: waiting,
+      pausedCount: paused,
+      activeMemberCount: active,
+      hasRunningUnpausedWorkers: runningUnpaused,
+      failedActiveCount: failedActive,
+      hasQuotaFailure: quotaFailure,
+    );
+  }
+
+  final List<OrchestratorMemberView> members;
+  final int runningCount;
+  final int waitingCount;
+  final int pausedCount;
+  final int activeMemberCount;
+  final bool hasRunningUnpausedWorkers;
+  final int failedActiveCount;
+  final bool hasQuotaFailure;
+
+  Map<String, OrchestratorMemberView>? _byExact;
+  Map<String, OrchestratorMemberView>? _bySession;
+  Map<String, OrchestratorMemberView>? _byLower;
+
+  OrchestratorMemberView? lookup(String trimmed) {
+    var byExact = _byExact;
+    if (byExact == null) {
+      byExact = <String, OrchestratorMemberView>{};
+      final bySession = <String, OrchestratorMemberView>{};
+      final byLower = <String, OrchestratorMemberView>{};
+      for (final m in members) {
+        byExact.putIfAbsent(m.name, () => m);
+        if (m.sessionId case final sid?) {
+          bySession.putIfAbsent(sid, () => m);
+        }
+        byLower.putIfAbsent(m.name.toLowerCase(), () => m);
+      }
+      _byExact = byExact;
+      _bySession = bySession;
+      _byLower = byLower;
+    }
+    return byExact[trimmed] ??
+        _bySession![trimmed] ??
+        _byLower![trimmed.toLowerCase()];
+  }
 }
 
 /// Maximum number of live (open, non-`paused`, non-`killed`) teammates an
@@ -1275,62 +1383,260 @@ class _MutableMember {
   String? failedOverFrom;
 }
 
-/// Pure reducer projecting an append-only list of [OrchestratorEvent]s plus
-/// live probes and reader cursors into an immutable [OrchestratorSnapshot].
-OrchestratorSnapshot foldOrchestratorBoard(
-  List<OrchestratorEvent> events, {
-  OrchestratorLiveProbe Function(String name, String? sessionId)? probeMember,
-  Map<String, int> lastReadSeq = const {},
-  Map<String, String> liveSessionIds = const {},
-  OrchestratorStallAlert? stallAlert,
-  OrchestratorCoordinatorBlock? coordinatorBlock,
+bool _isMessageUnreadForPrecomputed(
+  OrchestratorBoardMessage msg,
+  String participant,
+  String participantLower, {
+  Set<String> killedMembersLower = const {},
+  bool recipientTaskDone = false,
+  bool recipientStopped = false,
 }) {
-  var title = '';
-  var head = 0;
-  var closed = false;
-  var coordinatorPaused = false;
-
-  final memberOrder = <String>[];
-  final membersByName = <String, _MutableMember>{};
-  final messages = <OrchestratorBoardMessage>[];
-
-  _MutableMember? findMember(String? nameOrSession) {
-    final trimmed = nameOrSession?.trim() ?? '';
-    if (trimmed.isEmpty) return null;
-    if (membersByName[trimmed] case final exact?) return exact;
-    final lower = trimmed.toLowerCase();
-    for (final m in membersByName.values) {
-      if (m.name.toLowerCase() == lower ||
-          (m.sessionId != null && m.sessionId == trimmed)) {
-        return m;
+  if (msg.from == participant) return false;
+  if (msg.isClose) return false;
+  if (isOrchestratorSystemName(msg.from) &&
+      participant != orchestratorCoordinatorName) {
+    return false;
+  }
+  if (msg.from == orchestratorCoordinatorName &&
+      msg.isDone &&
+      msg.mentions.isEmpty) {
+    return false;
+  }
+  if (msg.isBrief) {
+    if (participant == orchestratorCoordinatorName) return false;
+    for (final target in msg.mentions) {
+      if (target.toLowerCase() == participantLower) return true;
+    }
+    return false;
+  }
+  var explicitlyMentioned = false;
+  for (final target in msg.mentions) {
+    if (target.toLowerCase() == participantLower) {
+      explicitlyMentioned = true;
+      break;
+    }
+  }
+  if (msg.isAll && !explicitlyMentioned) {
+    if (participant != orchestratorCoordinatorName) {
+      if (msg.isDone) return false;
+      if (msg.broadcastTargets != null) {
+        for (final target in msg.broadcastTargets!) {
+          if (target.toLowerCase() == participantLower) return true;
+        }
+        return false;
+      }
+      if (recipientTaskDone || recipientStopped) return false;
+    }
+  }
+  if (!msg.isAll && msg.mentions.isNotEmpty && killedMembersLower.isNotEmpty) {
+    var allKilled = true;
+    for (final target in msg.mentions) {
+      if (!killedMembersLower.contains(target.toLowerCase())) {
+        allKilled = false;
+        break;
       }
     }
+    if (allKilled) return false;
+  }
+  return true;
+}
+
+/// First index in strictly-ascending [messages] with `msg.seq > seq`.
+int _firstMessageIndexAfterSeq(
+  List<OrchestratorBoardMessage> messages,
+  int seq,
+) {
+  var lo = 0;
+  var hi = messages.length;
+  while (lo < hi) {
+    final mid = (lo + hi) >> 1;
+    if (messages[mid].seq <= seq) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+/// Incremental, event-sourced reducer backing [foldOrchestratorBoard] and
+/// [OrchestratorRuntime].
+///
+/// Separates event-derived state (`messages`, `edges`, folded member state)
+/// from live thread probes so high-frequency live activity ticks reuse exact
+/// immutable [messages] and [edges] list references and cached unread counts
+/// without replaying the entire board event log.
+final class OrchestratorEventFolder {
+  String _title = '';
+  int _head = 0;
+  bool _closed = false;
+  bool _coordinatorPaused = false;
+
+  final List<String> _memberOrder = [];
+  final Map<String, _MutableMember> _membersByName = {};
+  final Map<String, _MutableMember> _membersByLower = {};
+  final Map<String, _MutableMember> _membersBySession = {};
+  final List<OrchestratorBoardMessage> _messages = [];
+  final Map<(String, String), ({int direct, int viaAll})> _edgeMap = {};
+
+  bool _messagesSortedBySeq = true;
+  bool _hasLegacyAll = false;
+  bool _edgesDirty = false;
+  bool _messagesDirty = true;
+  bool _edgesListDirty = true;
+  bool _killedDirty = true;
+
+  List<OrchestratorBoardMessage> _frozenMessages = const [];
+  List<OrchestratorEdge> _frozenEdges = const [];
+  Set<String> _killedLower = const {};
+  final Map<(String, int, bool), int> _unreadCache = {};
+
+  /// Clears all folded state back to an empty board.
+  void clear() {
+    _title = '';
+    _head = 0;
+    _closed = false;
+    _coordinatorPaused = false;
+    _memberOrder.clear();
+    _membersByName.clear();
+    _membersByLower.clear();
+    _membersBySession.clear();
+    _messages.clear();
+    _edgeMap.clear();
+    _messagesSortedBySeq = true;
+    _hasLegacyAll = false;
+    _edgesDirty = false;
+    _messagesDirty = false;
+    _edgesListDirty = false;
+    _killedDirty = false;
+    _frozenMessages = const [];
+    _frozenEdges = const [];
+    _killedLower = const {};
+    _unreadCache.clear();
+  }
+
+  /// Applies [events] in order.
+  void applyAll(Iterable<OrchestratorEvent> events) {
+    for (final event in events) {
+      apply(event);
+    }
+  }
+
+  _MutableMember? _findMember(String? nameOrSession) {
+    final trimmed = nameOrSession?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    if (_membersByName[trimmed] case final exact?) return exact;
+    final lower = trimmed.toLowerCase();
+    if (_membersByLower[lower] case final byLower?) return byLower;
+    if (_membersBySession[trimmed] case final bySession?) return bySession;
     return null;
   }
 
-  for (final event in events) {
-    if (event.seq > head) head = event.seq;
+  void _indexMember(_MutableMember member) {
+    _membersByName[member.name] = member;
+    _membersByLower[member.name.toLowerCase()] = member;
+    if (member.sessionId case final sid? when sid.isNotEmpty) {
+      _membersBySession[sid] = member;
+    }
+  }
+
+  void _unindexMember(_MutableMember member) {
+    if (identical(_membersByName[member.name], member)) {
+      _membersByName.remove(member.name);
+    }
+    final lower = member.name.toLowerCase();
+    if (identical(_membersByLower[lower], member)) {
+      _membersByLower.remove(lower);
+    }
+    if (member.sessionId case final sid? when sid.isNotEmpty) {
+      if (identical(_membersBySession[sid], member)) {
+        _membersBySession.remove(sid);
+      }
+    }
+  }
+
+  void _appendMessage(OrchestratorBoardMessage msg) {
+    if (_messages.isNotEmpty && msg.seq < _messages.last.seq) {
+      _messagesSortedBySeq = false;
+    }
+    _messages.add(msg);
+    _messagesDirty = true;
+    _unreadCache.clear();
+
+    if (isOrchestratorSystemName(msg.from)) return;
+    if (msg.isAll && !msg.isDone && msg.broadcastTargets == null) {
+      _hasLegacyAll = true;
+      _edgesDirty = true;
+      _edgesListDirty = true;
+      return;
+    }
+    if (_edgesDirty) return;
+    final edgeMutated = _recordEdgesForMessage(msg);
+    if (edgeMutated) {
+      _edgesListDirty = true;
+    }
+  }
+
+  bool _recordEdgesForMessage(OrchestratorBoardMessage msg) {
+    if (isOrchestratorSystemName(msg.from)) return false;
+    var mutated = false;
+    final directTargets = <String>{};
+    for (final to in msg.mentions) {
+      if (to == msg.from) continue;
+      directTargets.add(to);
+      final key = (msg.from, to);
+      final cur = _edgeMap[key] ?? (direct: 0, viaAll: 0);
+      _edgeMap[key] = (direct: cur.direct + 1, viaAll: cur.viaAll);
+      mutated = true;
+    }
+    if (msg.isAll && !msg.isDone) {
+      final viaAllTargets = <String>[
+        if (msg.broadcastTargets != null) ...[
+          if (msg.from != orchestratorCoordinatorName)
+            orchestratorCoordinatorName,
+          ...msg.broadcastTargets!,
+        ] else ...[
+          orchestratorCoordinatorName,
+          ..._memberOrder,
+        ],
+      ];
+      for (final participant in viaAllTargets) {
+        if (participant == msg.from || directTargets.contains(participant)) {
+          continue;
+        }
+        final key = (msg.from, participant);
+        final cur = _edgeMap[key] ?? (direct: 0, viaAll: 0);
+        _edgeMap[key] = (direct: cur.direct, viaAll: cur.viaAll + 1);
+        mutated = true;
+      }
+    }
+    return mutated;
+  }
+
+  /// Incrementally applies a single [OrchestratorEvent] to the folded state.
+  void apply(OrchestratorEvent event) {
+    if (event.seq > _head) _head = event.seq;
     switch (event.type) {
       case OrchestratorEventType.title:
         final nextTitle = event.title?.trim() ?? '';
-        if (nextTitle.isNotEmpty) title = nextTitle;
+        if (nextTitle.isNotEmpty) _title = nextTitle;
 
       case OrchestratorEventType.spawn:
-        closed = false;
+        _closed = false;
         final rawName = event.name?.trim() ?? '';
         if (rawName.isEmpty) break;
         final agentId = canonicalOrchestratorAgentId(
           event.agent ?? 'claude-code',
         );
-        final existing = findMember(rawName);
+        final existing = _findMember(rawName);
         var resolvedName = rawName;
         if (existing != null && !existing.killed) {
           // Never silently drop a live active member if a duplicate spawn
           // event ever lands in the log: preserve the active member and
           // disambiguate the colliding entry.
-          final taken = {for (final k in membersByName.keys) k.toLowerCase()};
+          final rawLower = rawName.toLowerCase();
           var suffix = 2;
-          while (taken.contains('${rawName.toLowerCase()}-$suffix')) {
+          while (_membersByLower.containsKey('$rawLower-$suffix')) {
             suffix++;
           }
           resolvedName = '$rawName-$suffix';
@@ -1358,26 +1664,32 @@ OrchestratorSnapshot foldOrchestratorBoard(
           brief: event.brief?.trim() ?? '',
           spawnSeq: event.seq,
         );
-        if (existing != null &&
-            existing.killed &&
-            existing.name != resolvedName) {
-          final idx = memberOrder.indexOf(existing.name);
-          if (idx >= 0) {
-            memberOrder[idx] = resolvedName;
-          } else {
-            memberOrder.add(resolvedName);
+        if (existing != null && existing.killed) {
+          _unindexMember(existing);
+          _killedDirty = true;
+          if (existing.name != resolvedName) {
+            final idx = _memberOrder.indexOf(existing.name);
+            if (idx >= 0) {
+              _memberOrder[idx] = resolvedName;
+            } else {
+              _memberOrder.add(resolvedName);
+            }
           }
-          membersByName.remove(existing.name);
-        } else if (!membersByName.containsKey(resolvedName)) {
-          memberOrder.add(resolvedName);
+        } else if (!_membersByName.containsKey(resolvedName)) {
+          _memberOrder.add(resolvedName);
         }
-        membersByName[resolvedName] = member;
+        _indexMember(member);
+        if (_hasLegacyAll) {
+          _edgesDirty = true;
+          _edgesListDirty = true;
+        }
+        _unreadCache.clear();
 
         final from = (event.from != null && event.from!.trim().isNotEmpty)
             ? event.from!.trim()
             : orchestratorCoordinatorName;
         final briefText = (event.brief ?? event.text ?? '').trim();
-        messages.add(
+        _appendMessage(
           OrchestratorBoardMessage(
             seq: event.seq,
             ts: event.ts,
@@ -1394,9 +1706,11 @@ OrchestratorSnapshot foldOrchestratorBoard(
             : orchestratorCoordinatorName;
         final text = event.text ?? '';
         if (!event.isDone) {
-          closed = false;
+          _closed = false;
         }
-        final sender = isOrchestratorSystemName(from) ? null : findMember(from);
+        final sender = isOrchestratorSystemName(from)
+            ? null
+            : _findMember(from);
         if (sender != null) {
           sender.postsCount += 1;
           sender.lastPostSeq = event.seq;
@@ -1412,7 +1726,7 @@ OrchestratorSnapshot foldOrchestratorBoard(
         // never reopen `taskDone`.
         if (event.isAll && !event.isDone && event.broadcastTargets != null) {
           for (final targetName in event.broadcastTargets!) {
-            final target = findMember(targetName);
+            final target = _findMember(targetName);
             if (target != null &&
                 !target.killed &&
                 !target.paused &&
@@ -1425,7 +1739,7 @@ OrchestratorSnapshot foldOrchestratorBoard(
         // Explicit direct `@mention` always wakes its target and resets
         // `taskDone = false`.
         for (final targetName in event.mentions) {
-          final target = findMember(targetName);
+          final target = _findMember(targetName);
           if (target != null &&
               !target.killed &&
               !target.paused &&
@@ -1434,7 +1748,7 @@ OrchestratorSnapshot foldOrchestratorBoard(
             target.taskDone = false;
           }
         }
-        messages.add(
+        _appendMessage(
           OrchestratorBoardMessage(
             seq: event.seq,
             ts: event.ts,
@@ -1448,7 +1762,7 @@ OrchestratorSnapshot foldOrchestratorBoard(
         );
 
       case OrchestratorEventType.model:
-        final target = findMember(event.name ?? event.sessionId);
+        final target = _findMember(event.name ?? event.sessionId);
         if (target == null) break;
         final prevModelDesc = formatOrchestratorShortModel(target.model);
         final prevFrom = prevModelDesc.isNotEmpty
@@ -1465,7 +1779,14 @@ OrchestratorSnapshot foldOrchestratorBoard(
           target.effort = event.effort!.trim();
         }
         if (event.sessionId != null && event.sessionId!.trim().isNotEmpty) {
-          target.sessionId = event.sessionId!.trim();
+          final nextSid = event.sessionId!.trim();
+          if (target.sessionId case final oldSid?
+              when oldSid.isNotEmpty &&
+                  identical(_membersBySession[oldSid], target)) {
+            _membersBySession.remove(oldSid);
+          }
+          target.sessionId = nextSid;
+          _membersBySession[nextSid] = target;
         }
         if (event.reason != null && event.reason!.trim().isNotEmpty) {
           target.fallbackCount += 1;
@@ -1476,19 +1797,19 @@ OrchestratorSnapshot foldOrchestratorBoard(
         final rawTarget = (event.name ?? event.sessionId ?? '').trim();
         final lowerTarget = rawTarget.toLowerCase();
         if (rawTarget.isEmpty || lowerTarget == 'all') {
-          coordinatorPaused = true;
-          for (final m in membersByName.values) {
+          _coordinatorPaused = true;
+          for (final m in _membersByName.values) {
             if (!m.killed) m.paused = true;
           }
         } else if (lowerTarget == 'workers') {
-          for (final m in membersByName.values) {
+          for (final m in _membersByName.values) {
             if (!m.killed) m.paused = true;
           }
         } else if (rawTarget == orchestratorCoordinatorName ||
             lowerTarget == 'coordinator') {
-          coordinatorPaused = true;
+          _coordinatorPaused = true;
         } else {
-          final target = findMember(rawTarget);
+          final target = _findMember(rawTarget);
           if (target != null && !target.killed) {
             target.paused = true;
           }
@@ -1499,49 +1820,62 @@ OrchestratorSnapshot foldOrchestratorBoard(
         final lowerTarget = rawTarget.toLowerCase();
         final hasSteering = event.text != null && event.text!.trim().isNotEmpty;
         if (rawTarget.isEmpty || lowerTarget == 'all') {
-          coordinatorPaused = false;
-          for (final m in membersByName.values) {
+          _coordinatorPaused = false;
+          for (final m in _membersByName.values) {
             if (!m.killed && m.paused) {
               m.paused = false;
-              if (hasSteering) m.taskDone = false;
+              if (hasSteering) {
+                m.taskDone = false;
+                _unreadCache.clear();
+              }
             }
           }
         } else if (lowerTarget == 'workers') {
-          for (final m in membersByName.values) {
+          for (final m in _membersByName.values) {
             if (!m.killed && m.paused) {
               m.paused = false;
-              if (hasSteering) m.taskDone = false;
+              if (hasSteering) {
+                m.taskDone = false;
+                _unreadCache.clear();
+              }
             }
           }
         } else if (rawTarget == orchestratorCoordinatorName ||
             lowerTarget == 'coordinator') {
-          coordinatorPaused = false;
+          _coordinatorPaused = false;
         } else {
-          final target = findMember(rawTarget);
+          final target = _findMember(rawTarget);
           if (target != null && !target.killed) {
             target.paused = false;
-            if (hasSteering) target.taskDone = false;
+            if (hasSteering) {
+              target.taskDone = false;
+              _unreadCache.clear();
+            }
           }
         }
 
       case OrchestratorEventType.merge:
-        final target = findMember(event.name ?? event.sessionId);
+        final target = _findMember(event.name ?? event.sessionId);
         if (target != null) {
           target.merged = true;
         }
 
       case OrchestratorEventType.kill:
-        final target = findMember(event.name ?? event.sessionId);
+        final target = _findMember(event.name ?? event.sessionId);
         if (target != null) {
-          target.killed = true;
+          if (!target.killed) {
+            target.killed = true;
+            _killedDirty = true;
+            _unreadCache.clear();
+          }
           target.paused = false;
         }
 
       case OrchestratorEventType.close:
-        closed = true;
+        _closed = true;
         final closeText = (event.summary ?? event.text ?? '').trim();
         if (closeText.isNotEmpty) {
-          messages.add(
+          _appendMessage(
             OrchestratorBoardMessage(
               seq: event.seq,
               ts: event.ts,
@@ -1557,134 +1891,186 @@ OrchestratorSnapshot foldOrchestratorBoard(
     }
   }
 
-  // Derive directed communication edges from projected messages.
-  final allParticipants = <String>[orchestratorCoordinatorName, ...memberOrder];
-  final edgeMap = <(String, String), ({int direct, int viaAll})>{};
-
-  for (final msg in messages) {
-    if (isOrchestratorSystemName(msg.from)) continue;
-    final directTargets = <String>{};
-    for (final to in msg.mentions) {
-      if (to == msg.from) continue;
-      directTargets.add(to);
-      final key = (msg.from, to);
-      final cur = edgeMap[key] ?? (direct: 0, viaAll: 0);
-      edgeMap[key] = (direct: cur.direct + 1, viaAll: cur.viaAll);
+  List<OrchestratorBoardMessage> _ensureFrozenMessages() {
+    if (_messagesDirty) {
+      _frozenMessages = _messages.isEmpty
+          ? const []
+          : List<OrchestratorBoardMessage>.unmodifiable(_messages);
+      _messagesDirty = false;
     }
-    if (msg.isAll && !msg.isDone) {
-      final viaAllTargets = <String>[
-        if (msg.broadcastTargets != null) ...[
-          if (msg.from != orchestratorCoordinatorName)
-            orchestratorCoordinatorName,
-          ...msg.broadcastTargets!,
-        ] else
-          ...allParticipants,
-      ];
-      for (final participant in viaAllTargets) {
-        if (participant == msg.from || directTargets.contains(participant)) {
-          continue;
-        }
-        final key = (msg.from, participant);
-        final cur = edgeMap[key] ?? (direct: 0, viaAll: 0);
-        edgeMap[key] = (direct: cur.direct, viaAll: cur.viaAll + 1);
-      }
-    }
+    return _frozenMessages;
   }
 
-  final edges =
-      [
-        for (final MapEntry(key: (from, to), value: counts) in edgeMap.entries)
-          OrchestratorEdge(
-            from: from,
-            to: to,
-            directCount: counts.direct,
-            viaAllCount: counts.viaAll,
-          ),
-      ]..sort((a, b) {
-        final byFrom = a.from.compareTo(b.from);
-        return byFrom != 0 ? byFrom : a.to.compareTo(b.to);
-      });
+  List<OrchestratorEdge> _ensureFrozenEdges() {
+    if (_edgesDirty) {
+      _edgeMap.clear();
+      for (final msg in _messages) {
+        _recordEdgesForMessage(msg);
+      }
+      _edgesDirty = false;
+      _edgesListDirty = true;
+    }
+    if (_edgesListDirty) {
+      if (_edgeMap.isEmpty) {
+        _frozenEdges = const [];
+      } else {
+        final built =
+            [
+              for (final MapEntry(key: (from, to), value: counts)
+                  in _edgeMap.entries)
+                OrchestratorEdge(
+                  from: from,
+                  to: to,
+                  directCount: counts.direct,
+                  viaAllCount: counts.viaAll,
+                ),
+            ]..sort((a, b) {
+              final byFrom = a.from.compareTo(b.from);
+              return byFrom != 0 ? byFrom : a.to.compareTo(b.to);
+            });
+        _frozenEdges = List<OrchestratorEdge>.unmodifiable(built);
+      }
+      _edgesListDirty = false;
+    }
+    return _frozenEdges;
+  }
 
-  // Project live member views by combining folded event state + live probes.
-  final killedMemberNames = {
-    for (final m in membersByName.values)
-      if (m.killed) m.name,
-  };
-  final members = <OrchestratorMemberView>[];
-  for (final name in memberOrder) {
-    final m = membersByName[name]!;
-    final resolvedSessionId = liveSessionIds[name] ?? m.sessionId;
-    final probe = m.killed
-        ? OrchestratorLiveProbe.empty
-        : (probeMember?.call(name, resolvedSessionId) ??
-              OrchestratorLiveProbe.empty);
-    final status = m.killed
-        ? OrchestratorLiveStatus.killed
-        : (!probe.isOpen
-              ? OrchestratorLiveStatus.stopped
-              : (probe.isStreaming
-                    ? OrchestratorLiveStatus.working
-                    : OrchestratorLiveStatus.waiting));
+  Set<String> _ensureKilledLower() {
+    if (_killedDirty) {
+      final killed = <String>{};
+      for (final m in _membersByName.values) {
+        if (m.killed) killed.add(m.name.toLowerCase());
+      }
+      _killedLower = killed;
+      _killedDirty = false;
+    }
+    return _killedLower;
+  }
 
-    // Expose the member's real read cursor (initialized to its own spawnSeq,
-    // never inflated by lastPostSeq so earlier unread peer posts stay visible).
-    final effectiveReadSeq = math.max(lastReadSeq[name] ?? 0, m.spawnSeq);
-    var unread = 0;
-    if (!m.killed) {
-      final isStopped = status == OrchestratorLiveStatus.stopped;
-      for (final msg in messages) {
-        if (msg.seq > effectiveReadSeq &&
-            isOrchestratorMessageUnreadFor(
-              msg,
-              name,
-              killedMembers: killedMemberNames,
-              recipientTaskDone: m.taskDone,
-              recipientStopped: isStopped,
-            )) {
-          unread++;
+  /// Projects an immutable [OrchestratorSnapshot] by overlaying live probes,
+  /// read cursors, and alerts onto the cached event-folded base.
+  OrchestratorSnapshot project({
+    OrchestratorLiveProbe Function(String name, String? sessionId)? probeMember,
+    Map<String, int> lastReadSeq = const {},
+    Map<String, String> liveSessionIds = const {},
+    OrchestratorStallAlert? stallAlert,
+    OrchestratorCoordinatorBlock? coordinatorBlock,
+  }) {
+    final messages = _ensureFrozenMessages();
+    final edges = _ensureFrozenEdges();
+    final killedLower = _ensureKilledLower();
+
+    final members = <OrchestratorMemberView>[];
+    for (final name in _memberOrder) {
+      final m = _membersByName[name]!;
+      final resolvedSessionId = liveSessionIds[name] ?? m.sessionId;
+      final probe = m.killed
+          ? OrchestratorLiveProbe.empty
+          : (probeMember?.call(name, resolvedSessionId) ??
+                OrchestratorLiveProbe.empty);
+      final status = m.killed
+          ? OrchestratorLiveStatus.killed
+          : (!probe.isOpen
+                ? OrchestratorLiveStatus.stopped
+                : (probe.isStreaming
+                      ? OrchestratorLiveStatus.working
+                      : OrchestratorLiveStatus.waiting));
+
+      // Expose the member's real read cursor (initialized to its own spawnSeq,
+      // never inflated by lastPostSeq so earlier unread peer posts stay visible).
+      final effectiveReadSeq = math.max(lastReadSeq[name] ?? 0, m.spawnSeq);
+      var unread = 0;
+      if (!m.killed && messages.isNotEmpty) {
+        final isStopped = status == OrchestratorLiveStatus.stopped;
+        final cacheKey = (name, effectiveReadSeq, isStopped);
+        final cachedUnread = _unreadCache[cacheKey];
+        if (cachedUnread != null) {
+          unread = cachedUnread;
+        } else {
+          final lowerName = name.toLowerCase();
+          final startIdx = _messagesSortedBySeq
+              ? _firstMessageIndexAfterSeq(messages, effectiveReadSeq)
+              : 0;
+          for (var i = startIdx; i < messages.length; i++) {
+            final msg = messages[i];
+            if (msg.seq > effectiveReadSeq &&
+                _isMessageUnreadForPrecomputed(
+                  msg,
+                  name,
+                  lowerName,
+                  killedMembersLower: killedLower,
+                  recipientTaskDone: m.taskDone,
+                  recipientStopped: isStopped,
+                )) {
+              unread++;
+            }
+          }
+          _unreadCache[cacheKey] = unread;
         }
       }
+
+      members.add(
+        OrchestratorMemberView(
+          name: name,
+          sessionId: resolvedSessionId,
+          agent: m.agent,
+          agentLabel: m.agentLabel,
+          model: m.model,
+          effort: m.effort,
+          worktreeBranch: m.worktreeBranch,
+          worktreePath: m.worktreePath,
+          filesOwned: m.filesOwned,
+          brief: m.brief,
+          status: status,
+          paused: m.killed ? false : m.paused,
+          taskDone: m.taskDone,
+          merged: m.merged,
+          postsCount: m.postsCount,
+          lastPostSeq: m.lastPostSeq,
+          lastPostAt: m.lastPostAt,
+          lastReadSeq: effectiveReadSeq,
+          unreadCount: unread,
+          stepsCount: probe.stepsCount,
+          currentActivity: probe.currentActivity,
+          failure: probe.failure,
+          failureIsQuota: probe.failureIsQuota,
+          fallbackCount: m.fallbackCount,
+          failedOverFrom: m.failedOverFrom,
+        ),
+      );
     }
 
-    members.add(
-      OrchestratorMemberView(
-        name: name,
-        sessionId: resolvedSessionId,
-        agent: m.agent,
-        agentLabel: m.agentLabel,
-        model: m.model,
-        effort: m.effort,
-        worktreeBranch: m.worktreeBranch,
-        worktreePath: m.worktreePath,
-        filesOwned: m.filesOwned,
-        brief: m.brief,
-        status: status,
-        paused: m.killed ? false : m.paused,
-        taskDone: m.taskDone,
-        merged: m.merged,
-        postsCount: m.postsCount,
-        lastPostSeq: m.lastPostSeq,
-        lastPostAt: m.lastPostAt,
-        lastReadSeq: effectiveReadSeq,
-        unreadCount: unread,
-        stepsCount: probe.stepsCount,
-        currentActivity: probe.currentActivity,
-        failure: probe.failure,
-        failureIsQuota: probe.failureIsQuota,
-        fallbackCount: m.fallbackCount,
-        failedOverFrom: m.failedOverFrom,
-      ),
+    return OrchestratorSnapshot._prebuilt(
+      title: _title,
+      head: _head,
+      closed: _closed,
+      coordinatorPaused: _coordinatorPaused,
+      members: members.isEmpty
+          ? const []
+          : List<OrchestratorMemberView>.unmodifiable(members),
+      messages: messages,
+      edges: edges,
+      stallAlert: stallAlert,
+      coordinatorBlock: coordinatorBlock,
     );
   }
+}
 
-  return OrchestratorSnapshot(
-    title: title,
-    head: head,
-    closed: closed,
-    coordinatorPaused: coordinatorPaused,
-    members: members,
-    messages: messages,
-    edges: edges,
+/// Pure reducer projecting an append-only list of [OrchestratorEvent]s plus
+/// live probes and reader cursors into an immutable [OrchestratorSnapshot].
+OrchestratorSnapshot foldOrchestratorBoard(
+  List<OrchestratorEvent> events, {
+  OrchestratorLiveProbe Function(String name, String? sessionId)? probeMember,
+  Map<String, int> lastReadSeq = const {},
+  Map<String, String> liveSessionIds = const {},
+  OrchestratorStallAlert? stallAlert,
+  OrchestratorCoordinatorBlock? coordinatorBlock,
+}) {
+  final folder = OrchestratorEventFolder()..applyAll(events);
+  return folder.project(
+    probeMember: probeMember,
+    lastReadSeq: lastReadSeq,
+    liveSessionIds: liveSessionIds,
     stallAlert: stallAlert,
     coordinatorBlock: coordinatorBlock,
   );

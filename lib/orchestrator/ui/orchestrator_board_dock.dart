@@ -2,7 +2,15 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart'
+    show
+        BoxHitTestResult,
+        ContainerBoxParentData,
+        ContainerRenderObjectMixin,
+        RenderBoxContainerDefaultsMixin,
+        ScrollCacheExtent;
 
+import '../../base/give_way_row.dart';
 import '../../chat/panels/panel_card.dart' show DockBar, DockRadius;
 import '../../chat/session_links.dart';
 import '../../chat/widgets/agent_message_block.dart'
@@ -107,20 +115,10 @@ _DockHeaderSummary _computeHeaderSummary(
     warning = block.isQuota ? '额度受限' : '需登录';
   } else if (snapshot.stallAlert != null) {
     warning = '停滞';
-  } else {
-    final failed = snapshot.members
-        .where(
-          (m) =>
-              m.status != OrchestratorLiveStatus.killed &&
-              m.failure != null &&
-              m.failure!.trim().isNotEmpty,
-        )
-        .toList();
-    if (failed.isNotEmpty) {
-      warning = failed.any((m) => m.failureIsQuota)
-          ? '额度告警'
-          : '${failed.length} 异常';
-    }
+  } else if (snapshot.failedActiveCount > 0) {
+    warning = snapshot.hasQuotaFailure
+        ? '额度告警'
+        : '${snapshot.failedActiveCount} 异常';
   }
 
   return _DockHeaderSummary(
@@ -163,8 +161,11 @@ class OrchestratorBoardDock extends StatefulWidget {
 class _OrchestratorBoardDockState extends State<OrchestratorBoardDock> {
   late bool _open;
   late bool _cardBodyActive;
+  _BoardDockTab _activeTab = _BoardDockTab.overview;
   OrchestratorSnapshot _snapshot = OrchestratorSnapshot.empty;
   _DockHeaderSummary _headerSummary = _DockHeaderSummary.hidden;
+  int _lastStructureRevision = -1;
+  bool _lastCoordinatorStreaming = false;
   Widget? _cachedChild;
   Brightness? _cachedBrightness;
 
@@ -186,6 +187,8 @@ class _OrchestratorBoardDockState extends State<OrchestratorBoardDock> {
       runtime == null ? null : _snapshot,
       enabled: runtime?.isEnabled ?? false,
     );
+    _lastStructureRevision = runtime?.structureRevision ?? -1;
+    _lastCoordinatorStreaming = runtime?.host.isCoordinatorWorking() ?? false;
   }
 
   void _onRuntimeChanged() {
@@ -197,25 +200,44 @@ class _OrchestratorBoardDockState extends State<OrchestratorBoardDock> {
       nextSnapshot,
       enabled: runtime.isEnabled,
     );
+    final nextStructureRev = runtime.structureRevision;
+    final nextCoordStreaming = runtime.host.isCoordinatorWorking();
 
     // When fully collapsed and offstage, skip rebuilds unless the compact
     // header summary (visibility, title, counts, or warning) actually changed.
     if (!_open && !_cardBodyActive) {
       if (nextSummary == _headerSummary) {
         _snapshot = nextSnapshot;
+        _lastStructureRevision = nextStructureRev;
+        _lastCoordinatorStreaming = nextCoordStreaming;
         return;
       }
       setState(() {
         _snapshot = nextSnapshot;
         _headerSummary = nextSummary;
+        _lastStructureRevision = nextStructureRev;
+        _lastCoordinatorStreaming = nextCoordStreaming;
         _cachedChild = null;
       });
+      return;
+    }
+
+    // Board feed and graph tabs never render live `currentActivity` or
+    // `stepsCount` ticks; skip full dock rebuilds when only non-structural
+    // live ticks fire while viewing those tabs.
+    if (_activeTab != _BoardDockTab.overview &&
+        nextStructureRev == _lastStructureRevision &&
+        nextCoordStreaming == _lastCoordinatorStreaming &&
+        nextSummary == _headerSummary) {
+      _snapshot = nextSnapshot;
       return;
     }
 
     setState(() {
       _snapshot = nextSnapshot;
       _headerSummary = nextSummary;
+      _lastStructureRevision = nextStructureRev;
+      _lastCoordinatorStreaming = nextCoordStreaming;
       _cachedChild = null;
     });
   }
@@ -229,19 +251,29 @@ class _OrchestratorBoardDockState extends State<OrchestratorBoardDock> {
       nextSnapshot,
       enabled: runtime.isEnabled,
     );
+    final nextStructureRev = runtime.structureRevision;
+    final nextCoordStreaming = runtime.host.isCoordinatorWorking();
     if ((identical(nextSnapshot, _snapshot) || nextSnapshot == _snapshot) &&
-        nextSummary == _headerSummary) {
+        nextSummary == _headerSummary &&
+        nextStructureRev == _lastStructureRevision &&
+        nextCoordStreaming == _lastCoordinatorStreaming) {
       return;
     }
     setState(() {
       _snapshot = nextSnapshot;
       _headerSummary = nextSummary;
+      _lastStructureRevision = nextStructureRev;
+      _lastCoordinatorStreaming = nextCoordStreaming;
       _cachedChild = null;
     });
   }
 
   void _onCardBodyActiveChanged(bool active) {
     _cardBodyActive = active;
+  }
+
+  void _onCardActiveTabChanged(_BoardDockTab tab) {
+    _activeTab = tab;
   }
 
   @override
@@ -255,6 +287,7 @@ class _OrchestratorBoardDockState extends State<OrchestratorBoardDock> {
     if (!identical(oldWidget.stateKey, widget.stateKey)) {
       _open = _savedOpenFor(widget.stateKey);
       _cardBodyActive = _open;
+      _activeTab = _BoardDockTab.overview;
       _cachedChild = null;
     }
     if (oldWidget.onOpenMember != widget.onOpenMember ||
@@ -284,6 +317,8 @@ class _OrchestratorBoardDockState extends State<OrchestratorBoardDock> {
       }
       _snapshot = latestSnapshot;
       _headerSummary = latestSummary;
+      _lastStructureRevision = runtime?.structureRevision ?? -1;
+      _lastCoordinatorStreaming = runtime?.host.isCoordinatorWorking() ?? false;
       if (widget.stateKey case final key?) {
         _rememberedOpen[key] = _open;
       }
@@ -308,9 +343,13 @@ class _OrchestratorBoardDockState extends State<OrchestratorBoardDock> {
         _snapshot,
         enabled: runtime.isEnabled,
       );
+      _lastStructureRevision = runtime.structureRevision;
+      _lastCoordinatorStreaming = runtime.host.isCoordinatorWorking();
     } else {
       _snapshot = OrchestratorSnapshot.empty;
       _headerSummary = _DockHeaderSummary.hidden;
+      _lastStructureRevision = -1;
+      _lastCoordinatorStreaming = false;
     }
     final visible = runtime != null && _headerSummary.visible;
     return _cachedChild = _wrapVisibility(
@@ -324,6 +363,7 @@ class _OrchestratorBoardDockState extends State<OrchestratorBoardDock> {
               open: _open,
               onToggle: _toggle,
               onBodyActiveChanged: _onCardBodyActiveChanged,
+              onActiveTabChanged: _onCardActiveTabChanged,
               onRefreshSnapshot: _refreshSnapshot,
               onOpenMember: widget.onOpenMember,
               onStopAll: widget.onStopAll,
@@ -356,6 +396,7 @@ class _OrchestratorBoardCard extends StatefulWidget {
     required this.open,
     required this.onToggle,
     required this.onBodyActiveChanged,
+    required this.onActiveTabChanged,
     required this.onRefreshSnapshot,
     this.onOpenMember,
     this.onStopAll,
@@ -367,6 +408,7 @@ class _OrchestratorBoardCard extends StatefulWidget {
   final bool open;
   final VoidCallback onToggle;
   final ValueChanged<bool> onBodyActiveChanged;
+  final ValueChanged<_BoardDockTab> onActiveTabChanged;
   final VoidCallback onRefreshSnapshot;
   final ValueChanged<OrchestratorMemberView>? onOpenMember;
   final VoidCallback? onStopAll;
@@ -380,6 +422,8 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
   static const _expandedHeaderHeight = 34.0;
   static const _collapsedRadius = DockRadius.pill;
   static const _expandedRadius = DockRadius.card;
+  static const _overviewShrinkWrapThreshold = 10;
+  static const _overviewCacheExtent = 220.0;
   static const _titleStyle = TextStyle(
     fontSize: DockBar.fontSize,
     fontFeatures: [FontFeature.tabularFigures()],
@@ -394,6 +438,7 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
     unicode: true,
     caseSensitive: false,
   );
+  static final RegExp _whitespacePattern = RegExp(r'\s+');
   static const String _workersControlKey = '__workers__';
   static const String _coordinatorControlKey = '__coordinator__';
 
@@ -407,6 +452,23 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
   String? _controlError;
   Timer? _controlErrorTimer;
 
+  // Incremental cache of latest cleaned board-post preview per member.
+  List<OrchestratorBoardMessage>? _latestPostMessagesRef;
+  int _latestPostCount = 0;
+  int _latestPostFirstSeq = 0;
+  int _latestPostLastSeq = 0;
+  final Map<String, String> _latestPostByMember = <String, String>{};
+
+  // Cached Overview tab partition (`liveOrdered`, `killed`, `alerts`, and
+  // O(1) key->index maps for SliverChildBuilderDelegate.findChildIndexCallback).
+  List<OrchestratorMemberView>? _partitionMembersRef;
+  OrchestratorStallAlert? _partitionStallAlert;
+  _OverviewPartition? _overviewPartition;
+
+  // Stable members list reference passed to `OrchestratorBoardFeed`, updated
+  // only when member visual metadata (name/agent/model/effort) changes.
+  List<OrchestratorMemberView> _feedMembersRef = const [];
+
   @override
   void didUpdateWidget(covariant _OrchestratorBoardCard oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -417,6 +479,40 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
     if (widget.open != oldWidget.open) {
       widget.onBodyActiveChanged(widget.open);
     }
+  }
+
+  void _selectTab(_BoardDockTab tab) {
+    if (_activeTab == tab) return;
+    widget.onActiveTabChanged(tab);
+    setState(() {
+      _activeTab = tab;
+      _bodySnapshot = widget.runtime.snapshot;
+    });
+    widget.onRefreshSnapshot();
+  }
+
+  List<OrchestratorMemberView> _stableFeedMembers(
+    List<OrchestratorMemberView> members,
+  ) {
+    final prev = _feedMembersRef;
+    if (identical(prev, members)) return prev;
+    if (prev.length == members.length) {
+      var metaEqual = true;
+      for (var i = 0; i < members.length; i++) {
+        final a = prev[i];
+        final b = members[i];
+        if (a.name != b.name ||
+            a.agent != b.agent ||
+            a.model != b.model ||
+            a.effort != b.effort) {
+          metaEqual = false;
+          break;
+        }
+      }
+      if (metaEqual) return prev;
+    }
+    _feedMembersRef = members;
+    return members;
   }
 
   @override
@@ -491,7 +587,7 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
   }
 
   void _openByName(BuildContext context, String name) {
-    final match = widget.snapshot.memberByNameOrSession(name);
+    final match = widget.runtime.snapshot.memberByNameOrSession(name);
     if (match != null) {
       _openMember(context, match);
       return;
@@ -542,10 +638,177 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
     );
   }
 
+  // Lightweight cache for formatted `(agent, model, effort, agentLabel)` ->
+  // `(kernelId, modelLabel)` so member row builds during Overview scrolling
+  // avoid repeating regex-based model prefix stripping.
+  final Map<
+    (String, String, String, String),
+    ({String? kernelId, String label})
+  >
+  _memberModelLabelCache =
+      <(String, String, String, String), ({String? kernelId, String label})>{};
+
+  ({String? kernelId, String label}) _memberDisplayMeta(
+    OrchestratorMemberView member,
+  ) {
+    final key = (member.agent, member.model, member.effort, member.agentLabel);
+    final cached = _memberModelLabelCache[key];
+    if (cached != null) return cached;
+    if (_memberModelLabelCache.length >= 256) {
+      _memberModelLabelCache.remove(_memberModelLabelCache.keys.first);
+    }
+    final modelText = formatOrchestratorModelAndEffort(
+      member.model,
+      member.effort,
+    );
+    final result = (
+      kernelId: resolveOrchestratorKernelId(
+        agent: member.agent,
+        model: member.model,
+      ),
+      label: modelText.isNotEmpty ? modelText : member.agentLabel,
+    );
+    _memberModelLabelCache[key] = result;
+    return result;
+  }
+
+  String _collapseWhitespace(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return '';
+    if (!trimmed.contains('\n') &&
+        !trimmed.contains('\r') &&
+        !trimmed.contains('\t') &&
+        !trimmed.contains('  ')) {
+      return trimmed;
+    }
+    return trimmed.replaceAll(_whitespacePattern, ' ');
+  }
+
   String _cleanBoardPostSummary(String raw) {
     final preview = extractMessagePreview(raw);
     if (preview.isEmpty) return '';
     return preview.replaceFirst(_leadingPostNoisePattern, '').trim();
+  }
+
+  Map<String, String> _getLatestPostByMember(
+    List<OrchestratorBoardMessage> messages,
+  ) {
+    if (identical(_latestPostMessagesRef, messages)) {
+      return _latestPostByMember;
+    }
+    final isAppendOnly =
+        _latestPostCount > 0 &&
+        messages.length >= _latestPostCount &&
+        messages[0].seq == _latestPostFirstSeq &&
+        messages[_latestPostCount - 1].seq == _latestPostLastSeq;
+
+    if (isAppendOnly) {
+      for (var i = _latestPostCount; i < messages.length; i++) {
+        final msg = messages[i];
+        final key = msg.from.toLowerCase();
+        final cleaned = _cleanBoardPostSummary(msg.text);
+        if (cleaned.isNotEmpty) {
+          _latestPostByMember[key] = cleaned;
+        } else if (msg.isDone) {
+          _latestPostByMember.remove(key);
+        }
+      }
+      _latestPostMessagesRef = messages;
+      _latestPostCount = messages.length;
+      _latestPostLastSeq = messages.last.seq;
+      return _latestPostByMember;
+    }
+
+    // Cold load or reset: walk backwards so each member's regex runs once on
+    // its latest meaningful post instead of every historical message.
+    _latestPostByMember.clear();
+    final resolved = <String>{};
+    for (var i = messages.length - 1; i >= 0; i--) {
+      final msg = messages[i];
+      final key = msg.from.toLowerCase();
+      if (resolved.contains(key)) continue;
+      final cleaned = _cleanBoardPostSummary(msg.text);
+      if (cleaned.isNotEmpty) {
+        _latestPostByMember[key] = cleaned;
+        resolved.add(key);
+      } else if (msg.isDone) {
+        resolved.add(key);
+      }
+    }
+    _latestPostMessagesRef = messages;
+    _latestPostCount = messages.length;
+    _latestPostFirstSeq = messages.isEmpty ? 0 : messages.first.seq;
+    _latestPostLastSeq = messages.isEmpty ? 0 : messages.last.seq;
+    return _latestPostByMember;
+  }
+
+  _OverviewPartition _getOverviewPartition(OrchestratorSnapshot snapshot) {
+    final cached = _overviewPartition;
+    if (cached != null &&
+        identical(_partitionMembersRef, snapshot.members) &&
+        _partitionStallAlert == snapshot.stallAlert) {
+      return cached;
+    }
+
+    final working = <OrchestratorMemberView>[];
+    final waitingOrStopped = <OrchestratorMemberView>[];
+    final killed = <OrchestratorMemberView>[];
+    final alerts = <_AlertEntry>[];
+
+    if (snapshot.stallAlert case final stall?) {
+      final target = stall.targetName?.trim();
+      final prefix = (target != null && target.isNotEmpty)
+          ? '停滞 ($target)'
+          : '停滞';
+      alerts.add(_AlertEntry(text: '$prefix：${stall.reason}', isSevere: false));
+    }
+
+    for (final m in snapshot.members) {
+      if (m.status == OrchestratorLiveStatus.killed) {
+        killed.add(m);
+      } else {
+        final failure = m.failure?.trim();
+        if (failure != null && failure.isNotEmpty) {
+          final tag = m.failureIsQuota ? '额度受限' : '错误';
+          alerts.add(
+            _AlertEntry(
+              text: '${m.name} $tag：$failure',
+              isSevere: !m.failureIsQuota,
+            ),
+          );
+        }
+        if (m.status == OrchestratorLiveStatus.working && !m.paused) {
+          working.add(m);
+        } else {
+          waitingOrStopped.add(m);
+        }
+      }
+    }
+
+    final liveOrdered = <OrchestratorMemberView>[
+      ...working,
+      ...waitingOrStopped,
+    ];
+    final liveKeyToIndex = <Key, int>{
+      for (var i = 0; i < liveOrdered.length; i++)
+        ValueKey('orchestrator-member-slot-${liveOrdered[i].name}'): i,
+    };
+    final killedKeyToIndex = <Key, int>{
+      for (var i = 0; i < killed.length; i++)
+        ValueKey('orchestrator-member-slot-${killed[i].name}'): i,
+    };
+
+    final built = _OverviewPartition(
+      liveOrdered: liveOrdered,
+      killed: killed,
+      alerts: alerts,
+      liveKeyToIndex: liveKeyToIndex,
+      killedKeyToIndex: killedKeyToIndex,
+    );
+    _partitionMembersRef = snapshot.members;
+    _partitionStallAlert = snapshot.stallAlert;
+    _overviewPartition = built;
+    return built;
   }
 
   String _memberActivitySummary(
@@ -553,16 +816,16 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
     Map<String, String> latestPostByMember,
   ) {
     if (m.paused && m.status != OrchestratorLiveStatus.killed) {
-      final failure = m.failure?.replaceAll(RegExp(r'\s+'), ' ').trim();
-      if (failure != null && failure.isNotEmpty) {
+      final failure = m.failure == null ? '' : _collapseWhitespace(m.failure!);
+      if (failure.isNotEmpty) {
         return '已暂停 · $failure';
       }
       return '已暂停';
     }
-    if (m.failure != null && m.failure!.trim().isNotEmpty) {
-      return m.failure!.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (m.failure case final rawFailure? when rawFailure.trim().isNotEmpty) {
+      return _collapseWhitespace(rawFailure);
     }
-    final activity = m.currentActivity.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final activity = _collapseWhitespace(m.currentActivity);
     if (activity.isNotEmpty) return activity;
     final latestPost = latestPostByMember[m.name.toLowerCase()];
     if (latestPost != null && latestPost.isNotEmpty) return latestPost;
@@ -804,9 +1067,7 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
     final activeCount = snapshot.activeMemberCount;
     final msgCount = snapshot.messages.length;
     final edgeCount = snapshot.edges.length;
-    final hasRunningWorkers = snapshot.members.any(
-      (m) => m.status == OrchestratorLiveStatus.working && !m.paused,
-    );
+    final hasRunningWorkers = snapshot.hasRunningUnpausedWorkers;
     final hasPausedWorkers = snapshot.pausedCount > 0;
     final showCoordControl =
         snapshot.coordinatorPaused ||
@@ -814,98 +1075,150 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
     final coordPending = _pendingControls.contains(_coordinatorControlKey);
     final workersPending = _pendingControls.contains(_workersControlKey);
 
+    Widget buildTitleChip(double maxWidth) => Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: HoverBuilder(
+        cursor: SystemMouseCursors.click,
+        builder: (context, hovered) => Semantics(
+          button: true,
+          label: '收起编排协作面板',
+          child: GestureDetector(
+            key: const ValueKey('orchestrator-board-dock-header'),
+            behavior: HitTestBehavior.opaque,
+            onTap: widget.onToggle,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Codicons.typeHierarchySub,
+                  size: 13.5,
+                  color: hovered ? AppColors.textPrimary : AppColors.textMuted,
+                ),
+                const SizedBox(width: 6),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: maxWidth),
+                  child: Text(
+                    title,
+                    key: const ValueKey('orchestrator-board-dock-title'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: _titleStyle.copyWith(
+                      color: AppColors.textPrimary,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    Widget buildCoordButton({required bool compact}) => Padding(
+      padding: const EdgeInsets.only(right: 4),
+      child: _CompactActionButton(
+        key: ValueKey(
+          snapshot.coordinatorPaused
+              ? 'orchestrator-coordinator-resume'
+              : 'orchestrator-coordinator-pause',
+        ),
+        icon: snapshot.coordinatorPaused
+            ? Codicons.debugStart
+            : Codicons.debugPause,
+        label: compact ? null : (snapshot.coordinatorPaused ? '恢复主控' : '暂停主控'),
+        tooltip: snapshot.coordinatorPaused ? '恢复主控对话' : '暂停主控对话',
+        accentColor: snapshot.coordinatorPaused
+            ? AppColors.added
+            : AppColors.caution,
+        pending: coordPending,
+        onTap: snapshot.coordinatorPaused
+            ? _handleResumeCoordinator
+            : _handlePauseCoordinator,
+      ),
+    );
+
+    Widget buildWorkersButton({required bool compact}) => Padding(
+      padding: const EdgeInsets.only(right: 4),
+      child: hasRunningWorkers
+          ? _CompactActionButton(
+              key: const ValueKey('orchestrator-dock-pause-all'),
+              icon: Codicons.debugPause,
+              label: compact ? null : '暂停全部',
+              tooltip: '暂停全部工作节点',
+              accentColor: AppColors.caution,
+              pending: workersPending,
+              onTap: _handlePauseWorkers,
+            )
+          : _CompactActionButton(
+              key: const ValueKey('orchestrator-dock-resume-all'),
+              icon: Codicons.debugStart,
+              label: compact ? null : '恢复全部',
+              tooltip: '恢复已暂停工作节点',
+              accentColor: AppColors.added,
+              pending: workersPending,
+              onTap: _handleResumeWorkers,
+            ),
+    );
+
     return SizedBox(
       height: _expandedHeaderHeight,
       child: Padding(
         padding: const EdgeInsets.only(left: 11, right: 10),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final maxW = constraints.maxWidth.isFinite
-                ? constraints.maxWidth
-                : 640.0;
-            final compactCoord = maxW < 640;
-            final compactWorkers = maxW < 460;
-            final showCounts = maxW >= 460;
-            final titleMaxW = math.min(180.0, math.max(48.0, maxW * 0.20));
-
-            return Row(
-              children: [
-                HoverBuilder(
-                  cursor: SystemMouseCursors.click,
-                  builder: (context, hovered) => Semantics(
-                    button: true,
-                    label: '收起编排协作面板',
-                    child: GestureDetector(
-                      key: const ValueKey('orchestrator-board-dock-header'),
-                      behavior: HitTestBehavior.opaque,
-                      onTap: widget.onToggle,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Codicons.typeHierarchySub,
-                            size: 13.5,
-                            color: hovered
-                                ? AppColors.textPrimary
-                                : AppColors.textMuted,
-                          ),
-                          const SizedBox(width: 6),
-                          ConstrainedBox(
-                            constraints: BoxConstraints(maxWidth: titleMaxW),
-                            child: Text(
-                              title,
-                              key: const ValueKey(
-                                'orchestrator-board-dock-title',
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: _titleStyle.copyWith(
-                                color: AppColors.textPrimary,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                _TabPill(
+        child: GiveWayRow(
+          children: [
+            GiveWay(
+              buildTitleChip(140),
+              priority: 3,
+              compact: buildTitleChip(64),
+            ),
+            GiveWay(
+              Padding(
+                padding: const EdgeInsets.only(right: 2),
+                child: _TabPill(
                   key: const ValueKey('orchestrator-tab-overview'),
                   label: '总览',
                   count: activeCount > 0
                       ? activeCount
                       : snapshot.members.length,
                   selected: _activeTab == _BoardDockTab.overview,
-                  onTap: () =>
-                      setState(() => _activeTab = _BoardDockTab.overview),
+                  onTap: () => _selectTab(_BoardDockTab.overview),
                 ),
-                const SizedBox(width: 2),
-                _TabPill(
+              ),
+            ),
+            GiveWay(
+              Padding(
+                padding: const EdgeInsets.only(right: 2),
+                child: _TabPill(
                   key: const ValueKey('orchestrator-tab-board'),
                   label: '消息板',
                   count: msgCount,
                   selected: _activeTab == _BoardDockTab.board,
-                  onTap: () => setState(() => _activeTab = _BoardDockTab.board),
+                  onTap: () => _selectTab(_BoardDockTab.board),
                 ),
-                const SizedBox(width: 2),
-                _TabPill(
-                  key: const ValueKey('orchestrator-tab-graph'),
-                  label: '关系图',
-                  count: edgeCount > 0 ? edgeCount : null,
-                  selected: _activeTab == _BoardDockTab.graph,
-                  onTap: () => setState(() => _activeTab = _BoardDockTab.graph),
-                ),
-                Expanded(
-                  child: GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: widget.onToggle,
-                    child: const SizedBox(height: _expandedHeaderHeight),
-                  ),
-                ),
-                if (warning != null) ...[
-                  Row(
+              ),
+            ),
+            GiveWay(
+              _TabPill(
+                key: const ValueKey('orchestrator-tab-graph'),
+                label: '关系图',
+                count: edgeCount > 0 ? edgeCount : null,
+                selected: _activeTab == _BoardDockTab.graph,
+                onTap: () => _selectTab(_BoardDockTab.graph),
+              ),
+            ),
+            GiveWay.fill(
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onToggle,
+                child: const SizedBox(height: _expandedHeaderHeight),
+              ),
+            ),
+            if (warning != null)
+              GiveWay(
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
                     key: const ValueKey('orchestrator-board-dock-warning'),
                     children: [
@@ -926,91 +1239,59 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
                       ),
                     ],
                   ),
-                  const SizedBox(width: 6),
-                ],
-                if (showCoordControl) ...[
-                  _CompactActionButton(
-                    key: ValueKey(
-                      snapshot.coordinatorPaused
-                          ? 'orchestrator-coordinator-resume'
-                          : 'orchestrator-coordinator-pause',
-                    ),
-                    icon: snapshot.coordinatorPaused
-                        ? Codicons.debugStart
-                        : Codicons.debugPause,
-                    label: compactCoord
-                        ? null
-                        : (snapshot.coordinatorPaused ? '恢复主控' : '暂停主控'),
-                    tooltip: snapshot.coordinatorPaused ? '恢复主控对话' : '暂停主控对话',
-                    accentColor: snapshot.coordinatorPaused
-                        ? AppColors.added
-                        : AppColors.caution,
-                    pending: coordPending,
-                    onTap: snapshot.coordinatorPaused
-                        ? _handleResumeCoordinator
-                        : _handlePauseCoordinator,
-                  ),
-                  const SizedBox(width: 4),
-                ],
-                if (hasRunningWorkers) ...[
-                  _CompactActionButton(
-                    key: const ValueKey('orchestrator-dock-pause-all'),
-                    icon: Codicons.debugPause,
-                    label: compactWorkers ? null : '暂停全部',
-                    tooltip: '暂停全部工作节点',
-                    accentColor: AppColors.caution,
-                    pending: workersPending,
-                    onTap: _handlePauseWorkers,
-                  ),
-                  const SizedBox(width: 4),
-                ] else if (hasPausedWorkers) ...[
-                  _CompactActionButton(
-                    key: const ValueKey('orchestrator-dock-resume-all'),
-                    icon: Codicons.debugStart,
-                    label: compactWorkers ? null : '恢复全部',
-                    tooltip: '恢复已暂停工作节点',
-                    accentColor: AppColors.added,
-                    pending: workersPending,
-                    onTap: _handleResumeWorkers,
-                  ),
-                  const SizedBox(width: 4),
-                ],
-                if (showCounts) ...[
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: widget.onToggle,
-                    child: Text(
-                      counts,
-                      key: const ValueKey('orchestrator-board-dock-counts'),
-                      style: TextStyle(
-                        color: AppColors.textFaint,
-                        fontSize: 11,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                ],
-                HoverBuilder(
-                  cursor: SystemMouseCursors.click,
-                  builder: (context, hovered) => GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: widget.onToggle,
-                    child: Padding(
-                      padding: const EdgeInsets.all(2),
-                      child: Icon(
-                        Codicons.chevronDown,
-                        size: 14,
-                        color: hovered
-                            ? AppColors.textPrimary
-                            : AppColors.textMuted,
-                      ),
+                ),
+              ),
+            if (showCoordControl)
+              GiveWay(
+                buildCoordButton(compact: false),
+                priority: 0,
+                compact: buildCoordButton(compact: true),
+              ),
+            if (hasRunningWorkers || hasPausedWorkers)
+              GiveWay(
+                buildWorkersButton(compact: false),
+                priority: 2,
+                compact: buildWorkersButton(compact: true),
+              ),
+            GiveWay(
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onToggle,
+                  child: Text(
+                    counts,
+                    key: const ValueKey('orchestrator-board-dock-counts'),
+                    style: TextStyle(
+                      color: AppColors.textFaint,
+                      fontSize: 11,
+                      fontFeatures: const [FontFeature.tabularFigures()],
                     ),
                   ),
                 ),
-              ],
-            );
-          },
+              ),
+              priority: 1,
+            ),
+            GiveWay(
+              HoverBuilder(
+                cursor: SystemMouseCursors.click,
+                builder: (context, hovered) => GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: widget.onToggle,
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: Icon(
+                      Codicons.chevronDown,
+                      size: 14,
+                      color: hovered
+                          ? AppColors.textPrimary
+                          : AppColors.textMuted,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -1026,7 +1307,7 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
       _BoardDockTab.board => OrchestratorBoardFeed(
         key: const ValueKey('orchestrator-board-feed-view'),
         messages: snapshot.messages,
-        members: snapshot.members,
+        members: _stableFeedMembers(snapshot.members),
         onOpenSender: (name) => _openByName(context, name),
         coordinatorAgent: coordDefaults?.agentId,
         coordinatorModel: coordDefaults?.modelId,
@@ -1048,66 +1329,97 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
     BuildContext context,
     OrchestratorSnapshot snapshot,
   ) {
-    final latestPostByMember = <String, String>{};
-    for (final msg in snapshot.messages) {
-      final key = msg.from.toLowerCase();
-      final cleaned = _cleanBoardPostSummary(msg.text);
-      if (cleaned.isNotEmpty) {
-        latestPostByMember[key] = cleaned;
-      } else if (msg.isDone) {
-        latestPostByMember.remove(key);
-      }
-    }
+    final latestPostByMember = _getLatestPostByMember(snapshot.messages);
+    final partition = _getOverviewPartition(snapshot);
+    final liveOrdered = partition.liveOrdered;
+    final killed = partition.killed;
+    final alerts = partition.alerts;
 
-    final working = <OrchestratorMemberView>[];
-    final waitingOrStopped = <OrchestratorMemberView>[];
-    final killed = <OrchestratorMemberView>[];
+    final visibleRows =
+        liveOrdered.length +
+        (_showKilled ? killed.length : 0) +
+        (alerts.isNotEmpty ? alerts.length : 0) +
+        (snapshot.coordinatorPaused ? 1 : 0) +
+        (killed.isNotEmpty ? 1 : 0);
+    final shrinkWrap = visibleRows <= _overviewShrinkWrapThreshold;
+    final textScaler = MediaQuery.textScalerOf(context);
+    final rowHeight = math.max(
+      29.0,
+      textScaler.scale(DockBar.fontSize) * 1.35 + 10.0,
+    );
 
-    for (final m in snapshot.members) {
-      if (m.status == OrchestratorLiveStatus.killed) {
-        killed.add(m);
-      } else if (m.status == OrchestratorLiveStatus.working && !m.paused) {
-        working.add(m);
-      } else {
-        waitingOrStopped.add(m);
-      }
-    }
-
-    final liveOrdered = <OrchestratorMemberView>[
-      ...working,
-      ...waitingOrStopped,
-    ];
-    final alerts = _collectAlerts(snapshot);
-
-    return SingleChildScrollView(
-      key: const ValueKey('orchestrator-overview-scroll'),
-      padding: const EdgeInsets.only(top: 3, bottom: 6),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (alerts.isNotEmpty) _buildAlertStrip(alerts),
-          if (snapshot.coordinatorPaused) _buildCoordinatorPausedStrip(),
-          if (liveOrdered.isEmpty &&
-              killed.isEmpty &&
-              !snapshot.coordinatorPaused)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-              child: Text(
-                '暂无已派发成员',
-                style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final rowWidth = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : 540.0;
+        return CustomScrollView(
+          key: const ValueKey('orchestrator-overview-scroll'),
+          shrinkWrap: shrinkWrap,
+          scrollCacheExtent: const ScrollCacheExtent.pixels(
+            _overviewCacheExtent,
+          ),
+          slivers: [
+            const SliverToBoxAdapter(child: SizedBox(height: 3)),
+            if (alerts.isNotEmpty)
+              SliverToBoxAdapter(child: _buildAlertStrip(alerts)),
+            if (snapshot.coordinatorPaused)
+              SliverToBoxAdapter(child: _buildCoordinatorPausedStrip()),
+            if (liveOrdered.isEmpty &&
+                killed.isEmpty &&
+                !snapshot.coordinatorPaused)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 14,
+                  ),
+                  child: Text(
+                    '暂无已派发成员',
+                    style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+                  ),
+                ),
               ),
-            ),
-          for (final member in liveOrdered)
-            _buildMemberRow(context, member, latestPostByMember),
-          if (killed.isNotEmpty) ...[
-            _buildKilledToggle(killed.length),
-            if (_showKilled)
-              for (final member in killed)
-                _buildMemberRow(context, member, latestPostByMember),
+            if (liveOrdered.isNotEmpty)
+              SliverFixedExtentList(
+                itemExtent: rowHeight,
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) => _buildMemberRow(
+                    context,
+                    liveOrdered[index],
+                    latestPostByMember,
+                    rowWidth: rowWidth,
+                  ),
+                  childCount: liveOrdered.length,
+                  findChildIndexCallback: (key) =>
+                      partition.liveKeyToIndex[key],
+                  addAutomaticKeepAlives: false,
+                  addRepaintBoundaries: true,
+                ),
+              ),
+            if (killed.isNotEmpty)
+              SliverToBoxAdapter(child: _buildKilledToggle(killed.length)),
+            if (killed.isNotEmpty && _showKilled)
+              SliverFixedExtentList(
+                itemExtent: rowHeight,
+                delegate: SliverChildBuilderDelegate(
+                  (context, index) => _buildMemberRow(
+                    context,
+                    killed[index],
+                    latestPostByMember,
+                    rowWidth: rowWidth,
+                  ),
+                  childCount: killed.length,
+                  findChildIndexCallback: (key) =>
+                      partition.killedKeyToIndex[key],
+                  addAutomaticKeepAlives: false,
+                  addRepaintBoundaries: true,
+                ),
+              ),
+            const SliverToBoxAdapter(child: SizedBox(height: 6)),
           ],
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -1215,30 +1527,6 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
     );
   }
 
-  List<_AlertEntry> _collectAlerts(OrchestratorSnapshot snapshot) {
-    final list = <_AlertEntry>[];
-    if (snapshot.stallAlert case final stall?) {
-      final target = stall.targetName?.trim();
-      final prefix = (target != null && target.isNotEmpty)
-          ? '停滞 ($target)'
-          : '停滞';
-      list.add(_AlertEntry(text: '$prefix：${stall.reason}', isSevere: false));
-    }
-    for (final m in snapshot.members) {
-      if (m.status == OrchestratorLiveStatus.killed) continue;
-      final failure = m.failure?.trim();
-      if (failure == null || failure.isEmpty) continue;
-      final tag = m.failureIsQuota ? '额度受限' : '错误';
-      list.add(
-        _AlertEntry(
-          text: '${m.name} $tag：$failure',
-          isSevere: !m.failureIsQuota,
-        ),
-      );
-    }
-    return list;
-  }
-
   Widget _buildAlertStrip(List<_AlertEntry> alerts) {
     final severe = alerts.any((a) => a.isSevere);
     final accent = severe ? AppColors.removed : AppColors.caution;
@@ -1328,17 +1616,12 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
   Widget _buildMemberRow(
     BuildContext context,
     OrchestratorMemberView member,
-    Map<String, String> latestPostByMember,
-  ) {
-    final modelText = formatOrchestratorModelAndEffort(
-      member.model,
-      member.effort,
-    );
-    final modelLabel = modelText.isNotEmpty ? modelText : member.agentLabel;
-    final kernelId = resolveOrchestratorKernelId(
-      agent: member.agent,
-      model: member.model,
-    );
+    Map<String, String> latestPostByMember, {
+    required double rowWidth,
+  }) {
+    final displayMeta = _memberDisplayMeta(member);
+    final modelLabel = displayMeta.label;
+    final kernelId = displayMeta.kernelId;
     final activity = _memberActivitySummary(member, latestPostByMember);
     final counters = _memberCounters(member);
     final killed = member.status == OrchestratorLiveStatus.killed;
@@ -1365,6 +1648,15 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
         ? AppColors.textMuted
         : AppColors.textFaint;
 
+    final maxW = math.max(0.0, rowWidth - 22.0);
+    final showModel = modelLabel.isNotEmpty && maxW >= 240;
+    final modelMaxW = math.min(136.0, math.max(44.0, maxW * 0.24));
+    final statusIndicator = _buildMemberStatusIndicator(
+      member,
+      killed: killed,
+      hasFailure: hasFailure,
+    );
+
     Widget row = HoverBuilder(
       cursor: SystemMouseCursors.click,
       builder: (context, hovered) => GestureDetector(
@@ -1381,43 +1673,35 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
           fallbackDecoration: hovered
               ? BoxDecoration(color: AppColors.bubbleHover)
               : null,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final maxW = constraints.maxWidth.isFinite
-                  ? constraints.maxWidth
-                  : 520.0;
-              final showModel = modelLabel.isNotEmpty && maxW >= 240;
-              final modelMaxW = math.min(136.0, math.max(44.0, maxW * 0.24));
-              final statusIndicator = _buildMemberStatusIndicator(
-                member,
-                killed: killed,
-                hasFailure: hasFailure,
-              );
-              return Row(
-                children: [
-                  if (statusIndicator != null) ...[
-                    statusIndicator,
-                    const SizedBox(width: 6),
-                  ],
-                  ChatKernelAvatar(
-                    kernelId: kernelId,
-                    outbound: false,
-                    size: 13.5,
-                    tooltip: modelLabel.isNotEmpty
-                        ? modelLabel
-                        : member.agentLabel,
-                  ),
-                  const SizedBox(width: 7),
-                  Expanded(
-                    child: LayoutBuilder(
-                      builder: (context, middleConstraints) {
-                        final middleW = middleConstraints.maxWidth.isFinite
-                            ? middleConstraints.maxWidth
-                            : 240.0;
-                        final showActivity =
-                            activity.isNotEmpty && middleW >= 56;
-                        if (!showActivity) {
-                          return Text(
+          child: Row(
+            children: [
+              if (statusIndicator != null) ...[
+                statusIndicator,
+                const SizedBox(width: 6),
+              ],
+              ChatKernelAvatar(
+                kernelId: kernelId,
+                outbound: false,
+                size: 13.5,
+                tooltip: modelLabel.isNotEmpty ? modelLabel : member.agentLabel,
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: activity.isEmpty
+                    ? Text(
+                        member.name,
+                        strutStyle: _memberRowStrut,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: DockBar.fontSize,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      )
+                    : _OverviewNameActivityRow(
+                        children: [
+                          Text(
                             member.name,
                             strutStyle: _memberRowStrut,
                             maxLines: 1,
@@ -1427,124 +1711,95 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
                               fontSize: DockBar.fontSize,
                               fontWeight: FontWeight.w500,
                             ),
-                          );
-                        }
-                        final nameMaxW = math.min(
-                          140.0,
-                          math.max(24.0, (middleW - 14.0) * 0.44),
-                        );
-                        return Row(
-                          children: [
-                            ConstrainedBox(
-                              constraints: BoxConstraints(maxWidth: nameMaxW),
-                              child: Text(
-                                member.name,
-                                strutStyle: _memberRowStrut,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: AppColors.textPrimary,
-                                  fontSize: DockBar.fontSize,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ),
-                            Padding(
-                              padding: const EdgeInsets.only(left: 5, right: 4),
-                              child: Text(
-                                '·',
-                                strutStyle: _memberRowStrut,
-                                style: TextStyle(
-                                  color: AppColors.textFaint,
-                                  fontSize: DockBar.fontSize,
-                                ),
-                              ),
-                            ),
-                            Expanded(
-                              child: Text(
-                                activity,
-                                strutStyle: _memberRowStrut,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: activityColor,
-                                  fontSize: DockBar.fontSize,
-                                  fontWeight: member.paused && !killed
-                                      ? FontWeight.w500
-                                      : FontWeight.normal,
-                                ),
-                              ),
-                            ),
-                          ],
-                        );
-                      },
-                    ),
-                  ),
-                  if (showModel) ...[
-                    const SizedBox(width: 8),
-                    Tooltip(
-                      message: member.model.trim().isNotEmpty
-                          ? member.model.trim()
-                          : modelLabel,
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(maxWidth: modelMaxW),
-                        child: Text(
-                          modelLabel,
-                          strutStyle: _memberRowStrut,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppFonts.uiCodeStyle(10.5).copyWith(
-                            color: AppColors.textFaint,
-                            fontFeatures: const [FontFeature.tabularFigures()],
                           ),
-                        ),
+                          Padding(
+                            padding: const EdgeInsets.only(left: 5, right: 4),
+                            child: Text(
+                              '·',
+                              strutStyle: _memberRowStrut,
+                              style: TextStyle(
+                                color: AppColors.textFaint,
+                                fontSize: DockBar.fontSize,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            activity,
+                            strutStyle: _memberRowStrut,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: activityColor,
+                              fontSize: DockBar.fontSize,
+                              fontWeight: member.paused && !killed
+                                  ? FontWeight.w500
+                                  : FontWeight.normal,
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                  ],
-                  if (counters.isNotEmpty) ...[
-                    const SizedBox(width: 8),
-                    Text(
-                      counters,
+              ),
+              if (showModel) ...[
+                const SizedBox(width: 8),
+                Tooltip(
+                  message: member.model.trim().isNotEmpty
+                      ? member.model.trim()
+                      : modelLabel,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: modelMaxW),
+                    child: Text(
+                      modelLabel,
                       strutStyle: _memberRowStrut,
-                      style: TextStyle(
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppFonts.uiCodeStyle(10.5).copyWith(
                         color: AppColors.textFaint,
-                        fontSize: 10.5,
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
-                  ],
-                  if (canPause) ...[
-                    const SizedBox(width: 6),
-                    _InlineMemberActionIcon(
-                      key: ValueKey('orchestrator-member-pause-${member.name}'),
-                      icon: Codicons.debugPause,
-                      tooltip: '暂停 ${member.name}',
-                      accentColor: AppColors.caution,
-                      pending: memberPending,
-                      onTap: () => _handlePauseMember(member.name),
-                    ),
-                  ] else if (canResume) ...[
-                    const SizedBox(width: 6),
-                    _InlineMemberActionIcon(
-                      key: ValueKey(
-                        'orchestrator-member-resume-${member.name}',
-                      ),
-                      icon: Codicons.debugStart,
-                      tooltip: '恢复 ${member.name}',
-                      accentColor: AppColors.added,
-                      pending: memberPending,
-                      onTap: () => _handleResumeMember(member.name),
-                    ),
-                  ],
-                  const SizedBox(width: 4),
-                  Icon(
-                    Icons.chevron_right_rounded,
-                    size: 15,
-                    color: hovered ? AppColors.textMuted : AppColors.textFaint,
                   ),
-                ],
-              );
-            },
+                ),
+              ],
+              if (counters.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Text(
+                  counters,
+                  strutStyle: _memberRowStrut,
+                  style: TextStyle(
+                    color: AppColors.textFaint,
+                    fontSize: 10.5,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+              if (canPause) ...[
+                const SizedBox(width: 6),
+                _InlineMemberActionIcon(
+                  key: ValueKey('orchestrator-member-pause-${member.name}'),
+                  icon: Codicons.debugPause,
+                  tooltip: '暂停 ${member.name}',
+                  accentColor: AppColors.caution,
+                  pending: memberPending,
+                  onTap: () => _handlePauseMember(member.name),
+                ),
+              ] else if (canResume) ...[
+                const SizedBox(width: 6),
+                _InlineMemberActionIcon(
+                  key: ValueKey('orchestrator-member-resume-${member.name}'),
+                  icon: Codicons.debugStart,
+                  tooltip: '恢复 ${member.name}',
+                  accentColor: AppColors.added,
+                  pending: memberPending,
+                  onTap: () => _handleResumeMember(member.name),
+                ),
+              ],
+              const SizedBox(width: 4),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 15,
+                color: hovered ? AppColors.textMuted : AppColors.textFaint,
+              ),
+            ],
           ),
         ),
       ),
@@ -1553,7 +1808,10 @@ class _OrchestratorBoardCardState extends State<_OrchestratorBoardCard> {
     if (killed) {
       row = Opacity(opacity: 0.54, child: row);
     }
-    return row;
+    return KeyedSubtree(
+      key: ValueKey('orchestrator-member-slot-${member.name}'),
+      child: row,
+    );
   }
 
   Widget _buildKilledToggle(int count) {
@@ -1594,6 +1852,146 @@ class _AlertEntry {
   const _AlertEntry({required this.text, required this.isSevere});
   final String text;
   final bool isSevere;
+}
+
+class _OverviewPartition {
+  const _OverviewPartition({
+    required this.liveOrdered,
+    required this.killed,
+    required this.alerts,
+    required this.liveKeyToIndex,
+    required this.killedKeyToIndex,
+  });
+
+  final List<OrchestratorMemberView> liveOrdered;
+  final List<OrchestratorMemberView> killed;
+  final List<_AlertEntry> alerts;
+  final Map<Key, int> liveKeyToIndex;
+  final Map<Key, int> killedKeyToIndex;
+}
+
+/// Zero-`LayoutBuilder` single-pass layout for `name · activity` in Overview
+/// rows that drops `· activity` when width < 56px and otherwise clamps `name`
+/// cleanly while giving `activity` all exact remaining width.
+class _OverviewNameActivityRow extends MultiChildRenderObjectWidget {
+  const _OverviewNameActivityRow({required super.children});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderOverviewNameActivityRow();
+}
+
+class _NameActivityParentData extends ContainerBoxParentData<RenderBox> {
+  bool visible = true;
+}
+
+class _RenderOverviewNameActivityRow extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _NameActivityParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _NameActivityParentData> {
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _NameActivityParentData) {
+      child.parentData = _NameActivityParentData();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final avail = constraints.maxWidth.isFinite ? constraints.maxWidth : 240.0;
+    final maxH = constraints.maxHeight;
+    final name = firstChild;
+    final dot = name != null ? childAfter(name) : null;
+    final activity = dot != null ? childAfter(dot) : null;
+    if (name == null || dot == null || activity == null) {
+      size = constraints.constrain(Size.zero);
+      return;
+    }
+
+    final nameData = name.parentData! as _NameActivityParentData;
+    final dotData = dot.parentData! as _NameActivityParentData;
+    final actData = activity.parentData! as _NameActivityParentData;
+
+    if (avail < 56.0) {
+      name.layout(
+        BoxConstraints(maxWidth: avail, maxHeight: maxH),
+        parentUsesSize: true,
+      );
+      dot.layout(BoxConstraints.tight(Size.zero), parentUsesSize: true);
+      activity.layout(BoxConstraints.tight(Size.zero), parentUsesSize: true);
+      nameData
+        ..visible = true
+        ..offset = Offset.zero;
+      dotData
+        ..visible = false
+        ..offset = Offset.zero;
+      actData
+        ..visible = false
+        ..offset = Offset.zero;
+      size = constraints.constrain(Size(avail, name.size.height));
+      return;
+    }
+
+    dot.layout(
+      BoxConstraints(maxWidth: avail, maxHeight: maxH),
+      parentUsesSize: true,
+    );
+    final dotW = dot.size.width;
+    final nameMaxW = math.min(140.0, math.max(24.0, (avail - dotW) * 0.44));
+    name.layout(
+      BoxConstraints(maxWidth: nameMaxW, maxHeight: maxH),
+      parentUsesSize: true,
+    );
+    final actW = math.max(0.0, avail - name.size.width - dotW);
+    activity.layout(
+      BoxConstraints(minWidth: actW, maxWidth: actW, maxHeight: maxH),
+      parentUsesSize: true,
+    );
+    final h = math.max(
+      name.size.height,
+      math.max(dot.size.height, activity.size.height),
+    );
+    size = constraints.constrain(Size(avail, h));
+    nameData
+      ..visible = true
+      ..offset = Offset(0, (size.height - name.size.height) / 2);
+    dotData
+      ..visible = true
+      ..offset = Offset(name.size.width, (size.height - dot.size.height) / 2);
+    actData
+      ..visible = true
+      ..offset = Offset(
+        name.size.width + dotW,
+        (size.height - activity.size.height) / 2,
+      );
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    for (var child = firstChild; child != null; child = childAfter(child)) {
+      final pd = child.parentData! as _NameActivityParentData;
+      if (pd.visible) {
+        context.paintChild(child, offset + pd.offset);
+      }
+    }
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    for (var child = lastChild; child != null; child = childBefore(child)) {
+      final pd = child.parentData! as _NameActivityParentData;
+      if (!pd.visible) continue;
+      final isHit = result.addWithPaintOffset(
+        offset: pd.offset,
+        position: position,
+        hitTest: (BoxHitTestResult result, Offset transformed) {
+          return child!.hitTest(result, position: transformed);
+        },
+      );
+      if (isHit) return true;
+    }
+    return false;
+  }
 }
 
 class _TabPill extends StatelessWidget {

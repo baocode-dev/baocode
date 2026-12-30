@@ -1067,15 +1067,11 @@ void main() {
         final lastWorkerFinder = find.byKey(const ValueKey('graph-node-w-36'));
 
         final viewport = tester.getRect(viewerFinder);
-        final coordInit = tester.getRect(coordFinder);
-        // Wide graph clamps at 42% and starts centered, so both ends overflow
-        // beyond the original +/-240px margin.
+        // Wide graph clamps at 42% and starts centered; far-left coordinator
+        // and far-right worker are viewport-culled while off-screen.
         expect(find.text('42%'), findsOneWidget);
-        expect(coordInit.right, lessThan(viewport.left));
-        expect(
-          tester.getRect(lastWorkerFinder).left,
-          greaterThan(viewport.right),
-        );
+        expect(coordFinder, findsNothing);
+        expect(lastWorkerFinder, findsNothing);
 
         // Drag the top background strip rightward to reveal the far-left
         // coordinator and first worker column.
@@ -1118,12 +1114,26 @@ void main() {
         await tester.pump();
         expect(opened.map((m) => m.name), ['w-01']);
 
-        // Reset restores the centered default view and clears node drag offsets.
+        // Reset restores the centered default view (culling far-left
+        // coordinator again) and clears node drag offsets.
         await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
         await tester.pumpAndSettle();
-        final coordAfterReset = tester.getRect(coordFinder);
-        expect(coordAfterReset.right, lessThan(viewport.left));
-        expect(coordAfterReset.center.dy, closeTo(coordInit.center.dy, 0.5));
+        expect(coordFinder, findsNothing);
+
+        // Pan back left to verify coordinator's drag offset was cleared.
+        for (var i = 0; i < 3; i++) {
+          await tester.dragFrom(
+            Offset(viewport.left + 20, panY),
+            const Offset(360, 0),
+          );
+          await tester.pumpAndSettle();
+        }
+        expect(
+          tester.getRect(coordFinder).center.dy,
+          closeTo(coordAfterPan.center.dy, 0.5),
+        );
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await tester.pumpAndSettle();
 
         // Drag leftward past the far-right column to verify both reachability
         // and tight right-hand clamping (no oversized blank space past it).
@@ -1844,7 +1854,7 @@ void main() {
         final scrollFinder = find.byKey(
           const ValueKey('orchestrator-board-scroll'),
         );
-        final scrollState = tester.widget<ListView>(scrollFinder);
+        final scrollState = tester.widget<BoxScrollView>(scrollFinder);
         scrollState.controller!.jumpTo(0);
         await tester.pumpAndSettle();
 

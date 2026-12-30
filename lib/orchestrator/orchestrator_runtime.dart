@@ -617,6 +617,7 @@ class OrchestratorRuntime extends ChangeNotifier {
   String? _cwd;
   String _boardKey;
   final List<OrchestratorEvent> _events = [];
+  final OrchestratorEventFolder _eventFolder = OrchestratorEventFolder();
   final Map<String, int> _lastReadSeq = {};
   final Map<String, String> _liveSessionIds = {};
   final Set<String> _persistedSessionUpgrades = {};
@@ -652,15 +653,13 @@ class OrchestratorRuntime extends ChangeNotifier {
   /// Purely derived board snapshot combining [_events], live thread probes,
   /// reader cursors, and the current stall alert. Memoized until invalidated
   /// by board event appends, cursor updates, or live state changes.
-  OrchestratorSnapshot get snapshot =>
-      _cachedSnapshot ??= foldOrchestratorBoard(
-        _events,
-        probeMember: host.probeMember,
-        lastReadSeq: _lastReadSeq,
-        liveSessionIds: _liveSessionIds,
-        stallAlert: _stallAlert,
-        coordinatorBlock: _coordinatorBlock,
-      );
+  OrchestratorSnapshot get snapshot => _cachedSnapshot ??= _eventFolder.project(
+    probeMember: host.probeMember,
+    lastReadSeq: _lastReadSeq,
+    liveSessionIds: _liveSessionIds,
+    stallAlert: _stallAlert,
+    coordinatorBlock: _coordinatorBlock,
+  );
 
   /// Live count of members currently streaming.
   int get runningMemberCount => snapshot.runningCount;
@@ -851,6 +850,9 @@ class OrchestratorRuntime extends ChangeNotifier {
     _events
       ..clear()
       ..addAll(loaded);
+    _eventFolder
+      ..clear()
+      ..applyAll(loaded);
     _lastReadSeq
       ..clear()
       ..addAll(loadedCursors);
@@ -2609,6 +2611,7 @@ class OrchestratorRuntime extends ChangeNotifier {
       return builder(seq);
     });
     _events.add(event);
+    _eventFolder.apply(event);
     _bumpStructure();
     return event;
   }
@@ -2701,6 +2704,7 @@ class OrchestratorRuntime extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     _pendingSpawns.clear();
+    _eventFolder.clear();
     _cachedSnapshot = null;
     host.detachRuntime();
     OrchestratorRuntimeRegistry.unregister(this);
