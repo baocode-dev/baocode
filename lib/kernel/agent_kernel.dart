@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:flutter/widgets.dart';
 
@@ -617,28 +618,33 @@ mixin KernelEventSource {
   final StreamController<KernelEvent> _events = StreamController.broadcast(
     sync: true,
   );
-  int _seq = 0;
+  final Queue<KernelEvent> _pendingEvents = Queue<KernelEvent>();
   bool _emitting = false;
-  final List<KernelEvent> _queuedEvents = [];
+  bool _closing = false;
+  int _seq = 0;
 
   Stream<KernelEvent> get events => _events.stream;
 
   int get nextSeq => ++_seq;
 
   void emit(KernelEvent event) {
-    if (_events.isClosed) return;
+    if (_closing || _events.isClosed) return;
     if (_emitting) {
-      _queuedEvents.add(event);
+      _pendingEvents.addLast(event);
       return;
     }
     _emitting = true;
     try {
       _events.add(event);
-      while (_queuedEvents.isNotEmpty && !_events.isClosed) {
-        _events.add(_queuedEvents.removeAt(0));
+      while (!_closing && !_events.isClosed && _pendingEvents.isNotEmpty) {
+        _events.add(_pendingEvents.removeFirst());
       }
     } finally {
       _emitting = false;
+      _pendingEvents.clear();
+      if (_closing && !_events.isClosed) {
+        _events.close();
+      }
     }
   }
 
@@ -646,8 +652,11 @@ mixin KernelEventSource {
   void emitInfoChanged() => emit(KernelInfoChanged(nextSeq));
 
   void closeEvents() {
-    _queuedEvents.clear();
-    _events.close();
+    _closing = true;
+    _pendingEvents.clear();
+    if (!_emitting && !_events.isClosed) {
+      _events.close();
+    }
   }
 }
 

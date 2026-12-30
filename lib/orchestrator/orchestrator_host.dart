@@ -624,7 +624,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   final Set<String> _errorNoticeDirty = {};
   final Map<String, bool> _workerWasStreaming = {};
   final Map<String, _WorkerLiveSummary> _lastWorkerSummaries = {};
-  final Set<String> _rateLimitInFlight = {};
+  final Map<String, Object> _rateLimitInFlight = {};
   final Map<String, Set<String>> _triedFallbackKeys = {};
   final Map<String, List<OrchestratorBoardMessage>> _deferredWorkerWakes = {};
   final Map<String, ({String? text})> _deferredWorkerResumes = {};
@@ -1335,8 +1335,14 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   Future<AgentThread?> handoverOnRateLimit(
     String memberName, {
     required String reason,
+    Object? inFlightToken,
   }) async {
-    _rateLimitInFlight.add(memberName);
+    final token = inFlightToken ?? Object();
+    if (inFlightToken == null) {
+      _rateLimitInFlight[memberName] = token;
+    } else if (!identical(_rateLimitInFlight[memberName], token)) {
+      return null;
+    }
     String? canonicalName;
     try {
       final runtime = _runtime;
@@ -1346,7 +1352,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         return null;
       }
       canonicalName = member.name;
-      _rateLimitInFlight.add(canonicalName);
+      if (canonicalName != memberName) {
+        _rateLimitInFlight[canonicalName] = token;
+      }
 
       final tried = _triedFallbackKeys.putIfAbsent(
         member.name,
@@ -1400,8 +1408,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
 
       return replacement;
     } finally {
-      _rateLimitInFlight.remove(memberName);
-      if (canonicalName != null) {
+      if (identical(_rateLimitInFlight[memberName], token)) {
+        _rateLimitInFlight.remove(memberName);
+      }
+      if (canonicalName != null &&
+          identical(_rateLimitInFlight[canonicalName], token)) {
         _rateLimitInFlight.remove(canonicalName);
       }
     }
@@ -1411,7 +1422,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   /// in flight (for unit tests verifying `try/finally` cleanup).
   @visibleForTesting
   bool isRateLimitInFlight(String memberName) =>
-      _rateLimitInFlight.contains(memberName);
+      _rateLimitInFlight.containsKey(memberName);
 
   @override
   Future<void> pauseMember(OrchestratorMemberView member) async {
@@ -1554,6 +1565,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _stallTimer?.cancel();
     _stallTimer = null;
     _cancelAllDoneIdleTimers();
+    _rateLimitInFlight.clear();
     _deferredWorkerWakes.clear();
     _deferredWorkerResumes.clear();
     _revivingWorkers.clear();
@@ -1767,6 +1779,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
 
     var sawNewError = false;
+    var scheduledRateLimitHandover = false;
     if (!justFinishedHistory) {
       // Watch for newly emitted rate-limit / quota errors.
       final seenErrors = _seenErrorIds.putIfAbsent(
@@ -1781,27 +1794,61 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             sawNewError = true;
             if (!authFailurePattern.hasMatch(text) &&
                 rateLimitPattern.hasMatch(text) &&
-                _rateLimitInFlight.add(memberName)) {
+                !_rateLimitInFlight.containsKey(memberName)) {
+              final token = Object();
+              _rateLimitInFlight[memberName] = token;
+              scheduledRateLimitHandover = true;
               final firstLine = text.split('\n').first.trim();
-              unawaited(
-                handoverOnRateLimit(memberName, reason: firstLine).then(
-                  (replacement) {
-                    if (replacement == null) {
+              // Defer outside the synchronous ChatSession/KernelEvent broadcast
+              // callback so `_spawnReplacementWorker` -> `_releaseWorkerThread`
+              // never re-enters an actively emitting kernel stream or mutates
+              // listeners mid-notification.
+              scheduleMicrotask(() {
+                final liveRuntime = _runtime;
+                final snap = liveRuntime?.snapshot;
+                final member = snap?.memberByNameOrSession(memberName);
+                final staleOrBlocked =
+                    _disposed ||
+                    liveRuntime == null ||
+                    snap == null ||
+                    snap.closed ||
+                    !identical(_workerThreads[memberName], thread) ||
+                    !identical(_rateLimitInFlight[memberName], token) ||
+                    !thread.isOpen ||
+                    thread.session.isDisposed ||
+                    member == null ||
+                    member.status == OrchestratorLiveStatus.killed ||
+                    member.paused;
+                if (staleOrBlocked) {
+                  if (identical(_rateLimitInFlight[memberName], token)) {
+                    _rateLimitInFlight.remove(memberName);
+                  }
+                  return;
+                }
+                unawaited(
+                  handoverOnRateLimit(
+                    memberName,
+                    reason: firstLine,
+                    inFlightToken: token,
+                  ).then(
+                    (replacement) {
+                      if (replacement == null) {
+                        scheduleMicrotask(
+                          () => _maybeNotifyWorkerTurnError(memberName, thread),
+                        );
+                      }
+                    },
+                    onError: (Object error, StackTrace _) {
+                      debugPrint(
+                        'Orchestrator rate-limit handover failed for $memberName: $error',
+                      );
                       scheduleMicrotask(
                         () => _maybeNotifyWorkerTurnError(memberName, thread),
                       );
-                    }
-                  },
-                  onError: (Object error, StackTrace _) {
-                    debugPrint(
-                      'Orchestrator rate-limit handover failed for $memberName: $error',
-                    );
-                    scheduleMicrotask(
-                      () => _maybeNotifyWorkerTurnError(memberName, thread),
-                    );
-                  },
-                ),
-              );
+                    },
+                  ),
+                );
+              });
             }
           }
         }
@@ -1847,12 +1894,16 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       }
     }
 
+    final rateLimitPending =
+        scheduledRateLimitHandover ||
+        _rateLimitInFlight.containsKey(memberName);
     if (!isStreaming) {
       if (!justFinishedHistory) {
         if (session.lastTurnUserStopped) {
           _consumeWorkerTurnError(memberName, session);
-        } else if (_latestWorkerErrorNotice(session) != null ||
-            _interruptedTurnError(session) != null) {
+        } else if (!rateLimitPending &&
+            (_latestWorkerErrorNotice(session) != null ||
+                _interruptedTurnError(session) != null)) {
           scheduleMicrotask(
             () => _maybeNotifyWorkerTurnError(memberName, thread),
           );
@@ -1861,11 +1912,12 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       final hasDeferredResume = _deferredWorkerResumes.containsKey(memberName);
       final hasDeferredWake =
           _deferredWorkerWakes[memberName]?.isNotEmpty ?? false;
-      if (hasDeferredResume || hasDeferredWake) {
+      if (!rateLimitPending && (hasDeferredResume || hasDeferredWake)) {
         // Defer outside the synchronous ChatSession/KernelEvent broadcast
         // callback so `session.send` never re-enters an emitting controller.
         scheduleMicrotask(() => _flushDeferredWorkerWakes(memberName, thread));
-      } else if (_revivingWorkers.contains(memberName) &&
+      } else if (!rateLimitPending &&
+          _revivingWorkers.contains(memberName) &&
           !session.loadingHistory) {
         final startEndSeq = _reviveStartEndSeq[memberName];
         if (startEndSeq != null &&
@@ -1878,7 +1930,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       if (wasStreaming || _stallTimer == null) {
         _scheduleStallCheck();
       }
-      _syncDoneIdleReleaseForMember(memberName, thread);
+      if (!rateLimitPending) {
+        _syncDoneIdleReleaseForMember(memberName, thread);
+      }
     } else {
       _cancelDoneIdleTimer(memberName);
       _stallTimer?.cancel();
@@ -1980,7 +2034,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       _consumeWorkerTurnError(memberName, session);
       return;
     }
-    if (_rateLimitInFlight.contains(memberName)) return;
+    if (_rateLimitInFlight.containsKey(memberName)) return;
     if (_errorNoticeInFlight.contains(memberName)) {
       _errorNoticeDirty.add(memberName);
       return;
@@ -2110,6 +2164,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   }
 
   void _flushDeferredWorkerWakes(String memberName, AgentThread thread) {
+    if (_disposed ||
+        !identical(_workerThreads[memberName], thread) ||
+        _rateLimitInFlight.containsKey(memberName)) {
+      return;
+    }
     final pendingResume = _deferredWorkerResumes[memberName];
     final queue = _deferredWorkerWakes[memberName];
     if (pendingResume == null && (queue == null || queue.isEmpty)) return;
