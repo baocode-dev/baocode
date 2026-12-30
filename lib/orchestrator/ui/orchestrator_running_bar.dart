@@ -130,20 +130,26 @@ class OrchestratorKernelIcon extends StatelessWidget {
 
 @immutable
 class _RunningWorkerBadge {
-  const _RunningWorkerBadge({required this.name, required this.kernelId});
+  const _RunningWorkerBadge({
+    required this.name,
+    required this.kernelId,
+    required this.isRunning,
+  });
 
   final String name;
   final String kernelId;
+  final bool isRunning;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is _RunningWorkerBadge &&
           other.name == name &&
-          other.kernelId == kernelId;
+          other.kernelId == kernelId &&
+          other.isRunning == isRunning;
 
   @override
-  int get hashCode => Object.hash(name, kernelId);
+  int get hashCode => Object.hash(name, kernelId, isRunning);
 }
 
 enum _RunningAlertKind { none, quota, auth, stall, errors }
@@ -175,7 +181,13 @@ class _RunningBarSummary {
   final _RunningAlertKind alertKind;
   final int failedActiveCount;
 
-  int get overflow => math.max(0, runningCount - visibleWorkers.length);
+  int get overflow {
+    var visibleRunning = 0;
+    for (final w in visibleWorkers) {
+      if (w.isRunning) visibleRunning++;
+    }
+    return math.max(0, runningCount - visibleRunning);
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -224,8 +236,38 @@ _RunningBarSummary _computeRunningBarSummary(
               agent: m.agent,
               model: m.model,
             ),
+            isRunning: true,
           ),
         );
+        if (visibleWorkers.length >= OrchestratorRunningBar.maxVisibleIcons) {
+          break;
+        }
+      }
+    }
+    // Fill remaining badge slots with inactive (non-killed) teammates rendered
+    // dimmed behind the active workers: waiting first, then stopped, newest first.
+    if (visibleWorkers.length < OrchestratorRunningBar.maxVisibleIcons) {
+      for (final targetStatus in const [
+        OrchestratorLiveStatus.waiting,
+        OrchestratorLiveStatus.stopped,
+      ]) {
+        for (var i = snapshot.members.length - 1; i >= 0; i--) {
+          final m = snapshot.members[i];
+          if (m.status != targetStatus) continue;
+          visibleWorkers.add(
+            _RunningWorkerBadge(
+              name: m.name,
+              kernelId: resolveOrchestratorAgentKernelId(
+                agent: m.agent,
+                model: m.model,
+              ),
+              isRunning: false,
+            ),
+          );
+          if (visibleWorkers.length >= OrchestratorRunningBar.maxVisibleIcons) {
+            break;
+          }
+        }
         if (visibleWorkers.length >= OrchestratorRunningBar.maxVisibleIcons) {
           break;
         }
@@ -493,8 +535,8 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.end,
                     style: TextStyle(
-                      color: AppColors.textFaint,
-                      fontSize: 11.5,
+                      color: AppColors.textMuted,
+                      fontSize: DockBar.fontSize,
                     ),
                   ),
                 ),
@@ -598,7 +640,7 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
                     softWrap: false,
                     style: TextStyle(
                       color: AppColors.caution,
-                      fontSize: 11.5,
+                      fontSize: DockBar.fontSize,
                       fontWeight: FontWeight.w500,
                       fontFeatures: const [FontFeature.tabularFigures()],
                     ),
@@ -624,7 +666,7 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
               child: Icon(
                 Codicons.chevronRight,
                 size: 13.5,
-                color: hovered ? AppColors.textMuted : AppColors.textFaint,
+                color: hovered ? AppColors.text : AppColors.textMuted,
               ),
             ),
             priority: 0,
@@ -677,6 +719,7 @@ class _KernelBadgeStack extends StatelessWidget {
                   child: _AnimatedKernelBadge(
                     index: i,
                     kernelId: worker.kernelId,
+                    isRunning: worker.isRunning,
                     cutoutColor: cutoutColor,
                   ),
                 )
@@ -688,6 +731,7 @@ class _KernelBadgeStack extends StatelessWidget {
                   child: _AnimatedKernelBadge(
                     index: i,
                     kernelId: worker.kernelId,
+                    isRunning: worker.isRunning,
                     cutoutColor: cutoutColor,
                   ),
                 ),
@@ -712,12 +756,18 @@ class _AnimatedKernelBadge extends StatefulWidget {
   const _AnimatedKernelBadge({
     required this.index,
     required this.kernelId,
+    required this.isRunning,
     required this.cutoutColor,
   });
 
   final int index;
   final String kernelId;
+  final bool isRunning;
   final Color cutoutColor;
+
+  /// Opacity applied to non-running teammate icons so active running badges
+  /// stay visually prominent while the stack stays richly populated.
+  static const double inactiveIconOpacity = 0.42;
 
   @override
   State<_AnimatedKernelBadge> createState() => _AnimatedKernelBadgeState();
@@ -779,11 +829,13 @@ class _AnimatedKernelBadgeState extends State<_AnimatedKernelBadge>
 
   @override
   Widget build(BuildContext context) {
+    final active = widget.isRunning;
     final fill = Color.alphaBlend(
-      AppColors.text.withValues(alpha: 0.08),
+      AppColors.text.withValues(alpha: active ? 0.08 : 0.04),
       widget.cutoutColor,
     );
-    final outline = AppColors.text.withValues(alpha: 0.14);
+    final outline = AppColors.text.withValues(alpha: active ? 0.14 : 0.08);
+    final iconOpacity = active ? 1.0 : _AnimatedKernelBadge.inactiveIconOpacity;
 
     return FadeTransition(
       opacity: _progress,
@@ -809,9 +861,13 @@ class _AnimatedKernelBadgeState extends State<_AnimatedKernelBadge>
               ),
               clipBehavior: Clip.antiAlias,
               alignment: Alignment.center,
-              child: OrchestratorKernelIcon(
-                kernelId: widget.kernelId,
-                size: _KernelBadgeStack.iconSize,
+              child: AnimatedOpacity(
+                duration: const Duration(milliseconds: 180),
+                opacity: iconOpacity,
+                child: OrchestratorKernelIcon(
+                  kernelId: widget.kernelId,
+                  size: _KernelBadgeStack.iconSize,
+                ),
               ),
             ),
           ),

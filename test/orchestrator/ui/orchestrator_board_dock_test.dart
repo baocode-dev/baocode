@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/chat/panels/panel_card.dart' show DockBar;
 import 'package:baocode/chat/session_links.dart';
 import 'package:baocode/chat/widgets/agent_message_block.dart'
     show ChatKernelAvatar;
@@ -2690,6 +2691,137 @@ void main() {
           find.byKey(const ValueKey('orchestrator-running-alert-label')),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      'OrchestratorRunningBar fills remaining badge slots up to maxVisibleIcons with dimmed inactive teammates while keeping overflow scoped to running workers',
+      (tester) async {
+        final host = _TestHostDelegate();
+        final runtime = OrchestratorRuntime(
+          runtimeId: 'rt-inactive-badges',
+          sessionId: 'coord-inactive-badges',
+          host: host,
+          boardStore: OrchestratorBoardStore(
+            storage: MemoryOrchestratorBoardStorage(),
+          ),
+          clock: () => DateTime.utc(2026, 12, 30, 12, 0),
+        );
+        addTearDown(runtime.dispose);
+        runtime.restoreEnabled(true);
+        await runtime.setTitle('多成员堆叠展示');
+
+        await runtime.recordSpawn(
+          name: 'stopped-old',
+          sessionId: 's-old',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          brief: 'old',
+        );
+        await runtime.recordSpawn(
+          name: 'stopped-new',
+          sessionId: 's-new',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'new',
+        );
+        await runtime.recordSpawn(
+          name: 'waiting-1',
+          sessionId: 's-wait',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          brief: 'wait',
+        );
+        await runtime.recordSpawn(
+          name: 'killed-1',
+          sessionId: 's-killed',
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: 'killed',
+        );
+        await runtime.recordKill('killed-1', reason: 'done');
+        await runtime.recordSpawn(
+          name: 'active-1',
+          sessionId: 's-act',
+          agent: 'antigravity',
+          model: 'gemini-4-neon',
+          brief: 'active',
+        );
+
+        host.setProbe(
+          'waiting-1',
+          const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+        );
+        host.setProbe(
+          'active-1',
+          const OrchestratorLiveProbe(isOpen: true, isStreaming: true),
+        );
+        runtime.notifyLiveChanged();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            locale: const Locale('zh'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: Scaffold(
+              body: SizedBox(
+                width: 600,
+                child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+              ),
+            ),
+          ),
+        );
+        await _settleDock(tester);
+
+        // 1 active + 1 waiting + 2 stopped (newest first) = 4 icons, killed excluded,
+        // and no "+N" overflow since all running workers fit in the 4 slots.
+        final activeBadge = find.byKey(
+          const ValueKey('orchestrator-running-badge-active-1'),
+        );
+        final waitingBadge = find.byKey(
+          const ValueKey('orchestrator-running-badge-waiting-1'),
+        );
+        final stoppedNewBadge = find.byKey(
+          const ValueKey('orchestrator-running-badge-stopped-new'),
+        );
+        final stoppedOldBadge = find.byKey(
+          const ValueKey('orchestrator-running-badge-stopped-old'),
+        );
+        expect(activeBadge, findsOneWidget);
+        expect(waitingBadge, findsOneWidget);
+        expect(stoppedNewBadge, findsOneWidget);
+        expect(stoppedOldBadge, findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-badge-killed-1')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-overflow')),
+          findsNothing,
+        );
+        expect(find.text('1 个在运行'), findsOneWidget);
+
+        // Active badge stays vivid (opacity 1.0), inactive teammates are dimmed (< 1.0).
+        double opacityOf(Finder badge) => tester
+            .widget<AnimatedOpacity>(
+              find.descendant(
+                of: badge,
+                matching: find.byType(AnimatedOpacity),
+              ),
+            )
+            .opacity;
+        expect(opacityOf(activeBadge), 1.0);
+        expect(opacityOf(waitingBadge), lessThan(0.6));
+        expect(opacityOf(stoppedNewBadge), lessThan(0.6));
+        expect(opacityOf(stoppedOldBadge), lessThan(0.6));
+
+        // Right-side title typography matches ActivityStrip's running status.
+        final titleText = tester.widget<Text>(
+          find.byKey(const ValueKey('orchestrator-running-title')),
+        );
+        expect(titleText.style?.fontSize, DockBar.fontSize);
+        expect(titleText.style?.color, AppColors.textMuted);
       },
     );
   });
