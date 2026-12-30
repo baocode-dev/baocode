@@ -17493,4 +17493,24 @@ class AppLocalizationsEn extends AppLocalizations {
   String pluginsCommentsPostFailed(String error) {
     return 'Failed to post comment: $error';
   }
+
+  @override
+  String get orchestratorGraphScopeActive => 'Active';
+
+  @override
+  String get orchestratorGraphScopeAll => 'All';
+
+  @override
+  String get orchestratorGraphOverview => 'Overview';
+
+  @override
+  String get orchestratorGraphFocus => 'Focus';
+
+  @override
+  String get orchestratorGraphReset => 'Reset';
+
+  @override
+  String orchestratorGraphArchiveSection(int count) {
+    return 'Archived · $count';
+  }
 }

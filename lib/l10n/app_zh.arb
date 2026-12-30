@@ -4719,5 +4719,11 @@
   "pluginsCommentsReauthRequired": "GitHub 登录已过期，请重新登录后再发表评论。",
   "pluginsCommentsRateLimited": "GitHub API 请求受限，请稍后重试或前往 GitHub 查看。",
   "pluginsCommentsLoadFailed": "加载评论失败：{error}",
-  "pluginsCommentsPostFailed": "发表评论失败：{error}"
+  "pluginsCommentsPostFailed": "发表评论失败：{error}",
+  "orchestratorGraphScopeActive": "活跃",
+  "orchestratorGraphScopeAll": "全部",
+  "orchestratorGraphOverview": "全景",
+  "orchestratorGraphFocus": "聚焦",
+  "orchestratorGraphReset": "复位",
+  "orchestratorGraphArchiveSection": "历史归档 · {count}"
 }

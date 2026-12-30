@@ -13,6 +13,7 @@ import '../../chat/widgets/edge_fade_mask.dart';
 import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/pixel_loader.dart';
 import '../../kernel/plugins/plugin_model_ref.dart' show parsePluginModelRef;
+import '../../l10n/l10n.dart';
 import '../../models/model_provider.dart' show parseModelRef;
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
@@ -183,6 +184,16 @@ class OrchestratorGraphView extends StatefulWidget {
           .length ??
       0;
 
+  /// Current camera transform matrix; exposed for camera reset regression tests.
+  @visibleForTesting
+  static Matrix4 debugCameraMatrixFor(State state) =>
+      (state as _OrchestratorGraphViewState)._camera.value.clone();
+
+  /// Current localized archive section divider label painted on canvas.
+  @visibleForTesting
+  static String? debugArchiveDividerLabelFor(State state) =>
+      (state as _OrchestratorGraphViewState)._lastArchiveDividerLabel;
+
   @override
   State<OrchestratorGraphView> createState() => _OrchestratorGraphViewState();
 }
@@ -221,16 +232,15 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     PointerDeviceKind.invertedStylus,
   };
 
-  final TransformationController _camera = TransformationController();
+  TransformationController _camera = TransformationController();
   final GlobalKey _viewportKey = GlobalKey();
-  final ValueNotifier<String?> _hoveredNodeNotifier = ValueNotifier<String?>(
-    null,
-  );
+  ValueNotifier<String?> _hoveredNodeNotifier = ValueNotifier<String?>(null);
   final ValueNotifier<int> _visibleNodesVersion = ValueNotifier<int>(0);
-  late final Listenable _edgesRepaint = Listenable.merge([
+  late Listenable _edgesRepaint = Listenable.merge([
     _camera,
     _hoveredNodeNotifier,
   ]);
+  final List<ChangeNotifier> _pendingDisposals = <ChangeNotifier>[];
   final _EdgeCountTextCache _edgeCountTextCache = _EdgeCountTextCache();
 
   final Map<String, Offset> _dragOffsets = <String, Offset>{};
@@ -244,7 +254,9 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   /// Explicit user choice for Active-only (`true`) vs All (`false`), or `null`
   /// to follow automatic multi-scale focus.
   bool? _userActiveOnlyOverride;
+  bool _hasResolvedInitialScope = false;
   bool _lastEffectiveActiveOnly = false;
+  String? _lastArchiveDividerLabel;
 
   _GraphModel? _cachedModel;
   OrchestratorSnapshot? _cachedSnapshot;
@@ -271,6 +283,35 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   // ONLY when the visible set actually changes).
   List<String> _visibleNodeCanonicals = const <String>[];
 
+  void _scheduleDispose(ChangeNotifier old) {
+    _pendingDisposals.add(old);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_pendingDisposals.remove(old)) {
+        old.dispose();
+      }
+    });
+  }
+
+  /// Build-safe camera reset: swaps in a fresh identity controller instead of
+  /// mutating the mounted controller's `.value` synchronously during
+  /// `didUpdateWidget` / `build` (which would notify child listeners such as
+  /// `InteractiveViewer` / `ValueListenableBuilder` mid-build).
+  void _replaceCameraController({bool clearHover = false}) {
+    final oldCamera = _camera;
+    oldCamera.removeListener(_onCameraChanged);
+    _camera = TransformationController();
+    _camera.addListener(_onCameraChanged);
+    _scheduleDispose(oldCamera);
+
+    if (clearHover && _hoveredNodeNotifier.value != null) {
+      final oldHover = _hoveredNodeNotifier;
+      _hoveredNodeNotifier = ValueNotifier<String?>(null);
+      _scheduleDispose(oldHover);
+    }
+
+    _edgesRepaint = Listenable.merge([_camera, _hoveredNodeNotifier]);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -282,13 +323,13 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.boardKey, widget.boardKey)) {
       _userActiveOnlyOverride = null;
+      _hasResolvedInitialScope = false;
       _dragOffsets.clear();
       _draggingNodeCanonical = null;
       _dragStartScenePos = null;
       _dragInitialOffset = Offset.zero;
       _dragRevision += 1;
-      _camera.value = Matrix4.identity();
-      _hoveredNodeNotifier.value = null;
+      _replaceCameraController(clearHover: true);
     }
   }
 
@@ -297,6 +338,10 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     _camera.removeListener(_onCameraChanged);
     _camera.dispose();
     _hoveredNodeNotifier.dispose();
+    for (final old in _pendingDisposals) {
+      old.dispose();
+    }
+    _pendingDisposals.clear();
     _visibleNodesVersion.dispose();
     _edgeCountTextCache.dispose();
     super.dispose();
@@ -317,10 +362,11 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         _userActiveOnlyOverride == activeOnly) {
       return;
     }
-    _camera.value = Matrix4.identity();
-    _hoveredNodeNotifier.value = null;
     setState(() {
       _userActiveOnlyOverride = activeOnly;
+      _lastEffectiveActiveOnly = activeOnly;
+      _hasResolvedInitialScope = true;
+      _replaceCameraController(clearHover: true);
     });
   }
 
@@ -1464,7 +1510,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
           y: cursorY + archiveSectionGap * 0.52,
           left: divLeft,
           right: divLeft + histBlockW,
-          label: '历史归档 · ${orderedHistorical.length}',
+          count: orderedHistorical.length,
         );
         cursorY += archiveSectionGap;
       }
@@ -1525,10 +1571,16 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
 
     final graphW = math.max(1.0, maxX - minX);
     final graphH = math.max(1.0, maxY - minY);
-    final padX = viewport.width < 420 ? 18.0 : 28.0;
-    final padY = viewport.height < 180 ? 14.0 : 22.0;
-    final availW = math.max(120.0, viewport.width - padX * 2);
-    final availH = math.max(72.0, viewport.height - padY * 2);
+    final padX = math.min(
+      viewport.width * 0.12,
+      viewport.width < 420 ? 18.0 : 28.0,
+    );
+    final padY = math.min(
+      viewport.height * 0.12,
+      viewport.height < 180 ? 14.0 : 22.0,
+    );
+    final availW = math.max(16.0, viewport.width - padX * 2);
+    final availH = math.max(16.0, viewport.height - padY * 2);
 
     final overviewFitScale = math
         .min(1.0, math.min(availW / graphW, availH / graphH))
@@ -1914,6 +1966,15 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       final fallback = -toSide.normal;
       final dir = tangent.distance > 0.001 ? tangent : fallback;
       final arrowAngle = math.atan2(dir.dy, dir.dx);
+      const arrowSpread = 0.50;
+      final arrowWing1 = Offset(
+        -math.cos(arrowAngle - arrowSpread),
+        -math.sin(arrowAngle - arrowSpread),
+      );
+      final arrowWing2 = Offset(
+        -math.cos(arrowAngle + arrowSpread),
+        -math.sin(arrowAngle + arrowSpread),
+      );
       final mid = _cubicMidpoint(start, c1, c2, tip);
       final dashedOnly = edge.directCount == 0 && edge.viaAllCount > 0;
       final baseWeight = dashedOnly
@@ -1942,7 +2003,8 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
           c1: c1,
           c2: c2,
           mid: mid,
-          arrowAngle: arrowAngle,
+          arrowWing1: arrowWing1,
+          arrowWing2: arrowWing2,
           dashedOnly: dashedOnly,
           baseWeight: baseWeight,
           touchesActive: touchesActive,
@@ -1959,12 +2021,23 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   Widget build(BuildContext context) {
     final model = _getModel();
     final activeOnly = _resolveActiveOnly(model);
+    if (_hasResolvedInitialScope && activeOnly != _lastEffectiveActiveOnly) {
+      // Auto-flip between Active-only and All (e.g. crossing the historical
+      // threshold or last active worker stopping): safely reset camera to
+      // identity without notifying mounted listeners during build.
+      _replaceCameraController(clearHover: true);
+    }
+    _hasResolvedInitialScope = true;
     _lastEffectiveActiveOnly = activeOnly;
     final showScopeToggle =
         model.activeWorkerCount > 0 && model.historicalWorkerCount > 0;
     final totalWorkerCount =
         model.activeWorkerCount + model.historicalWorkerCount;
 
+    final l10n = context.l10n;
+    if (model.nodes.isEmpty) {
+      _lastArchiveDividerLabel = null;
+    }
     final hovered = _hoveredNodeNotifier.value;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final dotColor = AppColors.text.withValues(alpha: isDark ? 0.095 : 0.11);
@@ -1974,14 +2047,20 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
 
     return LayoutBuilder(
       builder: (context, outerConstraints) {
+        if ((outerConstraints.maxHeight.isFinite &&
+                outerConstraints.maxHeight <= 0) ||
+            (outerConstraints.maxWidth.isFinite &&
+                outerConstraints.maxWidth <= 0)) {
+          return const SizedBox.shrink();
+        }
         final expandCanvas =
             widget.fillHeight && outerConstraints.maxHeight.isFinite;
         final double boundedCanvasHeight = outerConstraints.maxHeight.isFinite
-            ? math.min(
-                _preferredCanvasHeight,
-                math.max(96.0, outerConstraints.maxHeight),
-              )
+            ? outerConstraints.maxHeight.clamp(0.0, _preferredCanvasHeight)
             : _preferredCanvasHeight;
+        final effectiveOuterHeight = expandCanvas
+            ? outerConstraints.maxHeight
+            : boundedCanvasHeight;
 
         final Widget canvasChild = model.nodes.isEmpty
             ? Stack(
@@ -2013,14 +2092,16 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
               )
             : LayoutBuilder(
                 builder: (context, constraints) {
-                  final viewport = Size(
-                    constraints.maxWidth.isFinite
-                        ? constraints.maxWidth
-                        : 480.0,
-                    constraints.maxHeight.isFinite
-                        ? math.max(96.0, constraints.maxHeight)
-                        : boundedCanvasHeight,
-                  );
+                  final vw = constraints.maxWidth.isFinite
+                      ? constraints.maxWidth
+                      : 480.0;
+                  final vh = constraints.maxHeight.isFinite
+                      ? constraints.maxHeight
+                      : boundedCanvasHeight;
+                  if (vw <= 0 || vh <= 0) {
+                    return const SizedBox.shrink();
+                  }
+                  final viewport = Size(vw, vh);
                   final layout = _getLayout(
                     model,
                     viewport,
@@ -2033,6 +2114,13 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                     viewport,
                   );
 
+                  final archiveDividerLabel = layout.sectionDivider != null
+                      ? l10n.orchestratorGraphArchiveSection(
+                          layout.sectionDivider!.count,
+                        )
+                      : null;
+                  _lastArchiveDividerLabel = archiveDividerLabel;
+
                   if (hovered != null && !layout.rects.containsKey(hovered)) {
                     WidgetsBinding.instance.addPostFrameCallback((_) {
                       if (mounted && _hoveredNodeNotifier.value == hovered) {
@@ -2044,6 +2132,11 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                   final minUserScale = _minUserScaleFor(layout);
                   final canToggleOverview =
                       layout.overviewFitScale < layout.fitScale - 0.03;
+                  final showFloatingControls = viewport.width >= 96.0;
+                  final showTopScopeToggle =
+                      showScopeToggle &&
+                      showFloatingControls &&
+                      viewport.height >= 64.0;
 
                   return ClipRect(
                     child: Stack(
@@ -2080,6 +2173,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                   edges: layout.visibleEdges,
                                   preparedEdges: layout.preparedEdges,
                                   sectionDivider: layout.sectionDivider,
+                                  sectionDividerLabel: archiveDividerLabel,
                                   activeWorkerIds: model.activeWorkerIds,
                                   hoveredNode: _hoveredNodeNotifier,
                                   isDark: isDark,
@@ -2250,14 +2344,16 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                           ),
                         ),
 
-                        // Compact glass top-right scope pill (`活跃 N` / `全部 M`)
+                        // Compact glass top-right scope pill (`Active N` / `All M`)
                         // shown only when both active and historical agents exist.
-                        if (showScopeToggle)
+                        if (showTopScopeToggle)
                           Positioned(
                             top: 8,
                             right: 10,
                             child: _CanvasScopeToggle(
                               activeOnly: activeOnly,
+                              activeLabel: l10n.orchestratorGraphScopeActive,
+                              allLabel: l10n.orchestratorGraphScopeAll,
                               activeCount: model.activeWorkerCount,
                               totalCount: totalWorkerCount,
                               onSelect: _setActiveOnly,
@@ -2265,51 +2361,58 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                           ),
 
                         // Bottom-right unobtrusive zoom, overview fit & reset controls.
-                        Positioned(
-                          right: 10,
-                          bottom: 6,
-                          child: ValueListenableBuilder<Matrix4>(
-                            valueListenable: _camera,
-                            builder: (context, cam, _) {
-                              final userScale = cam.getMaxScaleOnAxis();
-                              final effectiveScale =
-                                  (layout.fitScale * userScale).clamp(
-                                    0.12,
-                                    3.0,
-                                  );
-                              final isDefaultCamera =
-                                  _dragOffsets.isEmpty &&
-                                  (userScale - 1.0).abs() < 0.01 &&
-                                  cam.storage[12].abs() < 0.5 &&
-                                  cam.storage[13].abs() < 0.5;
-                              final inOverview =
-                                  canToggleOverview &&
-                                  _isNearOverviewCamera(cam, layout);
-                              return _CanvasZoomControls(
-                                scale: effectiveScale,
-                                showOverviewFit: canToggleOverview,
-                                inOverview: inOverview,
-                                showReset: !isDefaultCamera,
-                                onToggleOverview: () =>
-                                    _toggleOverviewFit(layout),
-                                onReset: _resetView,
-                              );
-                            },
+                        if (showFloatingControls)
+                          Positioned(
+                            right: 10,
+                            bottom: 6,
+                            child: ValueListenableBuilder<Matrix4>(
+                              valueListenable: _camera,
+                              builder: (context, cam, _) {
+                                final userScale = cam.getMaxScaleOnAxis();
+                                final effectiveScale =
+                                    (layout.fitScale * userScale).clamp(
+                                      0.12,
+                                      3.0,
+                                    );
+                                final isDefaultCamera =
+                                    _dragOffsets.isEmpty &&
+                                    (userScale - 1.0).abs() < 0.01 &&
+                                    cam.storage[12].abs() < 0.5 &&
+                                    cam.storage[13].abs() < 0.5;
+                                final inOverview =
+                                    canToggleOverview &&
+                                    _isNearOverviewCamera(cam, layout);
+                                return _CanvasZoomControls(
+                                  scale: effectiveScale,
+                                  showOverviewFit: canToggleOverview,
+                                  inOverview: inOverview,
+                                  overviewLabel: l10n.orchestratorGraphOverview,
+                                  focusLabel: l10n.orchestratorGraphFocus,
+                                  resetLabel: l10n.orchestratorGraphReset,
+                                  showReset: !isDefaultCamera,
+                                  onToggleOverview: () =>
+                                      _toggleOverviewFit(layout),
+                                  onReset: _resetView,
+                                );
+                              },
+                            ),
                           ),
-                        ),
                       ],
                     ),
                   );
                 },
               );
 
-        final maskedCanvas = EdgeFadeMask(
-          top: true,
-          bottom: false,
-          fadeLength: 24,
-          fadeOffset: 0,
-          child: canvasChild,
-        );
+        final fadeLen = math.min(24.0, effectiveOuterHeight * 0.45);
+        final maskedCanvas = fadeLen >= 4.0
+            ? EdgeFadeMask(
+                top: true,
+                bottom: false,
+                fadeLength: fadeLen,
+                fadeOffset: 0,
+                child: canvasChild,
+              )
+            : canvasChild;
 
         return expandCanvas
             ? SizedBox.expand(child: maskedCanvas)
@@ -2363,13 +2466,13 @@ class _SectionDivider {
     required this.y,
     required this.left,
     required this.right,
-    required this.label,
+    required this.count,
   });
 
   final double y;
   final double left;
   final double right;
-  final String label;
+  final int count;
 
   @override
   bool operator ==(Object other) =>
@@ -2378,10 +2481,10 @@ class _SectionDivider {
           other.y == y &&
           other.left == left &&
           other.right == right &&
-          other.label == label;
+          other.count == count;
 
   @override
-  int get hashCode => Object.hash(y, left, right, label);
+  int get hashCode => Object.hash(y, left, right, count);
 }
 
 /// Chooses non-tangling cardinal `(fromSide, toSide)` ports using binary-
@@ -2566,7 +2669,8 @@ class _PreparedEdge {
     required this.c1,
     required this.c2,
     required this.mid,
-    required this.arrowAngle,
+    required this.arrowWing1,
+    required this.arrowWing2,
     required this.dashedOnly,
     required this.baseWeight,
     required this.touchesActive,
@@ -2583,7 +2687,8 @@ class _PreparedEdge {
   final Offset c1;
   final Offset c2;
   final Offset mid;
-  final double arrowAngle;
+  final Offset arrowWing1;
+  final Offset arrowWing2;
   final bool dashedOnly;
   final double baseWeight;
   final bool touchesActive;
@@ -2593,10 +2698,29 @@ class _PreparedEdge {
 
   Path? _solidPath;
   Path? _dashedPath;
+  double? _cachedArrowHeadLen;
+  Path? _cachedArrowPath;
 
   Path get solidPath => _solidPath ??= (Path()
     ..moveTo(start.dx, start.dy)
     ..cubicTo(c1.dx, c1.dy, c2.dx, c2.dy, tip.dx, tip.dy));
+
+  /// Lazily built open-V arrowhead [Path] cached for the active head length,
+  /// eliminating per-frame trig and `Path` allocations during pan/hover.
+  Path arrowPathFor(double headLen) {
+    final existing = _cachedArrowPath;
+    if (existing != null && _cachedArrowHeadLen == headLen) {
+      return existing;
+    }
+    final p1 = tip + arrowWing1 * headLen;
+    final p2 = tip + arrowWing2 * headLen;
+    final built = Path()
+      ..moveTo(p1.dx, p1.dy)
+      ..lineTo(tip.dx, tip.dy)
+      ..lineTo(p2.dx, p2.dy);
+    _cachedArrowHeadLen = headLen;
+    return _cachedArrowPath = built;
+  }
 
   /// Lazily extracted dashed path built at most once per visible dashed edge.
   Path get dashedPath {
@@ -3109,6 +3233,7 @@ class _GraphEdgesPainter extends CustomPainter {
     required this.edges,
     required this.preparedEdges,
     required this.sectionDivider,
+    required this.sectionDividerLabel,
     required this.activeWorkerIds,
     required this.hoveredNode,
     required this.isDark,
@@ -3130,6 +3255,7 @@ class _GraphEdgesPainter extends CustomPainter {
   final List<_GraphEdgeData> edges;
   final List<_PreparedEdge> preparedEdges;
   final _SectionDivider? sectionDivider;
+  final String? sectionDividerLabel;
   final Set<String> activeWorkerIds;
   final ValueListenable<String?> hoveredNode;
   final bool isDark;
@@ -3160,9 +3286,12 @@ class _GraphEdgesPainter extends CustomPainter {
 
     // Draw subtle archive section divider hairline when present in view.
     if (sectionDivider case final div?) {
-      if (visRect == null ||
-          (div.y >= visRect.top - 24 && div.y <= visRect.bottom + 24)) {
-        _paintSectionDivider(canvas, div);
+      final label = sectionDividerLabel;
+      if (label != null &&
+          label.isNotEmpty &&
+          (visRect == null ||
+              (div.y >= visRect.top - 24 && div.y <= visRect.bottom + 24))) {
+        _paintSectionDivider(canvas, div, label);
       }
     }
 
@@ -3224,17 +3353,31 @@ class _GraphEdgesPainter extends CustomPainter {
       bgStrokeScale = 1.0;
     }
 
+    // Reuse Paint instances across all visible edges to keep pan/hover
+    // allocations minimal on 600+ edge graphs.
+    final edgePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..isAntiAlias = true;
+    final glowPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..isAntiAlias = true;
+    final portFillPaint = Paint()..color = portFillColor;
+    final portStrokePaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.15
+      ..isAntiAlias = true;
+    final pillFillPaint = Paint();
+    final pillBorderPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.85;
+
     void paintPortAnchor(Offset center, Color strokeColor, double radius) {
-      canvas.drawCircle(center, radius, Paint()..color = portFillColor);
-      canvas.drawCircle(
-        center,
-        radius,
-        Paint()
-          ..color = strokeColor
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.15
-          ..isAntiAlias = true,
-      );
+      canvas.drawCircle(center, radius, portFillPaint);
+      portStrokePaint.color = strokeColor;
+      canvas.drawCircle(center, radius, portStrokePaint);
     }
 
     void paintEdge(
@@ -3282,48 +3425,26 @@ class _GraphEdgesPainter extends CustomPainter {
       final drawPath = dashedOnly ? pe.dashedPath : pe.solidPath;
 
       if (highlighted) {
-        final glowPaint = Paint()
+        glowPaint
           ..color = baseHue.withValues(alpha: isDark ? 0.22 : 0.16)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = strokeWidth + 3.2
-          ..strokeCap = StrokeCap.round
-          ..isAntiAlias = true;
+          ..strokeWidth = strokeWidth + 3.2;
         canvas.drawPath(drawPath, glowPaint);
       }
 
-      final paint = Paint()
+      edgePaint
         ..color = color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = strokeWidth
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round
-        ..isAntiAlias = true;
-      canvas.drawPath(drawPath, paint);
+        ..strokeWidth = strokeWidth;
+      canvas.drawPath(drawPath, edgePaint);
 
-      // Draw crisp open-V arrowhead on highlighted, active, and non-dense edges
-      // (and compact arrows on dense peer edges).
+      // Draw crisp open-V arrowhead using cached Path on highlighted, active,
+      // and non-dense edges (and compact arrows on dense peer edges).
       final drawArrow =
           highlighted || activeBoost || !veryDenseGraph || pe.isPeerEdge;
       if (drawArrow) {
         final headLen = highlighted
             ? 6.2
             : (veryDenseGraph && !activeBoost ? 4.2 : 5.4);
-        const spread = 0.50;
-        final tip = pe.tip;
-        final angle = pe.arrowAngle;
-        final p1 = Offset(
-          tip.dx - headLen * math.cos(angle - spread),
-          tip.dy - headLen * math.sin(angle - spread),
-        );
-        final p2 = Offset(
-          tip.dx - headLen * math.cos(angle + spread),
-          tip.dy - headLen * math.sin(angle + spread),
-        );
-        final arrow = Path()
-          ..moveTo(p1.dx, p1.dy)
-          ..lineTo(tip.dx, tip.dy)
-          ..lineTo(p2.dx, p2.dy);
-        canvas.drawPath(arrow, paint);
+        canvas.drawPath(pe.arrowPathFor(headLen), edgePaint);
       }
 
       // Draw precision optical port anchor dots at exact spread attachment
@@ -3352,6 +3473,8 @@ class _GraphEdgesPainter extends CustomPainter {
               ? baseHue
               : (activeBoost && denseGraph ? accentColor : null),
           dimmed: dimmed,
+          fillPaint: pillFillPaint,
+          borderPaint: pillBorderPaint,
         );
       }
     }
@@ -3369,9 +3492,9 @@ class _GraphEdgesPainter extends CustomPainter {
     canvas.restore();
   }
 
-  void _paintSectionDivider(Canvas canvas, _SectionDivider div) {
+  void _paintSectionDivider(Canvas canvas, _SectionDivider div, String label) {
     final tp = textCache.get(
-      div.label,
+      label,
       dividerTextColor.withValues(alpha: isDark ? 0.72 : 0.78),
       10.5,
       weight: FontWeight.w500,
@@ -3395,6 +3518,8 @@ class _GraphEdgesPainter extends CustomPainter {
     String text, {
     required Color? highlightColor,
     required bool dimmed,
+    required Paint fillPaint,
+    required Paint borderPaint,
   }) {
     final textColor = (highlightColor ?? labelTextColor).withValues(
       alpha: dimmed ? 0.30 : 0.92,
@@ -3407,19 +3532,12 @@ class _GraphEdgesPainter extends CustomPainter {
       height: 14.5,
     );
     final rrect = RRect.fromRectAndRadius(pillRect, const Radius.circular(9));
-    canvas.drawRRect(
-      rrect,
-      Paint()..color = labelBgColor.withValues(alpha: dimmed ? 0.55 : 0.96),
+    fillPaint.color = labelBgColor.withValues(alpha: dimmed ? 0.55 : 0.96);
+    canvas.drawRRect(rrect, fillPaint);
+    borderPaint.color = (highlightColor ?? labelBorderColor).withValues(
+      alpha: dimmed ? 0.24 : (highlightColor != null ? 0.55 : 0.72),
     );
-    canvas.drawRRect(
-      rrect,
-      Paint()
-        ..color = (highlightColor ?? labelBorderColor).withValues(
-          alpha: dimmed ? 0.24 : (highlightColor != null ? 0.55 : 0.72),
-        )
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 0.85,
-    );
+    canvas.drawRRect(rrect, borderPaint);
     tp.paint(
       canvas,
       Offset(center.dx - tp.width / 2, center.dy - tp.height / 2),
@@ -3429,7 +3547,8 @@ class _GraphEdgesPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _GraphEdgesPainter oldDelegate) {
     if (identical(oldDelegate, this)) return false;
-    return oldDelegate.isDark != isDark ||
+    return !identical(oldDelegate.camera, camera) ||
+        oldDelegate.isDark != isDark ||
         oldDelegate.accentColor != accentColor ||
         oldDelegate.edgeColor != edgeColor ||
         oldDelegate.portFillColor != portFillColor ||
@@ -3441,6 +3560,7 @@ class _GraphEdgesPainter extends CustomPainter {
         oldDelegate.countFontSize != countFontSize ||
         oldDelegate.fitMatrix != fitMatrix ||
         oldDelegate.sectionDivider != sectionDivider ||
+        oldDelegate.sectionDividerLabel != sectionDividerLabel ||
         (!identical(oldDelegate.activeWorkerIds, activeWorkerIds) &&
             !setEquals(oldDelegate.activeWorkerIds, activeWorkerIds)) ||
         (!identical(oldDelegate.edges, edges) &&
@@ -3455,12 +3575,16 @@ class _GraphEdgesPainter extends CustomPainter {
 class _CanvasScopeToggle extends StatelessWidget {
   const _CanvasScopeToggle({
     required this.activeOnly,
+    required this.activeLabel,
+    required this.allLabel,
     required this.activeCount,
     required this.totalCount,
     required this.onSelect,
   });
 
   final bool activeOnly;
+  final String activeLabel;
+  final String allLabel;
   final int activeCount;
   final int totalCount;
   final ValueChanged<bool> onSelect;
@@ -3486,7 +3610,7 @@ class _CanvasScopeToggle extends StatelessWidget {
         children: [
           _ScopeOption(
             key: const ValueKey('graph-scope-active'),
-            label: '活跃',
+            label: activeLabel,
             count: activeCount,
             selected: activeOnly,
             onTap: () => onSelect(true),
@@ -3494,7 +3618,7 @@ class _CanvasScopeToggle extends StatelessWidget {
           const SizedBox(width: 2),
           _ScopeOption(
             key: const ValueKey('graph-scope-all'),
-            label: '全部',
+            label: allLabel,
             count: totalCount,
             selected: !activeOnly,
             onTap: () => onSelect(false),
@@ -3585,6 +3709,9 @@ class _CanvasZoomControls extends StatelessWidget {
     required this.scale,
     required this.showOverviewFit,
     required this.inOverview,
+    required this.overviewLabel,
+    required this.focusLabel,
+    required this.resetLabel,
     required this.showReset,
     required this.onToggleOverview,
     required this.onReset,
@@ -3593,6 +3720,9 @@ class _CanvasZoomControls extends StatelessWidget {
   final double scale;
   final bool showOverviewFit;
   final bool inOverview;
+  final String overviewLabel;
+  final String focusLabel;
+  final String resetLabel;
   final bool showReset;
   final VoidCallback onToggleOverview;
   final VoidCallback onReset;
@@ -3638,7 +3768,7 @@ class _CanvasZoomControls extends StatelessWidget {
                     ),
                     const SizedBox(width: 2.5),
                     Text(
-                      inOverview ? '聚焦' : '全景',
+                      inOverview ? focusLabel : overviewLabel,
                       style: TextStyle(
                         color: hovered
                             ? AppColors.textPrimary
@@ -3675,7 +3805,7 @@ class _CanvasZoomControls extends StatelessWidget {
                     ),
                     const SizedBox(width: 2.5),
                     Text(
-                      '复位',
+                      resetLabel,
                       style: TextStyle(
                         color: hovered
                             ? AppColors.textPrimary

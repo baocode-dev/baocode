@@ -11012,5 +11012,18 @@
         "type": "String"
       }
     }
+  },
+  "orchestratorGraphScopeActive": "Active",
+  "orchestratorGraphScopeAll": "All",
+  "orchestratorGraphOverview": "Overview",
+  "orchestratorGraphFocus": "Focus",
+  "orchestratorGraphReset": "Reset",
+  "orchestratorGraphArchiveSection": "Archived · {count}",
+  "@orchestratorGraphArchiveSection": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   }
 }

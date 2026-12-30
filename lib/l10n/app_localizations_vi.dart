@@ -17481,4 +17481,24 @@ class AppLocalizationsVi extends AppLocalizations {
   String pluginsCommentsPostFailed(String error) {
     return 'Không thể gửi bình luận: $error';
   }
+
+  @override
+  String get orchestratorGraphScopeActive => 'Đang hoạt động';
+
+  @override
+  String get orchestratorGraphScopeAll => 'Tất cả';
+
+  @override
+  String get orchestratorGraphOverview => 'Tổng quan';
+
+  @override
+  String get orchestratorGraphFocus => 'Tập trung';
+
+  @override
+  String get orchestratorGraphReset => 'Đặt lại';
+
+  @override
+  String orchestratorGraphArchiveSection(int count) {
+    return 'Đã lưu trữ · $count';
+  }
 }

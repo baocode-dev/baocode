@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/orchestrator/orchestrator_board.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_graph_view.dart';
 import 'package:baocode/theme/app_theme.dart';
@@ -43,10 +44,18 @@ Widget _wrapGraph(
   double height = 520,
   bool fillHeight = true,
   Object? boardKey,
+  Locale? locale,
   ValueChanged<String>? onTapNode,
 }) {
   return MaterialApp(
     theme: buildAppTheme(),
+    locale: locale,
+    localizationsDelegates: locale != null
+        ? AppLocalizations.localizationsDelegates
+        : null,
+    supportedLocales: locale != null
+        ? AppLocalizations.supportedLocales
+        : const [Locale('en')],
     home: Scaffold(
       body: SizedBox(
         width: width,
@@ -809,6 +818,417 @@ void main() {
         await _pumpFrames(tester);
         expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isFalse);
         expect(OrchestratorGraphView.debugNodeRectsFor(state).length, 16);
+      },
+    );
+
+    testWidgets(
+      'P0 regression: switching boardKey after pan/overview/hover resets camera safely without setState-during-build error',
+      (tester) async {
+        final boardA = Object();
+        final boardB = Object();
+        final snapA = _buildScreenshotScaleSnapshot();
+        final snapB = OrchestratorSnapshot(
+          title: 'Board B',
+          head: 2,
+          members: [
+            OrchestratorMemberView(
+              name: 'b-worker',
+              agent: 'codex',
+              agentLabel: 'Codex',
+              status: OrchestratorLiveStatus.working,
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(_wrapGraph(snapA, boardKey: boardA));
+        await _pumpFrames(tester);
+
+        final state = tester.state(find.byType(OrchestratorGraphView));
+        // Switch to All -> enter Overview (camera != identity) -> pan slightly -> hover node.
+        await tester.tap(find.byKey(const ValueKey('graph-scope-all')));
+        await _pumpFrames(tester);
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await _pumpFrames(tester);
+        expect(
+          OrchestratorGraphView.debugCameraMatrixFor(state),
+          isNot(equals(Matrix4.identity())),
+        );
+
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(mouse.removePointer);
+        await mouse.addPointer(location: Offset.zero);
+        await mouse.moveTo(
+          tester.getCenter(
+            find.byKey(const ValueKey('graph-node-coordinator')),
+          ),
+        );
+        await tester.pump();
+        expect(OrchestratorGraphView.debugHoveredNodeFor(state), 'coordinator');
+
+        // Switch boardKey mid-tree update -> MUST throw zero FlutterError and
+        // reset camera & hover cleanly on the same frame.
+        await tester.pumpWidget(_wrapGraph(snapB, boardKey: boardB));
+        await _pumpFrames(tester);
+        expect(tester.takeException(), isNull);
+        expect(
+          OrchestratorGraphView.debugCameraMatrixFor(state),
+          equals(Matrix4.identity()),
+        );
+        expect(OrchestratorGraphView.debugHoveredNodeFor(state), isNull);
+        expect(
+          find.byKey(const ValueKey('graph-node-b-worker')),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets(
+      'P1 regression: auto-flipping activeOnly (crossing threshold or last active stopping) safely resets non-identity camera without crashing',
+      (tester) async {
+        final boardKey = Object();
+        OrchestratorSnapshot buildSnap({
+          required int histCount,
+          required bool activeAlive,
+        }) => OrchestratorSnapshot(
+          title: 'Auto-flip camera guard',
+          head: histCount + 2,
+          members: [
+            for (var i = 1; i <= histCount; i++)
+              OrchestratorMemberView(
+                name: 'h-${i.toString().padLeft(2, '0')}',
+                agent: 'codex',
+                agentLabel: 'Codex',
+                status: OrchestratorLiveStatus.stopped,
+                taskDone: true,
+                lastPostSeq: i,
+              ),
+            OrchestratorMemberView(
+              name: 'live-worker',
+              agent: 'antigravity',
+              agentLabel: 'Antigravity',
+              status: activeAlive
+                  ? OrchestratorLiveStatus.working
+                  : OrchestratorLiveStatus.stopped,
+              lastPostSeq: histCount + 1,
+            ),
+          ],
+        );
+
+        // Start with 11 historical + 1 active -> below threshold (All mode),
+        // large enough at compact height to enable Overview toggle.
+        await tester.pumpWidget(
+          _wrapGraph(
+            buildSnap(histCount: 11, activeAlive: true),
+            width: 460,
+            height: 360,
+            boardKey: boardKey,
+          ),
+        );
+        await _pumpFrames(tester);
+        final state = tester.state(find.byType(OrchestratorGraphView));
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isFalse);
+
+        // Enter Overview so camera scale != 1.0 & translation != 0.
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await _pumpFrames(tester);
+        expect(
+          OrchestratorGraphView.debugCameraMatrixFor(state),
+          isNot(equals(Matrix4.identity())),
+        );
+
+        // Adding 12th historical worker triggers auto-flip All -> Active-only.
+        await tester.pumpWidget(
+          _wrapGraph(
+            buildSnap(histCount: 12, activeAlive: true),
+            width: 460,
+            height: 360,
+            boardKey: boardKey,
+          ),
+        );
+        await _pumpFrames(tester);
+        expect(tester.takeException(), isNull);
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isTrue);
+        expect(
+          OrchestratorGraphView.debugCameraMatrixFor(state),
+          equals(Matrix4.identity()),
+        );
+
+        // Pan camera off-identity while in Active-only, then stop the last
+        // active worker to trigger auto-flip Active-only -> All.
+        final viewport = tester.getRect(find.byType(InteractiveViewer));
+        await tester.dragFrom(
+          Offset(viewport.left + 12, viewport.top + 12),
+          const Offset(90, 60),
+        );
+        await _pumpFrames(tester);
+        expect(
+          OrchestratorGraphView.debugCameraMatrixFor(state),
+          isNot(equals(Matrix4.identity())),
+        );
+
+        await tester.pumpWidget(
+          _wrapGraph(
+            buildSnap(histCount: 12, activeAlive: false),
+            width: 460,
+            height: 360,
+            boardKey: boardKey,
+          ),
+        );
+        await _pumpFrames(tester);
+        expect(tester.takeException(), isNull);
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isFalse);
+        expect(
+          OrchestratorGraphView.debugCameraMatrixFor(state),
+          equals(Matrix4.identity()),
+        );
+      },
+    );
+
+    testWidgets(
+      'P1 regression: renders localized en/vi/zh labels and refreshes archive divider dynamically on locale switch without layout recompute',
+      (tester) async {
+        final boardKey = Object();
+        final snap = OrchestratorSnapshot(
+          title: 'L10n graph',
+          head: 50,
+          members: [
+            for (var i = 1; i <= 36; i++)
+              OrchestratorMemberView(
+                name: 'hist-$i',
+                agent: 'codex',
+                agentLabel: 'Codex',
+                status: OrchestratorLiveStatus.stopped,
+                taskDone: true,
+                lastPostSeq: i,
+              ),
+            OrchestratorMemberView(
+              name: 'active-1',
+              agent: 'antigravity',
+              agentLabel: 'Antigravity',
+              status: OrchestratorLiveStatus.working,
+              lastPostSeq: 40,
+            ),
+            OrchestratorMemberView(
+              name: 'active-2',
+              agent: 'codex',
+              agentLabel: 'Codex',
+              status: OrchestratorLiveStatus.waiting,
+              lastPostSeq: 41,
+            ),
+          ],
+        );
+
+        // 1. English locale.
+        await tester.pumpWidget(
+          _wrapGraph(snap, locale: const Locale('en'), boardKey: boardKey),
+        );
+        await _pumpFrames(tester);
+        final state = tester.state(find.byType(OrchestratorGraphView));
+        expect(find.text('Active'), findsOneWidget);
+        expect(find.text('All'), findsOneWidget);
+
+        // Switch to All -> check Overview / Focus / Reset & archive divider.
+        await tester.tap(find.byKey(const ValueKey('graph-scope-all')));
+        await _pumpFrames(tester);
+        expect(find.text('Overview'), findsOneWidget);
+        expect(
+          OrchestratorGraphView.debugArchiveDividerLabelFor(state),
+          'Archived · 36',
+        );
+
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await _pumpFrames(tester);
+        expect(find.text('Focus'), findsOneWidget);
+        expect(find.text('Reset'), findsOneWidget);
+
+        // 2. Hot-switch to Vietnamese locale -> labels & archive divider update
+        //    immediately with ZERO extra layout recomputes!
+        final layoutsBeforeLocaleSwitch =
+            OrchestratorGraphView.debugLayoutComputeCount;
+        await tester.pumpWidget(
+          _wrapGraph(snap, locale: const Locale('vi'), boardKey: boardKey),
+        );
+        await _pumpFrames(tester);
+        expect(find.text('Đang hoạt động'), findsOneWidget);
+        expect(find.text('Tất cả'), findsOneWidget);
+        expect(find.text('Tập trung'), findsOneWidget);
+        expect(find.text('Đặt lại'), findsOneWidget);
+        expect(
+          OrchestratorGraphView.debugArchiveDividerLabelFor(state),
+          'Đã lưu trữ · 36',
+        );
+        expect(
+          OrchestratorGraphView.debugLayoutComputeCount,
+          layoutsBeforeLocaleSwitch,
+        );
+
+        // Reset back to Focused view to verify Vietnamese "Tổng quan" label.
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await _pumpFrames(tester);
+        expect(find.text('Tổng quan'), findsOneWidget);
+
+        // 3. Hot-switch to Chinese locale -> verifies zh labels & divider too.
+        await tester.pumpWidget(
+          _wrapGraph(snap, locale: const Locale('zh'), boardKey: boardKey),
+        );
+        await _pumpFrames(tester);
+        expect(find.text('活跃'), findsOneWidget);
+        expect(find.text('全部'), findsOneWidget);
+        expect(find.text('全景'), findsOneWidget);
+        expect(
+          OrchestratorGraphView.debugArchiveDividerLabelFor(state),
+          '历史归档 · 36',
+        );
+      },
+    );
+
+    testWidgets(
+      'P2 regression: manual All override persists across new messages, new historical members, and status ticks; empty, single-node, and tiny viewports (maxHeight 40 / 0) never overflow or produce NaN',
+      (tester) async {
+        final ts = DateTime.utc(2026, 12, 30, 12, 0);
+        final boardKey = Object();
+
+        OrchestratorSnapshot makeBoard({
+          required int histCount,
+          required bool liveWorking,
+          int msgCount = 1,
+        }) => OrchestratorSnapshot(
+          title: 'Sticky All test',
+          head: histCount + msgCount,
+          members: [
+            for (var i = 1; i <= histCount; i++)
+              OrchestratorMemberView(
+                name: 'hist-$i',
+                agent: 'codex',
+                agentLabel: 'Codex',
+                status: OrchestratorLiveStatus.stopped,
+                taskDone: true,
+                lastPostSeq: i,
+              ),
+            OrchestratorMemberView(
+              name: 'live-1',
+              agent: 'antigravity',
+              agentLabel: 'Antigravity',
+              status: liveWorking
+                  ? OrchestratorLiveStatus.working
+                  : OrchestratorLiveStatus.waiting,
+              lastPostSeq: histCount + msgCount,
+            ),
+          ],
+          messages: [
+            for (var m = 1; m <= msgCount; m++)
+              OrchestratorBoardMessage(
+                seq: m,
+                ts: ts.add(Duration(seconds: m)),
+                from: 'live-1',
+                text: '@指挥官 update $m',
+                mentions: const [orchestratorCoordinatorName],
+              ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          _wrapGraph(
+            makeBoard(histCount: 14, liveWorking: true),
+            boardKey: boardKey,
+          ),
+        );
+        await _pumpFrames(tester);
+        final state = tester.state(find.byType(OrchestratorGraphView));
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isTrue);
+
+        // User manually picks All.
+        await tester.tap(find.byKey(const ValueKey('graph-scope-all')));
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isFalse);
+
+        // Push new message, add 15th historical member, and flip working->waiting:
+        // manual All choice MUST stay sticky and never snap back to Active.
+        await tester.pumpWidget(
+          _wrapGraph(
+            makeBoard(histCount: 15, liveWorking: false, msgCount: 3),
+            boardKey: boardKey,
+          ),
+        );
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugIsActiveOnlyFor(state), isFalse);
+        expect(OrchestratorGraphView.debugNodeRectsFor(state).length, 17);
+
+        // Edge cases: 0 nodes, 1 node, tiny bounded heights (40px & 0px),
+        // and narrow viewport (60x40) with fillHeight: false.
+        final emptySnap = OrchestratorSnapshot.empty;
+        final coordOnlySnap = OrchestratorSnapshot(
+          title: 'Coordinator Only',
+          head: 1,
+          messages: [
+            OrchestratorBoardMessage(
+              seq: 1,
+              ts: ts,
+              from: orchestratorCoordinatorName,
+              text: 'booting',
+            ),
+          ],
+        );
+        final singleWorkerSnap = OrchestratorSnapshot(
+          title: 'Solo',
+          head: 1,
+          members: [
+            OrchestratorMemberView(
+              name: 'only-one',
+              agent: 'codex',
+              agentLabel: 'Codex',
+              status: OrchestratorLiveStatus.working,
+            ),
+          ],
+        );
+
+        for (final (snap, w, h) in [
+          (emptySnap, 480.0, 200.0),
+          (emptySnap, 60.0, 40.0),
+          (coordOnlySnap, 480.0, 200.0),
+          (coordOnlySnap, 60.0, 40.0),
+          (singleWorkerSnap, 480.0, 200.0),
+          (singleWorkerSnap, 320.0, 40.0),
+          (singleWorkerSnap, 60.0, 40.0),
+          (singleWorkerSnap, 320.0, 0.0),
+        ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: buildAppTheme(),
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: w, maxHeight: h),
+                    child: OrchestratorGraphView(
+                      snapshot: snap,
+                      fillHeight: false,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await _pumpFrames(tester, 3);
+          expect(
+            tester.takeException(),
+            isNull,
+            reason:
+                'Unexpected error for nodes=${snap.members.length} at ${w}x$h',
+          );
+          final graphBox = tester.renderObject<RenderBox>(
+            find.byType(OrchestratorGraphView),
+          );
+          expect(graphBox.size.height, lessThanOrEqualTo(h + 0.01));
+          expect(graphBox.size.width, lessThanOrEqualTo(w + 0.01));
+
+          final st = tester.state(find.byType(OrchestratorGraphView));
+          final scale = OrchestratorGraphView.debugFitScaleFor(st);
+          expect(scale.isFinite && !scale.isNaN && scale > 0, isTrue);
+          for (final r in OrchestratorGraphView.debugNodeRectsFor(st).values) {
+            expect(r.isFinite && !r.hasNaN, isTrue);
+          }
+        }
       },
     );
   });

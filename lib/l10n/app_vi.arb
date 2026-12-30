@@ -4710,5 +4710,11 @@
   "pluginsCommentsReauthRequired": "Phiên đăng nhập GitHub đã hết hạn. Vui lòng đăng nhập lại.",
   "pluginsCommentsRateLimited": "Đã đạt giới hạn GitHub API. Hãy thử lại sau hoặc mở trên GitHub.",
   "pluginsCommentsLoadFailed": "Không thể tải bình luận: {error}",
-  "pluginsCommentsPostFailed": "Không thể gửi bình luận: {error}"
+  "pluginsCommentsPostFailed": "Không thể gửi bình luận: {error}",
+  "orchestratorGraphScopeActive": "Đang hoạt động",
+  "orchestratorGraphScopeAll": "Tất cả",
+  "orchestratorGraphOverview": "Tổng quan",
+  "orchestratorGraphFocus": "Tập trung",
+  "orchestratorGraphReset": "Đặt lại",
+  "orchestratorGraphArchiveSection": "Đã lưu trữ · {count}"
 }

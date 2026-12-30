@@ -28379,6 +28379,42 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Failed to post comment: {error}'**
   String pluginsCommentsPostFailed(String error);
+
+  /// No description provided for @orchestratorGraphScopeActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Active'**
+  String get orchestratorGraphScopeActive;
+
+  /// No description provided for @orchestratorGraphScopeAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get orchestratorGraphScopeAll;
+
+  /// No description provided for @orchestratorGraphOverview.
+  ///
+  /// In en, this message translates to:
+  /// **'Overview'**
+  String get orchestratorGraphOverview;
+
+  /// No description provided for @orchestratorGraphFocus.
+  ///
+  /// In en, this message translates to:
+  /// **'Focus'**
+  String get orchestratorGraphFocus;
+
+  /// No description provided for @orchestratorGraphReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get orchestratorGraphReset;
+
+  /// No description provided for @orchestratorGraphArchiveSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Archived · {count}'**
+  String orchestratorGraphArchiveSection(int count);
 }
 
 class _AppLocalizationsDelegate

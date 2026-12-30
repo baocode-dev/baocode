@@ -16471,4 +16471,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String pluginsCommentsPostFailed(String error) {
     return '发表评论失败：$error';
   }
+
+  @override
+  String get orchestratorGraphScopeActive => '活跃';
+
+  @override
+  String get orchestratorGraphScopeAll => '全部';
+
+  @override
+  String get orchestratorGraphOverview => '全景';
+
+  @override
+  String get orchestratorGraphFocus => '聚焦';
+
+  @override
+  String get orchestratorGraphReset => '复位';
+
+  @override
+  String orchestratorGraphArchiveSection(int count) {
+    return '历史归档 · $count';
+  }
 }
