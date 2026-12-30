@@ -4755,6 +4755,23 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (thread != null) _sidePanel.showSection(thread.session, section);
   }
 
+  /// Opens the right side panel directly onto [SidePanelSection.orchestrator]
+  /// for [thread], or hides it if that section is already visible.
+  void _openOrchestratorPanel(AgentThread thread) {
+    if (_agentThread == null && !identical(thread, _workspace.current)) {
+      _workspace.select(thread);
+    }
+    final tabs = _sidePanel.tabsOf(thread.session);
+    final showingOrchestrator =
+        _sidePanelShownFor(thread) &&
+        tabs.shown == SidePanelSection.orchestrator;
+    if (showingOrchestrator) {
+      _sidePanel.hideFor(thread.session);
+    } else {
+      _sidePanel.showSection(thread.session, SidePanelSection.orchestrator);
+    }
+  }
+
   Map<String, VoidCallback> _sidePanelCommands() => {
     ChatCommandIds.toggleSidePanel: _toggleSidePanel,
     ChatCommandIds.toggleSidePanelPosition: () =>
@@ -5938,6 +5955,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         onOpenTerminalTask: embedded
             ? (task) => _ide?.showTerminalTask(task.id)
             : (task) => _sidePanel.openTerminal(thread.session, task.id),
+        onOpenOrchestrator: embedded
+            ? null
+            : () => _openOrchestratorPanel(thread),
         colorizeCode: _colorizeCode,
         colorizeCodeBlock: _colorizeCodeBlock,
         codeSyntax: _codeSyntax,
@@ -6205,6 +6225,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       },
       SidePanelSection.terminal ||
       SidePanelSection.usage ||
+      SidePanelSection.orchestrator ||
       SidePanelSection.ports ||
       SidePanelSection.plan => null,
     };

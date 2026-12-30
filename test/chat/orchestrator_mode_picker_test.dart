@@ -12,7 +12,8 @@ import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
-import 'package:baocode/orchestrator/ui/orchestrator_board_dock.dart';
+import 'package:baocode/orchestrator/ui/orchestrator_running_bar.dart';
+import 'package:baocode/orchestrator/ui/orchestrator_side_panel.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/workbench.dart' show resolveOrchestratorParentThread;
 import 'package:baocode/workspace/orchestrator_session_bridge.dart';
@@ -372,7 +373,7 @@ void main() {
   );
 
   testWidgets(
-    'ChatSession v3 lifecycle injects coordinator reminder, persists board JSONL, restores on cold start, and renders OrchestratorBoardDock',
+    'ChatSession v3 lifecycle injects coordinator reminder, persists board JSONL, restores on cold start, collapses idle bar, and renders OrchestratorSidePanel',
     (tester) async {
       final boardStorage = MemoryOrchestratorBoardStorage();
       final env = _createEnv(sid: 'coord-cold-1', boardStorage: boardStorage);
@@ -451,7 +452,9 @@ void main() {
       );
       expect(restoredEnv.session.orchestrator.snapshot.messages, hasLength(2));
 
-      // Mount ChatScreen on cold-restored session -> shows OrchestratorBoardDock immediately.
+      // Mount ChatScreen + OrchestratorSidePanel on cold-restored idle session:
+      // the composer running bar collapses to 0 px while idle, and the right
+      // side panel shows the full restored board immediately.
       tester.view.physicalSize = const Size(1100, 820);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -462,12 +465,30 @@ void main() {
           locale: const Locale('zh'),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          home: ChatScreen(session: restoredEnv.session, title: '冷启动恢复'),
+          home: Row(
+            children: [
+              Expanded(
+                child: ChatScreen(session: restoredEnv.session, title: '冷启动恢复'),
+              ),
+              SizedBox(
+                width: 420,
+                child: OrchestratorSidePanel(
+                  runtime: restoredEnv.session.orchestratorOrNull,
+                  stateKey: restoredEnv.session,
+                ),
+              ),
+            ],
+          ),
         ),
       );
       await tester.pumpAndSettle();
 
-      expect(find.byType(OrchestratorBoardDock), findsOneWidget);
+      expect(find.byType(OrchestratorRunningBar), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('orchestrator-running-bar-none')),
+        findsOneWidget,
+      );
+      expect(find.byType(OrchestratorSidePanel), findsOneWidget);
       expect(find.textContaining('全栈并行研发'), findsOneWidget);
     },
   );

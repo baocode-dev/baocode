@@ -17095,4 +17095,29 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get schedulesMaxRunsInvalid => 'Nhập số nguyên dương';
+
+  @override
+  String get sidePanelOrchestrator => 'Điều phối';
+
+  @override
+  String orchestratorRunningCount(int count) {
+    return '$count đang chạy';
+  }
+
+  @override
+  String get orchestratorOpenSidePanel => 'Mở bảng điều phối';
+
+  @override
+  String get orchestratorStatusQuotaBlocked => 'Hết hạn mức';
+
+  @override
+  String get orchestratorStatusAuthBlocked => 'Cần đăng nhập';
+
+  @override
+  String get orchestratorStatusStalled => 'Tạm dừng';
+
+  @override
+  String orchestratorStatusErrors(int count) {
+    return '$count lỗi';
+  }
 }

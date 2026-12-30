@@ -17100,4 +17100,35 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get schedulesMaxRunsInvalid => 'Enter a positive integer';
+
+  @override
+  String get sidePanelOrchestrator => 'Orchestrator';
+
+  @override
+  String orchestratorRunningCount(int count) {
+    return '$count running';
+  }
+
+  @override
+  String get orchestratorOpenSidePanel => 'Open orchestrator panel';
+
+  @override
+  String get orchestratorStatusQuotaBlocked => 'Quota limited';
+
+  @override
+  String get orchestratorStatusAuthBlocked => 'Sign-in required';
+
+  @override
+  String get orchestratorStatusStalled => 'Stalled';
+
+  @override
+  String orchestratorStatusErrors(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count errors',
+      one: '1 error',
+    );
+    return '$_temp0';
+  }
 }

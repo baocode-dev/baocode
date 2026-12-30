@@ -287,7 +287,7 @@ abstract class OrchestratorSessionBridge {
   Set<String> childSessionIdsOf(String parentSessionId) => const {};
 
   /// Cold-start descriptor for restoring a persisted orchestrator worker
-  /// thread when clicked from `SessionLinks` or `OrchestratorBoardDock` before
+  /// thread when clicked from `SessionLinks` or `OrchestratorSidePanel` before
   /// it is loaded in `Workspace.threads`.
   ({
     String sessionId,

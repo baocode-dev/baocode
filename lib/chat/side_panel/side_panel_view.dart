@@ -61,6 +61,7 @@ import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../usage/ui/conversation_usage_view.dart';
 import '../../usage/usage_ledger.dart';
+import '../../orchestrator/ui/orchestrator_side_panel.dart';
 import '../chat_session.dart';
 import '../widgets/code_citation.dart' show CodeColorizer;
 import '../widgets/plan_start.dart';
@@ -701,29 +702,40 @@ class AgentSidePanelView extends StatelessWidget {
     ]),
     builder: (context, _) {
       final tabs = panel.tabsOf(session);
+      final orchestratorOffered = _orchestratorOffered(session);
+      final shown =
+          tabs.shown == SidePanelSection.orchestrator && !orchestratorOffered
+          ? SidePanelSection.changes
+          : tabs.shown;
       // Its pages' tabs on the window's color, along its top as the
       // conversation's title bar is; the page on a card under them.
       return IslandTabbedCard(
         tabsHeight: AppMetrics.titleBarHeight,
         color: AppColors.code,
         // The Git log its own cards.
-        card: tabs.shown != SidePanelSection.changes || _git == null,
+        card: shown != SidePanelSection.changes || _git == null,
         tabs: _SectionBar(
           panel: panel,
           session: session,
           tabs: tabs,
+          shown: shown,
           changes: _gits.fold(0, (sum, git) => sum + (git.state?.count ?? 0)),
           inset: titleBarInset,
           leading: leading,
           windowTitleBar: windowTitleBar,
         ),
-        body: switch (tabs.shown) {
+        body: switch (shown) {
           SidePanelSection.files => _filesPage(context, tabs),
           SidePanelSection.changes => _changesPage(context, tabs),
           SidePanelSection.terminal => _terminalPage(context, tabs),
           SidePanelSection.usage => ConversationUsageView(
             key: ValueKey(('page', SidePanelSection.usage, session)),
             session: session,
+          ),
+          SidePanelSection.orchestrator => OrchestratorSidePanel(
+            key: ValueKey(('page', SidePanelSection.orchestrator, session)),
+            runtime: session.orchestratorOrNull,
+            stateKey: session,
           ),
           SidePanelSection.plan => _planPage(context, tabs.plan!),
           SidePanelSection.ports => switch (_portsHost(session)) {
@@ -1507,17 +1519,20 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.changes => Codicons.sourceControl,
     SidePanelSection.terminal => Codicons.terminal,
     SidePanelSection.usage => SvgIcons.usage,
+    SidePanelSection.orchestrator => Codicons.typeHierarchySub,
     SidePanelSection.plan => Codicons.checklist,
     SidePanelSection.ports => Codicons.plug,
   };
 
-  /// The command that shows it; none for the plan's, there only at times.
+  /// The command that shows it; none for dynamic sections, there only at times.
   String? get command => switch (this) {
     SidePanelSection.files => ChatCommandIds.sidePanelFiles,
     SidePanelSection.changes => ChatCommandIds.sidePanelChanges,
     SidePanelSection.terminal => ChatCommandIds.sidePanelTerminal,
     SidePanelSection.usage => ChatCommandIds.sidePanelUsage,
-    SidePanelSection.plan || SidePanelSection.ports => null,
+    SidePanelSection.orchestrator ||
+    SidePanelSection.plan ||
+    SidePanelSection.ports => null,
   };
 
   String label(BuildContext context) => switch (this) {
@@ -1525,10 +1540,18 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.changes => context.l10n.sidePanelChanges,
     SidePanelSection.terminal => context.l10n.sidePanelTerminal,
     SidePanelSection.usage => context.l10n.sidePanelUsage,
+    SidePanelSection.orchestrator => context.l10n.sidePanelOrchestrator,
     SidePanelSection.plan => context.l10n.sidePanelPlan,
     SidePanelSection.ports => context.l10n.sidePanelPorts,
   };
 }
+
+/// Whether [session]'s Orchestrator board page is offered: whenever the
+/// conversation is in Orchestrator mode or has recorded/live orchestration
+/// activity.
+bool _orchestratorOffered(ChatSession? session) =>
+    session != null &&
+    (session.isOrchestratorSwarmActive || session.isOrchestratorMode);
 
 /// The SSH host of [session]'s project, whose ports its ports page lists;
 /// null for one of this machine's (or of WSL, whose are this machine's).
@@ -1578,6 +1601,8 @@ class SidePanelRail extends StatelessWidget {
               .where((task) => task.status == CommandStatus.running)
               .length ??
           0,
+    SidePanelSection.orchestrator =>
+      session?.runningOrchestratorMemberCount ?? 0,
     SidePanelSection.files ||
     SidePanelSection.usage ||
     SidePanelSection.plan ||
@@ -1613,6 +1638,7 @@ class SidePanelRail extends StatelessWidget {
             for (final section in alwaysShownSections)
               if (section != SidePanelSection.usage || _usageOffered(session))
                 section,
+            if (_orchestratorOffered(session)) SidePanelSection.orchestrator,
             if (_portsHost(session) != null) SidePanelSection.ports,
           ].indexed) ...[
             if (i > 0) const SizedBox(height: _gap),
@@ -1656,6 +1682,7 @@ class _SectionBar extends StatelessWidget {
     required this.panel,
     required this.session,
     required this.tabs,
+    required this.shown,
     required this.changes,
     this.inset = 0,
     this.leading,
@@ -1664,6 +1691,7 @@ class _SectionBar extends StatelessWidget {
   final AgentSidePanel panel;
   final ChatSession session;
   final SidePanelTabs tabs;
+  final SidePanelSection shown;
 
   /// See [AgentSidePanelView.windowTitleBar].
   final bool windowTitleBar;
@@ -1685,12 +1713,13 @@ class _SectionBar extends StatelessWidget {
   static const _actionsWidth = 2 * 22.0 + 2 + 6;
 
   /// The pages there: the usage's once a call of the conversation is kept,
-  /// the plan's once there is one.
+  /// the orchestrator's while active, the plan's once there is one.
   List<SidePanelSection> get _sections => [
     for (final section in alwaysShownSections)
       if (section != SidePanelSection.usage ||
           _usageOffered(session, picked: tabs.section))
         section,
+    if (_orchestratorOffered(session)) SidePanelSection.orchestrator,
     if (tabs.plan != null) SidePanelSection.plan,
     if (_portsHost(session) != null) SidePanelSection.ports,
   ];
@@ -1746,6 +1775,7 @@ class _SectionBar extends StatelessWidget {
     final running = session.terminalTasks
         .where((task) => task.status == CommandStatus.running)
         .length;
+    final orchestratorRunning = session.runningOrchestratorMemberCount;
     // On macOS it is part of the window's top, as the conversation's title
     // bar beside it: its empty part drags the window, and a double click
     // there does what one on the system's title bar does.
@@ -1754,12 +1784,12 @@ class _SectionBar extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final sections = _sections;
-          final shown = tabs.shown;
           final compact =
               constraints.maxWidth <
               _fullWidth(context, sections, {
                     SidePanelSection.changes: changes,
                     SidePanelSection.terminal: running,
+                    SidePanelSection.orchestrator: orchestratorRunning,
                   }) +
                   _actionsWidth +
                   inset +
@@ -1793,6 +1823,7 @@ class _SectionBar extends StatelessWidget {
                     SidePanelSection.ports => 0,
                     SidePanelSection.changes => changes,
                     SidePanelSection.terminal => running,
+                    SidePanelSection.orchestrator => orchestratorRunning,
                   },
                   onTap: () => panel.showSection(session, section),
                 ),

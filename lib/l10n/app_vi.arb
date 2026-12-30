@@ -4603,5 +4603,12 @@
   "schedulesWeekdayFri": "T6",
   "schedulesWeekdaySat": "T7",
   "schedulesCronNoMatch": "Biểu thức không khớp ngày nào sắp tới",
-  "schedulesMaxRunsInvalid": "Nhập số nguyên dương"
+  "schedulesMaxRunsInvalid": "Nhập số nguyên dương",
+  "sidePanelOrchestrator": "Điều phối",
+  "orchestratorRunningCount": "{count} đang chạy",
+  "orchestratorOpenSidePanel": "Mở bảng điều phối",
+  "orchestratorStatusQuotaBlocked": "Hết hạn mức",
+  "orchestratorStatusAuthBlocked": "Cần đăng nhập",
+  "orchestratorStatusStalled": "Tạm dừng",
+  "orchestratorStatusErrors": "{count} lỗi"
 }

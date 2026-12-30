@@ -10776,5 +10776,33 @@
   "schedulesWeekdayFri": "Fri",
   "schedulesWeekdaySat": "Sat",
   "schedulesCronNoMatch": "Expression has no upcoming calendar date",
-  "schedulesMaxRunsInvalid": "Enter a positive integer"
+  "schedulesMaxRunsInvalid": "Enter a positive integer",
+  "sidePanelOrchestrator": "Orchestrator",
+  "@sidePanelOrchestrator": {
+    "description": "Side panel tab and rail tooltip for the Orchestrator team board"
+  },
+  "orchestratorRunningCount": "{count} running",
+  "@orchestratorRunningCount": {
+    "description": "Compact running worker count shown in the orchestrator bar above the composer",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "orchestratorOpenSidePanel": "Open orchestrator panel",
+  "@orchestratorOpenSidePanel": {
+    "description": "Tooltip and accessibility label for the orchestrator running bar above the composer"
+  },
+  "orchestratorStatusQuotaBlocked": "Quota limited",
+  "orchestratorStatusAuthBlocked": "Sign-in required",
+  "orchestratorStatusStalled": "Stalled",
+  "orchestratorStatusErrors": "{count, plural, =1{1 error} other{{count} errors}}",
+  "@orchestratorStatusErrors": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  }
 }

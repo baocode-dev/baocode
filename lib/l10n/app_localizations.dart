@@ -27737,6 +27737,48 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enter a positive integer'**
   String get schedulesMaxRunsInvalid;
+
+  /// Side panel tab and rail tooltip for the Orchestrator team board
+  ///
+  /// In en, this message translates to:
+  /// **'Orchestrator'**
+  String get sidePanelOrchestrator;
+
+  /// Compact running worker count shown in the orchestrator bar above the composer
+  ///
+  /// In en, this message translates to:
+  /// **'{count} running'**
+  String orchestratorRunningCount(int count);
+
+  /// Tooltip and accessibility label for the orchestrator running bar above the composer
+  ///
+  /// In en, this message translates to:
+  /// **'Open orchestrator panel'**
+  String get orchestratorOpenSidePanel;
+
+  /// No description provided for @orchestratorStatusQuotaBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Quota limited'**
+  String get orchestratorStatusQuotaBlocked;
+
+  /// No description provided for @orchestratorStatusAuthBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign-in required'**
+  String get orchestratorStatusAuthBlocked;
+
+  /// No description provided for @orchestratorStatusStalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Stalled'**
+  String get orchestratorStatusStalled;
+
+  /// No description provided for @orchestratorStatusErrors.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 error} other{{count} errors}}'**
+  String orchestratorStatusErrors(int count);
 }
 
 class _AppLocalizationsDelegate
