@@ -63,7 +63,8 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
   bool _posting = false;
   PluginCommentsException? _loadError;
   PluginCommentsException? _postError;
-  int _generation = 0;
+  int _loadGeneration = 0;
+  int _issueGeneration = 0;
 
   ForgeAccounts? get _effectiveAccounts =>
       widget.accounts ?? ForgeAccounts.current;
@@ -90,8 +91,9 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
         !_sameIssue(oldWidget.feedbackIssue, widget.feedbackIssue) ||
         oldWidget.pluginAuthor != widget.pluginAuthor;
     if (serviceChanged || issueChanged) {
-      _generation++;
+      _loadGeneration++;
       if (issueChanged) {
+        _issueGeneration++;
         _comments = const [];
         _posting = false;
         _loadError = null;
@@ -115,7 +117,7 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
   }
 
   Future<void> _load({bool updateLoadingState = true}) async {
-    final gen = ++_generation;
+    final gen = ++_loadGeneration;
     final issue = widget.feedbackIssue;
     if (updateLoadingState && mounted) {
       setState(() {
@@ -129,7 +131,7 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
         pluginAuthor: widget.pluginAuthor,
       );
       if (!mounted ||
-          gen != _generation ||
+          gen != _loadGeneration ||
           !_sameIssue(widget.feedbackIssue, issue)) {
         return;
       }
@@ -140,7 +142,7 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
       });
     } on PluginCommentsException catch (error) {
       if (!mounted ||
-          gen != _generation ||
+          gen != _loadGeneration ||
           !_sameIssue(widget.feedbackIssue, issue)) {
         return;
       }
@@ -150,7 +152,7 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
       });
     } on Object catch (error) {
       if (!mounted ||
-          gen != _generation ||
+          gen != _loadGeneration ||
           !_sameIssue(widget.feedbackIssue, issue)) {
         return;
       }
@@ -178,7 +180,7 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
       return;
     }
     final issue = widget.feedbackIssue;
-    final gen = _generation;
+    final issueGen = _issueGeneration;
     setState(() {
       _posting = true;
       _postError = null;
@@ -190,19 +192,20 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
         pluginAuthor: widget.pluginAuthor,
       );
       if (!mounted ||
-          gen != _generation ||
+          issueGen != _issueGeneration ||
           !_sameIssue(widget.feedbackIssue, issue)) {
         return;
       }
       setState(() {
-        _comments = [..._comments, created];
+        final alreadyPresent = _comments.any((c) => c.id == created.id);
+        _comments = alreadyPresent ? _comments : [..._comments, created];
         _composer.clear();
         _posting = false;
         _postError = null;
       });
     } on PluginCommentsException catch (error) {
       if (!mounted ||
-          gen != _generation ||
+          issueGen != _issueGeneration ||
           !_sameIssue(widget.feedbackIssue, issue)) {
         return;
       }
@@ -212,7 +215,7 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
       });
     } on Object catch (error) {
       if (!mounted ||
-          gen != _generation ||
+          issueGen != _issueGeneration ||
           !_sameIssue(widget.feedbackIssue, issue)) {
         return;
       }

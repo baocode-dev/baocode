@@ -291,6 +291,7 @@ class _FakeCommentsService implements PluginCommentsService {
   PluginCommentsException? fetchError;
   PluginCommentsException? postError;
   Future<List<PluginComment>> Function(PluginFeedbackRef ref)? onFetch;
+  Future<PluginComment> Function(String body)? onPost;
   int fetchCalls = 0;
   final List<String> postedBodies = [];
 
@@ -313,6 +314,10 @@ class _FakeCommentsService implements PluginCommentsService {
     String? pluginAuthor,
   }) async {
     if (postError case final error?) throw error;
+    if (onPost case final handler?) {
+      postedBodies.add(body);
+      return handler(body);
+    }
     postedBodies.add(body);
     final created = PluginComment(
       id: 900 + postedBodies.length,
@@ -1072,6 +1077,88 @@ void main() {
       expect(find.text('v1.0.0 → fedcba9'), findsOneWidget);
       expect(find.text('Comments & Feedback'), findsNothing);
       expect(find.text('Should not attach', findRichText: true), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'PluginCommentsSection keeps submit valid across concurrent refresh, deduplicates by id, and allows posting again',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final issue = const PluginFeedbackRef(
+        owner: 'baocode-dev',
+        repo: 'baocode',
+        number: 77,
+      );
+      final firstPost = Completer<PluginComment>();
+      final postedComment = PluginComment(
+        id: 777,
+        author: 'bob',
+        body: 'First comment',
+        createdAt: DateTime.now(),
+      );
+      var postCount = 0;
+      final service = _FakeCommentsService()
+        ..onPost = (body) {
+          postCount++;
+          if (postCount == 1) return firstPost.future;
+          return Future.value(
+            PluginComment(
+              id: 778,
+              author: 'bob',
+              body: body,
+              createdAt: DateTime.now(),
+            ),
+          );
+        };
+
+      await tester.pumpWidget(
+        _app(
+          SingleChildScrollView(
+            child: PluginCommentsSection(
+              feedbackIssue: issue,
+              accounts: _makeAccounts(signedIn: true),
+              service: service,
+              openUrl: (_) async {},
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Start posting a comment (in flight).
+      await tester.enterText(find.byType(EditableText), 'First comment');
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(IdeButton, 'Comment'));
+      await tester.pump();
+      expect(find.text('Posting…'), findsOneWidget);
+
+      // Concurrent refresh runs and returns the exact same comment id 777.
+      service.comments.add(postedComment);
+      await tester.tap(find.byIcon(Codicons.refresh));
+      await tester.pumpAndSettle();
+      expect(find.text('Comments & Feedback (1)'), findsOneWidget);
+
+      // Now postComment resolves: _posting resets, composer clears, no duplicate.
+      firstPost.complete(postedComment);
+      await tester.pumpAndSettle();
+
+      final box = tester.widget<IdeInputBox>(find.byType(IdeInputBox));
+      expect(box.controller.text, isEmpty);
+      expect(find.text('Posting…'), findsNothing);
+      expect(find.text('Comments & Feedback (1)'), findsOneWidget);
+      expect(find.text('First comment', findRichText: true), findsOneWidget);
+
+      // User can immediately post a second comment.
+      await tester.enterText(find.byType(EditableText), 'Second comment');
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(IdeButton, 'Comment'));
+      await tester.pumpAndSettle();
+      expect(find.text('Comments & Feedback (2)'), findsOneWidget);
+      expect(find.text('Second comment', findRichText: true), findsOneWidget);
+      expect(service.postedBodies, ['First comment', 'Second comment']);
     },
   );
 }

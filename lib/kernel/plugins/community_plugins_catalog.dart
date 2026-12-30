@@ -109,8 +109,10 @@ abstract final class CommunityPluginsCatalog {
       }
     }
 
-    // repository and authorUrl must use https://.
-    if (raw.repository case final repo? when !_isHttpsUrl(repo)) return null;
+    // repository must use https://github.com/<owner>/<repo> matching source.
+    if (raw.repository case final repo?) {
+      if (!_repositoryMatchesSource(repo, parsedSource)) return null;
+    }
     if (raw.authorUrl case final authorUrl? when !_isHttpsUrl(authorUrl)) {
       return null;
     }
@@ -192,6 +194,31 @@ abstract final class CommunityPluginsCatalog {
     if (normalized != trimmed || !normalized.startsWith(prefix)) return false;
     final ext = p.posix.extension(normalized).toLowerCase();
     return allowedExtensions.contains(ext);
+  }
+
+  static bool _repositoryMatchesSource(String raw, GitHubPluginSource source) {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null ||
+        !uri.isScheme('https') ||
+        uri.host.toLowerCase() != 'github.com' ||
+        uri.hasPort ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment) {
+      return false;
+    }
+    final segments = [
+      for (final segment in uri.pathSegments)
+        if (segment.isNotEmpty) segment,
+    ];
+    if (segments.length != 2) return false;
+    final owner = segments[0];
+    var repo = segments[1];
+    if (repo.endsWith('.git') && repo.length > 4) {
+      repo = repo.substring(0, repo.length - 4);
+    }
+    return owner.toLowerCase() == source.owner.toLowerCase() &&
+        repo.toLowerCase() == source.repo.toLowerCase();
   }
 
   static bool _isHttpsUrl(String raw) {

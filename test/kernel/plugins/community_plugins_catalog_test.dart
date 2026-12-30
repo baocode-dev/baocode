@@ -720,6 +720,7 @@ void main() {
         _validCommunityJson(
           id: 'spoofed',
           source: 'github:mallory/spoofed#$_commitV2',
+          repository: 'https://github.com/mallory/spoofed',
           commit: _commitV2,
           version: '9.9.9',
         ),
@@ -884,12 +885,14 @@ void main() {
         _validCommunityJson(
           id: 'same-commit',
           source: 'github:alice/same-commit#$_commitV1',
+          repository: 'https://github.com/alice/same-commit',
           commit: _commitV1,
           version: '1.5.0',
         ),
         _validCommunityJson(
           id: 'older-remote',
           source: 'github:alice/older-remote#$_commitV2',
+          repository: 'https://github.com/alice/older-remote',
           commit: _commitV2,
           version: '1.0.0',
         ),
@@ -1127,6 +1130,44 @@ void main() {
           }
         }
       }
+    });
+    test('rejects repository URL that does not match source owner/repo', () {
+      final parsed = CommunityPluginsCatalog.parseList([
+        _validCommunityJson(
+          id: 'mismatch-owner',
+          source: 'github:alice/plugin-a#$_commitV1',
+          repository: 'https://github.com/mallory/plugin-a',
+        ),
+        _validCommunityJson(
+          id: 'mismatch-repo',
+          source: 'github:alice/plugin-a#$_commitV1',
+          repository: 'https://github.com/alice/plugin-b',
+        ),
+        _validCommunityJson(
+          id: 'non-github-host',
+          source: 'github:alice/plugin-a#$_commitV1',
+          repository: 'https://gitlab.com/alice/plugin-a',
+        ),
+        _validCommunityJson(
+          id: 'extra-path',
+          source: 'github:alice/plugin-a#$_commitV1',
+          repository: 'https://github.com/alice/plugin-a/tree/main',
+        ),
+        _validCommunityJson(
+          id: 'valid-dot-git',
+          source: 'github:Alice/Plugin-A#$_commitV1',
+          repository: 'https://github.com/alice/plugin-a.git',
+        ),
+        _validCommunityJson(
+          id: 'valid-trailing-slash',
+          source: 'github:alice/plugin-b#$_commitV1',
+          repository: 'https://github.com/alice/plugin-b/',
+        ),
+      ]);
+      expect(parsed.map((e) => e.id).toList(), [
+        'valid-dot-git',
+        'valid-trailing-slash',
+      ]);
     });
   });
 }
