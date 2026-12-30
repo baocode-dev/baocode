@@ -336,4 +336,174 @@ void main() {
       );
     },
   );
+
+  test(
+    'incremental _Handed tracks streaming session_send empty input -> in-place '
+    'fill and same-count remove+append mutations',
+    () async {
+      const projectPath = '/tmp/stream-send-project';
+      final catalog = _StubCatalog([
+        SessionRecord(
+          id: 'child-1',
+          title: 'Child One',
+          updatedAt: DateTime(2026, 12, 1),
+          cwd: projectPath,
+        ),
+        SessionRecord(
+          id: 'child-2',
+          title: 'Child Two',
+          updatedAt: DateTime(2026, 12, 2),
+          cwd: projectPath,
+        ),
+      ]);
+      final created = <String?, _DriveKernel>{};
+      late final KernelDescriptor kernel;
+      kernel = KernelDescriptor(
+        id: 'stub',
+        label: 'Stub',
+        icon: Icons.bolt,
+        description: '',
+        catalog: catalog,
+        create: (context) {
+          final k = _DriveKernel(kernel, sessionId: context.resume?.id);
+          created[context.resume?.id] = k;
+          return k;
+        },
+      );
+
+      final workspace = Workspace(
+        kernels: [kernel],
+        projects: [Project('stream', projectPath)],
+      );
+      addTearDown(workspace.dispose);
+      await workspace.load();
+
+      final lead = workspace.create(project: workspace.projects.single);
+      final leadKernel = created[null]!;
+      final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+      addTearDown(links.dispose);
+      final handed = links.handedFrom(lead.session);
+
+      // 1. Streaming content_block_start arrives with empty input and running
+      // status (no `session` key yet).
+      leadKernel.emit(
+        (seq) => ItemUpserted(
+          seq,
+          'send-1',
+          const ToolCallItem(
+            kind: ToolKind.other,
+            target: 'session_send',
+            tool: 'session_send',
+            status: ToolStatus.running,
+          ),
+          streaming: true,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(handed.value, isEmpty);
+
+      // 2. Same itemId updates in place (itemCount unchanged) once input JSON
+      // completes with `session: 'child-1'`.
+      leadKernel.emit(
+        (seq) => ItemCompleted(
+          seq,
+          'send-1',
+          item: const ToolCallItem(
+            kind: ToolKind.other,
+            target: 'session_send',
+            tool: 'session_send',
+            input: {'session': 'child-1', 'text': 'hello'},
+          ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(handed.value.map((c) => c.id), ['child-1']);
+
+      // 3. Remove a middle item and append a new item at the tail (same total
+      // itemCount and unchanged itemAt(0)): _Handed detects the tail-id drift
+      // and picks up child-2.
+      leadKernel.emit(
+        (seq) =>
+            ItemUpserted(seq, 'msg-0', const UserMessageItem(text: 'anchor')),
+      );
+      await Future<void>.delayed(Duration.zero);
+      // Prepend anchor at index 0 is not needed; insert another trailing item,
+      // remove `msg-0`, and add `send-2` in the same microtask burst.
+      leadKernel.emit((seq) => ItemRemoved(seq, 'msg-0'));
+      leadKernel.emit(
+        (seq) => ItemUpserted(
+          seq,
+          'send-2',
+          const ToolCallItem(
+            kind: ToolKind.other,
+            target: 'session_send',
+            tool: 'session_send',
+            input: {'session': 'child-2', 'text': 'next'},
+          ),
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(handed.value.map((c) => c.id), ['child-1', 'child-2']);
+    },
+  );
+
+  test(
+    'WorkspaceSessionLinks immediately resolves in-place AgentThread.id '
+    'transitions (null -> real -> renamed) without workspace notify',
+    () async {
+      const projectPath = '/tmp/id-drift-project';
+      final catalog = _StubCatalog(const []);
+      final created = <_DriveKernel>[];
+      late final KernelDescriptor kernel;
+      kernel = KernelDescriptor(
+        id: 'stub',
+        label: 'Stub',
+        icon: Icons.bolt,
+        description: '',
+        catalog: catalog,
+        create: (context) {
+          final k = _DriveKernel(kernel, sessionId: context.resume?.id);
+          created.add(k);
+          return k;
+        },
+      );
+
+      final workspace = Workspace(
+        kernels: [kernel],
+        projects: [Project('drift', projectPath)],
+      );
+      addTearDown(workspace.dispose);
+      await workspace.load();
+
+      final child = workspace.create(project: workspace.projects.single);
+      workspace.rename(child, 'Dynamic Worker');
+      final childKernel = created.last;
+      expect(child.id, isNull);
+
+      final links = WorkspaceSessionLinks(workspace, onOpen: (_) {});
+      addTearDown(links.dispose);
+
+      // Build the lazy index while child.id is still null (only synthetic id).
+      final syntheticId = SessionTools.idOf(child);
+      expect(links.titleOf(syntheticId), 'Dynamic Worker');
+      final buildsBefore = links.threadIndexBuildCountForTesting;
+      expect(buildsBefore, 1);
+
+      // Kernel assigns real sessionId in place without triggering a workspace
+      // notifyListeners(): _ensureThreadIndex picks it up in O(|unassigned|)
+      // without rebuilding the whole index.
+      childKernel.sessionId = 'real-session-42';
+      expect(links.titleOf('real-session-42'), 'Dynamic Worker');
+      expect(links.statusOf('real-session-42'), HandedStatus.done);
+      expect(links.threadIndexBuildCountForTesting, buildsBefore);
+
+      // If an open thread's sessionId changes in place again (real -> real-2),
+      // lookup detects drift, rebuilds once, resolves the new id, and does not
+      // falsely return the stale id.
+      childKernel.sessionId = 'real-session-99';
+      expect(links.titleOf('real-session-99'), 'Dynamic Worker');
+      expect(links.titleOf('real-session-42'), isNull);
+      expect(links.threadIndexBuildCountForTesting, buildsBefore + 1);
+    },
+  );
 }

@@ -34,6 +34,16 @@ class WorkspaceSessionLinks extends ChangeNotifier
   int _indexedThreadCount = -1;
   int _threadIndexBuildCount = 0;
 
+  /// Threads whose `thread.id` was null/empty when [_threadIndex] was built;
+  /// checked in O(|unassigned|) so in-place ID assignment becomes visible
+  /// immediately without scanning 800+ history threads.
+  final List<AgentThread> _unassignedIdThreads = [];
+
+  /// Open threads and their `thread.id` snapshot at index build time so an
+  /// in-place ID change on an open thread invalidates the index on lookup miss
+  /// without degrading steady-state O(1) lookups.
+  final Map<AgentThread, String?> _indexedOpenIds = Map.identity();
+
   /// Number of times the lazy thread ID index was built (for tests).
   @visibleForTesting
   int get threadIndexBuildCountForTesting => _threadIndexBuildCount;
@@ -41,17 +51,20 @@ class WorkspaceSessionLinks extends ChangeNotifier
   @override
   Listenable get statuses => this;
 
-  Map<String, AgentThread> _ensureThreadIndex() {
+  Map<String, AgentThread> _rebuildThreadIndex() {
     final threads = workspace.threads;
-    final cached = _threadIndex;
-    if (cached != null && _indexedThreadCount == threads.length) {
-      return cached;
-    }
     final index = <String, AgentThread>{};
+    _unassignedIdThreads.clear();
+    _indexedOpenIds.clear();
     for (final thread in threads) {
       final primary = thread.id;
       if (primary != null && primary.isNotEmpty) {
         index.putIfAbsent(primary, () => thread);
+      } else {
+        _unassignedIdThreads.add(thread);
+      }
+      if (thread.isOpen) {
+        _indexedOpenIds[thread] = primary;
       }
       final bridgeId = BotTools.idOf(thread);
       if (bridgeId.isNotEmpty) {
@@ -67,9 +80,38 @@ class WorkspaceSessionLinks extends ChangeNotifier
     return _threadIndex = index;
   }
 
-  AgentThread? _threadFor(String id) {
-    if (id.isEmpty) return null;
-    final index = _ensureThreadIndex();
+  Map<String, AgentThread> _ensureThreadIndex() {
+    final threads = workspace.threads;
+    final cached = _threadIndex;
+    if (cached != null && _indexedThreadCount == threads.length) {
+      if (_unassignedIdThreads.isNotEmpty) {
+        for (var i = _unassignedIdThreads.length - 1; i >= 0; i--) {
+          final thread = _unassignedIdThreads[i];
+          final primary = thread.id;
+          if (primary != null && primary.isNotEmpty) {
+            cached.putIfAbsent(primary, () => thread);
+            if (thread.isOpen) _indexedOpenIds[thread] = primary;
+            final alias = BotTools.syntheticAliasOf(thread);
+            if (alias != null && alias.isNotEmpty) {
+              cached.putIfAbsent(alias, () => thread);
+            }
+            _unassignedIdThreads.removeAt(i);
+          }
+        }
+      }
+      return cached;
+    }
+    return _rebuildThreadIndex();
+  }
+
+  bool _hasOpenThreadIdDrift() {
+    for (final entry in _indexedOpenIds.entries) {
+      if (entry.key.id != entry.value) return true;
+    }
+    return false;
+  }
+
+  AgentThread? _lookupInIndex(Map<String, AgentThread> index, String id) {
     if (index[id] case final thread?) return thread;
     final bridge = SessionTools.orchestratorBridge;
     if (bridge != null) {
@@ -79,6 +121,23 @@ class WorkspaceSessionLinks extends ChangeNotifier
       if (resolved != null && resolved != id) {
         return index[resolved];
       }
+    }
+    return null;
+  }
+
+  AgentThread? _threadFor(String id) {
+    if (id.isEmpty) return null;
+    final index = _ensureThreadIndex();
+    if (_lookupInIndex(index, id) case final thread?) {
+      if (!thread.isOpen ||
+          !_indexedOpenIds.containsKey(thread) ||
+          _indexedOpenIds[thread] == thread.id) {
+        return thread;
+      }
+      return _lookupInIndex(_rebuildThreadIndex(), id);
+    }
+    if (_hasOpenThreadIdDrift()) {
+      return _lookupInIndex(_rebuildThreadIndex(), id);
     }
     return null;
   }
@@ -194,6 +253,8 @@ class WorkspaceSessionLinks extends ChangeNotifier
   void _changed() {
     _threadIndex = null;
     _indexedThreadCount = -1;
+    _unassignedIdThreads.clear();
+    _indexedOpenIds.clear();
     final hasHanded = _handed.isNotEmpty;
     final now = <AgentThread, (HandedStatus, String?, String)>{};
     final open = hasHanded ? <ChatSession>{} : null;
@@ -232,6 +293,8 @@ class WorkspaceSessionLinks extends ChangeNotifier
     _handed.clear();
     _threadIndex = null;
     _indexedThreadCount = -1;
+    _unassignedIdThreads.clear();
+    _indexedOpenIds.clear();
     super.dispose();
   }
 }
@@ -252,15 +315,22 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
   // Incremental item scan state so workspace updates do not re-scan every item
   // in long conversations.
   int _scannedCount = 0;
+  int _prependedCount = 0;
   ChatItem? _firstScannedItem;
+  String? _firstScannedId;
+  String? _lastScannedId;
   final List<String> _handedIds = [];
   final Set<String> _handedIdSet = {};
-  final Set<int> _pendingSessionNew = {};
+  final Map<int, ChatItem> _handedSources = {};
+  final Set<int> _pendingHanded = {};
 
   void _stepped() {
     if (session.itemCount == _count &&
         session.isStreaming == _streaming &&
-        _pendingSessionNew.isEmpty) {
+        session.prependedCount == _prependedCount &&
+        _pendingHanded.isEmpty &&
+        (_scannedCount == 0 ||
+            session.itemIdAt(_scannedCount - 1) == _lastScannedId)) {
       return;
     }
     refresh();
@@ -268,23 +338,50 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
 
   void _resetScan() {
     _scannedCount = 0;
+    _prependedCount = session.prependedCount;
     _firstScannedItem = null;
+    _firstScannedId = null;
+    _lastScannedId = null;
     _handedIds.clear();
     _handedIdSet.clear();
-    _pendingSessionNew.clear();
+    _handedSources.clear();
+    _pendingHanded.clear();
   }
 
   void _scanRange(int start, int end) {
     for (var i = start; i < end; i++) {
       final item = session.itemAt(i);
-      if (i == 0) _firstScannedItem = item;
+      if (i == 0) {
+        _firstScannedItem = item;
+        _firstScannedId = session.itemIdAt(0);
+      }
       if (SessionTools.handedIdOf(item) case final id?) {
+        _handedSources[i] = item;
         if (_handedIdSet.add(id)) _handedIds.add(id);
       } else if (SessionTools.isPendingHandedItem(item)) {
-        _pendingSessionNew.add(i);
+        _pendingHanded.add(i);
       }
     }
     _scannedCount = end;
+    _prependedCount = session.prependedCount;
+    _lastScannedId = end > 0 ? session.itemIdAt(end - 1) : null;
+  }
+
+  bool _needsFullRescan(int count) {
+    if (count < _scannedCount) return true;
+    if (session.prependedCount != _prependedCount) return true;
+    if (_scannedCount > 0) {
+      if (!identical(session.itemAt(0), _firstScannedItem)) return true;
+      if (session.itemIdAt(0) != _firstScannedId) return true;
+      if (session.itemIdAt(_scannedCount - 1) != _lastScannedId) return true;
+    }
+    for (final entry in _handedSources.entries) {
+      if (entry.key >= count ||
+          !identical(session.itemAt(entry.key), entry.value)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   void _syncHandedIds() {
@@ -293,16 +390,14 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
       if (_scannedCount != 0) _resetScan();
       return;
     }
-    if (count < _scannedCount ||
-        (_scannedCount > 0 &&
-            !identical(session.itemAt(0), _firstScannedItem))) {
+    if (_needsFullRescan(count)) {
       _resetScan();
       _scanRange(0, count);
       return;
     }
-    if (_pendingSessionNew.isNotEmpty) {
+    if (_pendingHanded.isNotEmpty) {
       var needOrderRescan = false;
-      final pending = _pendingSessionNew.toList(growable: false);
+      final pending = _pendingHanded.toList(growable: false);
       for (final index in pending) {
         if (index >= count) {
           _resetScan();
@@ -311,8 +406,9 @@ class _Handed extends ValueNotifier<List<HandedConversation>> {
         }
         final item = session.itemAt(index);
         if (SessionTools.isPendingHandedItem(item)) continue;
-        _pendingSessionNew.remove(index);
+        _pendingHanded.remove(index);
         if (SessionTools.handedIdOf(item) case final id?) {
+          _handedSources[index] = item;
           if (_handedIds.isNotEmpty && index < _scannedCount - 1) {
             needOrderRescan = true;
           } else if (_handedIdSet.add(id)) {

@@ -1980,10 +1980,14 @@ abstract final class SessionTools {
     _ => null,
   };
 
-  /// Whether [item] is an in-flight `session_new` call whose output may later
-  /// populate a handed session id without changing [ChatSession.itemCount].
+  /// Whether [item] is an in-flight `session_new` or `session_send` call whose
+  /// handed session id has not arrived yet and may populate in place without
+  /// changing [ChatSession.itemCount].
   static bool isPendingHandedItem(ChatItem item) =>
-      item is ToolCallItem && item.tool == 'session_new' && item.output == null;
+      item is ToolCallItem &&
+      handedIdOf(item) == null &&
+      ((item.tool == 'session_new' && item.output == null) ||
+          (item.tool == 'session_send' && item.status == ToolStatus.running));
 
   /// The conversations [session] handed work to (session_new,
   /// session_send) or heard from, in the order it first did: as its steps

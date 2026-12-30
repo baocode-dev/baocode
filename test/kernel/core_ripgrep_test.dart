@@ -110,4 +110,58 @@ void main() {
       expect(existingEnv['PATH'], rgBinDir.path);
     }
   });
+
+  test(
+    'addTo evicts resolution cache on transient _probeRipgrep timeout and '
+    'recovers on next call, while caching permanent non-ripgrep results',
+    () async {
+      final temp = await Directory.systemTemp.createTemp('core_rg_transient');
+      addTearDown(() => temp.delete(recursive: true));
+      final emptyDir = await Directory(p.join(temp.path, 'empty')).create();
+      final dataDir = await Directory(p.join(temp.path, 'data')).create();
+      final fakeExe = File(p.join(temp.path, 'claude'))
+        ..writeAsStringSync('bin');
+      final nonRgExe = File(p.join(temp.path, 'other'))
+        ..writeAsStringSync('bin');
+      final previousDataDir = DataDirectory.current;
+      DataDirectory.current = DataDirectory(dataDir.path);
+      addTearDown(() => DataDirectory.current = previousDataDir);
+
+      var probeAttempts = 0;
+      CoreRipgrep.locateExecutableForTesting = () async => fakeExe.path;
+      CoreRipgrep.probeRipgrepForTesting = (exe) async {
+        probeAttempts++;
+        if (probeAttempts == 1) {
+          return (isRipgrep: false, transientFailure: true);
+        }
+        return (isRipgrep: true, transientFailure: false);
+      };
+
+      // 1. First call hits a transient probe timeout: leaves env untouched AND
+      // must NOT permanently cache null in _resolutions or _ripgrepChecks.
+      final firstEnv = {'PATH': emptyDir.path};
+      await CoreRipgrep.addTo(firstEnv);
+      expect(firstEnv.containsKey(FileIndex.multicallVariable), isFalse);
+      expect(probeAttempts, 1);
+
+      // 2. Next call retries probe and succeeds.
+      final secondEnv = {'PATH': emptyDir.path};
+      await CoreRipgrep.addTo(secondEnv);
+      expect(probeAttempts, 2);
+      expect(secondEnv[FileIndex.multicallVariable], fakeExe.path);
+      expect(secondEnv['PATH'], startsWith(p.join(dataDir.path, 'bin')));
+
+      // 3. Permanent non-ripgrep probe IS cached and does not re-probe.
+      CoreRipgrep.resetCacheForTesting();
+      var nonRgProbes = 0;
+      CoreRipgrep.locateExecutableForTesting = () async => nonRgExe.path;
+      CoreRipgrep.probeRipgrepForTesting = (exe) async {
+        nonRgProbes++;
+        return (isRipgrep: false, transientFailure: false);
+      };
+      await CoreRipgrep.addTo({'PATH': emptyDir.path});
+      await CoreRipgrep.addTo({'PATH': emptyDir.path});
+      expect(nonRgProbes, 1);
+    },
+  );
 }

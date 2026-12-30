@@ -145,7 +145,7 @@ class IoLinkPlatform
       return lower.contains('incorrect function') ||
           lower.contains('not supported') ||
           output.contains('功能不正确') ||
-          output.contains('不支持');
+          output.contains('不支持该请求');
     }
     return lower.contains('not supported') ||
         lower.contains('function not implemented');
@@ -271,11 +271,15 @@ class IoLinkPlatform
   static Future<String?> _resolveWindowsUserSid() async {
     if (_windowsUserSidLookedUp) return _windowsUserSid;
     _windowsUserSidLookedUp = true;
-    final nativeSid = await onProcessIsolate(
-      () async => resolveCurrentWindowsUserSid(),
-    );
-    if (nativeSid != null && nativeSid.isNotEmpty) {
-      return _windowsUserSid = nativeSid;
+    try {
+      final nativeSid = await onProcessIsolate(
+        () async => resolveCurrentWindowsUserSid(),
+      );
+      if (nativeSid != null && nativeSid.isNotEmpty) {
+        return _windowsUserSid = nativeSid;
+      }
+    } on Object {
+      // Fall through to whoami.exe when process isolate lookup fails.
     }
     final systemRoot = Platform.environment['SystemRoot'] ?? r'C:\Windows';
     final whoami = p.join(systemRoot, 'System32', 'whoami.exe');
@@ -324,11 +328,20 @@ class IoLinkPlatform
     Map<String, String>? environment,
   }) async {
     final normalizedPath = p.normalize(p.absolute(path));
-    final native = await (nativeRestrict != null
-        ? nativeRestrict(normalizedPath)
-        : onProcessIsolate(
-            () async => restrictWindowsPrivateFileAcl(normalizedPath),
-          ));
+    WindowsAclResult native;
+    try {
+      native = await (nativeRestrict != null
+          ? nativeRestrict(normalizedPath)
+          : onProcessIsolate(
+              () async => restrictWindowsPrivateFileAcl(normalizedPath),
+            ));
+    } on Object {
+      native = (
+        status: WindowsAclStatus.unavailable,
+        win32Error: 0,
+        detail: 'process isolate unavailable',
+      );
+    }
     switch (native.status) {
       case WindowsAclStatus.applied:
         return;
@@ -436,17 +449,11 @@ class IoLinkPlatform
         '/inheritance:r',
       ]);
       if (inheritResult.exitCode == 0) return;
-      final output = '${inheritResult.stdout}\n${inheritResult.stderr}';
-      if (isUnsupportedPermissionError(output, isWindows: true)) {
-        appEvent(
-          'link',
-          'private file acl unsupported on filesystem '
-              '(exit=${inheritResult.exitCode}); continuing atomic write',
-        );
-        return;
-      }
+      // `/grant:r` already succeeded, confirming ACLs are active on this
+      // volume; failing `/inheritance:r` leaves inherited ACEs intact, so
+      // fail closed instead of treating it as an unsupported filesystem.
       lastExit = inheritResult.exitCode;
-      lastOutput = output;
+      lastOutput = '${inheritResult.stdout}\n${inheritResult.stderr}';
     } else {
       final output = '${grantResult.stdout}\n${grantResult.stderr}';
       if (isUnsupportedPermissionError(output, isWindows: true)) {

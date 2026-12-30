@@ -284,13 +284,18 @@ final class _Win32AclBindings {
     return String.fromCharCodes(units);
   }
 
+  static final _sidPattern = RegExp(r'^S-1-\d+(?:-\d+)+$');
+
   String? currentUserSid() {
-    final tokenOut = _alloc<IntPtr>(sizeOf<IntPtr>());
-    final sizeOut = _alloc<Uint32>(sizeOf<Uint32>());
-    final sidStrOut = _alloc<Pointer<Uint16>>(sizeOf<Pointer<Uint16>>());
+    Pointer<IntPtr> tokenOut = nullptr;
+    Pointer<Uint32> sizeOut = nullptr;
+    Pointer<Pointer<Uint16>> sidStrOut = nullptr;
     Pointer<Void> tokenBuf = nullptr;
     var tokenHandle = 0;
     try {
+      tokenOut = _alloc<IntPtr>(sizeOf<IntPtr>());
+      sizeOut = _alloc<Uint32>(sizeOf<Uint32>());
+      sidStrOut = _alloc<Pointer<Uint16>>(sizeOf<Pointer<Uint16>>());
       if (_openProcessToken(_getCurrentProcess(), _tokenQuery, tokenOut) == 0) {
         return null;
       }
@@ -309,6 +314,7 @@ final class _Win32AclBindings {
       if (firstErr != win32ErrorInsufficientBuffer) return null;
 
       final needed = sizeOut.value;
+      if (needed < sizeOf<Pointer<Void>>()) return null;
       tokenBuf = _alloc<Void>(needed);
       if (_getTokenInformation(
             tokenHandle,
@@ -329,28 +335,41 @@ final class _Win32AclBindings {
       if (sidStrPtr == nullptr) return null;
       try {
         final sid = _readUtf16(sidStrPtr);
-        return sid.startsWith('S-1-') ? sid : null;
+        return _sidPattern.hasMatch(sid) ? sid : null;
       } finally {
         _localFree(sidStrPtr.cast());
       }
     } finally {
       if (tokenHandle != 0) _closeHandle(tokenHandle);
       if (tokenBuf != nullptr) _localFree(tokenBuf);
-      _localFree(sidStrOut.cast());
-      _localFree(sizeOut.cast());
-      _localFree(tokenOut.cast());
+      if (sidStrOut != nullptr) _localFree(sidStrOut.cast());
+      if (sizeOut != nullptr) _localFree(sizeOut.cast());
+      if (tokenOut != nullptr) _localFree(tokenOut.cast());
     }
   }
 
   WindowsAclResult applyProtectedOwnerOnlyDacl(String path, String sid) {
-    final sddlPtr = _utf16('D:P(A;;FA;;;$sid)');
-    final pathPtr = _utf16(path);
-    final sdOut = _alloc<Pointer<Void>>(sizeOf<Pointer<Void>>());
-    final daclPresent = _alloc<Int32>(sizeOf<Int32>());
-    final daclDefaulted = _alloc<Int32>(sizeOf<Int32>());
-    final daclOut = _alloc<Pointer<Void>>(sizeOf<Pointer<Void>>());
+    if (!_sidPattern.hasMatch(sid)) {
+      return (
+        status: WindowsAclStatus.unavailable,
+        win32Error: 0,
+        detail: 'invalid SID format',
+      );
+    }
+    Pointer<Uint16> sddlPtr = nullptr;
+    Pointer<Uint16> pathPtr = nullptr;
+    Pointer<Pointer<Void>> sdOut = nullptr;
+    Pointer<Int32> daclPresent = nullptr;
+    Pointer<Int32> daclDefaulted = nullptr;
+    Pointer<Pointer<Void>> daclOut = nullptr;
     Pointer<Void> sdPtr = nullptr;
     try {
+      sddlPtr = _utf16('D:P(A;;FA;;;$sid)');
+      pathPtr = _utf16(path);
+      sdOut = _alloc<Pointer<Void>>(sizeOf<Pointer<Void>>());
+      daclPresent = _alloc<Int32>(sizeOf<Int32>());
+      daclDefaulted = _alloc<Int32>(sizeOf<Int32>());
+      daclOut = _alloc<Pointer<Void>>(sizeOf<Pointer<Void>>());
       if (_convertStringSdToSdW(sddlPtr, _sddlRevision1, sdOut, nullptr) == 0) {
         final err = _getLastError();
         return (
@@ -423,12 +442,12 @@ final class _Win32AclBindings {
       );
     } finally {
       if (sdPtr != nullptr) _localFree(sdPtr);
-      _localFree(daclOut.cast());
-      _localFree(daclDefaulted.cast());
-      _localFree(daclPresent.cast());
-      _localFree(sdOut.cast());
-      _localFree(pathPtr.cast());
-      _localFree(sddlPtr.cast());
+      if (daclOut != nullptr) _localFree(daclOut.cast());
+      if (daclDefaulted != nullptr) _localFree(daclDefaulted.cast());
+      if (daclPresent != nullptr) _localFree(daclPresent.cast());
+      if (sdOut != nullptr) _localFree(sdOut.cast());
+      if (pathPtr != nullptr) _localFree(pathPtr.cast());
+      if (sddlPtr != nullptr) _localFree(sddlPtr.cast());
     }
   }
 }

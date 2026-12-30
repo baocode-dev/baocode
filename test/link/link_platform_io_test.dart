@@ -200,6 +200,15 @@ void main() {
       IoLinkPlatform.isUnsupportedPermissionError('功能不正确。', isWindows: true),
       isTrue,
     );
+    expect(
+      IoLinkPlatform.isUnsupportedPermissionError('不支持该请求。', isWindows: true),
+      isTrue,
+    );
+    // Broad Chinese "不支持" (e.g. parameter/syntax error) must NOT fail open.
+    expect(
+      IoLinkPlatform.isUnsupportedPermissionError('该参数不支持。', isWindows: true),
+      isFalse,
+    );
     expect(IoLinkPlatform.isWindowsAccessDeniedOutput('拒绝访问。'), isTrue);
     expect(IoLinkPlatform.isUnsupportedWindowsAclErrorCode(1), isTrue);
     expect(IoLinkPlatform.isUnsupportedWindowsAclErrorCode(50), isTrue);
@@ -336,6 +345,43 @@ void main() {
       ),
       throwsA(isA<FileSystemException>()),
     );
+
+    // 5. Two-step fallback where `/grant:r` succeeds but `/inheritance:r`
+    // fails (even with an unsupported-looking string) must fail closed because
+    // inherited ACEs remain attached to an ACL-capable volume.
+    await expectLater(
+      IoLinkPlatform.protectWindowsPrivateFile(
+        '/tmp/mesh_policy5.json.tmp',
+        nativeRestrict: (_) async => unavailable,
+        resolveSid: () async => 'S-1-5-21-1000-2000-3000-500',
+        environment: env,
+        runCommand: (exe, args) async {
+          if (args.contains('/inheritance:r') && args.contains('/grant:r')) {
+            return ProcessResult(1, -1, '', '');
+          }
+          if (args.contains('/grant:r')) {
+            return ProcessResult(2, 0, 'ok', '');
+          }
+          return ProcessResult(3, 50, '', 'The request is not supported.');
+        },
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+
+    // 6. Exception thrown by nativeRestrict (e.g. process isolate error) falls
+    // through cleanly to icacls fallback.
+    var fallbackRan = false;
+    await IoLinkPlatform.protectWindowsPrivateFile(
+      '/tmp/mesh_policy6.json.tmp',
+      nativeRestrict: (_) async => throw StateError('isolate gone'),
+      resolveSid: () async => 'S-1-5-21-1000-2000-3000-500',
+      environment: env,
+      runCommand: (exe, args) async {
+        fallbackRan = true;
+        return ProcessResult(1, 0, 'ok', '');
+      },
+    );
+    expect(fallbackRan, isTrue);
   });
 
   test('resolveProbeUri normalizes relay /ping without double slashes', () {

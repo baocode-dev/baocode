@@ -20,11 +20,15 @@ abstract final class CoreRipgrep {
 
   /// In-flight/completed ripgrep probe per executable path (dedupes concurrent
   /// launches and avoids re-spawning `--version`).
-  static final Map<String, Future<bool>> _ripgrepChecks = {};
+  static final Map<String, Future<({bool isRipgrep, bool transientFailure})>>
+  _ripgrepChecks = {};
 
   /// Cached resolution per `(effectivePath, binDir)` so repeated `session_new`
   /// calls never repeat `FileIndex.which` or shim I/O on the UI thread.
-  static final Map<(String, String), Future<({String bin, String executable})?>>
+  static final Map<
+    (String, String),
+    Future<({String? bin, String? executable, bool transientFailure})>
+  >
   _resolutions = {};
 
   /// Verified shim signatures `(dir, executable, windows)` already on disk.
@@ -34,9 +38,16 @@ abstract final class CoreRipgrep {
   @visibleForTesting
   static Future<String?> Function()? locateExecutableForTesting;
 
-  /// Test hook replacing `_isRipgrep` probe.
+  /// Test hook replacing `_isRipgrep` boolean probe.
   @visibleForTesting
   static Future<bool> Function(String executable)? isRipgrepForTesting;
+
+  /// Test hook replacing `_probeRipgrep` with explicit transient-failure signal.
+  @visibleForTesting
+  static Future<({bool isRipgrep, bool transientFailure})> Function(
+    String executable,
+  )?
+  probeRipgrepForTesting;
 
   /// Clears cached probes, PATH resolutions, and verified shim entries.
   @visibleForTesting
@@ -46,6 +57,7 @@ abstract final class CoreRipgrep {
     _verifiedShims.clear();
     locateExecutableForTesting = null;
     isRipgrepForTesting = null;
+    probeRipgrepForTesting = null;
   }
 
   /// [environment] with `rg` on its `PATH` and Claude Code's build named
@@ -64,36 +76,47 @@ abstract final class CoreRipgrep {
     final cacheKey = (effectivePath, binDir);
 
     final cached = _resolutions[cacheKey];
-    final Future<({String bin, String executable})?> pending;
+    final Future<({String? bin, String? executable, bool transientFailure})>
+    pending;
     if (cached != null) {
       pending = cached;
     } else {
       if (_resolutions.length >= _maxCacheEntries) _resolutions.clear();
       final envSnapshot = Map<String, String>.of(environment);
-      late final Future<({String bin, String executable})?> task;
-      task = _resolve(envSnapshot, binDir).then((value) => value).catchError((
-        Object error,
-      ) {
-        if (identical(_resolutions[cacheKey], task)) {
-          _resolutions.remove(cacheKey);
-        }
-        // Searched without, as before.
-        debugPrint('No ripgrep for the core: $error');
-        return null;
-      });
+      late final Future<
+        ({String? bin, String? executable, bool transientFailure})
+      >
+      task;
+      task = _resolve(envSnapshot, binDir)
+          .then((value) {
+            if (value.transientFailure &&
+                identical(_resolutions[cacheKey], task)) {
+              _resolutions.remove(cacheKey);
+            }
+            return value;
+          })
+          .catchError((Object error) {
+            if (identical(_resolutions[cacheKey], task)) {
+              _resolutions.remove(cacheKey);
+            }
+            // Searched without, as before.
+            debugPrint('No ripgrep for the core: $error');
+            return (bin: null, executable: null, transientFailure: true);
+          });
       _resolutions[cacheKey] = pending = task;
     }
 
     final resolved = await pending;
-    if (resolved == null) return;
-    environment[FileIndex.multicallVariable] = resolved.executable;
+    final bin = resolved.bin;
+    final executable = resolved.executable;
+    if (bin == null || executable == null) return;
+    environment[FileIndex.multicallVariable] = executable;
     final currentPath = environment[key];
     final sep = Platform.isWindows ? ';' : ':';
     if (currentPath == null || currentPath.isEmpty) {
-      environment[key] = resolved.bin;
-    } else if (currentPath != resolved.bin &&
-        !currentPath.startsWith('${resolved.bin}$sep')) {
-      environment[key] = '${resolved.bin}$sep$currentPath';
+      environment[key] = bin;
+    } else if (currentPath != bin && !currentPath.startsWith('$bin$sep')) {
+      environment[key] = '$bin$sep$currentPath';
     }
   }
 
@@ -105,38 +128,60 @@ abstract final class CoreRipgrep {
         )
       : 'PATH';
 
-  static Future<({String bin, String executable})?> _resolve(
-    Map<String, String> envSnapshot,
-    String binDir,
-  ) async {
+  static Future<({String? bin, String? executable, bool transientFailure})>
+  _resolve(Map<String, String> envSnapshot, String binDir) async {
     final existing = await Isolate.run(
       () => FileIndex(envSnapshot).which('rg', scripts: false),
     );
-    if (existing != null) return null;
+    if (existing != null) {
+      return (bin: null, executable: null, transientFailure: false);
+    }
     final executable = locateExecutableForTesting != null
         ? await locateExecutableForTesting!()
         : (await LocalClaude.locate(install: false)).executable;
-    if (executable == null || executable.isEmpty) return null;
-    if (!await _isRipgrep(executable)) return null;
+    if (executable == null || executable.isEmpty) {
+      return (bin: null, executable: null, transientFailure: false);
+    }
+    final probe = await _isRipgrep(executable);
+    if (!probe.isRipgrep) {
+      return (
+        bin: null,
+        executable: null,
+        transientFailure: probe.transientFailure,
+      );
+    }
     final bin = await _ensureShims(binDir, executable);
-    return (bin: bin, executable: executable);
+    return (bin: bin, executable: executable, transientFailure: false);
   }
 
-  static Future<bool> _isRipgrep(String executable) {
+  static Future<({bool isRipgrep, bool transientFailure})> _isRipgrep(
+    String executable,
+  ) {
     if (isRipgrepForTesting case final override?) {
-      return override(executable);
+      return override(executable)
+          .then((ok) => (isRipgrep: ok, transientFailure: false));
     }
     final cached = _ripgrepChecks[executable];
     if (cached != null) return cached;
     if (_ripgrepChecks.length >= _maxCacheEntries) _ripgrepChecks.clear();
-    late final Future<bool> pending;
-    pending = _probeRipgrep(executable).then((result) {
-      if (result.transientFailure &&
-          identical(_ripgrepChecks[executable], pending)) {
-        _ripgrepChecks.remove(executable);
-      }
-      return result.isRipgrep;
-    });
+    late final Future<({bool isRipgrep, bool transientFailure})> pending;
+    pending =
+        (probeRipgrepForTesting != null
+                ? probeRipgrepForTesting!(executable)
+                : _probeRipgrep(executable))
+            .then((result) {
+              if (result.transientFailure &&
+                  identical(_ripgrepChecks[executable], pending)) {
+                _ripgrepChecks.remove(executable);
+              }
+              return result;
+            })
+            .catchError((Object _) {
+              if (identical(_ripgrepChecks[executable], pending)) {
+                _ripgrepChecks.remove(executable);
+              }
+              return (isRipgrep: false, transientFailure: true);
+            });
     return _ripgrepChecks[executable] = pending;
   }
 
