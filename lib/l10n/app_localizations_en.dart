@@ -17126,7 +17126,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String orchestratorRunningCount(int count) {
-    return '$count running';
+    return 'Running $count';
   }
 
   @override

@@ -10800,7 +10800,7 @@
   "@sidePanelOrchestrator": {
     "description": "Side panel tab and rail tooltip for the Orchestrator team board"
   },
-  "orchestratorRunningCount": "{count} running",
+  "orchestratorRunningCount": "Running {count}",
   "@orchestratorRunningCount": {
     "description": "Compact running worker count shown in the orchestrator bar above the composer",
     "placeholders": {

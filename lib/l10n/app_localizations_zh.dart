@@ -16132,7 +16132,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String orchestratorRunningCount(int count) {
-    return '$count 个在运行';
+    return '正在运行 $count';
   }
 
   @override

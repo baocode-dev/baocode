@@ -17121,7 +17121,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String orchestratorRunningCount(int count) {
-    return '$count đang chạy';
+    return 'Đang chạy $count';
   }
 
   @override

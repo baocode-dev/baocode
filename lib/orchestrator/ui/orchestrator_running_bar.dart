@@ -8,6 +8,7 @@ import '../../chat/panels/panel_card.dart' show DockBar, DockRadius;
 import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/kernel_switch_block.dart' show KernelSwitchEndpoint;
 import '../../chat/widgets/shimmer_text.dart';
+import '../../chat/widgets/web_step_icons.dart' show StepWebIcons;
 import '../../icons/brand_logos.dart' show BrandLogo, ClaudeColorLogo;
 import '../../kernel/plugins/kernel_plugin_manager.dart';
 import '../../kernel/plugins/plugin_icon.dart' show buildPluginIcon;
@@ -159,6 +160,7 @@ class _RunningBarSummary {
   const _RunningBarSummary({
     required this.visible,
     required this.visibleWorkers,
+    required this.totalMemberCount,
     required this.runningCount,
     required this.title,
     required this.alertKind,
@@ -168,6 +170,7 @@ class _RunningBarSummary {
   static const hidden = _RunningBarSummary(
     visible: false,
     visibleWorkers: [],
+    totalMemberCount: 0,
     runningCount: 0,
     title: '',
     alertKind: _RunningAlertKind.none,
@@ -176,6 +179,7 @@ class _RunningBarSummary {
 
   final bool visible;
   final List<_RunningWorkerBadge> visibleWorkers;
+  final int totalMemberCount;
   final int runningCount;
   final String title;
   final _RunningAlertKind alertKind;
@@ -186,6 +190,7 @@ class _RunningBarSummary {
       identical(this, other) ||
       other is _RunningBarSummary &&
           other.visible == visible &&
+          other.totalMemberCount == totalMemberCount &&
           other.runningCount == runningCount &&
           other.title == title &&
           other.alertKind == alertKind &&
@@ -195,6 +200,7 @@ class _RunningBarSummary {
   @override
   int get hashCode => Object.hash(
     visible,
+    totalMemberCount,
     runningCount,
     title,
     alertKind,
@@ -285,6 +291,7 @@ _RunningBarSummary _computeRunningBarSummary(
   return _RunningBarSummary(
     visible: true,
     visibleWorkers: List.unmodifiable(visibleWorkers),
+    totalMemberCount: runningCount > 0 ? snapshot.activeMemberCount : 0,
     runningCount: runningCount,
     title: snapshot.title.trim(),
     alertKind: alertKind,
@@ -297,16 +304,16 @@ _RunningBarSummary _computeRunningBarSummary(
 ///
 /// The cap stays within `[1, OrchestratorRunningBar.maxVisibleIcons]` when
 /// [candidateCount] > 0 (or `0` when [candidateCount] <= 0), balancing:
-/// - a restrained visual share (~31% of inner width, reaching all 10 icons at
-///   standard wide chat viewports >= ~550px), and
+/// - a restrained visual share (~31% of inner width, matching
+///   [StepWebIcons.defaultMax] = 5 icons at normal chat widths), and
 /// - horizontal breathing room for the running-count label, optional title,
-///   warning banner, trailing chevron, and the `+N · ` overflow indicator
-///   whenever `cap < runningCount`.
+///   warning banner, trailing chevron, and the `+N` overflow indicator
+///   whenever `cap < totalMemberCount`.
 @visibleForTesting
 int computeOrchestratorVisibleIconCap({
   required double availableWidth,
   required int candidateCount,
-  required int runningCount,
+  required int totalMemberCount,
   required bool hasTitle,
   required bool hasWarning,
   required bool interactive,
@@ -320,8 +327,8 @@ int computeOrchestratorVisibleIconCap({
 
   const badgeSize = _KernelBadgeStack.badgeSize;
   const step = _KernelBadgeStack.step;
-  const countLabelReserve = 92.0;
-  const overflowReserve = 40.0;
+  const countLabelReserve = 76.0;
+  const overflowReserve = 30.0;
   const titleReserve = 110.0;
   const warningReserve = 82.0;
   const chevronReserve = 22.0;
@@ -329,17 +336,17 @@ int computeOrchestratorVisibleIconCap({
 
   double occupiedWidth(int k) {
     final stackWidth = badgeSize + (k - 1) * step;
-    return stackWidth + (k < runningCount ? overflowReserve : 0.0);
+    return stackWidth + (k < totalMemberCount ? overflowReserve : 0.0);
   }
 
-  // Never shrink to a smaller cap whose "+N · " overflow tag makes the
-  // icon+overflow cluster wider than simply rendering all running badges
-  // (e.g., 1 badge + "+1 · " = 62px vs. 2 badges = 37px, or 3 badges = 52px).
+  // Never shrink to a smaller cap whose "+N" overflow tag makes the
+  // icon+overflow cluster wider than simply rendering all candidate badges
+  // (e.g., 1 badge + "+1" = 52px vs. 2 badges = 37px, or 3 badges = 52px).
   var narrowestCap = 1;
   var narrowestWidth = occupiedWidth(1);
   for (var k = 2; k <= maxCap; k++) {
     final width = occupiedWidth(k);
-    if (width < narrowestWidth) {
+    if (width <= narrowestWidth) {
       narrowestWidth = width;
       narrowestCap = k;
     }
@@ -372,20 +379,22 @@ int computeOrchestratorVisibleIconCap({
 
 /// Minimalist running-state pill bar docked above the composer.
 ///
-/// Mirrors [StepWebIcons]' circular overlapping favicon stack on the left
-/// (strictly using worker kernel/agent icons, up to [maxVisibleIcons] = 10 and
-/// adaptively trimmed when horizontal space tightens, with `+N` overflow +
-/// total running count) and hides to 0 px whenever no worker is actively
-/// running and no immediate coordinator/stall alert needs attention. Tapping
-/// the bar opens and focuses `SidePanelSection.orchestrator`.
+/// Mirrors [StepWebIcons]' circular overlapping icon stack on the left
+/// (strictly using worker kernel/agent icons, up to [maxVisibleIcons] = 5 and
+/// adaptively trimmed when horizontal space tightens, with `+N` overflow for
+/// any remaining active teammates + shimmering running count) and hides to 0 px
+/// whenever no worker is actively running and no immediate coordinator/stall
+/// alert needs attention. Tapping the bar opens and focuses
+/// `SidePanelSection.orchestrator`.
 class OrchestratorRunningBar extends StatefulWidget {
   const OrchestratorRunningBar({super.key, required this.runtime, this.onTap});
 
   final OrchestratorRuntime? runtime;
   final VoidCallback? onTap;
 
-  /// Maximum overlapping circular kernel icons rendered before overflowing.
-  static const int maxVisibleIcons = 10;
+  /// Maximum overlapping circular kernel icons rendered before overflowing,
+  /// matching [StepWebIcons.defaultMax].
+  static const int maxVisibleIcons = StepWebIcons.defaultMax;
 
   /// Incremented on every [_OrchestratorRunningBarState.build] call; exposed
   /// for rebuild-gating regression tests.
@@ -596,7 +605,7 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
         ? computeOrchestratorVisibleIconCap(
             availableWidth: availableWidth,
             candidateCount: summary.visibleWorkers.length,
-            runningCount: summary.runningCount,
+            totalMemberCount: summary.totalMemberCount,
             hasTitle: summary.title.isNotEmpty,
             hasWarning: warningText != null,
             interactive: interactive,
@@ -605,12 +614,8 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
     final displayedWorkers = visibleCap >= summary.visibleWorkers.length
         ? summary.visibleWorkers
         : summary.visibleWorkers.sublist(0, visibleCap);
-    var displayedRunningCount = 0;
-    for (final worker in displayedWorkers) {
-      if (worker.isRunning) displayedRunningCount++;
-    }
     final overflow = hasRunning
-        ? math.max(0, summary.runningCount - displayedRunningCount)
+        ? math.max(0, summary.totalMemberCount - displayedWorkers.length)
         : 0;
 
     final Widget titleSlot = summary.title.isEmpty
@@ -651,40 +656,22 @@ class _OrchestratorRunningBarState extends State<OrchestratorRunningBar> {
             GiveWay(
               Padding(
                 padding: const EdgeInsetsDirectional.only(start: 5),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '+$overflow',
-                      key: const ValueKey('orchestrator-running-overflow'),
-                      maxLines: 1,
-                      softWrap: false,
-                      style: TextStyle(
-                        color: AppColors.textFaint,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w500,
-                        fontFeatures: const [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
-                      child: Text(
-                        '·',
-                        maxLines: 1,
-                        softWrap: false,
-                        style: TextStyle(
-                          color: AppColors.textFaint,
-                          fontSize: 11.5,
-                        ),
-                      ),
-                    ),
-                  ],
+                child: Text(
+                  '+$overflow',
+                  key: const ValueKey('orchestrator-running-overflow'),
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    color: AppColors.textFaint,
+                    fontSize: DockBar.fontSize,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
                 ),
               ),
             ),
           GiveWay(
             Padding(
-              padding: EdgeInsetsDirectional.only(start: overflow > 0 ? 0 : 7),
+              padding: EdgeInsetsDirectional.only(start: overflow > 0 ? 8 : 7),
               child: ShimmerText(
                 l10n.orchestratorRunningCount(summary.runningCount),
                 key: const ValueKey('orchestrator-running-label'),
@@ -777,11 +764,10 @@ class _KernelBadgeStack extends StatelessWidget {
   final List<_RunningWorkerBadge> workers;
   final Color cutoutColor;
 
-  static const badgeSize = 22.0;
-  static const ringWidth = 1.0;
-  static const innerSize = badgeSize - ringWidth * 2;
+  static const badgeSize = StepWebIcons.badgeSize;
+  static const innerSize = StepWebIcons.innerSize;
   static const iconSize = 13.0;
-  static const step = 15.0;
+  static const step = StepWebIcons.step;
 
   @override
   Widget build(BuildContext context) {

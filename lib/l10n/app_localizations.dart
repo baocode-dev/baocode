@@ -27777,7 +27777,7 @@ abstract class AppLocalizations {
   /// Compact running worker count shown in the orchestrator bar above the composer
   ///
   /// In en, this message translates to:
-  /// **'{count} running'**
+  /// **'Running {count}'**
   String orchestratorRunningCount(int count);
 
   /// Tooltip and accessibility label for the orchestrator running bar above the composer
