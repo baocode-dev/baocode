@@ -2845,6 +2845,151 @@ void main() {
       },
     );
 
+    test('a single Chinese message is estimated while streaming and uses '
+        'exact message_delta output_tokens at turn end (#1644)', () async {
+      final cli = FakeCli();
+      final (:kernel, :transcript, events: _) = claude(cli);
+      kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+      await pumpEventQueue();
+      Future<void> stream(Map<String, Object?> event) async {
+        cli.push({'type': 'stream_event', 'event': event});
+        await pumpEventQueue();
+      }
+
+      await stream({
+        'type': 'message_start',
+        'message': {
+          'id': 'm1',
+          'role': 'assistant',
+          'usage': {'input_tokens': 100, 'output_tokens': 0},
+        },
+      });
+      final beforeStart = DateTime.now();
+      await stream({
+        'type': 'content_block_start',
+        'index': 0,
+        'content_block': {'type': 'text', 'text': ''},
+      });
+      final afterStart = DateTime.now();
+
+      // 12 chunks * 36 Han chars (~46.8 tokens/chunk ≈ 562 guessed) over ~1.3s.
+      DateTime? beforeLast;
+      DateTime? afterLast;
+      for (var i = 0; i < 12; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 110));
+        if (i == 11) beforeLast = DateTime.now();
+        await stream({
+          'type': 'content_block_delta',
+          'index': 0,
+          'delta': {'type': 'text_delta', 'text': '你好世界测试中文速度输出' * 3},
+        });
+        if (i == 11) afterLast = DateTime.now();
+      }
+
+      // While streaming (before message_stop), speed is still uncalibrated.
+      final live = transcript.output;
+      expect(live, isNotNull);
+      expect(live!.tokensPerSecond, isNull);
+      expect(live.estimatedTokensPerSecond, isNotNull);
+
+      // Actual output_tokens (180) is far below the guess (~562, ratio < 0.5).
+      await stream({'type': 'content_block_stop', 'index': 0});
+      await stream({
+        'type': 'message_delta',
+        'usage': {'output_tokens': 180},
+      });
+      await stream({'type': 'message_stop'});
+
+      // Once counted, speed calibrates immediately.
+      expect(transcript.output?.tokensPerSecond, isNotNull);
+      expect(transcript.output?.estimatedTokensPerSecond, isNull);
+
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'usage': {'input_tokens': 100, 'output_tokens': 180},
+      });
+      await pumpEventQueue();
+      final usage = (transcript.itemAt(
+        transcript.indexOf('u1')!,
+      ) as UserMessageItem).usage!;
+      final minSeconds =
+          beforeLast!.difference(afterStart).inMicroseconds / 1e6;
+      final maxSeconds =
+          afterLast!.difference(beforeStart).inMicroseconds / 1e6;
+      expect(usage.outputTokens, 180);
+      expect(
+        usage.tokensPerSecond,
+        inInclusiveRange(180 / maxSeconds, 180 / minSeconds),
+      );
+      kernel.dispose();
+    });
+
+    test('a turn counted only by result.usage uses output_tokens over active '
+        'streaming duration (#1644)', () async {
+      final cli = FakeCli();
+      final (:kernel, :transcript, events: _) = claude(cli);
+      kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+      await pumpEventQueue();
+      Future<void> stream(Map<String, Object?> event) async {
+        cli.push({'type': 'stream_event', 'event': event});
+        await pumpEventQueue();
+      }
+
+      await stream({
+        'type': 'message_start',
+        'message': {'id': 'm1', 'role': 'assistant'},
+      });
+      final beforeStart = DateTime.now();
+      await stream({
+        'type': 'content_block_start',
+        'index': 0,
+        'content_block': {'type': 'text', 'text': ''},
+      });
+      final afterStart = DateTime.now();
+
+      DateTime? beforeLast;
+      DateTime? afterLast;
+      for (var i = 0; i < 12; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 110));
+        if (i == 11) beforeLast = DateTime.now();
+        await stream({
+          'type': 'content_block_delta',
+          'index': 0,
+          'delta': {'type': 'text_delta', 'text': '你好世界测试中文速度输出' * 3},
+        });
+        if (i == 11) afterLast = DateTime.now();
+      }
+      await stream({'type': 'content_block_stop', 'index': 0});
+      await stream({'type': 'message_stop'});
+
+      // No usage on message_delta: still an estimate.
+      final live = transcript.output;
+      expect(live, isNotNull);
+      expect(live!.tokensPerSecond, isNull);
+      expect(live.estimatedTokensPerSecond, isNotNull);
+
+      cli.push({
+        'type': 'result',
+        'subtype': 'success',
+        'usage': {'input_tokens': 9000, 'output_tokens': 100},
+      });
+      await pumpEventQueue();
+      final usage = (transcript.itemAt(
+        transcript.indexOf('u1')!,
+      ) as UserMessageItem).usage!;
+      final minSeconds =
+          beforeLast!.difference(afterStart).inMicroseconds / 1e6;
+      final maxSeconds =
+          afterLast!.difference(beforeStart).inMicroseconds / 1e6;
+      expect(usage.outputTokens, 100);
+      expect(
+        usage.tokensPerSecond,
+        inInclusiveRange(100 / maxSeconds, 100 / minSeconds),
+      );
+      kernel.dispose();
+    });
+
     test("a model's usage given as strings counts as the numbers", () async {
       final cli = FakeCli();
       final (:kernel, :transcript, events: _) = claude(cli);

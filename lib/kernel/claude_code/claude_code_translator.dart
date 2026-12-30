@@ -1248,13 +1248,18 @@ class ClaudeTranslator {
       : TurnUsage(
           inputTokens: _turnInput,
           outputTokens: _turnOutput,
-          tokensPerSecond: averageSpeed,
+          tokensPerSecond: averageSpeedFor(_turnOutput),
         );
 
   /// How fast the turn wrote, on average, as streamed: for a turn whose
   /// messages told no usage (Antigravity's), whose result alone counts it.
   double? get averageSpeed =>
       _reportedOutput?.tokensPerSecond ?? _meter.averageSpeed;
+
+  /// How fast the turn wrote on average, preferring [outputTokens] reported
+  /// by the interface when the meter has no timed count of its own (#1644).
+  double? averageSpeedFor(int? outputTokens) =>
+      _reportedOutput?.tokensPerSecond ?? _meter.averageSpeedFor(outputTokens);
 
   /// Fallback estimated output speed for turns that never reached timed warm-up.
   double? get estimatedSpeed =>

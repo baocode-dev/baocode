@@ -2104,7 +2104,9 @@ class ClaudeCodeKernel
         cacheCreationTokens: usage.cacheCreationTokens,
         reasoningTokens: usage.reasoningTokens,
         totalTokens: hasBreakdown ? null : usage.totalTokens,
-        tokensPerSecond: _translator.averageSpeed ?? _translator.estimatedSpeed,
+        tokensPerSecond:
+            _translator.averageSpeedFor(usage.outputTokens) ??
+            _translator.estimatedSpeed,
         costUsd: usage.costUsd,
         model: usage.model,
       );

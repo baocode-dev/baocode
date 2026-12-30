@@ -58,6 +58,7 @@ class OutputMeter {
   /// The time written, on the clock that runs only while a message writes:
   /// of the messages ended.
   Duration _written = Duration.zero;
+  Duration _activeWritten = Duration.zero;
 
   /// When the message under way began to write, and its last delta,
   /// while it has.
@@ -71,46 +72,83 @@ class OutputMeter {
   /// first is the latest before [window], or the turn's first.
   final List<(Duration, double)> _samples = [];
 
-  /// The speed as last sampled; none before [warmUp].
-  double? _speed;
+  /// The speed as last sampled, uncorrected; none before [warmUp].
+  double? _rawSpeed;
 
   /// Active writing clock and non-burst tokens across *all* streamed deltas
   /// (including thoughts), for live rolling estimated speed when untimed
   /// deltas (e.g. extended thinking) stream for longer than [_estimateWarmUp]
-  /// or before [_speed] is sampled.
+  /// or before [_rawSpeed] is sampled.
   DateTime? _turnStartedAt;
   Duration _anyWritten = Duration.zero;
   DateTime? _anyFirst;
   DateTime? _anyLast;
   double _anySampled = 0;
   final List<(Duration, double)> _anySamples = [];
-  double? _anySpeed;
+  double? _rawAnySpeed;
   bool _streamingUntimed = false;
 
   /// Minimum active streaming span before estimating from active pace.
   static const _estimateWarmUp = Duration(milliseconds: 300);
 
+  /// The timed tokens of the messages ended whose text and calls were not
+  /// told apart from their thoughts: guessed, and kept in line with the
+  /// counts of the messages before.
+  double _uncountedTimed = 0;
+
+  /// Whether the interface has counted the timed tokens of any message of
+  /// the turn: until it has, the correction [_ratio] stands at 1 and every
+  /// speed is but an estimate (#1644).
+  bool get calibrated => _guessedTimed >= 50;
+
   /// The guess's correction: counted over guessed, within reason.
-  double get _ratio => _guessedTimed < 50
+  double get _ratio => !calibrated
       ? 1
       : (_countedTimed / _guessedTimed).clamp(0.5, 2).toDouble();
+
+  double? get _speed => switch (_rawSpeed) {
+    final speed? => speed * _ratio,
+    null => null,
+  };
+
+  double? get _anySpeed => switch (_rawAnySpeed) {
+    final speed? => speed * _ratio,
+    null => null,
+  };
+
+  static Duration _span(DateTime? first, DateTime? last) =>
+      switch ((first, last)) {
+        (final f?, final l?) => l.difference(f),
+        _ => Duration.zero,
+      };
+
+  Duration get _timedElapsed => _written + _span(_first, _last);
+
+  Duration get _anyElapsed => _anyWritten + _span(_anyFirst, _anyLast);
+
+  Duration get _activeElapsed {
+    final timed = _span(_first, _last);
+    final any = _span(_anyFirst, _anyLast);
+    return _activeWritten + (any > timed ? any : timed);
+  }
 
   /// A turn begins: nothing written yet.
   void begin() {
     _startMessage();
     _samples.clear();
-    _written = Duration.zero;
+    _written = _activeWritten = Duration.zero;
     _sampled = 0;
     _counted = 0;
     _countedTimed = _guessedTimed = 0;
-    _speed = null;
+    _rawSpeed = null;
     _turnStartedAt = _clock();
     _anyWritten = Duration.zero;
     _anyFirst = _anyLast = null;
     _anySampled = 0;
     _anySamples.clear();
-    _anySpeed = null;
+    _rawAnySpeed = null;
     _streamingUntimed = false;
+    _uncountedTimed = 0;
   }
 
   /// A message begins (any it did not end gave way).
@@ -126,14 +164,12 @@ class OutputMeter {
   }
 
   void _startMessage() {
-    if ((_first, _last) case (final first?, final last?)) {
-      _written += last.difference(first);
-    }
-    _first = _last = null;
-    if ((_anyFirst, _anyLast) case (final first?, final last?)) {
-      _anyWritten += last.difference(first);
-    }
-    _anyFirst = _anyLast = null;
+    final timed = _span(_first, _last);
+    final any = _span(_anyFirst, _anyLast);
+    _written += timed;
+    _anyWritten += any;
+    _activeWritten += any > timed ? any : timed;
+    _first = _last = _anyFirst = _anyLast = null;
     _streamingUntimed = false;
     _guessed = _timed = 0;
   }
@@ -158,7 +194,7 @@ class OutputMeter {
     final anySpan = anyTo - anyFrom;
     final anyDelta = anyAfter - anyBefore;
     if (anySpan >= _estimateWarmUp && anyDelta >= 10) {
-      _anySpeed = anyDelta * _ratio / _seconds(anySpan);
+      _rawAnySpeed = anyDelta / _seconds(anySpan);
     }
     if (!timed) {
       if (_first == null && now.difference(anyFirst) >= _estimateWarmUp) {
@@ -181,7 +217,7 @@ class OutputMeter {
     final (from, before) = _samples.first;
     final (to, after) = _samples.last;
     final span = to - from;
-    if (span >= warmUp) _speed = (after - before) * _ratio / _seconds(span);
+    if (span >= warmUp) _rawSpeed = (after - before) / _seconds(span);
   }
 
   /// The tokens timed by [at], on the clock that runs while it writes.
@@ -205,6 +241,7 @@ class OutputMeter {
   /// not counted), [written] of them its text and tool calls (null: not
   /// told apart from its thoughts).
   void endMessage({int? tokens, int? written}) {
+    if (written == null && _timed > 0) _uncountedTimed += _timed;
     _counted += tokens ?? (_guessed * _ratio).round();
     if (written != null && _timed > 0) {
       _countedTimed += written;
@@ -213,19 +250,16 @@ class OutputMeter {
     _startMessage();
   }
 
-  /// Fallback estimated speed (tok/s) when [_speed] has not been sampled yet
-  /// (e.g. while only thoughts or short bursts have arrived): prefers the
-  /// rolling active streaming pace excluding tool waits once >= 300 ms, else
-  /// falls back to total tokens over turn elapsed time once >= 1 s.
+  /// Fallback estimated speed (tok/s) when [_rawSpeed] has not been sampled
+  /// yet (e.g. while only thoughts or short bursts have arrived): prefers
+  /// the rolling active streaming pace excluding tool waits once >= 300 ms,
+  /// else falls back to total tokens over turn elapsed time once >= 1 s.
   double? get estimatedSpeed {
-    if (_speed != null) return null;
+    if (_rawSpeed != null) return null;
     if (_anySpeed case final rolling?) return rolling;
     final total = _counted + (_guessed * _ratio).round();
     if (total < 10) return null;
-    var active = _anyWritten;
-    if ((_anyFirst, _anyLast) case (final first?, final last?)) {
-      active += last.difference(first);
-    }
+    final active = _anyElapsed;
     if (active >= _estimateWarmUp && _anySampled >= 10) {
       return _anySampled * _ratio / _seconds(active);
     }
@@ -243,21 +277,39 @@ class OutputMeter {
   /// message's exact speed.
   TurnOutput get output {
     final liveUntimed = _streamingUntimed ? _anySpeed : null;
+    final speed = _speed;
+    final measured = calibrated && liveUntimed == null ? speed : null;
     return TurnOutput(
       tokens: _counted + (_guessed * _ratio).round(),
-      tokensPerSecond: liveUntimed != null ? null : _speed,
+      tokensPerSecond: measured,
       estimatedTokensPerSecond:
-          liveUntimed ?? (_speed == null ? estimatedSpeed : null),
+          liveUntimed ?? (measured == null ? speed ?? estimatedSpeed : null),
     );
   }
 
-  /// The tokens timed over all the time written, the turn so far; null
-  /// before [warmUp] of it.
+  /// The tokens timed over all the time written, the turn so far: the
+  /// interface's counts where any came, the guess's where none did (#1644).
+  /// Null before [warmUp] of it.
   double? get averageSpeed {
-    var time = _written;
-    if ((_first, _last) case (final first?, final last?)) {
-      time += last.difference(first);
+    final time = _timedElapsed;
+    if (time < warmUp) return null;
+    final tokens = _countedTimed > 0
+        ? _countedTimed + (_uncountedTimed + _timed) * _ratio
+        : _sampled * _ratio;
+    return tokens / _seconds(time);
+  }
+
+  /// How fast the turn wrote on average, on the interface's count of its
+  /// output tokens where the meter has no timed count of its own (#1644):
+  /// for a turn whose result alone counted it, or whose messages told no
+  /// usage apart from their thoughts. Null before [warmUp] of the active
+  /// writing it.
+  double? averageSpeedFor(int? outputTokens) {
+    if (_countedTimed > 0 && (_uncountedTimed == 0 || calibrated)) {
+      return averageSpeed;
     }
-    return time < warmUp ? null : _sampled * _ratio / _seconds(time);
+    if (outputTokens == null || outputTokens <= 0) return averageSpeed;
+    final active = _activeElapsed;
+    return active < warmUp ? null : outputTokens / _seconds(active);
   }
 }
