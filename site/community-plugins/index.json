@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "plugins": [
+    {
+      "id": "workbuddy",
+      "name": "baocode-plugin-workbuddy",
+      "label": "WorkBuddy",
+      "description": {
+        "en": "WorkBuddy Desktop or standalone CodeBuddy CLI with isolated multi-account scheduling, credit tracking, daily check-in, and BYOK custom models",
+        "zh": "接入 WorkBuddy 桌面端或独立 CodeBuddy CLI，支持多账号隔离与调度、积分查询、每日自动签到和自定义模型",
+        "vi": "Kết nối WorkBuddy Desktop hoặc CodeBuddy CLI độc lập với tách biệt nhiều tài khoản, theo dõi tín dụng, điểm danh hằng ngày và mô hình tùy chỉnh"
+      },
+      "author": "yangshuai-lxx",
+      "authorUrl": "https://github.com/yangshuai-lxx",
+      "repository": "https://github.com/yangshuai-lxx/baocode-plugin-workbuddy",
+      "source": "github:yangshuai-lxx/baocode-plugin-workbuddy",
+      "version": "0.1.0",
+      "platforms": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "protocolMode": "claude-stream",
+      "supportsRemote": false,
+      "icon": {
+        "svg": "icons/workbuddy.svg"
+      },
+      "readme": {
+        "en": "docs/workbuddy.en.md",
+        "zh": "docs/workbuddy.zh.md"
+      },
+      "feedbackIssue": {
+        "owner": "baocode-dev",
+        "repo": "baocode",
+        "number": 2006
+      },
+      "capabilities": [
+        "model",
+        "mode",
+        "permission",
+        "effort",
+        "commands",
+        "context",
+        "usage",
+        "queue",
+        "watchEdits",
+        "rewind",
+        "rename",
+        "images",
+        "mcp",
+        "subagents",
+        "auxiliary",
+        "auth",
+        "accounts",
+        "quota",
+        "actions",
+        "statusPanel",
+        "claudeStream"
+      ],
+      "tags": [
+        "workbuddy",
+        "codebuddy",
+        "byok",
+        "multi-account"
+      ]
+    }
+  ]
+}

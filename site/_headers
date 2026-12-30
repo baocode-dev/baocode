@@ -39,6 +39,11 @@
 /featured/*
   Cache-Control: public, max-age=300
 
+# Community plugin catalog, icons and markdown docs
+# (lib/kernel/plugins/community_plugins_catalog.dart): PRs show within minutes.
+/community-plugins/*
+  Cache-Control: public, max-age=300
+
 # The Codex CLI's version ChatGPT accounts' requests go as
 # (lib/models/codex/codex_api.dart): a new one taken within minutes.
 /codex.json
@@ -51,6 +56,8 @@
 
 # Not part of the site.
 /README.md
+  X-Robots-Tag: noindex
+/community-plugins/README.md
   X-Robots-Tag: noindex
 
 # The one-click import (import.js): what it reads is the visitor's own.
