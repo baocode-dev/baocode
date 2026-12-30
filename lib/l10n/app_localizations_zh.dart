@@ -16314,4 +16314,10 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get webhookSummaryScheduleFailed => '定时任务执行失败';
+
+  @override
+  String get schedulesFieldModel => '模型';
+
+  @override
+  String get schedulesModelDefault => '默认模型';
 }

@@ -105,6 +105,10 @@ class WorkspaceScheduleDispatcher {
       _watchUntilIdle(session);
       return (outcome: ScheduleDispatchOutcome.deferredBusy, error: null);
     }
+    if ((task.model != null && task.model!.isNotEmpty) ||
+        (task.effort != null && task.effort!.isNotEmpty)) {
+      session.selectModelAndEffort(modelId: task.model, effortId: task.effort);
+    }
     final turnId = session.send(ComposerMessage(text: formattedPrompt));
     if (turnId == null) {
       _watchUntilIdle(session);

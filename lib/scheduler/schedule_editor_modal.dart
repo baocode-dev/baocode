@@ -1,15 +1,21 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/material.dart' show Colors, SelectableText;
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
 
+import '../chat/chat_session.dart';
+import '../chat/composer/session_model_picker.dart';
+import '../chat/floating/floating_placement.dart';
+import '../chat/floating/floating_registry.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../ide/ide_button.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_input.dart';
 import '../ide/ide_menu.dart';
 import '../ide/ide_modal.dart';
+import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../l10n/l10n.dart';
 import '../remote/remote_location.dart';
 import '../settings/pages/settings_dropdown.dart';
@@ -82,11 +88,14 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
   late final TextEditingController _maxRuns;
   late final TextEditingController _runAt;
   late final TextEditingController _cwd;
+  final FocusNode _modelPickerFocus = FocusNode();
 
   late ScheduleKind _kind;
   late bool _newChat;
   late final String? _initialRunAtText;
   String? _selectedSessionId;
+  String? _selectedModel;
+  String? _selectedEffort;
   int? _selectedOncePreset;
   bool _submitting = false;
   String? _submitError;
@@ -119,6 +128,26 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
       if (!RemoteLocation.isRemote(project.path)) project,
   ];
 
+  ChatSession? get _referenceSession =>
+      resolveScheduleReferenceSession(widget.workspace);
+
+  ({String? modelId, String? effortId}) _defaultModelFromSession(
+    ChatSession? session,
+  ) {
+    final choice = session?.models;
+    if (session == null || choice == null) {
+      return (modelId: null, effortId: null);
+    }
+    final selectedModelId = choice.selected.id;
+    final effort = session
+        .modelSettings(selectedModelId)
+        .where((s) => s.kind == KernelChoiceKind.effort)
+        .firstOrNull
+        ?.selected
+        ?.id;
+    return (modelId: selectedModelId, effortId: effort);
+  }
+
   @override
   void initState() {
     super.initState();
@@ -126,6 +155,8 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
     final sessions = _localSessions;
     final projects = _localProjects;
     final now = _now;
+    final refSession = _referenceSession;
+    final defaultModel = _defaultModelFromSession(refSession);
 
     _name = TextEditingController(text: initial?.name ?? '');
     _prompt = TextEditingController(text: initial?.prompt ?? '');
@@ -140,24 +171,35 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
         : null;
     _runAt = TextEditingController(text: formattedRunAt);
 
+    final currentThread = widget.workspace.current;
+    final currentId =
+        currentThread != null &&
+            !currentThread.archived &&
+            !RemoteLocation.isRemote(currentThread.project.path) &&
+            currentThread.id != null &&
+            currentThread.id!.trim().isNotEmpty
+        ? currentThread.id!.trim()
+        : null;
+
     if (initial != null) {
       _kind = initial.kind;
       _newChat = initial.newChat || initial.sessionId == null;
-      _selectedSessionId = initial.sessionId;
+      _selectedSessionId =
+          initial.sessionId ?? currentId ?? sessions.firstOrNull?.id?.trim();
+      _selectedModel = initial.model ?? defaultModel.modelId;
+      _selectedEffort = initial.model != null
+          ? initial.effort
+          : defaultModel.effortId;
       _cwd = TextEditingController(text: initial.cwd);
     } else {
       _kind = ScheduleKind.cron;
-      final currentThread = widget.workspace.current;
-      final currentId =
-          currentThread != null &&
-              !currentThread.archived &&
-              !RemoteLocation.isRemote(currentThread.project.path) &&
-              currentThread.id != null &&
-              currentThread.id!.trim().isNotEmpty
-          ? currentThread.id!.trim()
-          : null;
+      // Creating from the Schedules UI defaults to a fresh chat so standalone
+      // tasks never hijack an unrelated open conversation and immediately
+      // surface the model selector.
+      _newChat = true;
       _selectedSessionId = currentId ?? sessions.firstOrNull?.id?.trim();
-      _newChat = _selectedSessionId == null;
+      _selectedModel = defaultModel.modelId;
+      _selectedEffort = defaultModel.effortId;
       final defaultCwd =
           currentThread != null &&
               !RemoteLocation.isRemote(currentThread.project.path)
@@ -173,6 +215,7 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
 
   @override
   void dispose() {
+    _modelPickerFocus.dispose();
     for (final ctrl in [_name, _prompt, _cron, _maxRuns, _runAt, _cwd]) {
       ctrl
         ..removeListener(_onFieldChanged)
@@ -286,6 +329,8 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
                 widget.initial?.cwd ??
                 '');
       final sessionId = _newChat ? null : _selectedSessionId?.trim();
+      final model = _newChat ? _selectedModel : null;
+      final effort = _newChat ? _selectedEffort : null;
 
       String? cronArg;
       String? runAtArg;
@@ -319,6 +364,8 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
           newChat: _newChat,
           cwd: cwd,
           sessionId: sessionId,
+          model: model,
+          effort: effort,
           enabled: shouldReenable ? true : existing.enabled,
         );
       } else {
@@ -331,6 +378,8 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
           newChat: _newChat,
           cwd: cwd,
           sessionId: sessionId,
+          model: model,
+          effort: effort,
         );
       }
       if (!mounted) return;
@@ -371,13 +420,14 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final canSubmit = _canSubmit(l10n);
+    final lastError = widget.initial?.lastError;
 
     return IdeModal(
       title: _isEditing
           ? l10n.schedulesEditorEditTitle
           : l10n.schedulesEditorCreateTitle,
       width: 540,
-      maxHeight: 680,
+      maxHeight: 720,
       closeEnabled: !_submitting,
       handleEscape: !_submitting,
       footerLeading: _submitError == null
@@ -414,6 +464,10 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
             _buildScheduleCard(l10n),
             const SizedBox(height: 10),
             _buildTargetCard(l10n),
+            if (lastError != null) ...[
+              const SizedBox(height: 10),
+              _buildLastErrorCard(l10n, lastError),
+            ],
           ],
         ),
       ),
@@ -425,27 +479,7 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
     return SettingsCard(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(14, 9, 14, 9),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(l10n.schedulesFieldName, style: SettingsText.heading),
-              const SizedBox(height: 5),
-              IdeInputBox(
-                controller: _name,
-                placeholder: l10n.schedulesFieldNamePlaceholder,
-                semanticsLabel: l10n.schedulesFieldName,
-                fontSize: 12.5,
-                lineHeight: 18,
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                radius: 6,
-                shortcuts: shortcuts,
-              ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 9, 14, 10),
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 9),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -461,6 +495,26 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
                 fontSize: 12.5,
                 lineHeight: 18,
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+                radius: 6,
+                shortcuts: shortcuts,
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 9, 14, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(l10n.schedulesFieldName, style: SettingsText.heading),
+              const SizedBox(height: 5),
+              IdeInputBox(
+                controller: _name,
+                placeholder: l10n.schedulesFieldNamePlaceholder,
+                semanticsLabel: l10n.schedulesFieldName,
+                fontSize: 12.5,
+                lineHeight: 18,
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
                 radius: 6,
                 shortcuts: shortcuts,
               ),
@@ -728,8 +782,8 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
           trailing: SettingsSegmented<bool>(
             value: _newChat,
             options: [
-              (value: false, label: l10n.schedulesTargetSession),
               (value: true, label: l10n.schedulesTargetNewChat),
+              (value: false, label: l10n.schedulesTargetSession),
             ],
             onChanged: (next) {
               setState(() {
@@ -745,9 +799,10 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
         ),
         if (!_newChat)
           _buildSessionPickerRow(l10n, sessions)
-        else
+        else ...[
+          _buildModelPickerRow(l10n),
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 11, 14, 12),
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -823,7 +878,70 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
               ],
             ),
           ),
+        ],
       ],
+    );
+  }
+
+  Widget _buildModelPickerRow(AppLocalizations l10n) {
+    final refSession = _referenceSession;
+    final locale =
+        Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
+
+    if (refSession == null) {
+      final fallbackLabel =
+          formatScheduleModelLabel(
+            _selectedModel,
+            _selectedEffort,
+            locale: locale,
+          ) ??
+          l10n.schedulesModelDefault;
+      return SettingsRow(
+        label: l10n.schedulesFieldModel,
+        trailing: Text(
+          fallbackLabel,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: SettingsText.description.copyWith(
+            color: SettingsColors.textSecondary,
+          ),
+        ),
+      );
+    }
+
+    return SettingsRow(
+      label: l10n.schedulesFieldModel,
+      trailing: ListenableBuilder(
+        listenable: refSession,
+        builder: (context, _) => Focus(
+          focusNode: _modelPickerFocus,
+          onKeyEvent: (_, event) =>
+              FloatingRegistry.handleKey(event) ?? KeyEventResult.ignored,
+          child: SessionModelPicker(
+            session: refSession,
+            focusNode: _modelPickerFocus,
+            draftModelId: _selectedModel,
+            draftEffortId: _selectedEffort,
+            onDraftSelected: (modelId, effortId) => setState(() {
+              _selectedModel = modelId;
+              _selectedEffort = effortId;
+              _submitError = null;
+            }),
+            menuPlacement: const (
+              side: FloatingSide.bottom,
+              align: FloatingAlign.end,
+            ),
+            triggerBuilder: (context, label, iconBuilder, hovered, open) =>
+                _ModelPickerTrigger(
+                  label: label,
+                  semanticLabel: '${l10n.schedulesFieldModel}: $label',
+                  iconBuilder: iconBuilder,
+                  hovered: hovered,
+                  open: open,
+                ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -849,8 +967,13 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
         ? l10n.schedulesSessionMissing(_shortId(selectedId))
         : l10n.schedulesNoSessions;
 
+    final boundModelLabel = matched != null && !matched.session.isDisposed
+        ? _boundSessionModelHint(matched.session)
+        : null;
+
     return SettingsRow(
       label: l10n.schedulesFieldSession,
+      description: boundModelLabel,
       trailing: SettingsDropdown(
         current: currentLabel,
         semanticLabel: l10n.schedulesFieldSession,
@@ -875,6 +998,63 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
     );
   }
 
+  String? _boundSessionModelHint(ChatSession session) {
+    final choice = session.models;
+    if (choice == null) return null;
+    final effortId = session
+        .modelSettings(choice.selected.id)
+        .where((s) => s.kind == KernelChoiceKind.effort)
+        .firstOrNull
+        ?.selected
+        ?.id;
+    final locale =
+        Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
+    return formatScheduleModelLabel(
+      choice.selected.id,
+      effortId,
+      referenceSession: session,
+      locale: locale,
+    );
+  }
+
+  Widget _buildLastErrorCard(AppLocalizations l10n, String error) =>
+      SettingsCard(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 9, 14, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Icon(
+                      Codicons.warning,
+                      size: 12.5,
+                      color: themeColors['errorForeground'],
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      l10n.schedulesDetailLastError,
+                      style: SettingsText.heading.copyWith(
+                        color: themeColors['errorForeground'],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                SelectableText(
+                  error,
+                  style: SettingsText.description.copyWith(
+                    color: themeColors['errorForeground'],
+                    fontSize: 11.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+
   String _sessionLabel(AgentThread thread, AppLocalizations l10n) {
     final title = thread.localizedTitle(l10n);
     final projectName = thread.project.name;
@@ -892,6 +1072,83 @@ class _ScheduleEditorModalState extends State<ScheduleEditorModal> {
 
   static String _shortId(String id) =>
       id.length <= 12 ? id : '${id.substring(0, 12)}…';
+}
+
+/// Settings-row trigger button matching [SettingsDropdown]'s visual language
+/// while opening the full conversation [SessionModelPicker] popover.
+class _ModelPickerTrigger extends StatelessWidget {
+  const _ModelPickerTrigger({
+    required this.label,
+    required this.semanticLabel,
+    required this.iconBuilder,
+    required this.hovered,
+    required this.open,
+  });
+
+  final String label;
+  final String semanticLabel;
+  final Widget Function(double size, Color color)? iconBuilder;
+  final bool hovered;
+  final bool open;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = themeColors;
+    final style = ThemeSurfaceStyle.current;
+    final lit = hovered || open;
+    final fg = style != null && lit
+        ? AppColors.textPrimary
+        : colors['dropdown.foreground'];
+    final chevronColor = style != null
+        ? open
+              ? AppColors.accent
+              : hovered
+              ? AppColors.textPrimary
+              : AppColors.textMuted
+        : fg;
+    final radius = BorderRadius.circular(6);
+
+    return Semantics(
+      button: true,
+      label: semanticLabel,
+      child: OpticalControlSurface(
+        tier: OpticalControlTier.row,
+        borderRadius: radius,
+        hovered: hovered,
+        selected: open,
+        height: 26,
+        constraints: const BoxConstraints(maxWidth: 260),
+        padding: const EdgeInsets.only(left: 9, right: 6),
+        fallbackDecoration: BoxDecoration(
+          color: hovered || open ? AppColors.hover : Colors.transparent,
+          borderRadius: radius,
+          border: Border.all(color: AppColors.borderStrong),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (iconBuilder case final buildIcon?) ...[
+              SizedBox.square(
+                dimension: 14,
+                child: Center(child: buildIcon(13, fg)),
+              ),
+              const SizedBox(width: 6),
+            ],
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12.5, color: fg, height: 1.25),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Icon(Codicons.chevronDown, size: 12, color: chevronColor),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _PresetChip extends StatelessWidget {

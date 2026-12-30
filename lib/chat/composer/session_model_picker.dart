@@ -24,6 +24,7 @@ import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../chat_session.dart';
+import '../floating/floating_placement.dart';
 import '../resume_after_reset.dart';
 import '../widgets/hover_builder.dart';
 import '../widgets/kernel_switch_block.dart' show KernelSwitchEndpoint;
@@ -68,6 +69,16 @@ abstract final class ModelPickerRailOrderSetting {
   static void Function(List<String> order)? write;
 }
 
+/// Custom trigger builder for [SessionModelPicker], receiving the resolved
+/// selection [label], optional leading [iconBuilder], and interaction state.
+typedef SessionModelTriggerBuilder = Widget Function(
+  BuildContext context,
+  String label,
+  Widget Function(double size, Color color)? iconBuilder,
+  bool hovered,
+  bool open,
+);
+
 /// The pill that picks [session]'s model, each model's settings (its
 /// effort, its context) beside it: the composer's, and the one a plan is
 /// started with. When two or more kernels have models available on the session
@@ -75,6 +86,11 @@ abstract final class ModelPickerRailOrderSetting {
 /// plugins), a left rail switches between them; a single kernel stays a
 /// single-pane model list. With no model to run on, one that sets a model up
 /// ([showModelWelcome]); nothing where the kernel picks no model.
+///
+/// When [onDraftSelected] is provided, the picker operates in non-mutating
+/// draft mode (e.g. inside the schedule editor): it displays [draftModelId]
+/// and [draftEffortId], reports picks via [onDraftSelected] without mutating
+/// [session], and omits live-session-only toggles and navigation footers.
 class SessionModelPicker extends StatefulWidget {
   const SessionModelPicker({
     super.key,
@@ -83,6 +99,14 @@ class SessionModelPicker extends StatefulWidget {
     this.tooltip,
     this.tapRegionGroupId,
     this.focusNode,
+    this.draftModelId,
+    this.draftEffortId,
+    this.onDraftSelected,
+    this.triggerBuilder,
+    this.menuPlacement = const (
+      side: FloatingSide.top,
+      align: FloatingAlign.start,
+    ),
   });
 
   final ChatSession session;
@@ -95,6 +119,17 @@ class SessionModelPicker extends StatefulWidget {
   final String? tooltip;
   final Object? tapRegionGroupId;
   final FocusNode? focusNode;
+
+  /// Draft selection state for non-mutating reuse (e.g. schedule creation).
+  final String? draftModelId;
+  final String? draftEffortId;
+  final void Function(String modelId, String? effortId)? onDraftSelected;
+
+  /// Optional custom trigger widget replacing the compact composer pill.
+  final SessionModelTriggerBuilder? triggerBuilder;
+
+  /// Preferred placement of the floating menu relative to the trigger.
+  final FloatingPlacement menuPlacement;
 
   @override
   State<SessionModelPicker> createState() => _SessionModelPickerState();
@@ -232,14 +267,85 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
     }
   }
 
+  bool get _isDraft => widget.onDraftSelected != null;
+
+  KernelOption _effectiveSelected(KernelChoice model) {
+    if (!_isDraft) return model.selected;
+    final wanted = widget.draftModelId?.trim() ?? '';
+    if (wanted.isEmpty) return model.selected;
+    final lower = wanted.toLowerCase();
+    return model.options.where((o) => o.id == wanted).firstOrNull ??
+        model.options.where((o) => o.id.toLowerCase() == lower).firstOrNull ??
+        model.selected;
+  }
+
+  List<ModelSettingChoice> _draftSettingsFor(
+    String modelId,
+    KernelOption activeSelected,
+  ) {
+    final onDraft = widget.onDraftSelected!;
+    final draftEffort = widget.draftEffortId?.trim().toLowerCase();
+    final out = <ModelSettingChoice>[];
+    for (final setting in _session.modelSettings(modelId)) {
+      if (setting.kind != KernelChoiceKind.effort) continue;
+      KernelOption? selected = setting.selected;
+      if (modelId == activeSelected.id &&
+          draftEffort != null &&
+          draftEffort.isNotEmpty) {
+        selected =
+            setting.options
+                .where((o) => o.id.toLowerCase() == draftEffort)
+                .firstOrNull ??
+            setting.selected;
+      }
+      out.add(
+        ModelSettingChoice(
+          kind: setting.kind,
+          options: setting.options,
+          selected: selected,
+          toggle: setting.toggle,
+          onSelected: (effortOption) => onDraft(modelId, effortOption.id),
+        ),
+      );
+    }
+    return out;
+  }
+
+  void _selectDraftModel(KernelOption option) {
+    final onDraft = widget.onDraftSelected!;
+    final effortSetting = _session
+        .modelSettings(option.id)
+        .where((s) => s.kind == KernelChoiceKind.effort)
+        .firstOrNull;
+    String? nextEffort;
+    if (effortSetting != null) {
+      final current = widget.draftEffortId?.trim().toLowerCase();
+      final preserved = current == null || current.isEmpty
+          ? null
+          : effortSetting.options
+                .where((o) => o.id.toLowerCase() == current)
+                .firstOrNull;
+      nextEffort = (preserved ?? effortSetting.selected)?.id;
+    }
+    onDraft(option.id, nextEffort);
+  }
+
   /// The model's non-default settings joined by ` · ` (empty when none).
-  List<String> _settingLabels(String modelId) => [
-    for (final setting in _session.modelSettings(modelId))
-      if (setting.selected case final selected?
-          when setting.kind != KernelChoiceKind.context ||
-              selected != setting.options.first)
-        selected.label,
-  ];
+  List<String> _settingLabels(String modelId, {KernelOption? activeSelected}) {
+    if (_isDraft && activeSelected != null) {
+      return [
+        for (final setting in _draftSettingsFor(modelId, activeSelected))
+          if (setting.selected case final selected?) selected.label,
+      ];
+    }
+    return [
+      for (final setting in _session.modelSettings(modelId))
+        if (setting.selected case final selected?
+            when setting.kind != KernelChoiceKind.context ||
+                selected != setting.options.first)
+          selected.label,
+    ];
+  }
 
   /// The model with its settings, e.g. "Opus · 1M · High": the context
   /// only when it is not the standard one; its upstream before it only
@@ -249,6 +355,7 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
     KernelOption model,
     List<KernelOption> options, {
     String? fallback,
+    KernelOption? activeSelected,
   }) => [
     if (fallback == null)
       if (model.group case final group?
@@ -258,7 +365,7 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
           ))
         group.label,
     fallback ?? model.label,
-    ..._settingLabels(model.id),
+    ..._settingLabels(model.id, activeSelected: activeSelected),
   ].join(' · ');
 
   /// Beside a model of the account's plan, last: whether an agent stopped
@@ -402,7 +509,8 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
     final hasRail = railItems.length >= 2;
     final railIds = partition.railIds;
 
-    final selectedRef = parsePluginModelRef(model.selected.id);
+    final selectedOption = _effectiveSelected(model);
+    final selectedRef = parsePluginModelRef(selectedOption.id);
     final activeRailId = selectedRef?.pluginId ?? _builtinRailId;
     final fallbackRailId = railIds.contains(activeRailId)
         ? activeRailId
@@ -412,9 +520,9 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
         : fallbackRailId;
 
     // Another answering in the picked one's place: its name, cautioned,
-    // the picked one a click away.
-    final fallback = _session.fallbackModel;
-    final picked = model.selected.label;
+    // the picked one a click away (suppressed in non-mutating draft mode).
+    final fallback = _isDraft ? null : _session.fallbackModel;
+    final picked = selectedOption.label;
 
     final String pillLabel;
     Widget Function(double size, Color color)? pillIconBuilder;
@@ -423,52 +531,60 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
       if (selectedRef.modelId == pluginDefaultModelId) {
         final pluginLabel =
             plugin?.manifest.labelFor(locale) ??
-            model.selected.group?.label ??
+            selectedOption.group?.label ??
             selectedRef.pluginId;
         pillLabel = [
           fallback ?? pluginLabel,
-          ..._settingLabels(model.selected.id),
+          ..._settingLabels(selectedOption.id, activeSelected: selectedOption),
         ].join(' · ');
       } else {
         pillLabel = _label(
-          model.selected,
+          selectedOption,
           pluginOptions[selectedRef.pluginId] ?? const [],
           fallback: fallback,
+          activeSelected: selectedOption,
         );
       }
       pillIconBuilder = _foregroundPluginIcon(
         plugin == null
-            ? model.selected.group?.iconBuilder
+            ? selectedOption.group?.iconBuilder
             : buildPluginIcon(
                     plugin.manifest.icon,
                     packageDir: manager?.installDirOf(plugin.id),
                   ) ??
-                  model.selected.group?.iconBuilder,
+                  selectedOption.group?.iconBuilder,
       );
     } else {
       pillLabel = _label(
-        model.selected,
+        selectedOption,
         hasRail ? builtinOptions : model.options,
         fallback: fallback,
+        activeSelected: selectedOption,
       );
     }
 
-    final builtinFooters = <ComposerPickerFooter>[
-      if (fallback != null)
-        (
-          label: l10n.modelsFallbackSwitchBack(picked),
-          icon: Icons.undo_rounded,
-          onTap: _session.endModelFallback,
-        ),
-      if (SettingsOpener.maybeOf(context) case final open?)
-        (
-          label: ChannelSetup.channelBuild
-              ? l10n.channelAccountTitle
-              : l10n.modelsManage,
-          icon: Icons.tune_rounded,
-          onTap: () => open(SettingsSection.models),
-        ),
-    ];
+    final builtinFooters = _isDraft
+        ? const <ComposerPickerFooter>[]
+        : <ComposerPickerFooter>[
+            if (fallback != null)
+              (
+                label: l10n.modelsFallbackSwitchBack(picked),
+                icon: Icons.undo_rounded,
+                onTap: _session.endModelFallback,
+              ),
+            if (SettingsOpener.maybeOf(context) case final open?)
+              (
+                label: ChannelSetup.channelBuild
+                    ? l10n.channelAccountTitle
+                    : l10n.modelsManage,
+                icon: Icons.tune_rounded,
+                onTap: () => open(SettingsSection.models),
+              ),
+          ];
+
+    final ValueChanged<KernelOption> selectOption = _isDraft
+        ? _selectDraftModel
+        : model.onSelected;
 
     final List<KernelOption> paneOptions;
     final bool alwaysShowGroups;
@@ -488,7 +604,7 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
       alwaysShowGroups = paneOptions.any((option) => option.group != null);
       headerNotice = null;
       footers = builtinFooters;
-      onSelected = model.onSelected;
+      onSelected = selectOption;
     } else if (viewedRailId == _builtinRailId) {
       paneOptions = hasRail ? builtinOptions : model.options;
       alwaysShowGroups = paneOptions.any(
@@ -497,7 +613,7 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
       );
       headerNotice = null;
       footers = builtinFooters;
-      onSelected = model.onSelected;
+      onSelected = selectOption;
     } else {
       final pluginId = viewedRailId;
       final rawOptions = pluginOptions[pluginId] ?? const [];
@@ -519,40 +635,45 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
           ),
         ];
         onSelected = (option) =>
-            model.onSelected(option.id == raw.id ? raw : option);
+            selectOption(option.id == raw.id ? raw : option);
       } else {
         paneOptions = rawOptions;
-        onSelected = model.onSelected;
+        onSelected = selectOption;
       }
       alwaysShowGroups = paneOptions.any(
         (o) => parsePluginSubGroupId(o.group?.id) != null,
       );
       headerNotice = _buildPluginNotice(context, manager, pluginId);
-      footers = [
-        if (CustomizeOpener.maybeOf(context) case final open?)
-          (
-            label: l10n.modelPickerConfigurePlugin,
-            icon: Icons.tune_rounded,
-            onTap: () => open(CustomizationKind.plugins, pluginId: pluginId),
-          ),
-      ];
+      footers = _isDraft
+          ? const <ComposerPickerFooter>[]
+          : [
+              if (CustomizeOpener.maybeOf(context) case final open?)
+                (
+                  label: l10n.modelPickerConfigurePlugin,
+                  icon: Icons.tune_rounded,
+                  onTap: () =>
+                      open(CustomizationKind.plugins, pluginId: pluginId),
+                ),
+            ];
     }
 
-    final railFooters = <ComposerPickerFooter>[
-      if (hasRail)
-        if (CustomizeOpener.maybeOf(context) case final open?)
-          (
-            label: l10n.modelPickerManagePlugins,
-            icon: Codicons.package,
-            onTap: () => open(CustomizationKind.plugins),
-          ),
-    ];
+    final railFooters = _isDraft
+        ? const <ComposerPickerFooter>[]
+        : <ComposerPickerFooter>[
+            if (hasRail)
+              if (CustomizeOpener.maybeOf(context) case final open?)
+                (
+                  label: l10n.modelPickerManagePlugins,
+                  icon: Codicons.package,
+                  onTap: () => open(CustomizationKind.plugins),
+                ),
+          ];
 
     return ComposerPicker(
       key: widget.pickerKey,
       resetScope: widget.session,
       options: paneOptions,
-      selected: model.selected,
+      selected: selectedOption,
       label: pillLabel,
       pillIconBuilder: pillIconBuilder,
       foreground: fallback == null ? null : AppColors.caution,
@@ -560,6 +681,9 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
       // heading tell the rest.
       describes: false,
       settingsOf: (option) {
+        if (_isDraft) {
+          return _draftSettingsFor(option.id, selectedOption);
+        }
         final isPlugin = parsePluginModelRef(option.id) != null;
         return [
           ..._session.modelSettings(option.id),
@@ -567,6 +691,16 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
           if (!isPlugin) ?_autoResetCredits(context, option.id),
         ];
       },
+      triggerBuilder: widget.triggerBuilder == null
+          ? null
+          : (context, hovered, open) => widget.triggerBuilder!(
+              context,
+              pillLabel,
+              pillIconBuilder ?? selectedOption.iconBuilder,
+              hovered,
+              open,
+            ),
+      menuPlacement: widget.menuPlacement,
       tooltip: fallback == null
           ? widget.tooltip
           : l10n.modelsFallbackHint(picked, fallback),

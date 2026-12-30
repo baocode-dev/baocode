@@ -229,6 +229,8 @@ class ScheduleControlServer {
     final cwd = _optionalString(body, 'cwd') ?? '';
     final newChat = _optionalBool(body, 'newChat') ?? false;
     final maxRuns = _optionalInt(body, 'maxRuns');
+    final model = _optionalString(body, 'model');
+    final effort = _optionalString(body, 'effort');
 
     var sessionId = _optionalString(body, 'sessionId')?.trim();
     if (sessionId != null && sessionId.isEmpty) sessionId = null;
@@ -276,6 +278,8 @@ class ScheduleControlServer {
       newChat: newChat,
       cwd: cwd,
       sessionId: sessionId,
+      model: model,
+      effort: effort,
     );
     await _sendJson(request.response, HttpStatus.created, {
       'task': task.toJson(),

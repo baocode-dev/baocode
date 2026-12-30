@@ -17319,4 +17319,10 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get webhookSummaryScheduleFailed => 'Tác vụ hẹn giờ thất bại';
+
+  @override
+  String get schedulesFieldModel => 'Mô hình';
+
+  @override
+  String get schedulesModelDefault => 'Mặc định không gian làm việc';
 }

@@ -4667,5 +4667,7 @@
   "webhookSummarySwarmDone": "Swarm đã hoàn tất",
   "webhookSummarySwarmBlocked": "Swarm bị chặn",
   "webhookSummaryScheduleDone": "Tác vụ hẹn giờ đã gửi",
-  "webhookSummaryScheduleFailed": "Tác vụ hẹn giờ thất bại"
+  "webhookSummaryScheduleFailed": "Tác vụ hẹn giờ thất bại",
+  "schedulesFieldModel": "Mô hình",
+  "schedulesModelDefault": "Mặc định không gian làm việc"
 }

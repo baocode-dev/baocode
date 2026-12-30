@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../chat/floating/floating_registry.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
@@ -310,6 +311,23 @@ class IdeModal extends StatelessWidget {
     }
   }
 
+  void _handleEscape(BuildContext context) {
+    if (FloatingRegistry.isPopoverOpen) {
+      final result = FloatingRegistry.handleKey(
+        const KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.escape,
+          logicalKey: LogicalKeyboardKey.escape,
+          timeStamp: Duration.zero,
+        ),
+      );
+      if (result == KeyEventResult.handled ||
+          FloatingRegistry.dismissPopover()) {
+        return;
+      }
+    }
+    _close(context);
+  }
+
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
@@ -385,7 +403,7 @@ class IdeModal extends StatelessWidget {
       positioned = CallbackShortcuts(
         bindings: {
           const SingleActivator(LogicalKeyboardKey.escape): () =>
-              _close(context),
+              _handleEscape(context),
         },
         child: positioned,
       );

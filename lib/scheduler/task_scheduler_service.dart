@@ -205,6 +205,8 @@ class TaskSchedulerService extends ChangeNotifier {
     bool newChat = false,
     String cwd = '',
     String? sessionId,
+    String? model,
+    String? effort,
   }) async {
     if (_disposed) {
       throw const ScheduleException(
@@ -290,6 +292,8 @@ class TaskSchedulerService extends ChangeNotifier {
 
     final cleanName = _sanitizeName(name, trimmedPrompt);
     final cleanSessionId = newChat ? null : _nonEmptyTrimmed(sessionId);
+    final cleanModel = newChat ? _nonEmptyTrimmed(model) : null;
+    final cleanEffort = newChat ? _nonEmptyTrimmed(effort) : null;
     if (!newChat && cleanSessionId == null) {
       throw const ScheduleException(
         'Could not determine the target BaoCode session ID. Pass '
@@ -304,6 +308,8 @@ class TaskSchedulerService extends ChangeNotifier {
       cwd: trimmedCwd,
       sessionId: cleanSessionId,
       newChat: newChat,
+      model: cleanModel,
+      effort: cleanEffort,
       spec: spec,
       enabled: true,
       maxRuns: maxRuns,
@@ -332,6 +338,8 @@ class TaskSchedulerService extends ChangeNotifier {
     required bool newChat,
     String cwd = '',
     String? sessionId,
+    String? model,
+    String? effort,
     bool? enabled,
   }) async {
     if (_disposed) {
@@ -425,6 +433,8 @@ class TaskSchedulerService extends ChangeNotifier {
 
     final cleanName = _sanitizeName(name, trimmedPrompt);
     final cleanSessionId = newChat ? null : _nonEmptyTrimmed(sessionId);
+    final cleanModel = newChat ? _nonEmptyTrimmed(model) : null;
+    final cleanEffort = newChat ? _nonEmptyTrimmed(effort) : null;
     if (!newChat && cleanSessionId == null) {
       throw const ScheduleException(
         'Could not determine the target BaoCode session ID. Pass '
@@ -454,6 +464,8 @@ class TaskSchedulerService extends ChangeNotifier {
       cwd: trimmedCwd,
       sessionId: cleanSessionId,
       newChat: newChat,
+      model: cleanModel,
+      effort: cleanEffort,
       spec: spec,
       enabled: nextEnabled,
       maxRuns: maxRuns,

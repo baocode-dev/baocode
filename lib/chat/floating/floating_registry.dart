@@ -45,6 +45,15 @@ abstract final class FloatingRegistry {
     if (identical(_popover?.owner, owner)) _popover = null;
   }
 
+  /// Dismisses the currently open popover, if any.
+  static bool dismissPopover() {
+    final popover = _popover;
+    if (popover == null) return false;
+    _popover = null;
+    popover.dismiss();
+    return true;
+  }
+
   /// Whether [owner] may show a tooltip now: not while a popover is open.
   /// If so, any other tooltip closes.
   static bool openTooltip(Object owner, VoidCallback dismiss) {

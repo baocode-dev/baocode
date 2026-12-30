@@ -10896,5 +10896,7 @@
   "webhookSummarySwarmDone": "Swarm completed",
   "webhookSummarySwarmBlocked": "Swarm blocked",
   "webhookSummaryScheduleDone": "Scheduled task delivered",
-  "webhookSummaryScheduleFailed": "Scheduled task failed"
+  "webhookSummaryScheduleFailed": "Scheduled task failed",
+  "schedulesFieldModel": "Model",
+  "schedulesModelDefault": "Workspace default"
 }

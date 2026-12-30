@@ -1245,5 +1245,128 @@ void main() {
         );
       },
     );
+
+    test('persists model and effort for new-chat tasks and clears them for bound sessions', () async {
+      final tempDir = Directory.systemTemp.createTempSync(
+        'baocode-sched-model-',
+      );
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+      });
+      final file = File(p.join(tempDir.path, 'schedules.json'));
+      final store = FileScheduleStore(file);
+      final fixedNow = DateTime(2026, 6, 15, 10, 0, 0);
+      final service = TaskSchedulerService(store: store, clock: () => fixedNow);
+      addTearDown(service.dispose);
+      await service.load();
+
+      final created = await service.createTask(
+        cron: '0 9 * * 1-5',
+        prompt: 'Morning review',
+        newChat: true,
+        cwd: '/tmp/proj',
+        model: 'opus',
+        effort: 'high',
+      );
+      expect(created.model, 'opus');
+      expect(created.effort, 'high');
+      await service.flush();
+
+      final reloaded = TaskSchedulerService(
+        store: store,
+        clock: () => fixedNow,
+      );
+      addTearDown(reloaded.dispose);
+      await reloaded.load();
+      final recovered = reloaded.getTask(created.id)!;
+      expect(recovered.model, 'opus');
+      expect(recovered.effort, 'high');
+
+      // Switching to a bound session drops stale model/effort overrides.
+      final bound = await reloaded.updateTask(
+        created.id,
+        cron: '0 9 * * 1-5',
+        prompt: 'Morning review',
+        newChat: false,
+        sessionId: 'sess-1',
+        model: 'opus',
+        effort: 'high',
+      );
+      expect(bound.newChat, isFalse);
+      expect(bound.model, isNull);
+      expect(bound.effort, isNull);
+    });
+
+    test('WorkspaceScheduleDispatcher applies persisted model and effort on new-chat dispatch', () async {
+      final ws = Workspace.mock();
+      addTearDown(ws.dispose);
+      final project = ws.projectAt('/tmp/proj');
+      final seed = ws.startAgent(project);
+      if (seed.session.models!.options.length < 2) {
+        seed.session.send(const ComposerMessage(text: 'init'));
+        for (
+          var i = 0;
+          i < 50 && seed.session.models!.options.length < 2;
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      }
+      final options = seed.session.models!.options;
+      expect(options.length, greaterThanOrEqualTo(2));
+      final nonDefault = options.firstWhere(
+        (o) => o.id != seed.session.models!.selected.id,
+      );
+      final effortChoice = seed.session
+          .modelSettings(nonDefault.id)
+          .where((s) => s.kind == KernelChoiceKind.effort)
+          .firstOrNull;
+      final targetEffort = effortChoice?.options.last.id;
+
+      final dispatcher = WorkspaceScheduleDispatcher(
+        workspace: ws,
+        onSessionIdle: () {},
+      );
+      addTearDown(dispatcher.dispose);
+
+      final task = ScheduledTask(
+        id: 'sch_model001',
+        name: 'Model Check',
+        prompt: 'Run check',
+        cwd: '/tmp/proj',
+        newChat: true,
+        model: nonDefault.id,
+        effort: targetEffort,
+        spec: ScheduleSpec.cron('0 9 * * *'),
+        createdAt: DateTime(2026, 6, 15, 10, 0),
+      );
+
+      final result = await dispatcher.dispatch(task, 'Run check');
+      expect(result.outcome, ScheduleDispatchOutcome.delivered);
+      final createdThread = ws.threads.last;
+      expect(createdThread, isNot(same(seed)));
+      expect(createdThread.session.models!.selected.id, nonDefault.id);
+      if (targetEffort != null) {
+        final appliedEffort = createdThread.session
+            .modelSettings(nonDefault.id)
+            .where((s) => s.kind == KernelChoiceKind.effort)
+            .firstOrNull
+            ?.selected
+            ?.id;
+        expect(appliedEffort, targetEffort);
+      }
+    });
+
+    test('formatScheduleModelLabel strips raw prefixes and formats effort', () {
+      expect(formatScheduleModelLabel(null, null), isNull);
+      expect(
+        formatScheduleModelLabel('@plugin:antigravity/gemini-4-neon', 'xhigh'),
+        isNot(contains('@plugin:')),
+      );
+      expect(
+        formatScheduleModelLabel('@plugin:antigravity/gemini-4-neon', 'xhigh'),
+        endsWith(' · XHigh'),
+      );
+    });
   });
 }

@@ -1,11 +1,12 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart' show Colors, SelectableText;
+import 'package:flutter/material.dart' show Colors;
 import 'package:flutter/services.dart'
     show HardwareKeyboard, KeyDownEvent, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
 
 import '../base/smooth_scroll.dart';
+import '../chat/chat_session.dart';
 import '../chat/floating/floating_registry.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../chat/widgets/scroll_edge_fade.dart';
@@ -18,10 +19,13 @@ import '../ide/ide_spinning.dart';
 import '../ide/ide_switch.dart';
 import '../l10n/l10n.dart';
 import '../settings/pages/settings_widgets.dart'
-    show SettingsCard, SettingsColors, SettingsSegmented, SettingsText;
+    show SettingsColors, SettingsSegmented, SettingsText;
 import '../sidebar/sidebar.dart' show SidebarIconButton;
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart'
+    show SpecularScale, ThemeSurfaceStyle;
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/islands.dart';
 import '../workspace/title_bar_double_click.dart';
@@ -35,6 +39,19 @@ import 'task_scheduler_service.dart';
 
 /// Filter tabs for [SchedulesView].
 enum ScheduleFilterTab { all, enabled, paused }
+
+/// Responsive grid delegate for compact scheduled-task cards.
+SliverGridDelegateWithMaxCrossAxisExtent scheduleGridDelegate(
+  BuildContext context,
+) {
+  final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
+  return SliverGridDelegateWithMaxCrossAxisExtent(
+    maxCrossAxisExtent: 340,
+    mainAxisExtent: (146 * scale.clamp(1.0, 1.5)).ceilToDouble(),
+    mainAxisSpacing: 10,
+    crossAxisSpacing: 10,
+  );
+}
 
 /// Full-page management view for BaoCode's built-in scheduler (`baocode-schedule`),
 /// rendered inside the workbench in place of conversations (matching Plugins,
@@ -81,7 +98,6 @@ class SchedulesViewState extends State<SchedulesView> {
 
   ScheduleFilterTab _filter = ScheduleFilterTab.all;
   bool _scrolled = false;
-  final Set<String> _expandedIds = {};
   final Set<String> _runningIds = {};
   final Set<String> _togglingIds = {};
 
@@ -90,6 +106,9 @@ class SchedulesViewState extends State<SchedulesView> {
   ({String message, bool isError})? _toast;
 
   DateTime get _now => (widget.clock ?? DateTime.now)().toLocal();
+
+  ChatSession? get _referenceSession =>
+      resolveScheduleReferenceSession(widget.workspace);
 
   @override
   void initState() {
@@ -142,10 +161,7 @@ class SchedulesViewState extends State<SchedulesView> {
   }
 
   void _onExternalChange() {
-    if (!mounted) return;
-    final liveIds = {for (final t in widget.scheduler.tasks) t.id};
-    _expandedIds.removeWhere((id) => !liveIds.contains(id));
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   void _onScroll() {
@@ -211,7 +227,10 @@ class SchedulesViewState extends State<SchedulesView> {
     });
   }
 
-  List<ScheduledTask> _visibleTasks() {
+  List<ScheduledTask> _visibleTasks({
+    required ChatSession? referenceSession,
+    required String locale,
+  }) {
     final all = List<ScheduledTask>.of(widget.scheduler.tasks);
     final query = _search.text.trim().toLowerCase();
 
@@ -226,11 +245,19 @@ class SchedulesViewState extends State<SchedulesView> {
       }
       if (query.isEmpty) return true;
       final thread = _resolveThread(task);
+      final modelLabel = formatScheduleModelLabel(
+        task.model,
+        task.effort,
+        referenceSession: referenceSession,
+        locale: locale,
+      );
       return task.name.toLowerCase().contains(query) ||
           task.prompt.toLowerCase().contains(query) ||
           (task.cron?.toLowerCase().contains(query) ?? false) ||
           task.cwd.toLowerCase().contains(query) ||
           task.id.toLowerCase().contains(query) ||
+          (task.model?.toLowerCase().contains(query) ?? false) ||
+          (modelLabel?.toLowerCase().contains(query) ?? false) ||
           (thread?.title.toLowerCase().contains(query) ?? false);
     }).toList();
 
@@ -347,12 +374,6 @@ class SchedulesViewState extends State<SchedulesView> {
     }
   }
 
-  void _toggleExpanded(String id) {
-    setState(() {
-      if (!_expandedIds.remove(id)) _expandedIds.add(id);
-    });
-  }
-
   Widget _onIsland(Widget child) => switch (widget.island) {
     final color? => Island(color: color, child: child),
     null => child,
@@ -361,8 +382,13 @@ class SchedulesViewState extends State<SchedulesView> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final locale =
+        Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
+    final referenceSession = _referenceSession;
     final hasAnyTasks = widget.scheduler.tasks.isNotEmpty;
-    final visible = hasAnyTasks ? _visibleTasks() : const <ScheduledTask>[];
+    final visible = hasAnyTasks
+        ? _visibleTasks(referenceSession: referenceSession, locale: locale)
+        : const <ScheduledTask>[];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -381,7 +407,12 @@ class SchedulesViewState extends State<SchedulesView> {
                           ? _buildEmptyWelcome(l10n)
                           : visible.isEmpty
                           ? _buildNoMatches(l10n)
-                          : _buildList(visible),
+                          : _buildGrid(
+                              context,
+                              visible,
+                              referenceSession: referenceSession,
+                              locale: locale,
+                            ),
                     ),
                   ],
                 ),
@@ -652,35 +683,51 @@ class SchedulesViewState extends State<SchedulesView> {
     ),
   );
 
-  Widget _buildList(List<ScheduledTask> tasks) {
+  Widget _buildGrid(
+    BuildContext context,
+    List<ScheduledTask> tasks, {
+    required ChatSession? referenceSession,
+    required String locale,
+  }) {
     final now = _now;
+    final delegate = scheduleGridDelegate(context);
     return WorkspaceWidthBuilder(
       builder: (context, side, _) => ScrollEdgeFade(
         fadeLength: 28,
-        child: ListView(
+        child: CustomScrollView(
           controller: _scroll,
-          padding: EdgeInsets.fromLTRB(side, 4, side, 48),
-          children: [
-            SettingsCard(
-              children: [
-                for (final task in tasks)
-                  _ScheduleRow(
+          slivers: [
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(side, 6, side, 48),
+              sliver: SliverGrid(
+                gridDelegate: delegate,
+                delegate: SliverChildBuilderDelegate((context, index) {
+                  final task = tasks[index];
+                  final modelLabel = task.newChat || task.sessionId == null
+                      ? formatScheduleModelLabel(
+                          task.model,
+                          task.effort,
+                          referenceSession: referenceSession,
+                          locale: locale,
+                        )
+                      : null;
+                  return _ScheduleCard(
                     key: ValueKey(task.id),
                     task: task,
                     now: now,
                     boundThread: _resolveThread(task),
-                    expanded: _expandedIds.contains(task.id),
+                    modelLabel: modelLabel,
                     running: _runningIds.contains(task.id),
                     toggling: _togglingIds.contains(task.id),
-                    onToggleExpanded: () => _toggleExpanded(task.id),
+                    onTap: () => unawaited(_openEditor(task)),
                     onOpenThread: widget.onOpenAgent,
                     onToggleEnabled: (enabled) =>
                         unawaited(_toggleEnabled(task, enabled)),
                     onRunNow: () => unawaited(_runNow(task)),
-                    onEdit: () => unawaited(_openEditor(task)),
                     onDelete: () => unawaited(_confirmDelete(task)),
-                  ),
-              ],
+                  );
+                }, childCount: tasks.length),
+              ),
             ),
           ],
         ),
@@ -689,42 +736,47 @@ class SchedulesViewState extends State<SchedulesView> {
   }
 }
 
-class _ScheduleRow extends StatefulWidget {
-  const _ScheduleRow({
+/// Compact borderless tonal card for a single scheduled task.
+///
+/// Surfaces only high-signal facts: title + enable switch, prompt preview
+/// (with compact last-error line on failure), human cadence + next run, and
+/// target/model footer with hover-revealed run & delete controls. Clicking the
+/// card opens the editor directly.
+class _ScheduleCard extends StatefulWidget {
+  const _ScheduleCard({
     super.key,
     required this.task,
     required this.now,
     required this.boundThread,
-    required this.expanded,
+    required this.modelLabel,
     required this.running,
     required this.toggling,
-    required this.onToggleExpanded,
+    required this.onTap,
     required this.onOpenThread,
     required this.onToggleEnabled,
     required this.onRunNow,
-    required this.onEdit,
     required this.onDelete,
   });
 
   final ScheduledTask task;
   final DateTime now;
   final AgentThread? boundThread;
-  final bool expanded;
+  final String? modelLabel;
   final bool running;
   final bool toggling;
-  final VoidCallback onToggleExpanded;
+  final VoidCallback onTap;
   final ValueChanged<AgentThread>? onOpenThread;
   final ValueChanged<bool> onToggleEnabled;
   final VoidCallback onRunNow;
-  final VoidCallback onEdit;
   final VoidCallback onDelete;
 
   @override
-  State<_ScheduleRow> createState() => _ScheduleRowState();
+  State<_ScheduleCard> createState() => _ScheduleCardState();
 }
 
-class _ScheduleRowState extends State<_ScheduleRow> {
+class _ScheduleCardState extends State<_ScheduleCard> {
   bool _hovered = false;
+  bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
@@ -732,199 +784,276 @@ class _ScheduleRowState extends State<_ScheduleRow> {
     final task = widget.task;
     final now = widget.now;
     final muted = !task.enabled;
-    final cadence = describeSchedule(task, l10n, now: now);
-    final rawCron = task.kind == ScheduleKind.cron && task.cron != cadence
-        ? task.cron
-        : null;
+    final optical = ThemeSurfaceStyle.current != null;
+    final active = _pressed || _hovered;
+    final bg = active
+        ? Color.alphaBlend(SettingsColors.hover, SettingsColors.card)
+        : SettingsColors.card;
     final canToggle =
         !widget.toggling && (task.enabled || canResumeSchedule(task, now: now));
+    final showActions = _hovered || widget.running;
 
-    final metaItems = _buildMetaItems(l10n, task, now);
-
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 120),
-        color: _hovered || widget.expanded
-            ? SettingsColors.hover
-            : Colors.transparent,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: widget.onToggleExpanded,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(16, 11, 14, 11),
-                child: Row(
+    final card = Semantics(
+      button: true,
+      label: '${task.name}. ${_buildScheduleLine(l10n, task, now)}',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() {
+          _hovered = false;
+          _pressed = false;
+        }),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapDown: (_) => setState(() => _pressed = true),
+          onTapUp: (_) => setState(() => _pressed = false),
+          onTapCancel: () => setState(() => _pressed = false),
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            curve: Curves.easeOut,
+            padding: const EdgeInsets.fromLTRB(14, 12, 12, 10),
+            decoration: optical
+                ? null
+                : BoxDecoration(
+                    color: bg,
+                    borderRadius: BorderRadius.circular(12),
+                    border: switch (themeColors.get('contrastBorder')) {
+                      final border? => Border.all(color: border),
+                      null => null,
+                    },
+                  ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Header: Title + single always-visible IdeSwitch.
+                Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Opacity(
-                            opacity: muted ? 0.56 : 1,
-                            child: LayoutBuilder(
-                              builder: (context, constraints) {
-                                final tight = constraints.maxWidth < 320;
-                                return Row(
-                                  children: [
-                                    Flexible(
-                                      child: Text(
-                                        task.name,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: SettingsText.label.copyWith(
-                                          fontSize: 13.5,
-                                          fontWeight: FontWeight.w500,
-                                          height: 1.3,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 10),
-                                    Flexible(
-                                      flex: 0,
-                                      child: ConstrainedBox(
-                                        constraints: BoxConstraints(
-                                          maxWidth: tight ? 120 : 220,
-                                        ),
-                                        child: Text(
-                                          cadence,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            color: SettingsColors.textSecondary,
-                                            height: 1.3,
-                                            fontFeatures: const [
-                                              FontFeature.tabularFigures(),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                    if (rawCron != null && !tight) ...[
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        rawCron,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontFamily: AppFonts.mono,
-                                          fontFamilyFallback:
-                                              AppFonts.monoFallbacks,
-                                          fontSize: 11.5,
-                                          color: SettingsColors.textTertiary,
-                                          height: 1.3,
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                );
-                              },
-                            ),
+                      child: Opacity(
+                        opacity: muted ? 0.56 : 1,
+                        child: Text(
+                          task.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: SettingsText.label.copyWith(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.3,
                           ),
-                          const SizedBox(height: 3),
-                          _buildMetaLine(l10n, task, metaItems),
-                          if (!widget.expanded && task.lastError != null) ...[
-                            const SizedBox(height: 4),
-                            IdeHover(
-                              message: task.lastError!,
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    Codicons.warning,
-                                    size: 12,
-                                    color: themeColors['errorForeground'],
-                                  ),
-                                  const SizedBox(width: 5),
-                                  Expanded(
-                                    child: Text(
-                                      task.lastError!,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        color: themeColors['errorForeground'],
-                                        height: 1.35,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ],
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    // Absorb taps so row action controls never toggle detail
-                    // expansion underneath.
+                    const SizedBox(width: 8),
                     GestureDetector(
                       behavior: HitTestBehavior.opaque,
                       onTap: () {},
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          AnimatedOpacity(
-                            duration: const Duration(milliseconds: 120),
-                            opacity:
-                                _hovered || widget.expanded || widget.running
-                                ? 1
-                                : 0.56,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IdeActionButton(
-                                  icon: Codicons.play,
-                                  tooltip: l10n.schedulesRunNow,
-                                  size: 26,
-                                  iconSize: 14,
-                                  iconWidget: widget.running
-                                      ? IdeSpinning(
-                                          Icon(
-                                            Codicons.sync,
-                                            size: 14,
-                                            color: AppColors.accent,
-                                          ),
-                                        )
-                                      : null,
-                                  onPressed: widget.running
-                                      ? null
-                                      : widget.onRunNow,
-                                ),
-                                const SizedBox(width: 2),
-                                IdeActionButton(
-                                  icon: Codicons.edit,
-                                  tooltip: l10n.schedulesEdit,
-                                  size: 26,
-                                  iconSize: 14,
-                                  onPressed: widget.onEdit,
-                                ),
-                                const SizedBox(width: 2),
-                                _DeleteRowButton(
-                                  tooltip: l10n.schedulesDelete,
-                                  onPressed: widget.onDelete,
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          _buildToggleSwitch(l10n, task, canToggle: canToggle),
-                        ],
+                      child: _buildToggleSwitch(
+                        l10n,
+                        task,
+                        canToggle: canToggle,
                       ),
                     ),
                   ],
                 ),
-              ),
+                const SizedBox(height: 5),
+
+                // Body: Prompt preview (or prompt + compact error line).
+                Expanded(
+                  child: Opacity(
+                    opacity: muted ? 0.56 : 1,
+                    child: _buildPromptBody(task),
+                  ),
+                ),
+                const SizedBox(height: 7),
+
+                // Cadence + next run line.
+                Opacity(
+                  opacity: muted ? 0.62 : 1,
+                  child: Row(
+                    children: [
+                      Icon(
+                        Codicons.clock,
+                        size: 12,
+                        color: SettingsColors.textTertiary,
+                      ),
+                      const SizedBox(width: 5),
+                      Expanded(
+                        child: Text(
+                          _buildScheduleLine(l10n, task, now),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: SettingsColors.textSecondary,
+                            height: 1.3,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 6),
+
+                // Footer: target / model on left, hover actions on right.
+                SizedBox(
+                  height: 24,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Opacity(
+                          opacity: muted ? 0.62 : 1,
+                          child: _buildFooterMeta(l10n, task),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {},
+                        child: AnimatedOpacity(
+                          duration: const Duration(milliseconds: 120),
+                          opacity: showActions ? 1 : 0,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              IdeActionButton(
+                                icon: Codicons.play,
+                                tooltip: l10n.schedulesRunNow,
+                                size: 24,
+                                iconSize: 13,
+                                iconWidget: widget.running
+                                    ? IdeSpinning(
+                                        Icon(
+                                          Codicons.sync,
+                                          size: 13,
+                                          color: AppColors.accent,
+                                        ),
+                                      )
+                                    : null,
+                                onPressed: widget.running
+                                    ? null
+                                    : widget.onRunNow,
+                              ),
+                              const SizedBox(width: 2),
+                              _DeleteCardButton(
+                                tooltip: l10n.schedulesDelete,
+                                onPressed: widget.onDelete,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-            if (widget.expanded) _buildExpandedDetails(l10n, task),
-          ],
+          ),
         ),
       ),
     );
+
+    return OpticalHoverRim.card(
+      scale: SpecularScale.compact,
+      borderRadius: BorderRadius.circular(12),
+      frosted: true,
+      showInnerTopHighlight: true,
+      enabled: true,
+      hovered: active,
+      child: card,
+    );
+  }
+
+  Widget _buildPromptBody(ScheduledTask task) {
+    final flatPrompt = task.prompt.replaceAll(RegExp(r'\s+'), ' ').trim();
+    final hasError = task.lastError != null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisAlignment: MainAxisAlignment.start,
+      children: [
+        Text(
+          flatPrompt,
+          maxLines: hasError ? 1 : 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 12,
+            color: SettingsColors.textTertiary,
+            height: 1.4,
+          ),
+        ),
+        if (task.lastError case final error?) ...[
+          const SizedBox(height: 3),
+          IdeHover(
+            message: error,
+            child: Row(
+              children: [
+                Icon(
+                  Codicons.warning,
+                  size: 11.5,
+                  color: themeColors['errorForeground'],
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    error,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: themeColors['errorForeground'],
+                      height: 1.3,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  String _buildScheduleLine(
+    AppLocalizations l10n,
+    ScheduledTask task,
+    DateTime now,
+  ) {
+    if (task.kind == ScheduleKind.once) {
+      if (task.enabled) {
+        final next = task.nextRunAt;
+        if (next != null) {
+          if (!next.isAfter(now)) {
+            return '${l10n.schedulesKindOnce} · ${l10n.schedulesDueSoon}';
+          }
+          return l10n.schedulesHumanOnce(
+            formatScheduleTime(next, l10n, now: now),
+          );
+        }
+      }
+      final base = describeSchedule(task, l10n, now: now);
+      return task.isExhausted ? '$base · ${l10n.schedulesCompleted}' : base;
+    }
+
+    final cadence = describeCron(task.cron!, l10n);
+    final parts = <String>[cadence];
+    if (task.enabled) {
+      final next = task.nextRunAt;
+      if (next != null) {
+        parts.add(
+          !next.isAfter(now)
+              ? l10n.schedulesDueSoon
+              : l10n.schedulesNextRun(formatScheduleTime(next, l10n, now: now)),
+        );
+      }
+    } else if (task.isExhausted) {
+      parts.add(l10n.schedulesCompleted);
+    }
+    if (task.maxRuns case final cap?) {
+      parts.add(l10n.schedulesRunCountCapped(task.runCount, cap));
+    }
+    return parts.join(' · ');
   }
 
   Widget _buildToggleSwitch(
@@ -943,202 +1072,74 @@ class _ScheduleRowState extends State<_ScheduleRow> {
     return IdeHover(message: l10n.schedulesCannotResumeTooltip, child: control);
   }
 
-  List<String> _buildMetaItems(
-    AppLocalizations l10n,
-    ScheduledTask task,
-    DateTime now,
-  ) {
-    final items = <String>[];
-    if (task.enabled) {
-      final next = task.nextRunAt;
-      if (next != null) {
-        if (!next.isAfter(now)) {
-          items.add(l10n.schedulesDueSoon);
-        } else {
-          items.add(
-            l10n.schedulesNextRun(formatScheduleTime(next, l10n, now: now)),
-          );
-        }
-      }
-    } else if (task.isExhausted) {
-      items.add(l10n.schedulesCompleted);
-    }
-
-    if (task.lastRunAt case final last?) {
-      items.add(
-        l10n.schedulesLastRun(formatScheduleTime(last, l10n, now: now)),
-      );
-    }
-    if (task.maxRuns case final cap?) {
-      items.add(l10n.schedulesRunCountCapped(task.runCount, cap));
-    } else if (task.runCount > 0 && task.lastRunAt == null) {
-      items.add(l10n.schedulesRunCount(task.runCount));
-    }
-    return items;
-  }
-
-  Widget _buildMetaLine(
-    AppLocalizations l10n,
-    ScheduledTask task,
-    List<String> trailingItems,
-  ) {
-    final sep = Text(
-      '  ·  ',
-      style: TextStyle(fontSize: 11.5, color: SettingsColors.textQuaternary),
-    );
-    final trailingText = trailingItems.join('  ·  ');
-    return Row(
-      children: [
-        Flexible(flex: 0, child: _buildTargetMeta(l10n, task)),
-        if (trailingText.isNotEmpty) ...[
-          sep,
-          Expanded(
-            child: Text(
-              trailingText,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11.5,
-                color: SettingsColors.textTertiary,
-                height: 1.35,
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _buildTargetMeta(AppLocalizations l10n, ScheduledTask task) {
+  Widget _buildFooterMeta(AppLocalizations l10n, ScheduledTask task) {
     final thread = widget.boundThread;
     if (!task.newChat && task.sessionId != null) {
       if (thread != null && widget.onOpenThread != null) {
-        return _SessionJumpLink(
-          label: thread.localizedTitle(l10n),
-          tooltip: l10n.schedulesOpenSession,
-          onTap: () => widget.onOpenThread!(thread),
+        return Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: _SessionJumpLink(
+            label: thread.localizedTitle(l10n),
+            tooltip: l10n.schedulesOpenSession,
+            onTap: () => widget.onOpenThread!(thread),
+          ),
         );
       }
       final id = task.sessionId!;
       final shortId = id.length <= 12 ? id : '${id.substring(0, 12)}…';
-      return ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 190),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Codicons.commentDiscussion,
-              size: 12,
-              color: SettingsColors.textQuaternary,
-            ),
-            const SizedBox(width: 4),
-            Flexible(
-              child: Text(
-                l10n.schedulesSessionMissing(shortId),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: SettingsColors.textQuaternary,
-                  height: 1.35,
-                ),
+      return Row(
+        children: [
+          Icon(
+            Codicons.commentDiscussion,
+            size: 11.5,
+            color: SettingsColors.textQuaternary,
+          ),
+          const SizedBox(width: 4),
+          Expanded(
+            child: Text(
+              l10n.schedulesSessionMissing(shortId),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                color: SettingsColors.textQuaternary,
+                height: 1.3,
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       );
     }
 
     final dirLabel = task.cwd.isEmpty
         ? l10n.schedulesTargetNewChat
         : compactDirectoryLabel(task.cwd);
-    final dirWidget = ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 190),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Codicons.folder, size: 12, color: SettingsColors.textTertiary),
-          const SizedBox(width: 4),
-          Flexible(
-            child: Text(
-              dirLabel,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 11.5,
-                color: SettingsColors.textTertiary,
-                height: 1.35,
-              ),
+    final modelLabel = widget.modelLabel;
+    final combined = modelLabel == null || modelLabel.isEmpty
+        ? dirLabel
+        : '$dirLabel · $modelLabel';
+
+    final meta = Row(
+      children: [
+        Icon(Codicons.folder, size: 11.5, color: SettingsColors.textTertiary),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Text(
+            combined,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 11.5,
+              color: SettingsColors.textTertiary,
+              height: 1.3,
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
-    if (task.cwd.isEmpty) return dirWidget;
-    return IdeHover(message: task.cwd, child: dirWidget);
+    if (task.cwd.isEmpty) return meta;
+    return IdeHover(message: task.cwd, child: meta);
   }
-
-  Widget _buildExpandedDetails(AppLocalizations l10n, ScheduledTask task) =>
-      Container(
-        padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-        decoration: BoxDecoration(
-          border: Border(top: BorderSide(color: SettingsColors.divider)),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _DetailField(
-              label: l10n.schedulesDetailPrompt,
-              child: SelectableText(
-                task.prompt,
-                style: SettingsText.description.copyWith(
-                  color: SettingsColors.textPrimary,
-                  height: 1.45,
-                ),
-              ),
-            ),
-            if (task.cwd.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              _DetailField(
-                label: l10n.schedulesDetailDirectory,
-                child: SelectableText(
-                  task.cwd,
-                  style: SettingsText.path.copyWith(
-                    color: SettingsColors.textSecondary,
-                    fontSize: 11.5,
-                  ),
-                ),
-              ),
-            ],
-            const SizedBox(height: 8),
-            _DetailField(
-              label: l10n.schedulesDetailId,
-              child: SelectableText(
-                '${task.id}  ·  ${l10n.schedulesRunCount(task.runCount)}',
-                style: SettingsText.path.copyWith(
-                  color: SettingsColors.textTertiary,
-                  fontSize: 11.5,
-                ),
-              ),
-            ),
-            if (task.lastError case final error?) ...[
-              const SizedBox(height: 8),
-              _DetailField(
-                label: l10n.schedulesDetailLastError,
-                labelColor: themeColors['errorForeground'],
-                child: SelectableText(
-                  error,
-                  style: SettingsText.description.copyWith(
-                    color: themeColors['errorForeground'],
-                    fontSize: 11.5,
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-      );
 }
 
 class _SessionJumpLink extends StatelessWidget {
@@ -1163,39 +1164,34 @@ class _SessionJumpLink extends StatelessWidget {
         builder: (context, hovered) => GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 200),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Codicons.commentDiscussion,
-                  size: 12,
-                  color: hovered
-                      ? AppColors.accent
-                      : SettingsColors.textTertiary,
-                ),
-                const SizedBox(width: 4),
-                Flexible(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11.5,
-                      height: 1.35,
-                      color: hovered
-                          ? AppColors.accent
-                          : SettingsColors.textSecondary,
-                      decoration: hovered
-                          ? TextDecoration.underline
-                          : TextDecoration.none,
-                      decorationColor: AppColors.accent,
-                    ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Codicons.commentDiscussion,
+                size: 11.5,
+                color: hovered ? AppColors.accent : SettingsColors.textTertiary,
+              ),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    height: 1.3,
+                    color: hovered
+                        ? AppColors.accent
+                        : SettingsColors.textSecondary,
+                    decoration: hovered
+                        ? TextDecoration.underline
+                        : TextDecoration.none,
+                    decorationColor: AppColors.accent,
                   ),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -1203,17 +1199,17 @@ class _SessionJumpLink extends StatelessWidget {
   );
 }
 
-class _DeleteRowButton extends StatefulWidget {
-  const _DeleteRowButton({required this.tooltip, required this.onPressed});
+class _DeleteCardButton extends StatefulWidget {
+  const _DeleteCardButton({required this.tooltip, required this.onPressed});
 
   final String tooltip;
   final VoidCallback onPressed;
 
   @override
-  State<_DeleteRowButton> createState() => _DeleteRowButtonState();
+  State<_DeleteCardButton> createState() => _DeleteCardButtonState();
 }
 
-class _DeleteRowButtonState extends State<_DeleteRowButton> {
+class _DeleteCardButtonState extends State<_DeleteCardButton> {
   bool _hovered = false;
 
   @override
@@ -1223,43 +1219,11 @@ class _DeleteRowButtonState extends State<_DeleteRowButton> {
     child: IdeActionButton(
       icon: Codicons.trash,
       tooltip: widget.tooltip,
-      size: 26,
-      iconSize: 14,
+      size: 24,
+      iconSize: 13,
       color: _hovered ? AppColors.removed : null,
       onPressed: widget.onPressed,
     ),
-  );
-}
-
-class _DetailField extends StatelessWidget {
-  const _DetailField({
-    required this.label,
-    required this.child,
-    this.labelColor,
-  });
-
-  final String label;
-  final Widget child;
-  final Color? labelColor;
-
-  @override
-  Widget build(BuildContext context) => Row(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      SizedBox(
-        width: 82,
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 11.5,
-            color: labelColor ?? SettingsColors.textTertiary,
-            height: 1.45,
-          ),
-        ),
-      ),
-      const SizedBox(width: 10),
-      Expanded(child: child),
-    ],
   );
 }
 
