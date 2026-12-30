@@ -97,12 +97,23 @@ CatalogEntry? _communityEntryForInstalled(
   KernelPluginManager manager,
   InstalledPluginRecord record,
 ) {
-  if (record.source.startsWith('bundled:')) return null;
+  if (record.isLinked || record.source.startsWith('bundled:')) return null;
   if (_isOfficialCatalogId(manager, record.id)) return null;
   for (final entry in manager.communityCatalog) {
-    if (entry.id == record.id) return entry;
+    if (entry.id == record.id &&
+        PluginUpdateInfo.isSameGitHubPackage(record.source, entry.source)) {
+      return entry;
+    }
   }
   return null;
+}
+
+String _formatUpdateTarget(PluginUpdateInfo update) {
+  final version = _formatVersion(update.latestVersion);
+  if (version != null) return version;
+  final ref = update.latestRef?.trim() ?? '';
+  if (ref.isEmpty) return '';
+  return ref.length > 7 ? ref.substring(0, 7) : ref;
 }
 
 /// Responsive grid delegate used across plugins and Claude Code extensions.
@@ -549,7 +560,7 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
     final l10n = context.l10n;
     final PluginSource source;
     try {
-      source = entry.bundled
+      source = entry.bundled && !entry.isCommunity
           ? BundledPluginSource(entry.id)
           : PluginSource.parse(entry.source);
     } on FormatException catch (error) {
@@ -559,7 +570,7 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
       }
       return;
     }
-    if (!source.isOfficial) {
+    if (entry.isCommunity || !source.isOfficial) {
       await openInstallModal(initialSource: entry.source);
       return;
     }
@@ -817,17 +828,28 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
                             IdeActionButton(
                               icon: Codicons.arrowUp,
                               tooltip: l10n.pluginsUpdateAvailableTooltip(
-                                _formatVersion(
-                                      update.latestVersion ?? update.latestRef,
-                                    ) ??
-                                    '',
+                                _formatUpdateTarget(update),
                               ),
                               color: AppColors.accent,
                               spinning: updating,
                               onPressed: busy
                                   ? null
                                   : () => unawaited(
-                                      manager.startPluginUpdate(record.id),
+                                      manager.startPluginUpdate(record.id).then(
+                                        (updated) {
+                                          if (!mounted ||
+                                              updated != null ||
+                                              _selection != null) {
+                                            return;
+                                          }
+                                          final err = manager.pluginErrorOf(
+                                            record.id,
+                                          );
+                                          if (err != null) {
+                                            _showToast(_formatError(l10n, err));
+                                          }
+                                        },
+                                      ),
                                     ),
                             ),
                             const SizedBox(width: 6),
@@ -3155,10 +3177,10 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
           if (i > 0) const SizedBox(height: 20),
           section,
         ],
-        SizedBox(height: sections.isEmpty ? 0 : 20),
         PluginReadmeSection(
           loadKey:
-              'installed:${record.id}:$locale:${widget.communityEntry?.commit ?? ''}',
+              'installed:${record.id}:$locale:${record.resolvedRef ?? record.version}:${widget.communityEntry?.commit ?? ''}',
+          padding: EdgeInsets.only(top: sections.isEmpty ? 0 : 20),
           loadReadme: () async {
             final local = await manager.loadInstalledPluginReadme(record.id);
             if (local != null && local.trim().isNotEmpty) return local;
@@ -3783,14 +3805,13 @@ class _CatalogDetailStatefulState extends State<_CatalogDetailStateful> {
           _Banner(message: err, tone: _BannerTone.error),
           const SizedBox(height: 16),
         ],
-        if (widget.loadReadme case final loadReadme?) ...[
+        if (widget.loadReadme case final loadReadme?)
           PluginReadmeSection(
             loadKey:
                 'catalog:${widget.entry.id}:${_localeTag(context)}:${widget.entry.commit ?? ''}',
+            padding: const EdgeInsets.only(bottom: 20),
             loadReadme: loadReadme,
           ),
-          const SizedBox(height: 20),
-        ],
         if (widget.showCliSection)
           _CliSetupSection(
             cli: widget.cli,
@@ -3849,8 +3870,7 @@ class _PluginUpdateBanner extends StatelessWidget {
     final current =
         _formatVersion(update.currentVersion ?? fallbackCurrentVersion) ??
         fallbackCurrentVersion;
-    final latest =
-        _formatVersion(update.latestVersion ?? update.latestRef) ?? '';
+    final latest = _formatUpdateTarget(update);
     return _TonalStrip(
       child: Row(
         children: [

@@ -1212,7 +1212,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     // What signing in to a host asks, asked here.
     SshHosts.instance.passwords.addAskHandler(_askSshPassword);
     KernelPluginManager.currentChanges.addListener(_syncPluginPromptHandler);
-    _syncPluginPromptHandler();
+    _syncPluginPromptHandler(notify: false);
     // The servers saved with the host picker's form.
     SshHosts.instance.savedServers = () => _workspace.sshServers;
     // Only the currently viewed remote host may pop an interactive sign-in
@@ -1742,7 +1742,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   KernelPluginManager? _pluginPromptManager;
 
-  void _syncPluginPromptHandler() {
+  void _syncPluginPromptHandler({bool notify = true}) {
     final next = KernelPluginManager.current;
     if (identical(_pluginPromptManager, next)) return;
     if (_pluginPromptManager case final previous?) {
@@ -1761,7 +1761,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       next?.promptInputHandler = _askPluginPrompt;
       next?.promptFormHandler = _askPluginPromptForm;
       next?.modelProxyConsentHandler = _askPluginModelProxyConsent;
-      setState(() {});
+      if (notify) setState(() {});
     }
   }
 

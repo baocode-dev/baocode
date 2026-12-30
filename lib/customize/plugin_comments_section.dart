@@ -22,6 +22,9 @@ import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 
+bool _sameIssue(PluginFeedbackRef a, PluginFeedbackRef b) =>
+    a.owner == b.owner && a.repo == b.repo && a.number == b.number;
+
 /// Displays public GitHub feedback issue comments for a community plugin, with
 /// inline commenting and replying via [ForgeAccounts].
 class PluginCommentsSection extends StatefulWidget {
@@ -53,7 +56,7 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
   final FocusNode _composerFocus = FocusNode();
 
   late PluginCommentsService _service =
-      widget.service ?? PluginCommentsService(accounts: _effectiveAccounts);
+      widget.service ?? PluginCommentsService(accounts: widget.accounts);
 
   List<PluginComment> _comments = const [];
   bool _loading = true;
@@ -69,7 +72,8 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
   void initState() {
     super.initState();
     _composer.addListener(_onComposerChanged);
-    unawaited(_load());
+    _loading = true;
+    unawaited(_load(updateLoadingState: false));
   }
 
   @override
@@ -80,16 +84,21 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
         !identical(oldWidget.accounts, widget.accounts);
     if (serviceChanged) {
       _service =
-          widget.service ?? PluginCommentsService(accounts: _effectiveAccounts);
+          widget.service ?? PluginCommentsService(accounts: widget.accounts);
     }
     final issueChanged =
-        oldWidget.feedbackIssue.owner != widget.feedbackIssue.owner ||
-        oldWidget.feedbackIssue.repo != widget.feedbackIssue.repo ||
-        oldWidget.feedbackIssue.number != widget.feedbackIssue.number ||
+        !_sameIssue(oldWidget.feedbackIssue, widget.feedbackIssue) ||
         oldWidget.pluginAuthor != widget.pluginAuthor;
     if (serviceChanged || issueChanged) {
+      _generation++;
+      if (issueChanged) {
+        _comments = const [];
+        _posting = false;
+        _loadError = null;
+      }
       _postError = null;
-      unawaited(_load());
+      _loading = true;
+      unawaited(_load(updateLoadingState: false));
     }
   }
 
@@ -105,31 +114,46 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool updateLoadingState = true}) async {
     final gen = ++_generation;
-    setState(() {
-      _loading = true;
-      _loadError = null;
-    });
+    final issue = widget.feedbackIssue;
+    if (updateLoadingState && mounted) {
+      setState(() {
+        _loading = true;
+        _loadError = null;
+      });
+    }
     try {
       final items = await _service.fetchComments(
-        widget.feedbackIssue,
+        issue,
         pluginAuthor: widget.pluginAuthor,
       );
-      if (!mounted || gen != _generation) return;
+      if (!mounted ||
+          gen != _generation ||
+          !_sameIssue(widget.feedbackIssue, issue)) {
+        return;
+      }
       setState(() {
         _comments = items;
         _loading = false;
         _loadError = null;
       });
     } on PluginCommentsException catch (error) {
-      if (!mounted || gen != _generation) return;
+      if (!mounted ||
+          gen != _generation ||
+          !_sameIssue(widget.feedbackIssue, issue)) {
+        return;
+      }
       setState(() {
         _loading = false;
         _loadError = error;
       });
     } on Object catch (error) {
-      if (!mounted || gen != _generation) return;
+      if (!mounted ||
+          gen != _generation ||
+          !_sameIssue(widget.feedbackIssue, issue)) {
+        return;
+      }
       setState(() {
         _loading = false;
         _loadError = PluginCommentsException('$error');
@@ -153,17 +177,23 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
     if (_posting || body.isEmpty || body.length > maxPluginCommentLength) {
       return;
     }
+    final issue = widget.feedbackIssue;
+    final gen = _generation;
     setState(() {
       _posting = true;
       _postError = null;
     });
     try {
       final created = await _service.postComment(
-        widget.feedbackIssue,
+        issue,
         body,
         pluginAuthor: widget.pluginAuthor,
       );
-      if (!mounted) return;
+      if (!mounted ||
+          gen != _generation ||
+          !_sameIssue(widget.feedbackIssue, issue)) {
+        return;
+      }
       setState(() {
         _comments = [..._comments, created];
         _composer.clear();
@@ -171,13 +201,21 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
         _postError = null;
       });
     } on PluginCommentsException catch (error) {
-      if (!mounted) return;
+      if (!mounted ||
+          gen != _generation ||
+          !_sameIssue(widget.feedbackIssue, issue)) {
+        return;
+      }
       setState(() {
         _posting = false;
         _postError = error;
       });
     } on Object catch (error) {
-      if (!mounted) return;
+      if (!mounted ||
+          gen != _generation ||
+          !_sameIssue(widget.feedbackIssue, issue)) {
+        return;
+      }
       setState(() {
         _posting = false;
         _postError = PluginCommentsException('$error');
@@ -193,6 +231,9 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
     );
     if (account != null && mounted) {
       setState(() => _postError = null);
+      if (_loadError != null || _comments.isEmpty) {
+        unawaited(_load());
+      }
     }
   }
 
@@ -204,6 +245,9 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
     );
     if (account != null && mounted) {
       setState(() => _postError = null);
+      if (_loadError != null || _comments.isEmpty) {
+        unawaited(_load());
+      }
     }
   }
 
@@ -310,25 +354,11 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
             else if (_loadError != null && _comments.isEmpty)
               Padding(
                 padding: const EdgeInsets.all(16),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(top: 1.5),
-                      child: Icon(
-                        Codicons.warning,
-                        size: 14,
-                        color: AppColors.caution,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        _formatLoadError(l10n, _loadError!),
-                        style: SettingsText.description,
-                      ),
-                    ),
-                  ],
+                child: _buildLoadErrorBanner(
+                  l10n,
+                  error: _loadError!,
+                  accounts: accounts,
+                  canBrowserSignIn: canBrowserSignIn,
                 ),
               )
             else if (_comments.isEmpty)
@@ -341,11 +371,27 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
                   ),
                 ),
               )
-            else
+            else ...[
+              if (_loadError case final err?) ...[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 12, 12, 10),
+                  child: _buildLoadErrorBanner(
+                    l10n,
+                    error: err,
+                    accounts: accounts,
+                    canBrowserSignIn: canBrowserSignIn,
+                  ),
+                ),
+                Container(height: 1, color: SettingsColors.divider),
+              ],
               for (final (i, comment) in _comments.indexed) ...[
                 if (i > 0) Container(height: 1, color: SettingsColors.divider),
-                _CommentRow(comment: comment, onReply: () => _replyTo(comment)),
+                _CommentRow(
+                  comment: comment,
+                  onReply: signedIn != null ? () => _replyTo(comment) : null,
+                ),
               ],
+            ],
             Container(height: 1, color: SettingsColors.divider),
             Padding(
               padding: const EdgeInsets.all(14),
@@ -369,6 +415,53 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
       ],
     );
   }
+
+  Widget _buildLoadErrorBanner(
+    AppLocalizations l10n, {
+    required PluginCommentsException error,
+    required ForgeAccounts? accounts,
+    required bool canBrowserSignIn,
+  }) => Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Padding(
+        padding: const EdgeInsets.only(top: 1.5),
+        child: Icon(Codicons.warning, size: 14, color: AppColors.caution),
+      ),
+      const SizedBox(width: 8),
+      Expanded(
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              _formatLoadError(l10n, error),
+              style: SettingsText.description,
+            ),
+            _InlineLinkButton(
+              label: l10n.commonRefresh,
+              icon: Codicons.refresh,
+              onTap: () => unawaited(_load()),
+            ),
+            if (error.requiresAuth && accounts != null) ...[
+              if (canBrowserSignIn)
+                IdeButton(
+                  label: l10n.pluginsCommentsSignInBrowser,
+                  secondary: true,
+                  onPressed: () => unawaited(_signInBrowser(accounts)),
+                ),
+              IdeButton(
+                label: l10n.pluginsCommentsSignInToken,
+                secondary: true,
+                onPressed: () => unawaited(_signInToken(accounts)),
+              ),
+            ],
+          ],
+        ),
+      ),
+    ],
+  );
 
   Widget _buildComposer(
     BuildContext context,
@@ -522,10 +615,10 @@ class _PluginCommentsSectionState extends State<PluginCommentsSection> {
 }
 
 class _CommentRow extends StatelessWidget {
-  const _CommentRow({required this.comment, required this.onReply});
+  const _CommentRow({required this.comment, this.onReply});
 
   final PluginComment comment;
-  final VoidCallback onReply;
+  final VoidCallback? onReply;
 
   @override
   Widget build(BuildContext context) {
@@ -584,11 +677,12 @@ class _CommentRow extends StatelessWidget {
                 ),
               ),
               const Spacer(),
-              _InlineLinkButton(
-                label: l10n.pluginsCommentsReply,
-                icon: Codicons.reply,
-                onTap: onReply,
-              ),
+              if (onReply case final reply?)
+                _InlineLinkButton(
+                  label: l10n.pluginsCommentsReply,
+                  icon: Codicons.reply,
+                  onTap: reply,
+                ),
             ],
           ),
           if (comment.body.trim().isNotEmpty) ...[

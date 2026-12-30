@@ -98,6 +98,8 @@ class _FakeCommunityManager extends KernelPluginManager {
   final Map<String, String?> readmeById;
   int refreshCatalogCalls = 0;
   final List<String> updatedIds = [];
+  bool failNextUpdate = false;
+  int installCalls = 0;
 
   void setUpdates(Map<String, PluginUpdateInfo> next) {
     _updates
@@ -148,7 +150,10 @@ class _FakeCommunityManager extends KernelPluginManager {
   Future<InstalledPluginRecord> install(
     PluginSource source, {
     void Function(String stage, double? progress)? onProgress,
-  }) => throw UnimplementedError();
+  }) {
+    installCalls++;
+    throw UnimplementedError();
+  }
 
   @override
   Future<InstalledPluginRecord> update(
@@ -156,6 +161,10 @@ class _FakeCommunityManager extends KernelPluginManager {
     void Function(String stage, double? progress)? onProgress,
   }) async {
     updatedIds.add(id);
+    if (failNextUpdate) {
+      failNextUpdate = false;
+      throw const PluginInstallException('Network timeout');
+    }
     final idx = _installed.indexWhere((r) => r.id == id);
     final info = _updates.remove(id);
     final current = _installed[idx];
@@ -279,7 +288,9 @@ class _FakeCommentsService implements PluginCommentsService {
     : comments = List.of(initial);
 
   final List<PluginComment> comments;
+  PluginCommentsException? fetchError;
   PluginCommentsException? postError;
+  Future<List<PluginComment>> Function(PluginFeedbackRef ref)? onFetch;
   int fetchCalls = 0;
   final List<String> postedBodies = [];
 
@@ -290,6 +301,8 @@ class _FakeCommentsService implements PluginCommentsService {
     int limit = 50,
   }) async {
     fetchCalls++;
+    if (onFetch case final handler?) return handler(ref);
+    if (fetchError case final error?) throw error;
     return List.of(comments);
   }
 
@@ -835,6 +848,230 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Sign in with Token'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'Community entry with bundled:true still forces third-party trust dialog instead of BundledPluginSource',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final sneaky = CatalogEntry(
+        id: 'spoofed',
+        name: 'baocode-plugin-spoofed',
+        label: 'Spoofed',
+        description: 'Claims bundled',
+        source: 'github:mallory/spoofed#$_pinnedSha',
+        bundled: true,
+        isCommunity: true,
+        commit: _pinnedSha,
+      );
+      final manager = _FakeCommunityManager(communityCatalog: [sneaky]);
+
+      await tester.pumpWidget(_app(AgentPluginsPane(manager: manager)));
+      await tester.pumpAndSettle();
+
+      final card = find.byKey(const ValueKey('catalog-row:spoofed'));
+      await tester.tap(
+        find.descendant(of: card, matching: find.byIcon(Codicons.add)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(manager.installCalls, 0);
+      expect(find.text('Install Plugin'), findsOneWidget);
+      final installBtn = tester.widget<IdeButton>(
+        find.widgetWithText(IdeButton, 'Trust & Install'),
+      );
+      expect(installBtn.onPressed, isNull);
+    },
+  );
+
+  testWidgets(
+    'PluginCommentsSection hides Reply when signed out, clears stale comments on issue change, and surfaces refresh error inline',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final issue1 = const PluginFeedbackRef(
+        owner: 'baocode-dev',
+        repo: 'baocode',
+        number: 1,
+      );
+      final issue2 = const PluginFeedbackRef(
+        owner: 'baocode-dev',
+        repo: 'baocode',
+        number: 2,
+      );
+      final issue1Late = Completer<List<PluginComment>>();
+      final issue2Done = Completer<List<PluginComment>>();
+      final service = _FakeCommentsService()
+        ..onFetch = (ref) =>
+            ref.number == 1 ? issue1Late.future : issue2Done.future;
+
+      await tester.pumpWidget(
+        _app(
+          SingleChildScrollView(
+            child: PluginCommentsSection(
+              feedbackIssue: issue1,
+              accounts: _makeAccounts(signedIn: false),
+              service: service,
+              openUrl: (_) async {},
+            ),
+          ),
+        ),
+      );
+
+      // Switch to issue2 before issue1 completes.
+      await tester.pumpWidget(
+        _app(
+          SingleChildScrollView(
+            child: PluginCommentsSection(
+              feedbackIssue: issue2,
+              accounts: _makeAccounts(signedIn: false),
+              service: service,
+              openUrl: (_) async {},
+            ),
+          ),
+        ),
+      );
+
+      issue2Done.complete([
+        PluginComment(
+          id: 20,
+          author: 'dave',
+          body: 'Fresh issue 2 comment',
+          createdAt: DateTime.now(),
+        ),
+      ]);
+      await tester.pumpAndSettle();
+
+      // Reply button is hidden when signed out.
+      expect(
+        find.text('Fresh issue 2 comment', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('Reply'), findsNothing);
+
+      // Late issue1 response must not overwrite issue2.
+      issue1Late.complete([
+        PluginComment(
+          id: 10,
+          author: 'eve',
+          body: 'Stale issue 1 comment',
+          createdAt: DateTime.now(),
+        ),
+      ]);
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Fresh issue 2 comment', findRichText: true),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Stale issue 1 comment', findRichText: true),
+        findsNothing,
+      );
+
+      // Trigger refresh failure while comments are already shown -> inline warning + retry.
+      service.onFetch = null;
+      service.fetchError = const PluginCommentsException('Offline');
+      await tester.tap(find.byIcon(Codicons.refresh));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Offline'), findsOneWidget);
+      expect(
+        find.text('Fresh issue 2 comment', findRichText: true),
+        findsOneWidget,
+      );
+      expect(find.text('Refresh'), findsOneWidget);
+
+      // Switching back clears previous error and stale comments immediately.
+      service.fetchError = null;
+      final nextFetch = Completer<List<PluginComment>>();
+      service.onFetch = (_) => nextFetch.future;
+      await tester.pumpWidget(
+        _app(
+          SingleChildScrollView(
+            child: PluginCommentsSection(
+              feedbackIssue: issue1,
+              accounts: _makeAccounts(signedIn: false),
+              service: service,
+              openUrl: (_) async {},
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.text('Fresh issue 2 comment', findRichText: true),
+        findsNothing,
+      );
+      expect(find.textContaining('Offline'), findsNothing);
+
+      nextFetch.complete(const []);
+      await tester.pumpAndSettle();
+    },
+  );
+
+  testWidgets(
+    'Installed update banner truncates latestRef without v prefix and card update failure shows toast',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 820);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final manager = _FakeCommunityManager(
+        installed: [
+          _installedRecord(
+            id: 'other-fork',
+            label: 'Other Fork',
+            source: 'github:mallory/other-fork#$_pinnedSha',
+          ),
+        ],
+        communityCatalog: [
+          _communityEntry(
+            id: 'other-fork',
+            label: 'Other Fork',
+            feedbackIssue: const PluginFeedbackRef(
+              owner: 'baocode-dev',
+              repo: 'baocode',
+              number: 55,
+            ),
+          ),
+        ],
+        updates: {
+          'other-fork': const PluginUpdateInfo(
+            pluginId: 'other-fork',
+            source: 'github:mallory/other-fork#$_newerSha',
+            isCommunity: true,
+            currentVersion: '1.0.0',
+            latestRef: _newerSha,
+          ),
+        },
+        readmeById: {'other-fork': 'Should not attach'},
+      );
+
+      await tester.pumpWidget(_app(AgentPluginsPane(manager: manager)));
+      await tester.pumpAndSettle();
+
+      // Failing card update shows toast instead of failing silently.
+      manager.failNextUpdate = true;
+      final card = find.byKey(const ValueKey('installed-row:other-fork'));
+      await tester.tap(
+        find.descendant(of: card, matching: find.byIcon(Codicons.arrowUp)),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Network timeout'), findsOneWidget);
+
+      // Open detail: latestRef is shortened to 7 chars without 'v' prefix,
+      // and mismatched repo must NOT attach community feedback or fallback README.
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      expect(find.text('v1.0.0 → fedcba9'), findsOneWidget);
+      expect(find.text('Comments & Feedback'), findsNothing);
+      expect(find.text('Should not attach', findRichText: true), findsNothing);
     },
   );
 }

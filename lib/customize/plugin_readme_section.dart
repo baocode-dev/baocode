@@ -19,6 +19,7 @@ class PluginReadmeSection extends StatefulWidget {
     required this.loadReadme,
     this.loadKey,
     this.title,
+    this.padding = EdgeInsets.zero,
     this.collapsible = false,
     this.initiallyExpanded = true,
   });
@@ -31,6 +32,10 @@ class PluginReadmeSection extends StatefulWidget {
 
   /// Optional heading label; defaults to `context.l10n.pluginsReadmeHeading`.
   final String? title;
+
+  /// Outer padding applied only when Markdown content is actually rendered
+  /// (so empty READMEs leave no dead vertical gap).
+  final EdgeInsetsGeometry padding;
 
   /// Whether to render inside a collapsible [SettingsFolding] header.
   final bool collapsible;
@@ -58,16 +63,14 @@ class _PluginReadmeSectionState extends State<PluginReadmeSection> {
   void didUpdateWidget(PluginReadmeSection oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.loadKey != widget.loadKey) {
+      _loading = true;
+      _markdown = null;
       _fetch();
     }
   }
 
   void _fetch() {
     final gen = ++_generation;
-    setState(() {
-      _loading = true;
-      _markdown = null;
-    });
     unawaited(
       widget.loadReadme().then(
         (value) {
@@ -131,24 +134,25 @@ class _PluginReadmeSectionState extends State<PluginReadmeSection> {
       ),
     );
 
-    if (widget.collapsible) {
-      return SettingsFolding(
-        title: heading,
-        open: _open,
-        onToggle: () => setState(() => _open = !_open),
-        children: [body],
-      );
-    }
+    final section = widget.collapsible
+        ? SettingsFolding(
+            title: heading,
+            open: _open,
+            onToggle: () => setState(() => _open = !_open),
+            children: [body],
+          )
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                child: Text(heading, style: SettingsText.heading),
+              ),
+              SettingsCard(children: [body]),
+            ],
+          );
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-          child: Text(heading, style: SettingsText.heading),
-        ),
-        SettingsCard(children: [body]),
-      ],
-    );
+    if (widget.padding == EdgeInsets.zero) return section;
+    return Padding(padding: widget.padding, child: section);
   }
 }

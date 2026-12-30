@@ -1082,5 +1082,51 @@ void main() {
         );
       },
     );
+
+    test('parses real site/community-plugins/index.json and validates all referenced assets exist', () {
+      final baseDir = p.join('site', 'community-plugins');
+      final indexFile = File(p.join(baseDir, 'index.json'));
+      expect(indexFile.existsSync(), isTrue);
+
+      final decoded = jsonDecode(indexFile.readAsStringSync());
+      final entries = CommunityPluginsCatalog.parseList(decoded);
+      expect(entries, isNotEmpty);
+
+      final workbuddy = entries.where((e) => e.id == 'workbuddy').firstOrNull;
+      expect(workbuddy, isNotNull);
+      expect(workbuddy!.isCommunity, isTrue);
+      expect(workbuddy.commit, matches(CommunityPluginsCatalog.commitPattern));
+      expect(workbuddy.feedbackIssue?.owner, 'baocode-dev');
+      expect(workbuddy.feedbackIssue?.repo, 'baocode');
+      expect(workbuddy.feedbackIssue?.number, 2006);
+
+      for (final entry in entries) {
+        expect(entry.commit, matches(CommunityPluginsCatalog.commitPattern));
+        if (entry.icon case FilePluginIcon(
+          :final path,
+          :final darkRelativePath,
+        )) {
+          final iconFile = File(p.join(baseDir, path));
+          expect(iconFile.existsSync(), isTrue, reason: 'missing icon: $path');
+          expect(iconFile.lengthSync(), greaterThan(0));
+          if (darkRelativePath case final darkPath?) {
+            final darkFile = File(p.join(baseDir, darkPath));
+            expect(
+              darkFile.existsSync(),
+              isTrue,
+              reason: 'missing dark icon: $darkPath',
+            );
+            expect(darkFile.lengthSync(), greaterThan(0));
+          }
+        }
+        if (entry.readme case final readme?) {
+          for (final rel in readme.values.values) {
+            final docFile = File(p.join(baseDir, rel));
+            expect(docFile.existsSync(), isTrue, reason: 'missing doc: $rel');
+            expect(docFile.lengthSync(), greaterThan(0));
+          }
+        }
+      }
+    });
   });
 }
