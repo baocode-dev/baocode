@@ -11,6 +11,8 @@ import 'package:baocode/chat/review/change_review.dart';
 import 'package:baocode/chat/review/review_store_io.dart';
 import 'package:baocode/chat/rewind_files_setting.dart';
 import 'package:baocode/chat/user_message_style.dart';
+import 'package:baocode/chat/widgets/code_citation.dart'
+    show MarkdownSnapshotScope;
 import 'package:baocode/chat/widgets/inline_code.dart';
 import 'package:baocode/chat/widgets/user_message_bubble.dart';
 import 'package:baocode/ide/ide_hover.dart';
@@ -19,8 +21,11 @@ import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/theme_surface_style.dart';
+import 'package:baocode/theme/workbench_theme.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kSecondaryButton;
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -673,8 +678,8 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('short bubble in bubble style places rewind outside without '
-        'covering or moving the bubble', (tester) async {
+    testWidgets('short bubble in bubble style floats circular rewind on right '
+        'rim without moving the bubble', (tester) async {
       final previous = UserMessageStyle.current.value;
       UserMessageStyle.current.value = UserMessageStyle.bubble;
       addTearDown(() => UserMessageStyle.current.value = previous);
@@ -708,7 +713,17 @@ void main() {
       final after = tester.getRect(bubbleBox.first);
       final button = tester.getRect(_rewindButton());
       expect(after, before);
-      expect(button.right, lessThanOrEqualTo(after.left));
+      expect(button.width, closeTo(28, 0.5));
+      expect(button.height, closeTo(28, 0.5));
+      expect(button.right, closeTo(after.right, 0.5));
+      expect(button.left, lessThan(after.right));
+      final svg = tester.widget<SvgPicture>(
+        find.descendant(of: _rewindButton(), matching: find.byType(SvgPicture)),
+      );
+      expect(
+        (svg.bytesLoader as SvgAssetLoader).assetName,
+        'assets/icons/lucide-undo-2.svg',
+      );
 
       await gesture.moveTo(Offset.zero);
       await tester.pumpAndSettle();
@@ -1061,18 +1076,22 @@ void main() {
           expect(tester.takeException(), isNull);
           expect(_rewindButton(), findsOneWidget);
           final buttonRect = tester.getRect(_rewindButton());
-          expect(buttonRect.width, greaterThanOrEqualTo(22));
+          expect(buttonRect.width, closeTo(28, 0.5));
+          expect(buttonRect.height, closeTo(28, 0.5));
           expect(buttonRect.left, greaterThanOrEqualTo(hostRect.left));
           expect(buttonRect.right, lessThanOrEqualTo(hostRect.right));
+          final bubbleBox = find.ancestor(
+            of: find.byType(InlineCodeText),
+            matching: find.byType(Container),
+          );
+          final bubbleRect = tester.getRect(bubbleBox.first);
           if (style == UserMessageStyle.bubble) {
-            final bubbleBox = find.ancestor(
-              of: find.byType(InlineCodeText),
-              matching: find.byType(Container),
-            );
-            expect(
-              buttonRect.right,
-              lessThanOrEqualTo(tester.getRect(bubbleBox.first).left),
-            );
+            expect(buttonRect.right, closeTo(bubbleRect.right, 0.5));
+            expect(buttonRect.left, lessThan(bubbleRect.right));
+          } else {
+            final textRect = tester.getRect(find.byType(InlineCodeText));
+            expect(buttonRect.left, greaterThanOrEqualTo(textRect.right));
+            expect(buttonRect.right, lessThanOrEqualTo(bubbleRect.right));
           }
           await gesture.moveTo(Offset.zero);
           await gesture.removePointer();
@@ -1080,6 +1099,195 @@ void main() {
         }
       },
     );
+
+    testWidgets('clicking floating rewind circle fires only onRewind and '
+        'keeps frameIn identical across hover states', (tester) async {
+      final previous = UserMessageStyle.current.value;
+      addTearDown(() => UserMessageStyle.current.value = previous);
+
+      for (final style in UserMessageStyle.values) {
+        UserMessageStyle.current.value = style;
+        var edited = 0;
+        var rewound = 0;
+        final bubbleKey = GlobalKey();
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 360,
+                  child: UserMessageBubble(
+                    key: bubbleKey,
+                    text: '好的',
+                    onEdit: () => edited++,
+                    onRewind: () => rewound++,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final beforeFrame = UserMessageBubble.frameIn(
+          bubbleKey.currentContext!.findRenderObject()!,
+        );
+        expect(beforeFrame, isNotNull);
+
+        final gesture = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await gesture.addPointer(location: Offset.zero);
+        final bubbleBox = find.ancestor(
+          of: find.byType(InlineCodeText),
+          matching: find.byType(Container),
+        );
+        await gesture.moveTo(tester.getRect(bubbleBox.first).center);
+        await tester.pumpAndSettle();
+
+        final afterFrame = UserMessageBubble.frameIn(
+          bubbleKey.currentContext!.findRenderObject()!,
+        );
+        expect(afterFrame, beforeFrame);
+
+        expect(_rewindButton(), findsOneWidget);
+        final buttonRect = tester.getRect(_rewindButton());
+        // Tapping even near the top edge hits the rewind button, not onEdit.
+        await tester.tapAt(Offset(buttonRect.center.dx, buttonRect.top + 2));
+        await tester.pumpAndSettle();
+        expect(rewound, 1);
+        expect(edited, 0);
+
+        // Moving pointer off fades out and unmounts cleanly.
+        await gesture.moveTo(Offset.zero);
+        await tester.pumpAndSettle();
+        expect(_rewindButton(), findsNothing);
+        await gesture.removePointer();
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('hides rewind button completely inside MarkdownSnapshotScope', (
+      tester,
+    ) async {
+      final previous = UserMessageStyle.current.value;
+      addTearDown(() => UserMessageStyle.current.value = previous);
+
+      for (final style in UserMessageStyle.values) {
+        UserMessageStyle.current.value = style;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: const Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 360,
+                  child: MarkdownSnapshotScope(
+                    child: UserMessageBubble(text: '好的', onRewind: _noop),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final gesture = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await gesture.addPointer(location: Offset.zero);
+        final bubbleBox = find.ancestor(
+          of: find.byType(InlineCodeText),
+          matching: find.byType(Container),
+        );
+        await gesture.moveTo(tester.getRect(bubbleBox.first).center);
+        await tester.pumpAndSettle();
+
+        expect(_rewindButton(), findsNothing);
+        await gesture.removePointer();
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('renders circular rewind cleanly across Bao Light and Obsidian '
+        'Indigo for ultra-short and long multiline messages', (tester) async {
+      final themes = WorkbenchThemeService.instance;
+      final previousSetting = themes.colorThemeSetting;
+      final previousStyle = UserMessageStyle.current.value;
+      addTearDown(() async {
+        UserMessageStyle.current.value = previousStyle;
+        themes.restore(setting: previousSetting);
+        await themes.setColorTheme(ThemeSettingDefaults.colorThemeDark);
+      });
+
+      const messages = [
+        '好的',
+        '这是一条用来验证多行用户消息气泡在悬停回退按钮时不会溢出也不会错位或抖动的超长测试文本。'
+            '第二行继续填充更多文字以确认右上角锚点与行高对齐稳定。'
+            '第三行再补一段内容确保折叠态与常规态均正常。',
+      ];
+
+      for (final themeId in [
+        ThemeSettingDefaults.colorThemeLight,
+        ThemeSettingDefaults.colorThemeObsidianIndigo,
+      ]) {
+        await tester.runAsync(() => themes.setColorTheme(themeId));
+        if (themeId == ThemeSettingDefaults.colorThemeObsidianIndigo) {
+          expect(ThemeSurfaceStyle.current, isNotNull);
+        } else {
+          expect(ThemeSurfaceStyle.current, isNull);
+        }
+        for (final style in UserMessageStyle.values) {
+          UserMessageStyle.current.value = style;
+          for (final text in messages) {
+            await tester.pumpWidget(
+              MaterialApp(
+                theme: buildAppTheme(),
+                home: Scaffold(
+                  body: Align(
+                    alignment: Alignment.topLeft,
+                    child: SizedBox(
+                      width: 340,
+                      child: UserMessageBubble(
+                        text: text,
+                        onEdit: () {},
+                        onRewind: () {},
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+
+            final gesture = await tester.createGesture(
+              kind: PointerDeviceKind.mouse,
+            );
+            await gesture.addPointer(location: Offset.zero);
+            final bubbleBox = find.ancestor(
+              of: find.byType(InlineCodeText),
+              matching: find.byType(Container),
+            );
+            await gesture.moveTo(tester.getRect(bubbleBox.first).center);
+            await tester.pumpAndSettle();
+
+            expect(tester.takeException(), isNull);
+            expect(_rewindButton(), findsOneWidget);
+            expect(find.bySemanticsLabel('Rewind to here'), findsOneWidget);
+            final rect = tester.getRect(_rewindButton());
+            expect(rect.width, closeTo(28, 0.5));
+            expect(rect.height, closeTo(28, 0.5));
+            expect(find.byType(SvgPicture), findsOneWidget);
+
+            await gesture.removePointer();
+            await tester.pumpWidget(const SizedBox());
+          }
+        }
+      }
+    });
   });
 }
 
@@ -1101,3 +1309,5 @@ Future<void> _sendTwoTurns(
   }
   await tester.pumpAndSettle();
 }
+
+void _noop() {}
