@@ -9,6 +9,7 @@ import 'package:flutter/gestures.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../base/step_clock.dart';
 import '../../chat/widgets/agent_message_block.dart'
     show ChatKernelAvatar, ChatKernelScope;
 import '../../chat/widgets/edge_fade_mask.dart';
@@ -191,6 +192,34 @@ class OrchestratorGraphView extends StatefulWidget {
   static int debugActivePictureCountFor(State state) =>
       (state as _OrchestratorGraphViewState)._activePictureCount;
 
+  /// Whether the coordinator <-> working active edge flow loop is ticking.
+  @visibleForTesting
+  static bool debugIsActiveFlowAnimatingFor(State state) =>
+      (state as _OrchestratorGraphViewState)._activeFlowLoop.isGoing;
+
+  /// Current active flow animation phase in `[0, 1)`.
+  @visibleForTesting
+  static double debugActiveFlowPhaseFor(State state) =>
+      (state as _OrchestratorGraphViewState)._activeFlowLoop.value;
+
+  /// Number of active coordinator <-> working luminous flow tracks.
+  @visibleForTesting
+  static int debugActiveFlowTrackCountFor(State state) =>
+      (state as _OrchestratorGraphViewState)._activeFlowTracks.length;
+
+  /// Snapshot of active flow tracks for curve-matching & drag-tracking tests.
+  @visibleForTesting
+  static List<({String workerId, Offset start, Offset tip, bool synthesized})>
+  debugActiveFlowTracksFor(State state) => [
+    for (final t in (state as _OrchestratorGraphViewState)._activeFlowTracks)
+      (
+        workerId: t.workerId,
+        start: t.start,
+        tip: t.tip,
+        synthesized: t.synthesized,
+      ),
+  ];
+
   /// Current laid-out node rectangles in scene space.
   @visibleForTesting
   static Map<String, Rect> debugNodeRectsFor(State state) => Map.unmodifiable(
@@ -320,6 +349,17 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   final List<ChangeNotifier> _pendingDisposals = <ChangeNotifier>[];
   final _EdgeCountTextCache _edgeCountTextCache = _EdgeCountTextCache();
   final _DotGridBuffer _dotGridBuffer = _DotGridBuffer();
+
+  // Shared-clock 30 FPS luminous pulse loop for coordinator <-> `working`
+  // active edges (auto-stopped at 0% CPU when idle, reduced motion, or
+  // TickerMode disabled).
+  static const Duration _activeFlowPeriod = Duration(milliseconds: 2200);
+  final StepLoop _activeFlowLoop = StepLoop(_activeFlowPeriod);
+  List<_ActiveFlowTrack> _activeFlowTracks = const <_ActiveFlowTrack>[];
+  int _activeFlowTracksVersion = 0;
+  int _cachedFlowGeometryToken = -1;
+  String? _cachedFlowDraggingNode;
+  List<String> _cachedFlowWorkingIds = const <String>[];
 
   // Cached GPU display-list pictures and safe post-frame retirement queue.
   final List<ui.Picture> _retiredPictures = <ui.Picture>[];
@@ -469,10 +509,234 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     _dragInitialOffset = Offset.zero;
   }
 
+  void _syncActiveFlowLoop(
+    BuildContext context, {
+    required bool animationsDisabled,
+    required bool tickerEnabled,
+  }) {
+    final shouldAnimate =
+        _activeFlowTracks.isNotEmpty && !animationsDisabled && tickerEnabled;
+    if (shouldAnimate) {
+      _activeFlowLoop.isGoing
+          ? _activeFlowLoop.keepTo(context)
+          : _activeFlowLoop.start(context);
+    } else if (_activeFlowLoop.isGoing) {
+      _activeFlowLoop.stop();
+    }
+  }
+
+  void _clearActiveFlowTracks() {
+    if (_activeFlowTracks.isNotEmpty || _cachedFlowWorkingIds.isNotEmpty) {
+      _activeFlowTracks = const <_ActiveFlowTrack>[];
+      _cachedFlowWorkingIds = const <String>[];
+      _cachedFlowGeometryToken = -1;
+      _cachedFlowDraggingNode = null;
+      _activeFlowTracksVersion += 1;
+    }
+    if (_activeFlowLoop.isGoing) {
+      _activeFlowLoop.stop();
+    }
+  }
+
+  static int _stablePhaseHash(String id) {
+    var h = 0x811C9DC5;
+    for (var i = 0; i < id.length; i++) {
+      h ^= id.codeUnitAt(i);
+      h = (h * 0x01000193) & 0xFFFFFFFF;
+    }
+    return h;
+  }
+
+  static _ActiveFlowTrack? _synthesizeActiveFlowTrack({
+    required String workerId,
+    required Rect coordRect,
+    required Rect workerRect,
+    required bool isLeftToRight,
+    required double phaseOffset,
+  }) {
+    final gapBottom = workerRect.top - coordRect.bottom;
+    final gapTop = coordRect.top - workerRect.bottom;
+    final gapRight = workerRect.left - coordRect.right;
+    final gapLeft = coordRect.left - workerRect.right;
+    final _PortSide fromSide;
+    final _PortSide toSide;
+    if (!isLeftToRight) {
+      if (gapBottom >= 8) {
+        fromSide = _PortSide.bottom;
+        toSide = _PortSide.top;
+      } else if (gapTop >= 8) {
+        fromSide = _PortSide.top;
+        toSide = _PortSide.bottom;
+      } else if (gapRight >= 12) {
+        fromSide = _PortSide.right;
+        toSide = _PortSide.left;
+      } else if (gapLeft >= 12) {
+        fromSide = _PortSide.left;
+        toSide = _PortSide.right;
+      } else {
+        final dx = workerRect.center.dx - coordRect.center.dx;
+        final dy = workerRect.center.dy - coordRect.center.dy;
+        if (dy.abs() >= dx.abs() * 0.45) {
+          fromSide = dy >= 0 ? _PortSide.bottom : _PortSide.top;
+          toSide = dy >= 0 ? _PortSide.top : _PortSide.bottom;
+        } else {
+          fromSide = dx >= 0 ? _PortSide.right : _PortSide.left;
+          toSide = dx >= 0 ? _PortSide.left : _PortSide.right;
+        }
+      }
+    } else {
+      if (gapRight >= 16) {
+        fromSide = _PortSide.right;
+        toSide = _PortSide.left;
+      } else if (gapLeft >= 16) {
+        fromSide = _PortSide.left;
+        toSide = _PortSide.right;
+      } else if (gapBottom >= 8) {
+        fromSide = _PortSide.bottom;
+        toSide = _PortSide.top;
+      } else {
+        fromSide = _PortSide.top;
+        toSide = _PortSide.bottom;
+      }
+    }
+
+    final start = fromSide.pointOn(coordRect) + fromSide.normal * 3.2;
+    final tip = toSide.pointOn(workerRect) + toSide.normal * 4.0;
+    final dist = (tip - start).distance;
+    if (dist < 2.0) return null;
+    final isVertical =
+        (fromSide == _PortSide.bottom && toSide == _PortSide.top) ||
+        (fromSide == _PortSide.top && toSide == _PortSide.bottom);
+    final handle = isVertical
+        ? math.min(math.max(12.0, (tip.dy - start.dy).abs() * 0.48), 96.0)
+        : (dist * 0.38).clamp(18.0, 88.0);
+    final c1 = start + fromSide.normal * handle;
+    final c2 = tip + toSide.normal * handle;
+    return _ActiveFlowTrack(
+      workerId: workerId,
+      start: start,
+      c1: c1,
+      c2: c2,
+      tip: tip,
+      phaseOffset: phaseOffset,
+      synthesized: true,
+    );
+  }
+
+  /// Refreshes cached luminous flow curves between Coordinator and currently
+  /// `working` agents. Skips all work when geometry and working set are
+  /// unchanged (e.g. live streaming activity ticks or animation ticks).
+  void _refreshActiveFlowTracks(_GraphLayout layout, _GraphModel model) {
+    final coordRect = layout.rects['coordinator'];
+    if (widget.snapshot.closed || coordRect == null) {
+      _clearActiveFlowTracks();
+      return;
+    }
+
+    final workingIds = <String>[];
+    for (final node in model.nodes) {
+      if (node.isCoordinator) continue;
+      if (node.member?.status != OrchestratorLiveStatus.working) continue;
+      if (!layout.rects.containsKey(node.canonicalId)) continue;
+      workingIds.add(node.canonicalId);
+    }
+    if (workingIds.isEmpty) {
+      _clearActiveFlowTracks();
+      return;
+    }
+
+    if (_cachedFlowGeometryToken == _layoutGeometryToken &&
+        _cachedFlowDraggingNode == _draggingNodeCanonical &&
+        listEquals(_cachedFlowWorkingIds, workingIds)) {
+      return;
+    }
+
+    // When dragging Coordinator (high-degree hub), read live routed edges
+    // directly from `layout.edgesByNode['coordinator']` so curves stay locked
+    // to the moving card on every frame.
+    Map<String, List<_PreparedEdge>>? liveCoordEdgesByWorker;
+    if (_draggingNodeCanonical == 'coordinator') {
+      final coordEdges = layout.edgesByNode['coordinator'];
+      if (coordEdges != null) {
+        final workingSet = workingIds.toSet();
+        liveCoordEdgesByWorker = <String, List<_PreparedEdge>>{};
+        for (final pe in coordEdges) {
+          final other = pe.edge.fromCanonical == 'coordinator'
+              ? pe.edge.toCanonical
+              : pe.edge.fromCanonical;
+          if (workingSet.contains(other)) {
+            (liveCoordEdgesByWorker[other] ??= <_PreparedEdge>[]).add(pe);
+          }
+        }
+      }
+    }
+
+    final isLeftToRight = _cachedBaseLayout?.isLeftToRight ?? false;
+    final built = <_ActiveFlowTrack>[];
+    for (final workerId in workingIds) {
+      final basePhase = (_stablePhaseHash(workerId) & 0xFF) / 256.0;
+      final List<_PreparedEdge>? candidates = liveCoordEdgesByWorker != null
+          ? liveCoordEdgesByWorker[workerId]
+          : layout.edgesByNode[workerId];
+      var matchedCount = 0;
+      if (candidates != null) {
+        for (final pe in candidates) {
+          final fromC = pe.edge.fromCanonical;
+          final toC = pe.edge.toCanonical;
+          if (fromC != 'coordinator' && toC != 'coordinator') continue;
+          final isInbound = toC == 'coordinator';
+          built.add(
+            _ActiveFlowTrack(
+              workerId: workerId,
+              start: pe.start,
+              c1: pe.c1,
+              c2: pe.c2,
+              tip: pe.tip,
+              phaseOffset: (basePhase + (isInbound ? 0.5 : 0.0)) % 1.0,
+              synthesized: false,
+            ),
+          );
+          matchedCount += 1;
+        }
+      }
+      if (matchedCount == 0) {
+        final workerRect = layout.rects[workerId];
+        if (workerRect != null) {
+          final synth = _synthesizeActiveFlowTrack(
+            workerId: workerId,
+            coordRect: coordRect,
+            workerRect: workerRect,
+            isLeftToRight: isLeftToRight,
+            phaseOffset: basePhase,
+          );
+          if (synth != null) {
+            built.add(synth);
+          }
+        }
+      }
+    }
+
+    _activeFlowTracks = built;
+    _cachedFlowGeometryToken = _layoutGeometryToken;
+    _cachedFlowDraggingNode = _draggingNodeCanonical;
+    _cachedFlowWorkingIds = workingIds;
+    _activeFlowTracksVersion += 1;
+  }
+
   @override
   void initState() {
     super.initState();
     _camera.addListener(_onCameraChanged);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _syncActiveFlowLoop(
+      context,
+      animationsDisabled: MediaQuery.disableAnimationsOf(context),
+      tickerEnabled: TickerMode.valuesOf(context).enabled,
+    );
   }
 
   @override
@@ -483,6 +747,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       _hasResolvedInitialScope = false;
       _dragOffsets.clear();
       _clearActiveDragState();
+      _clearActiveFlowTracks();
       _dragRevision += 1;
       _replaceCameraController(clearHover: true);
     }
@@ -492,6 +757,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   void dispose() {
     _camera.removeListener(_onCameraChanged);
     _camera.dispose();
+    _activeFlowLoop.dispose();
     _hoveredNodeNotifier.dispose();
     _lodTierNotifier.dispose();
     _dragOverlayVersion.dispose();
@@ -2745,10 +3011,14 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         model.activeWorkerCount + model.historicalWorkerCount;
 
     final l10n = context.l10n;
+    final animationsDisabled = MediaQuery.disableAnimationsOf(context);
+    final tickerEnabled = TickerMode.valuesOf(context).enabled;
+    final surfaceStyle = ThemeSurfaceStyle.current;
     if (model.nodes.isEmpty) {
       _lastArchiveDividerLabel = null;
       _dragOffsets.clear();
       _clearActiveDragState();
+      _clearActiveFlowTracks();
       if (_staticEdgesPicture != null) {
         _retirePicture(_staticEdgesPicture);
         _staticEdgesPicture = null;
@@ -2787,6 +3057,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                 outerConstraints.maxHeight <= 0) ||
             (outerConstraints.maxWidth.isFinite &&
                 outerConstraints.maxWidth <= 0)) {
+          _clearActiveFlowTracks();
           return const SizedBox.shrink();
         }
         final expandCanvas =
@@ -2836,6 +3107,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                       ? constraints.maxHeight
                       : boundedCanvasHeight;
                   if (vw <= 0 || vh <= 0) {
+                    _clearActiveFlowTracks();
                     return const SizedBox.shrink();
                   }
                   final viewport = Size(vw, vh);
@@ -2853,6 +3125,17 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                   }
                   _lastViewportSize = viewport;
                   _lastFitMatrix = layout.fitMatrix;
+
+                  _refreshActiveFlowTracks(layout, model);
+                  _syncActiveFlowLoop(
+                    context,
+                    animationsDisabled: animationsDisabled,
+                    tickerEnabled: tickerEnabled,
+                  );
+                  final activeFlowAnimated =
+                      _activeFlowTracks.isNotEmpty &&
+                      !animationsDisabled &&
+                      tickerEnabled;
 
                   final resolvedLod = _resolveLodAndVisibleNodes(
                     layout,
@@ -2954,6 +3237,32 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                       picture: staticEdgesPicture,
                                       pictureVersion:
                                           _staticEdgesPictureVersion,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+
+                            // 1b. Pure luminous flow pulses along coordinator
+                            //     <-> `working` agent curves (isolated
+                            //     RepaintBoundary driven only by 30 FPS
+                            //     StepLoop; 0 widget/Picture/layout rebuilds).
+                            Positioned.fill(
+                              child: IgnorePointer(
+                                child: RepaintBoundary(
+                                  child: CustomPaint(
+                                    key: const ValueKey(
+                                      'orchestrator-graph-active-flow-painter',
+                                    ),
+                                    willChange: activeFlowAnimated,
+                                    painter: _GraphActiveFlowPainter(
+                                      loop: _activeFlowLoop,
+                                      tracks: _activeFlowTracks,
+                                      tracksVersion: _activeFlowTracksVersion,
+                                      animated: activeFlowAnimated,
+                                      isDark: isDark,
+                                      accentColor: accent,
+                                      style: surfaceStyle,
                                     ),
                                   ),
                                 ),
@@ -4582,6 +4891,201 @@ class _StaticGraphEdgesPainter extends CustomPainter {
     if (identical(oldDelegate, this)) return false;
     return !identical(oldDelegate.picture, picture) ||
         oldDelegate.pictureVersion != pictureVersion;
+  }
+}
+
+/// Immutable cubic Bézier track for a luminous flow pulse between Coordinator
+/// and an actively `working` agent.
+final class _ActiveFlowTrack {
+  _ActiveFlowTrack({
+    required this.workerId,
+    required this.start,
+    required this.c1,
+    required this.c2,
+    required this.tip,
+    required this.phaseOffset,
+    required this.synthesized,
+  });
+
+  final String workerId;
+  final Offset start;
+  final Offset c1;
+  final Offset c2;
+  final Offset tip;
+  final double phaseOffset;
+  final bool synthesized;
+
+  Path? _guidePath;
+
+  /// Lazily built cubic guide hairline used only when a brand-new `working`
+  /// worker has no existing static message edge to Coordinator yet.
+  Path get guidePath => _guidePath ??= (Path()
+    ..moveTo(start.dx, start.dy)
+    ..cubicTo(c1.dx, c1.dy, c2.dx, c2.dy, tip.dx, tip.dy));
+}
+
+/// Isolated lightweight painter for soft, comet-like luminous flow pulses
+/// traveling along Coordinator <-> `working` agent curves.
+///
+/// Driven solely by the app-shared 30 FPS [StepLoop] (auto-stopped when idle
+/// or reduced motion is active). Uses pure analytic cubic Bézier evaluation
+/// with reused static [Paint] instances (zero `PathMetric` or per-frame heap
+/// allocations).
+class _GraphActiveFlowPainter extends CustomPainter {
+  _GraphActiveFlowPainter({
+    required this.loop,
+    required this.tracks,
+    required this.tracksVersion,
+    required this.animated,
+    required this.isDark,
+    required this.accentColor,
+    required this.style,
+  }) : super(repaint: animated ? loop : null);
+
+  final StepLoop loop;
+  final List<_ActiveFlowTrack> tracks;
+  final int tracksVersion;
+  final bool animated;
+  final bool isDark;
+  final Color accentColor;
+  final ThemeSurfaceStyle? style;
+
+  static final Paint _guidePaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 1.0
+    ..strokeCap = StrokeCap.round
+    ..isAntiAlias = true;
+  static final Paint _glowPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round
+    ..isAntiAlias = true;
+  static final Paint _tailPaint = Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round
+    ..isAntiAlias = true;
+  static final Paint _headPaint = Paint()
+    ..style = PaintingStyle.fill
+    ..isAntiAlias = true;
+
+  static Offset _evalCubic(
+    Offset p0,
+    Offset c1,
+    Offset c2,
+    Offset p3,
+    double t,
+  ) {
+    final mt = 1.0 - t;
+    final mt2 = mt * mt;
+    final t2 = t * t;
+    final a = mt2 * mt;
+    final b = 3.0 * mt2 * t;
+    final c = 3.0 * mt * t2;
+    final d = t2 * t;
+    return Offset(
+      a * p0.dx + b * c1.dx + c * c2.dx + d * p3.dx,
+      a * p0.dy + b * c1.dy + c * c2.dy + d * p3.dy,
+    );
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (tracks.isEmpty) return;
+
+    final s = style;
+    final Color baseColor = s != null
+        ? s.runningBeamColors[2].withValues(alpha: 1.0)
+        : accentColor.withValues(alpha: 1.0);
+    final Color midColor = s != null
+        ? s.sparkMidColor
+        : Color.lerp(baseColor, Colors.white, isDark ? 0.42 : 0.18)!;
+    final Color coreColor = s != null
+        ? s.sparkCoreColor
+        : Color.lerp(baseColor, Colors.white, isDark ? 0.82 : 0.38)!;
+
+    final phase = animated ? loop.value : 0.0;
+    const segments = 7;
+    const tailSpan = 0.24;
+
+    for (var i = 0; i < tracks.length; i++) {
+      final track = tracks[i];
+      if (track.synthesized) {
+        _guidePaint.color = baseColor.withValues(alpha: isDark ? 0.14 : 0.16);
+        canvas.drawPath(track.guidePath, _guidePaint);
+      }
+      if (!animated) continue;
+
+      final u = (phase + track.phaseOffset) % 1.0;
+      final fadeIn = (u / 0.12).clamp(0.0, 1.0);
+      final fadeOut = ((1.0 - u) / 0.16).clamp(0.0, 1.0);
+      final rawEnv = fadeIn * fadeOut;
+      final envelope = rawEnv * rawEnv * (3.0 - 2.0 * rawEnv);
+      if (envelope <= 0.005) continue;
+
+      final tailStart = math.max(0.0, u - tailSpan);
+      final span = u - tailStart;
+      if (span <= 0.004) continue;
+
+      var prev = _evalCubic(
+        track.start,
+        track.c1,
+        track.c2,
+        track.tip,
+        tailStart,
+      );
+      for (var step = 1; step <= segments; step++) {
+        final frac = step / segments;
+        final t = tailStart + span * frac;
+        final curr = _evalCubic(track.start, track.c1, track.c2, track.tip, t);
+        final intensity = frac * frac * envelope;
+
+        if (frac > 0.35) {
+          _glowPaint
+            ..color = baseColor.withValues(
+              alpha: (isDark ? 0.16 : 0.12) * intensity,
+            )
+            ..strokeWidth = 3.2 + frac * 2.4;
+          canvas.drawLine(prev, curr, _glowPaint);
+        }
+
+        final segColor = frac < 0.7
+            ? Color.lerp(baseColor, midColor, frac / 0.7)!
+            : Color.lerp(midColor, coreColor, (frac - 0.7) / 0.3)!;
+        _tailPaint
+          ..color = segColor.withValues(
+            alpha: (isDark ? 0.80 : 0.86) * intensity,
+          )
+          ..strokeWidth = 0.85 + frac * 1.15;
+        canvas.drawLine(prev, curr, _tailPaint);
+        prev = curr;
+      }
+
+      // Soft outer halo + crisp luminous pinpoint head at B(u).
+      _headPaint.color = baseColor.withValues(
+        alpha: (isDark ? 0.22 : 0.15) * envelope,
+      );
+      canvas.drawCircle(prev, 4.2, _headPaint);
+      _headPaint.color = coreColor.withValues(
+        alpha: (isDark ? 0.92 : 0.95) * envelope,
+      );
+      canvas.drawCircle(prev, 1.85, _headPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _GraphActiveFlowPainter oldDelegate) {
+    if (identical(oldDelegate, this)) return false;
+    if (!animated &&
+        !oldDelegate.animated &&
+        tracks.isEmpty &&
+        oldDelegate.tracks.isEmpty) {
+      return false;
+    }
+    return !identical(oldDelegate.loop, loop) ||
+        oldDelegate.tracksVersion != tracksVersion ||
+        oldDelegate.animated != animated ||
+        oldDelegate.isDark != isDark ||
+        oldDelegate.accentColor != accentColor ||
+        oldDelegate.style != style;
   }
 }
 

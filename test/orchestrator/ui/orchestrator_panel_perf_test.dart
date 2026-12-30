@@ -1616,5 +1616,82 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'active edge flow on 304-node graph ticks with zero layout/Picture/widget rebuilds in Overview LOD and stops cleanly once all working agents finish',
+      (tester) async {
+        final fixture = await _buildLargeBoardFixture(
+          sessionId: 'perf-edge-flow-304',
+          memberCount: 303,
+          workingCount: 3,
+          killedCount: 40,
+          totalEvents: 1200,
+        );
+        final runtime = fixture.runtime;
+        final host = fixture.host;
+        addTearDown(runtime.dispose);
+
+        await tester.pumpWidget(_wrapLargePanel(runtime));
+        await _pumpFrames(tester);
+
+        await tester.tap(find.byKey(const ValueKey('graph-scope-all')));
+        await _pumpFrames(tester);
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await _pumpFrames(tester);
+
+        final graphState = tester.state(find.byType(OrchestratorGraphView));
+        expect(OrchestratorGraphView.debugIsLodModeFor(graphState), isTrue);
+        expect(_countKeyPrefix(tester, 'graph-node-'), 0);
+        expect(
+          OrchestratorGraphView.debugIsActiveFlowAnimatingFor(graphState),
+          isTrue,
+        );
+        final activeWorkerIds = {
+          for (final t in OrchestratorGraphView.debugActiveFlowTracksFor(
+            graphState,
+          ))
+            t.workerId,
+        };
+        expect(activeWorkerIds, {'w-001', 'w-002', 'w-003'});
+
+        final layoutsBefore = OrchestratorGraphView.debugLayoutComputeCount;
+        final picsBefore = OrchestratorGraphView.debugStaticPictureBuildCount;
+        final phaseStart = OrchestratorGraphView.debugActiveFlowPhaseFor(
+          graphState,
+        );
+
+        for (var f = 0; f < 15; f++) {
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+
+        expect(
+          OrchestratorGraphView.debugActiveFlowPhaseFor(graphState),
+          isNot(closeTo(phaseStart, 1e-4)),
+        );
+        expect(OrchestratorGraphView.debugLayoutComputeCount, layoutsBefore);
+        expect(OrchestratorGraphView.debugStaticPictureBuildCount, picsBefore);
+        expect(_countKeyPrefix(tester, 'graph-node-'), 0);
+
+        // Transition all 3 working agents to waiting -> flow stops at 0 ticks/s.
+        for (final name in const ['w-001', 'w-002', 'w-003']) {
+          host.setProbe(
+            name,
+            const OrchestratorLiveProbe(isOpen: true, isStreaming: false),
+          );
+        }
+        runtime.notifyLiveChanged();
+        await tester.pump();
+
+        expect(
+          OrchestratorGraphView.debugIsActiveFlowAnimatingFor(graphState),
+          isFalse,
+        );
+        expect(
+          OrchestratorGraphView.debugActiveFlowTrackCountFor(graphState),
+          0,
+        );
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }

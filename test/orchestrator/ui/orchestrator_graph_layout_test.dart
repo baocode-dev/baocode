@@ -1912,5 +1912,303 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'active edge flow animates exclusively on coordinator <-> working curves (routed + synthesized), follows drags live with zero layout/Picture rebuilds, and stops on idle / disableAnimations / TickerMode(false)',
+      (tester) async {
+        final boardKey = Object();
+        final ts = DateTime.utc(2026, 12, 31, 0, 10);
+
+        OrchestratorSnapshot makeFlowSnap({
+          required bool linkedWorking,
+          required bool freshWorking,
+        }) => OrchestratorSnapshot(
+          title: 'Active edge flow',
+          head: 4,
+          members: [
+            OrchestratorMemberView(
+              name: 'worker-linked',
+              sessionId: 'sid-linked',
+              agent: 'antigravity',
+              agentLabel: 'Antigravity',
+              model: 'gemini-4-neon',
+              status: linkedWorking
+                  ? OrchestratorLiveStatus.working
+                  : OrchestratorLiveStatus.waiting,
+              lastPostSeq: 3,
+            ),
+            OrchestratorMemberView(
+              name: 'worker-fresh',
+              sessionId: 'sid-fresh',
+              agent: 'codex',
+              agentLabel: 'Codex',
+              model: 'gpt-5.4-codex',
+              status: freshWorking
+                  ? OrchestratorLiveStatus.working
+                  : OrchestratorLiveStatus.stopped,
+              taskDone: !freshWorking,
+              lastPostSeq: 4,
+            ),
+            OrchestratorMemberView(
+              name: 'worker-waiting',
+              sessionId: 'sid-waiting',
+              agent: 'claude-code',
+              agentLabel: 'Claude Code',
+              model: 'claude-sonnet-4-6',
+              status: OrchestratorLiveStatus.waiting,
+              lastPostSeq: 2,
+            ),
+            OrchestratorMemberView(
+              name: 'worker-stopped',
+              sessionId: 'sid-stopped',
+              agent: 'codex',
+              agentLabel: 'Codex',
+              model: 'gpt-5.4-codex',
+              status: OrchestratorLiveStatus.stopped,
+              taskDone: true,
+              lastPostSeq: 1,
+            ),
+          ],
+          messages: [
+            OrchestratorBoardMessage(
+              seq: 1,
+              ts: ts,
+              from: orchestratorCoordinatorName,
+              text: '@worker-linked @worker-waiting start',
+              mentions: const ['worker-linked', 'worker-waiting'],
+            ),
+          ],
+          edges: const [
+            OrchestratorEdge(
+              from: orchestratorCoordinatorName,
+              to: 'worker-linked',
+              directCount: 2,
+            ),
+            OrchestratorEdge(
+              from: 'worker-linked',
+              to: 'worker-waiting',
+              directCount: 1,
+            ),
+            OrchestratorEdge(
+              from: orchestratorCoordinatorName,
+              to: 'worker-waiting',
+              directCount: 1,
+            ),
+            OrchestratorEdge(
+              from: orchestratorCoordinatorName,
+              to: 'worker-stopped',
+              directCount: 1,
+            ),
+          ],
+        );
+
+        Widget buildHost({
+          required OrchestratorSnapshot snap,
+          bool disableAnimations = false,
+          bool tickerEnabled = true,
+        }) => MaterialApp(
+          theme: buildAppTheme(),
+          home: MediaQuery(
+            data: MediaQueryData(disableAnimations: disableAnimations),
+            child: TickerMode(
+              enabled: tickerEnabled,
+              child: Scaffold(
+                body: SizedBox(
+                  width: 580,
+                  height: 500,
+                  child: OrchestratorGraphView(
+                    snapshot: snap,
+                    fillHeight: true,
+                    boardKey: boardKey,
+                    coordinatorAgent: 'antigravity',
+                    coordinatorModel: '@plugin:antigravity/gemini-4-neon',
+                    coordinatorStreaming: snap.runningCount > 0,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        OrchestratorGraphView.debugLayoutComputeCount = 0;
+        OrchestratorGraphView.debugStaticPictureBuildCount = 0;
+
+        await tester.pumpWidget(
+          buildHost(
+            snap: makeFlowSnap(linkedWorking: true, freshWorking: true),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey('orchestrator-graph-active-flow-painter')),
+          findsOneWidget,
+        );
+
+        final state = tester.state(find.byType(OrchestratorGraphView));
+        expect(
+          OrchestratorGraphView.debugIsActiveFlowAnimatingFor(state),
+          isTrue,
+        );
+
+        // Strictly coordinator <-> `working` nodes ONLY: `worker-linked`
+        // (matching existing routed edge) + `worker-fresh` (synthesized arc).
+        // `worker-waiting` and `worker-stopped` MUST NOT receive flow tracks.
+        final tracks = OrchestratorGraphView.debugActiveFlowTracksFor(state);
+        expect(tracks.length, 2);
+        final linkedTrack = tracks.singleWhere(
+          (t) => t.workerId == 'worker-linked',
+        );
+        final freshTrack = tracks.singleWhere(
+          (t) => t.workerId == 'worker-fresh',
+        );
+        expect(linkedTrack.synthesized, isFalse);
+        expect(freshTrack.synthesized, isTrue);
+        expect(
+          tracks.any(
+            (t) =>
+                t.workerId == 'worker-waiting' ||
+                t.workerId == 'worker-stopped',
+          ),
+          isFalse,
+        );
+
+        // Advance multiple animation frames -> phase advances smoothly with
+        // ZERO layout recomputes, ZERO static Picture rebuilds, and ZERO
+        // `_GraphNodeCard` widget rebuilds!
+        final layoutsBeforeAnim = OrchestratorGraphView.debugLayoutComputeCount;
+        final picsBeforeAnim =
+            OrchestratorGraphView.debugStaticPictureBuildCount;
+        final linkedWidgetBefore = tester.widget(
+          find.byKey(const ValueKey('graph-node-worker-linked')),
+        );
+        final phase0 = OrchestratorGraphView.debugActiveFlowPhaseFor(state);
+        for (var i = 0; i < 6; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        final phase1 = OrchestratorGraphView.debugActiveFlowPhaseFor(state);
+        expect(phase1, isNot(closeTo(phase0, 1e-4)));
+        expect(
+          OrchestratorGraphView.debugLayoutComputeCount,
+          layoutsBeforeAnim,
+        );
+        expect(
+          OrchestratorGraphView.debugStaticPictureBuildCount,
+          picsBeforeAnim,
+        );
+        expect(
+          identical(
+            tester.widget(
+              find.byKey(const ValueKey('graph-node-worker-linked')),
+            ),
+            linkedWidgetBefore,
+          ),
+          isTrue,
+        );
+
+        // Dragging a `working` worker shifts its flow track tip live.
+        final linkedTipBefore = linkedTrack.tip;
+        final linkedCard = find.byKey(
+          const ValueKey('graph-node-worker-linked'),
+        );
+        final workerDrag = await tester.startGesture(
+          tester.getCenter(linkedCard),
+          kind: PointerDeviceKind.mouse,
+        );
+        await workerDrag.moveBy(const Offset(12, 0));
+        await tester.pump();
+        await workerDrag.moveBy(const Offset(48, 20));
+        await tester.pump();
+        final linkedAfterWorkerDrag =
+            OrchestratorGraphView.debugActiveFlowTracksFor(state)
+                .singleWhere((t) => t.workerId == 'worker-linked');
+        expect(
+          (linkedAfterWorkerDrag.tip - linkedTipBefore).distance,
+          greaterThan(25.0),
+        );
+        await workerDrag.up();
+        await workerDrag.removePointer();
+        await tester.pump();
+
+        // Dragging Coordinator shifts BOTH routed and synthesized tracks live.
+        final coordStartBefore = OrchestratorGraphView.debugActiveFlowTracksFor(
+          state,
+        ).singleWhere((t) => t.workerId == 'worker-fresh').start;
+        final coordCard = find.byKey(const ValueKey('graph-node-coordinator'));
+        final coordDrag = await tester.startGesture(
+          tester.getCenter(coordCard),
+          kind: PointerDeviceKind.mouse,
+        );
+        await coordDrag.moveBy(const Offset(0, 12));
+        await tester.pump();
+        await coordDrag.moveBy(const Offset(36, 18));
+        await tester.pump();
+        final freshAfterCoordDrag =
+            OrchestratorGraphView.debugActiveFlowTracksFor(state)
+                .singleWhere((t) => t.workerId == 'worker-fresh');
+        expect(
+          (freshAfterCoordDrag.start - coordStartBefore).distance,
+          greaterThan(20.0),
+        );
+        await coordDrag.up();
+        await coordDrag.removePointer();
+        await tester.pump();
+
+        // MediaQuery(disableAnimations: true) immediately stops the loop.
+        await tester.pumpWidget(
+          buildHost(
+            snap: makeFlowSnap(linkedWorking: true, freshWorking: true),
+            disableAnimations: true,
+          ),
+        );
+        await tester.pump();
+        expect(
+          OrchestratorGraphView.debugIsActiveFlowAnimatingFor(state),
+          isFalse,
+        );
+
+        // Re-enabling animations resumes cleanly; disabling TickerMode stops it.
+        await tester.pumpWidget(
+          buildHost(
+            snap: makeFlowSnap(linkedWorking: true, freshWorking: true),
+            disableAnimations: false,
+            tickerEnabled: true,
+          ),
+        );
+        await tester.pump();
+        expect(
+          OrchestratorGraphView.debugIsActiveFlowAnimatingFor(state),
+          isTrue,
+        );
+
+        await tester.pumpWidget(
+          buildHost(
+            snap: makeFlowSnap(linkedWorking: true, freshWorking: true),
+            tickerEnabled: false,
+          ),
+        );
+        await tester.pump();
+        expect(
+          OrchestratorGraphView.debugIsActiveFlowAnimatingFor(state),
+          isFalse,
+        );
+
+        // Stopping all `working` workers (-> waiting / stopped) clears tracks
+        // and stops the loop completely (0% CPU).
+        await tester.pumpWidget(
+          buildHost(
+            snap: makeFlowSnap(linkedWorking: false, freshWorking: false),
+            tickerEnabled: true,
+          ),
+        );
+        await tester.pump();
+        expect(
+          OrchestratorGraphView.debugIsActiveFlowAnimatingFor(state),
+          isFalse,
+        );
+        expect(OrchestratorGraphView.debugActiveFlowTrackCountFor(state), 0);
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
