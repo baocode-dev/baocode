@@ -1278,9 +1278,6 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                                         .coordinatorEffort,
                                                     coordinatorStreaming: widget
                                                         .coordinatorStreaming,
-                                                    coordinatorPaused: widget
-                                                        .snapshot
-                                                        .coordinatorPaused,
                                                     teamRunning: teamRunning,
                                                     dragging:
                                                         _draggingNodeCanonical ==
@@ -1732,7 +1729,6 @@ class _GraphNodeCard extends StatelessWidget {
     required this.coordinatorModel,
     required this.coordinatorEffort,
     required this.coordinatorStreaming,
-    required this.coordinatorPaused,
     required this.teamRunning,
     required this.dragging,
     required this.clickable,
@@ -1745,7 +1741,6 @@ class _GraphNodeCard extends StatelessWidget {
   final String? coordinatorModel;
   final String? coordinatorEffort;
   final bool coordinatorStreaming;
-  final bool coordinatorPaused;
   final bool teamRunning;
   final bool dragging;
   final bool clickable;
@@ -1762,9 +1757,6 @@ class _GraphNodeCard extends StatelessWidget {
     final member = node.member;
     final killed =
         !node.isCoordinator && member?.status == OrchestratorLiveStatus.killed;
-    final paused = node.isCoordinator
-        ? coordinatorPaused
-        : (member?.paused == true && !killed);
     final hasFailure =
         !node.isCoordinator &&
         !killed &&
@@ -1773,14 +1765,12 @@ class _GraphNodeCard extends StatelessWidget {
     final failureIsQuota = member?.failureIsQuota ?? false;
     final isWorking =
         !killed &&
-        !paused &&
         (node.isCoordinator
             ? coordinatorStreaming
             : member?.status == OrchestratorLiveStatus.working);
     final isDone =
         !node.isCoordinator &&
         !killed &&
-        !paused &&
         !isWorking &&
         !hasFailure &&
         (member?.taskDone ?? false);
@@ -1795,8 +1785,6 @@ class _GraphNodeCard extends StatelessWidget {
       statusBorderOverride = (failureIsQuota ? warn : reject).withValues(
         alpha: 0.45,
       );
-    } else if (paused) {
-      statusBorderOverride = warn.withValues(alpha: 0.38);
     } else if (isWorking) {
       statusBorderOverride = accent.withValues(alpha: isDark ? 0.42 : 0.38);
     } else if (isDone) {
@@ -1823,8 +1811,6 @@ class _GraphNodeCard extends StatelessWidget {
       );
       subtitle = formatted.isNotEmpty
           ? formatted
-          : coordinatorPaused
-          ? '已暂停'
           : teamRunning
           ? '调度中'
           : '主控';
@@ -1889,8 +1875,6 @@ class _GraphNodeCard extends StatelessWidget {
               size: 11.5,
               color: failureIsQuota ? warn : reject,
             );
-          } else if (paused) {
-            trailingStatus = Icon(Codicons.debugPause, size: 11, color: warn);
           } else if (isDone) {
             trailingStatus = Icon(Codicons.check, size: 11.5, color: pass);
           }

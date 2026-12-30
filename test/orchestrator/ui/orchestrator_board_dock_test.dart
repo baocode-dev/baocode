@@ -59,14 +59,13 @@ class _TestHostDelegate extends NoopOrchestratorHostDelegate {
   _TestHostDelegate({
     Map<String, OrchestratorLiveProbe>? probes,
     this.coordinatorDefaultsValue,
-    this.coordinatorWorking = false,
   }) : _mutableProbes = Map<String, OrchestratorLiveProbe>.of(
          probes ?? const {},
        );
 
   final Map<String, OrchestratorLiveProbe> _mutableProbes;
   ({String agentId, String modelId, String effort})? coordinatorDefaultsValue;
-  bool coordinatorWorking;
+  bool coordinatorWorking = false;
   OrchestratorRuntime? _runtime;
   int stopAllCalls = 0;
   final List<String> pausedMembers = [];
@@ -1137,7 +1136,6 @@ void main() {
         );
 
         final openedCallbacks = <OrchestratorMemberView>[];
-        var stopAllTapped = 0;
         final sessionKey = Object();
 
         await tester.pumpWidget(
@@ -1146,7 +1144,6 @@ void main() {
               runtime: runtime,
               stateKey: sessionKey,
               onOpenMember: openedCallbacks.add,
-              onStopAll: () => stopAllTapped += 1,
             ),
           ),
         );
@@ -1251,11 +1248,15 @@ void main() {
         );
         expect(openedCallbacks.map((m) => m.name), ['worker']);
 
-        // Pause-all button fires onStopAll when runningCount > 0.
-        await tester.tap(
+        // Pause/resume bulk controls are omitted from the side panel.
+        expect(
           find.byKey(const ValueKey('orchestrator-dock-pause-all')),
+          findsNothing,
         );
-        expect(stopAllTapped, 1);
+        expect(
+          find.byKey(const ValueKey('orchestrator-dock-resume-all')),
+          findsNothing,
+        );
 
         // Fallback to SessionLinks when onOpenMember is omitted.
         final linkHost = _RecordingSessionLinkHost();
@@ -1877,9 +1878,9 @@ void main() {
     );
   });
 
-  group('OrchestratorSidePanel Pause & Resume controls', () {
+  group('OrchestratorSidePanel narrow layout & pause UI removal', () {
     testWidgets(
-      'at 280px minimum side panel width, all 3 tabs and pause controls fit within 280px and remain tappable',
+      'at 280px minimum side panel width, all 3 tabs fit cleanly and zero pause/resume UI is rendered even when runtime has paused members',
       (tester) async {
         final host = _TestHostDelegate(
           probes: {
@@ -1909,6 +1910,8 @@ void main() {
           brief: 'task 2',
         );
         await runtime.postMessage(from: 'w1', text: '@w2 同步接口');
+        await runtime.pauseMember('w2');
+        await runtime.pauseMember(orchestratorCoordinatorName);
         runtime.recordStallAlert(
           OrchestratorStallAlert(
             seq: 3,
@@ -1931,8 +1934,6 @@ void main() {
           'orchestrator-tab-overview',
           'orchestrator-tab-board',
           'orchestrator-tab-graph',
-          'orchestrator-coordinator-pause',
-          'orchestrator-dock-pause-all',
         ]) {
           final finder = find.byKey(ValueKey(key));
           expect(finder, findsOneWidget, reason: 'missing $key at 280px');
@@ -1949,280 +1950,7 @@ void main() {
           );
         }
 
-        // Verify buttons are genuinely hittable at 280px.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-dock-pause-all')),
-        );
-        await _settleDock(tester);
-        expect(host.pausedMembers, ['w1', 'w2']);
-
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-coordinator-pause')),
-        );
-        await _settleDock(tester);
-        expect(host.pauseCoordinatorCalls, 1);
-      },
-    );
-    testWidgets(
-      'per-member inline pause/resume updates 已暂停 status without opening member conversation',
-      (tester) async {
-        final host = _TestHostDelegate(
-          probes: {
-            'builder': const OrchestratorLiveProbe(
-              isOpen: true,
-              isStreaming: true,
-              stepsCount: 4,
-              currentActivity: '构建中',
-            ),
-            'idle-dev': const OrchestratorLiveProbe(
-              isOpen: false,
-              isStreaming: false,
-            ),
-          },
-        );
-        final runtime = _makeRuntime(host: host, sessionId: 'pause-member-1');
-        addTearDown(runtime.dispose);
-
-        await runtime.recordSpawn(
-          name: 'builder',
-          sessionId: 'sid-builder',
-          agent: 'codex',
-          model: 'gpt-5.4-codex',
-          brief: '构建任务',
-        );
-        await runtime.recordSpawn(
-          name: 'idle-dev',
-          sessionId: 'sid-idle',
-          agent: 'claude-code',
-          model: 'claude-sonnet-4-6',
-          brief: '待恢复任务',
-        );
-
-        final opened = <OrchestratorMemberView>[];
-        await tester.pumpWidget(
-          _wrapPanel(
-            child: OrchestratorSidePanel(
-              runtime: runtime,
-              onOpenMember: opened.add,
-            ),
-          ),
-        );
-        await _settleDock(tester);
-
-        // Working member has inline pause; stopped unfinished member has inline resume.
-        expect(
-          find.byKey(const ValueKey('orchestrator-member-pause-builder')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('orchestrator-member-resume-idle-dev')),
-          findsOneWidget,
-        );
-
-        // Tap inline pause on builder -> pauses builder without opening conversation.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-member-pause-builder')),
-        );
-        await _settleDock(tester);
-
-        expect(opened, isEmpty);
-        expect(host.pausedMembers, ['builder']);
-        expect(runtime.snapshot.memberByNameOrSession('builder')?.paused, true);
-        expect(find.text('已暂停'), findsOneWidget);
-        expect(find.text('1 已暂停 · 2 成员'), findsOneWidget);
-        expect(
-          find.byKey(const ValueKey('orchestrator-member-resume-builder')),
-          findsOneWidget,
-        );
-
-        // Tap inline resume on builder -> resumes without opening conversation.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-member-resume-builder')),
-        );
-        await _settleDock(tester);
-
-        expect(opened, isEmpty);
-        expect(host.resumedMembers, ['builder']);
-        expect(
-          runtime.snapshot.memberByNameOrSession('builder')?.paused,
-          false,
-        );
-        expect(find.text('已暂停'), findsNothing);
-        expect(find.text('继续执行'), findsOneWidget);
-      },
-    );
-
-    testWidgets(
-      'pause-all / resume-all toggle and coordinator pause/resume controls work cleanly',
-      (tester) async {
-        final host = _TestHostDelegate(
-          coordinatorDefaultsValue: (
-            agentId: 'antigravity',
-            modelId: '@plugin:antigravity/gemini-4-neon',
-            effort: 'xhigh',
-          ),
-          coordinatorWorking: false,
-          probes: {
-            'fe': const OrchestratorLiveProbe(
-              isOpen: true,
-              isStreaming: true,
-              currentActivity: '前端开发中',
-            ),
-            'be': const OrchestratorLiveProbe(
-              isOpen: true,
-              isStreaming: true,
-              currentActivity: '后端开发中',
-            ),
-          },
-        );
-        final runtime = _makeRuntime(host: host, sessionId: 'pause-all-1');
-        addTearDown(runtime.dispose);
-
-        await runtime.recordSpawn(
-          name: 'fe',
-          sessionId: 'sid-fe',
-          agent: 'codex',
-          model: 'gpt-5.4-codex',
-          brief: '前端实现',
-        );
-        await runtime.recordSpawn(
-          name: 'be',
-          sessionId: 'sid-be',
-          agent: 'claude-code',
-          model: 'claude-opus-4-6',
-          brief: '后端实现',
-        );
-
-        await tester.pumpWidget(
-          _wrapPanel(child: OrchestratorSidePanel(runtime: runtime)),
-        );
-        await _settleDock(tester);
-
-        // Tab bar shows coordinator pause + 暂停全部 while running.
-        expect(
-          find.byKey(const ValueKey('orchestrator-coordinator-pause')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('orchestrator-dock-pause-all')),
-          findsOneWidget,
-        );
-        expect(find.text('暂停全部'), findsOneWidget);
-
-        // Tap 暂停全部 -> pauses ONLY workers via pauseWorkers(), NEVER coordinator.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-dock-pause-all')),
-        );
-        await _settleDock(tester);
-
-        expect(host.pauseCoordinatorCalls, 0);
-        expect(host.pausedMembers, containsAll(['fe', 'be']));
-        expect(runtime.snapshot.coordinatorPaused, false);
-        expect(runtime.snapshot.pausedCount, 2);
-        expect(
-          find.byKey(const ValueKey('orchestrator-coordinator-paused-row')),
-          findsNothing,
-        );
-        expect(
-          find.byKey(const ValueKey('orchestrator-dock-resume-all')),
-          findsOneWidget,
-        );
-        expect(find.text('恢复全部'), findsOneWidget);
-
-        // Tap 恢复全部 -> resumes ONLY paused workers, NEVER touching coordinator.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-dock-resume-all')),
-        );
-        await _settleDock(tester);
-
-        expect(host.resumeCoordinatorCalls, 0);
-        expect(host.resumedMembers, containsAll(['fe', 'be']));
-        expect(runtime.snapshot.coordinatorPaused, false);
-        expect(runtime.snapshot.pausedCount, 0);
-
-        // Pause coordinator individually, then resume via inline coordinator row.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-coordinator-pause')),
-        );
-        await _settleDock(tester);
-        expect(host.pauseCoordinatorCalls, 1);
-        expect(runtime.snapshot.coordinatorPaused, true);
-        final coordPausedRow = find.byKey(
-          const ValueKey('orchestrator-coordinator-paused-row'),
-        );
-        expect(coordPausedRow, findsOneWidget);
-        final coordPausedAvatar = tester.widget<ChatKernelAvatar>(
-          find.descendant(
-            of: coordPausedRow,
-            matching: find.byType(ChatKernelAvatar),
-          ),
-        );
-        expect(coordPausedAvatar.kernelId, 'antigravity');
-        expect(coordPausedAvatar.outbound, isTrue);
-        expect(
-          find.descendant(
-            of: coordPausedRow,
-            matching: find.text('gemini-4-neon · XHigh'),
-          ),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('orchestrator-coordinator-resume-inline')),
-          findsOneWidget,
-        );
-
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-coordinator-resume-inline')),
-        );
-        await _settleDock(tester);
-        expect(host.resumeCoordinatorCalls, 1);
-        expect(runtime.snapshot.coordinatorPaused, false);
-        expect(
-          find.byKey(const ValueKey('orchestrator-coordinator-paused-row')),
-          findsNothing,
-        );
-      },
-    );
-
-    testWidgets(
-      '恢复全部 is hidden when workers are merely waiting (not paused), and appears only when paused',
-      (tester) async {
-        final host = _TestHostDelegate(
-          probes: {
-            'alpha': const OrchestratorLiveProbe(
-              isOpen: true,
-              isStreaming: false,
-            ),
-            'beta': const OrchestratorLiveProbe(
-              isOpen: true,
-              isStreaming: false,
-            ),
-          },
-        );
-        final runtime = _makeRuntime(host: host, sessionId: 'waiting-idle-1');
-        addTearDown(runtime.dispose);
-
-        await runtime.recordSpawn(
-          name: 'alpha',
-          sessionId: 'sid-alpha',
-          agent: 'claude-code',
-          model: 'claude-sonnet-4-6',
-          brief: '等待指令 A',
-        );
-        await runtime.recordSpawn(
-          name: 'beta',
-          sessionId: 'sid-beta',
-          agent: 'codex',
-          model: 'gpt-5.4-codex',
-          brief: '等待指令 B',
-        );
-
-        await tester.pumpWidget(
-          _wrapPanel(child: OrchestratorSidePanel(runtime: runtime)),
-        );
-        await _settleDock(tester);
-
-        // Both workers are merely waiting (unpaused): neither 暂停全部 nor 恢复全部 should appear.
+        // Zero pause/resume controls, paused rows, or 已暂停 labels rendered.
         expect(
           find.byKey(const ValueKey('orchestrator-dock-pause-all')),
           findsNothing,
@@ -2231,106 +1959,35 @@ void main() {
           find.byKey(const ValueKey('orchestrator-dock-resume-all')),
           findsNothing,
         );
-        expect(find.text('恢复全部'), findsNothing);
-
-        // Even if coordinator is paused, 恢复全部 (for workers) stays hidden; only 恢复主控 shows.
-        await runtime.pauseMember(orchestratorCoordinatorName);
-        await _settleDock(tester);
+        expect(
+          find.byKey(const ValueKey('orchestrator-coordinator-pause')),
+          findsNothing,
+        );
         expect(
           find.byKey(const ValueKey('orchestrator-coordinator-resume')),
-          findsOneWidget,
-        );
-        expect(
-          find.byKey(const ValueKey('orchestrator-dock-resume-all')),
           findsNothing,
         );
-
-        // Pausing a worker makes 恢复全部 appear, and clicking it resumes ONLY the paused worker.
-        await runtime.pauseMember('alpha');
-        await _settleDock(tester);
         expect(
-          find.byKey(const ValueKey('orchestrator-dock-resume-all')),
-          findsOneWidget,
-        );
-        expect(find.text('恢复全部'), findsOneWidget);
-
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-dock-resume-all')),
-        );
-        await _settleDock(tester);
-        expect(host.resumedMembers, ['alpha']);
-        expect(host.resumeCoordinatorCalls, 0);
-      },
-    );
-
-    testWidgets(
-      'in-flight pending state prevents double-click and catches OrchestratorGateException with dismissible inline error',
-      (tester) async {
-        final gate = Completer<void>();
-        final host = _TestHostDelegate(
-          probes: {
-            'worker': const OrchestratorLiveProbe(
-              isOpen: true,
-              isStreaming: true,
-              currentActivity: '处理任务',
-            ),
-          },
-        )..pauseGate = gate;
-        final runtime = _makeRuntime(host: host, sessionId: 'pending-err-1');
-        addTearDown(runtime.dispose);
-
-        await runtime.recordSpawn(
-          name: 'worker',
-          sessionId: 'sid-worker',
-          agent: 'codex',
-          model: 'gpt-5.4-codex',
-          brief: '执行构建',
-        );
-
-        await tester.pumpWidget(
-          _wrapPanel(child: OrchestratorSidePanel(runtime: runtime)),
-        );
-        await _settleDock(tester);
-
-        // First tap starts async pauseWorkers and enters pending state.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-dock-pause-all')),
-        );
-        await tester.pump();
-        expect(host.pausedMembers, ['worker']);
-        expect(find.byType(CircularProgressIndicator), findsWidgets);
-
-        // Second tap while still pending must be ignored (no duplicate call).
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-dock-pause-all')),
-        );
-        await tester.pump();
-        expect(host.pausedMembers, ['worker']);
-
-        // Fail with OrchestratorGateException -> surfaced inline, no unhandled error.
-        host.pauseError = const OrchestratorGateException(
-          code: 'pause_blocked',
-          message: '工作节点正在执行临界写入，暂不可暂停',
-        );
-        gate.complete();
-        await _settleDock(tester);
-
-        expect(tester.takeException(), isNull);
-        expect(
-          find.byKey(const ValueKey('orchestrator-control-error')),
-          findsOneWidget,
-        );
-        expect(find.textContaining('工作节点正在执行临界写入，暂不可暂停'), findsOneWidget);
-
-        // Dismiss inline error notice cleanly.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-control-error-dismiss')),
-        );
-        await tester.pump();
-        expect(
-          find.byKey(const ValueKey('orchestrator-control-error')),
+          find.byKey(const ValueKey('orchestrator-coordinator-paused-row')),
           findsNothing,
         );
+        expect(
+          find.byKey(const ValueKey('orchestrator-member-pause-w1')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(const ValueKey('orchestrator-member-resume-w2')),
+          findsNothing,
+        );
+        expect(find.textContaining('已暂停'), findsNothing);
+        expect(find.text('恢复全部'), findsNothing);
+        expect(find.text('暂停全部'), findsNothing);
+
+        // Switching to Graph also omits pause icons / 已暂停 labels.
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
+        await _settleDock(tester);
+        expect(find.textContaining('已暂停'), findsNothing);
+        expect(find.byIcon(Codicons.debugPause), findsNothing);
       },
     );
   });
