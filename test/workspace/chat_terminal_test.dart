@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:bao_editor/monaco/flutter/keybinding_entry.dart';
 import 'package:baocode/chat/chat_screen.dart';
+import 'package:baocode/chat/side_panel/session_panel_isolation_setting.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/terminal/terminal_instance.dart';
 import 'package:baocode/ide/terminal/terminal_widget.dart';
@@ -513,8 +514,55 @@ void main() {
     expect(terminals.running(childProcesses: false), isTrue);
   });
 
+  testWidgets('same-project conversations share terminal panel visibility '
+      'by default when isolation setting is off', (tester) async {
+    expect(SessionPanelIsolationSetting.current(), isFalse);
+    final ptys = <FakePty>[];
+    final workspace = await _pumpApp(
+      tester,
+      terminalBackend: fakeTerminalBackend(ptys),
+    );
+    final first = workspace.current!;
+    final second = workspace.threads.firstWhere(
+      (thread) => thread.project == first.project && !identical(thread, first),
+    );
+
+    await tester.tap(_toggle);
+    await _settle(tester);
+    expect(_panel, findsOneWidget);
+    expect(_toggleShown(tester), isTrue);
+    expect(ptys, hasLength(1));
+    final service = _terminals(tester).serviceOf(first.project.path);
+
+    // Switching to another conversation of the same project keeps the terminal
+    // panel open and reuses the shared TerminalService.
+    workspace.select(second);
+    await _settle(tester);
+    expect(_panel, findsOneWidget);
+    expect(_toggleShown(tester), isTrue);
+    expect(ptys, hasLength(1));
+    expect(_terminals(tester).serviceOf(second.project.path), same(service));
+
+    // Hiding in the second conversation hides it for the first as well.
+    await tester.tap(_toggle);
+    await _settle(tester);
+    expect(_panel, findsNothing);
+    expect(_toggleShown(tester), isFalse);
+
+    workspace.select(first);
+    await _settle(tester);
+    expect(_panel, findsNothing);
+    expect(_toggleShown(tester), isFalse);
+  }, variant: _mac);
+
   testWidgets('same-project conversations isolate terminal panel visibility '
-      'while sharing the project terminal service', (tester) async {
+      'while sharing the project terminal service when enabled', (
+    tester,
+  ) async {
+    final prevCurrent = SessionPanelIsolationSetting.current;
+    SessionPanelIsolationSetting.current = () => true;
+    addTearDown(() => SessionPanelIsolationSetting.current = prevCurrent);
+
     final ptys = <FakePty>[];
     final workspace = await _pumpApp(
       tester,
@@ -560,7 +608,11 @@ void main() {
   }, variant: _mac);
 
   testWidgets('closing the last terminal clears visibility for all sessions '
-      'of that project', (tester) async {
+      'of that project when isolation is enabled', (tester) async {
+    final prevCurrent = SessionPanelIsolationSetting.current;
+    SessionPanelIsolationSetting.current = () => true;
+    addTearDown(() => SessionPanelIsolationSetting.current = prevCurrent);
+
     final ptys = <FakePty>[];
     final workspace = await _pumpApp(
       tester,
@@ -619,8 +671,45 @@ void main() {
     expect(_panel, findsNothing);
   }, variant: _mac);
 
+  test('default shared terminal visibility is per project and clears on last '
+      'terminal closed', () async {
+    final started = <FakePty>[];
+    var activeRoot = '/p';
+    final first = Object();
+    final second = Object();
+    var activeSession = first;
+    var lastClosedCalls = 0;
+    final terminals = ChatTerminals(
+      fakeTerminalBackend(started),
+      rootOf: () => activeRoot,
+      sessionOf: () => activeSession,
+    )..onLastClosed = () => lastClosedCalls += 1;
+    addTearDown(terminals.dispose);
+
+    terminals.show();
+    await pumpEventQueue();
+    expect(terminals.shownFor('/p', session: first), isTrue);
+    expect(terminals.shownFor('/p', session: second), isTrue);
+
+    activeSession = second;
+    expect(terminals.shown, isTrue);
+
+    // Closing the last terminal of the focused project clears shared visibility
+    // and fires onLastClosed once.
+    final service = terminals.terminalsOf('/p');
+    for (final instance in [...service.instances]) {
+      service.kill(instance);
+    }
+    await pumpEventQueue();
+    expect(lastClosedCalls, 1);
+    service.create(activate: false);
+    await pumpEventQueue();
+    expect(terminals.shownFor('/p'), isFalse);
+    expect(terminals.shownFor('/p', session: first), isFalse);
+  });
+
   test('per-session terminal visibility handles carryOver, unfocused create, '
-      'and onLastClosed without affecting other sessions', () async {
+      'and onLastClosed without affecting other sessions when enabled', () async {
     final started = <FakePty>[];
     var activeRoot = '/p';
     final first = Object();
@@ -633,6 +722,7 @@ void main() {
       fakeTerminalBackend(started),
       rootOf: () => activeRoot,
       sessionOf: () => activeSession,
+      isolatePerSession: () => true,
     )..onLastClosed = () => lastClosedCalls += 1;
     addTearDown(terminals.dispose);
 
@@ -691,5 +781,61 @@ void main() {
     }
     await pumpEventQueue();
     expect(lastClosedCalls, 1);
+  });
+
+  test('ChatTerminals smoothly bridges visibility when toggling isolation '
+      'at runtime', () async {
+    final setting = ValueNotifier<bool>(false);
+    final prevCurrent = SessionPanelIsolationSetting.current;
+    final prevChanges = SessionPanelIsolationSetting.changes;
+    SessionPanelIsolationSetting.current = () => setting.value;
+    SessionPanelIsolationSetting.changes = setting;
+    addTearDown(() {
+      SessionPanelIsolationSetting.current = prevCurrent;
+      SessionPanelIsolationSetting.changes = prevChanges;
+      setting.dispose();
+    });
+
+    final started = <FakePty>[];
+    final first = Object();
+    final second = Object();
+    var activeSession = first;
+    final terminals = ChatTerminals(
+      fakeTerminalBackend(started),
+      rootOf: () => '/p',
+      sessionOf: () => activeSession,
+    );
+
+    // Shared mode: opening on first shows for both sessions.
+    terminals.show();
+    await pumpEventQueue();
+    expect(terminals.shownFor('/p', session: first), isTrue);
+    expect(terminals.shownFor('/p', session: second), isTrue);
+
+    // Enable isolation while on first: first stays shown, second starts hidden.
+    setting.value = true;
+    expect(terminals.shown, isTrue);
+    expect(terminals.shownFor('/p', session: first), isTrue);
+    expect(terminals.shownFor('/p', session: second), isFalse);
+
+    // Switch to second (hidden) and disable isolation: shared state adopts
+    // second's hidden state without popping open.
+    activeSession = second;
+    expect(terminals.shown, isFalse);
+    setting.value = false;
+    expect(terminals.shown, isFalse);
+    expect(terminals.shownFor('/p', session: first), isFalse);
+
+    // Switch back to first (currently hidden in shared mode) and re-enable
+    // isolation: first stays hidden rather than reviving stale true.
+    activeSession = first;
+    expect(terminals.shown, isFalse);
+    setting.value = true;
+    expect(terminals.shown, isFalse);
+    expect(terminals.shownFor('/p', session: first), isFalse);
+
+    // Disposing removes the settings listener cleanly.
+    terminals.dispose();
+    setting.value = false;
   });
 }

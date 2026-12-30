@@ -4669,5 +4669,7 @@
   "webhookSummaryScheduleDone": "Tác vụ hẹn giờ đã gửi",
   "webhookSummaryScheduleFailed": "Tác vụ hẹn giờ thất bại",
   "schedulesFieldModel": "Mô hình",
-  "schedulesModelDefault": "Mặc định không gian làm việc"
+  "schedulesModelDefault": "Mặc định không gian làm việc",
+  "generalSettingsIsolatePanelVisibility": "Ghi nhớ trạng thái bảng theo từng cuộc trò chuyện",
+  "generalSettingsIsolatePanelVisibilityDescription": "Khi bật, mỗi cuộc trò chuyện sẽ giữ riêng trạng thái mở hoặc đóng của bảng bên phải và terminal phía dưới khi chuyển đổi. Khi tắt, mọi cuộc trò chuyện dùng chung trạng thái hiển thị."
 }

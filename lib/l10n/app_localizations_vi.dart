@@ -17325,4 +17325,12 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get schedulesModelDefault => 'Mặc định không gian làm việc';
+
+  @override
+  String get generalSettingsIsolatePanelVisibility =>
+      'Ghi nhớ trạng thái bảng theo từng cuộc trò chuyện';
+
+  @override
+  String get generalSettingsIsolatePanelVisibilityDescription =>
+      'Khi bật, mỗi cuộc trò chuyện sẽ giữ riêng trạng thái mở hoặc đóng của bảng bên phải và terminal phía dưới khi chuyển đổi. Khi tắt, mọi cuộc trò chuyện dùng chung trạng thái hiển thị.';
 }

@@ -28133,6 +28133,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Workspace default'**
   String get schedulesModelDefault;
+
+  /// No description provided for @generalSettingsIsolatePanelVisibility.
+  ///
+  /// In en, this message translates to:
+  /// **'Remember Panel Visibility per Chat'**
+  String get generalSettingsIsolatePanelVisibility;
+
+  /// No description provided for @generalSettingsIsolatePanelVisibilityDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the right side panel and bottom terminal open or closed independently for each conversation when switching chats. When off, all conversations share the same panel visibility.'**
+  String get generalSettingsIsolatePanelVisibilityDescription;
 }
 
 class _AppLocalizationsDelegate
