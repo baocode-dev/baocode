@@ -16018,8 +16018,13 @@ class AppLocalizationsVi extends AppLocalizations {
   String get pluginsCreateWithChat => 'Tạo bằng trò chuyện';
 
   @override
-  String get pluginsCreatePrompt =>
-      'Giúp tôi xây dựng và kết nối một plugin BaoCode mới cho ';
+  String get pluginsCreatePromptPlaceholder =>
+      '(thay bằng tên cụ thể của plugin cần làm, nên kèm đường dẫn cục bộ hoặc cách chạy trên máy)';
+
+  @override
+  String pluginsCreatePrompt(String target) {
+    return 'Hãy xây dựng plugin $target\n\nBạn đang trực tiếp dogfood plugin này ngay trong BaoCode (đọc kỹ năng `baocode-plugins` trước):\n1. Tham khảo mã nguồn máy chủ: https://github.com/baocode-dev/baocode (tra cứu theo nhu cầu trong `kernels/sdk`, `kernels/acp`, `kernels/plugins/antigravity`, `kernels/plugins/codex` và `lib/kernel/plugins` để đối chiếu giao thức và API; chỉ đọc, không sửa mã nguồn BaoCode và không clone toàn bộ kho)\n2. Đạt mức năng lực tương đương plugin Antigravity chính thức (`kernels/plugins/antigravity`): tích hợp đầy đủ mọi khả năng mà agent/CLI đích hỗ trợ thay vì chỉ làm bộ khung tối thiểu — bao gồm Wire Protocol v2, truyền phát trực tiếp và suy nghĩ, gọi công cụ và theo dõi chỉnh sửa tệp, phê duyệt quyền và chế độ, chọn mô hình/mức suy luận/lệnh gạch chéo, đầu vào hình ảnh, cầu nối MCP, chi tiết ngữ cảnh và thống kê token, chuyển giao không mất dữ liệu giữa các plugin, tiêu đề/tóm tắt phụ trợ, bảng trạng thái (`statusPanel`) và thao tác nhanh (`actions`), xác thực/đa tài khoản/hạn mức, cùng subagent/hàng đợi/chạy từ xa; chỉ bỏ qua những phần nền tảng đích thực sự không có và tuyệt đối không khai báo capability rỗng\n3. Biểu tượng sản phẩm: chọn biểu tượng SVG có màu phù hợp từ https://icon-sets.iconify.design (ưu tiên `thesvg-color` / `logos` / `selfhst`, tải qua `api.iconify.design`, đảm bảo có `viewBox` rõ ràng, ≤ 64 KB, tương thích `flutter_svg` và bổ sung `icon-dark.svg` nếu khó nhìn trên nền tối)\n4. Đa nền tảng: mặc định hỗ trợ macOS / Windows / Linux (dò đường dẫn, `.exe`, `windowsHide: true` cho tiến trình con), chỉ giới hạn `platforms` với các hệ điều hành mà công cụ đích không hỗ trợ\n5. Vòng lặp kiểm thử trực tiếp: sau khi viết xong phải chạy đủ `plugin_validate` → `plugin_install(link: true)` → `plugin_check(refresh_models: true)`, xem `plugin_logs` khi có lỗi và sửa cho đến khi dùng được ngay trong phiên BaoCode đang chạy';
+  }
 
   @override
   String get pluginsSearchPlaceholder => 'Tìm plugin…';

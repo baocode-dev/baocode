@@ -907,14 +907,16 @@ class ChatComposerState extends State<ChatComposer>
       images: _pool.keys.toSet(),
     );
     final end = _controller.length;
+    final selection = switch (message.selection) {
+      final sel? when sel.isValid && unreferred.isEmpty => TextSelection(
+        baseOffset: end + sel.baseOffset.clamp(0, content.length),
+        extentOffset: end + sel.extentOffset.clamp(0, content.length),
+      ),
+      _ => TextSelection.collapsed(offset: end + content.length),
+    };
     _controller
       ..breakUndo()
-      ..replace(
-        end,
-        end,
-        content,
-        selection: TextSelection.collapsed(offset: end + content.length),
-      )
+      ..replace(end, end, content, selection: selection)
       ..breakUndo();
     _focusNode.requestFocus();
   }

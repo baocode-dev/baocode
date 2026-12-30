@@ -6,6 +6,9 @@ import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/kernel/plugins/plugin_skill.dart';
+import 'package:baocode/l10n/app_localizations_en.dart';
+import 'package:baocode/l10n/app_localizations_vi.dart';
+import 'package:baocode/l10n/app_localizations_zh.dart';
 import 'package:baocode/kernel/plugins/plugin_tools.dart';
 import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
@@ -312,6 +315,11 @@ void main() {
         expect(text, contains('thesvg-color'));
         expect(text, contains('svgDark'));
         expect(text, contains('claude-code'));
+        expect(text, contains('https://github.com/baocode-dev/baocode'));
+        expect(text, contains('kernels/plugins/antigravity'));
+        expect(text, contains('https://icon-sets.iconify.design'));
+        expect(text, contains('api.iconify.design'));
+        expect(text, contains('windowsHide: true'));
 
         expect(text, contains('`accounts`'));
         for (final cap in KernelCapability.values) {
@@ -347,6 +355,24 @@ void main() {
         expect(skillFile.readAsStringSync(), custom);
       },
     );
+
+    test('localized Build-with-Chat prompts put the placeholder on line 1 across all locales', () {
+      for (final l10n in [
+        AppLocalizationsEn(),
+        AppLocalizationsZh(),
+        AppLocalizationsVi(),
+      ]) {
+        final placeholder = l10n.pluginsCreatePromptPlaceholder;
+        final prompt = l10n.pluginsCreatePrompt(placeholder);
+        final firstLine = prompt.split('\n').first;
+        expect(placeholder, isNotEmpty);
+        expect(firstLine, contains(placeholder));
+        expect(prompt, contains('https://github.com/baocode-dev/baocode'));
+        expect(prompt, contains('https://icon-sets.iconify.design'));
+        expect(prompt, contains('kernels/plugins/antigravity'));
+        expect(prompt, contains('baocode-plugins'));
+      }
+    });
   });
 
   group('PluginTools registration & metadata', () {

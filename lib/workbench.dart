@@ -2390,7 +2390,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   /// Opens a new local chat pre-filled with a prompt to build a custom plugin.
   void _createPluginWithChat() {
-    final prompt = context.l10n.pluginsCreatePrompt;
+    final l10n = context.l10n;
+    final placeholder = l10n.pluginsCreatePromptPlaceholder;
+    final prompt = l10n.pluginsCreatePrompt(placeholder);
+    final placeholderStart = prompt.indexOf(placeholder);
+    final selection = placeholderStart >= 0
+        ? TextSelection(
+            baseOffset: placeholderStart,
+            extentOffset: placeholderStart + placeholder.length,
+          )
+        : TextSelection.collapsed(offset: prompt.length);
     final current = (_agentThread ?? _workspace.current)?.project;
     final project = switch (current) {
       final local?
@@ -2412,7 +2421,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final thread = _workspace.create(project: project);
     final draft = thread.session.draft;
     if ((draft.content ?? '').trim().isEmpty && draft.pendingMessage == null) {
-      draft.restore(prompt, const []);
+      draft.restore(prompt, const [], selection: selection);
     }
     _focusChat(thread);
   }

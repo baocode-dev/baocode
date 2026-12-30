@@ -41,6 +41,11 @@ $marker
 
 Use this guide to create, edit, validate, link, reload, and troubleshoot custom BaoCode agent plugins directly in chat with the `mcp__baocode__plugin_*` tools.
 
+## Host Source Reference & Capability Bar
+
+- **Authoritative source**: https://github.com/baocode-dev/baocode — inspect `kernels/sdk`, `kernels/acp`, `kernels/plugins/antigravity`, `kernels/plugins/codex`, and `lib/kernel/plugins` on demand (raw URLs or GitHub API) whenever you need exact wire-protocol shapes, SDK exports, or reference patterns. Treat it as read-only reference; do **not** clone the full repository or edit BaoCode itself.
+- **Target the official Antigravity plugin's capability bar** (`kernels/plugins/antigravity`): implement every capability the underlying agent/CLI supports rather than stopping at a minimal skeleton — Wire Protocol v2 (`apiVersion: 2`), streaming text & thinking, tool calls & edit watching (`watchEdits`), permission/mode approvals, model/effort/command discovery, images, MCP bridging (`mcp`), context usage breakdown & per-turn token accounting (`context`, `usage`), lossless handoff, auxiliary prompts (`auxiliary`), rich `statusPanel` & `actions`, auth/accounts/quota, and subagents/queue/remote where supported. Omit only what the backend genuinely lacks, and never declare stub capabilities.
+
 ## User-Facing Terminology (Strictly Follow)
 
 - Always call these **plugins** (「插件」) when talking to the user. Never call them "kernels" (「内核」).
@@ -147,12 +152,13 @@ BaoCode reads `package.json` statically without launching the plugin process. No
   `baocode.entry` → `exports["."]` (`bun` / `import` / `default`) → `main` → `./index.ts` → `./index.js`.
   Must stay inside the package directory (no absolute paths, no `..`, no escaping symlinks).
 - **`baocode.icon`**: `{ "svg": "./icon.svg", "svgDark": "./icon-dark.svg" }` (also supports `{ "image": "./icon.png", "imageDark": "./icon-dark.png" }` or `{ "brand": "<name>" }`).
-  - Prefer original colorful SVGs from Iconify collections `thesvg-color`, `logos`, or `selfhst` (check the icon's license and attribute it in `README.md`).
+  - Pick a fitting colorful product SVG from https://icon-sets.iconify.design — prefer collections `thesvg-color`, `logos`, or `selfhst`. You can query `https://api.iconify.design/search?query=<product>` and fetch `https://api.iconify.design/<prefix>/<name>.svg` directly (check the icon's license and attribute it in `README.md`; do not copy proprietary app bundle artwork when publishing).
   - Keep SVGs **≤ 64 KB** (hard limit 256 KB), include an explicit `viewBox`, and avoid `<foreignObject>` or embedded `data:image/` so they render cleanly in `flutter_svg`.
   - Provide `svgDark` (readable on dark `#1E1E1E` surfaces) whenever `icon.svg` (readable on light `#FFFFFF` surfaces) uses dark or black fills/strokes. Include every icon file in `package.json` `files`.
 - **`baocode.capabilities`** supports the following names. Declare only the capabilities implemented by the plugin.
   ${KernelCapability.values.map((cap) => '`${cap.name}`').join(', ')}.
 - **`baocode.platforms`**: Optional subset of `["macos", "windows", "linux"]`. Omit to support all desktop platforms.
+  - Support macOS, Windows, and Linux by default: resolve OS-specific install paths, handle `.exe`/`.cmd` and `~\\` home paths on Windows, pass `windowsHide: true` to `spawn(...)` so GUI sessions do not flash console windows, avoid macOS-only helpers like `open -a` without OS branching, and restrict `platforms` only when the target tool itself is OS-exclusive.
 - **`baocode.cli`**: Optional `{ binary, alternates?, installCommand?, homepage?, loginHint? }` (`loginHint` accepts `LocalizedText`).
 - **`baocode.configSchema`**: Field types are `string`, `boolean`, `number`, and `enum` (requires non-empty `enum` array). Optional properties: `title` (`LocalizedText`), `description` (`LocalizedText`), `default`, `placeholder` (`LocalizedText`), `group` (`LocalizedText`), `enumLabels` (`{ "<value>": LocalizedText }` keeping raw `enum` values untouched), `required`, `secret: true` (stored in the OS secret store and delivered via `ctx.secrets` / `ctx.host.secrets`), `pathKind: "file" | "directory"`.
 - **Self-declared i18n (`LocalizedText` & `locales/<lang>.json`)**: User-facing manifest fields accept either a plain string, an inline locale map (`{ "en": "...", "zh": "...", "vi": "..." }`), or a `"%key%"` placeholder resolved from `locales/<lang>.json` (files under `locales/`, non-symlink, `^[A-Za-z0-9_-]+\\.json\$`, ≤ 256 KB, JSON object mapping keys to strings). Resolution checks exact tag (`zh-hans`/`zh-cn`), shorter prefix (`zh`), `en`, then first available value.

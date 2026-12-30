@@ -9,7 +9,8 @@ import 'package:baocode/chat/composer/composer_embeds.dart';
 import 'package:baocode/theme/app_theme.dart';
 
 ComposerController _controller(WidgetTester tester, int index) =>
-    tester.widget<MarkdownEditor>(find.byType(MarkdownEditor).at(index))
+    tester
+            .widget<MarkdownEditor>(find.byType(MarkdownEditor).at(index))
             .controller
         as ComposerController;
 
@@ -78,5 +79,44 @@ void main() {
     expect(first.text, '');
     expect(tester.takeException(), isNull);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+  });
+
+  testWidgets('draft.restore preserves an explicit initial selection', (
+    tester,
+  ) async {
+    final session = ChatSession(historyCount: 0);
+    addTearDown(session.dispose);
+    const placeholder = '(replace me)';
+    const prompt = 'Build $placeholder plugin\n\nDetails';
+    final start = prompt.indexOf(placeholder);
+    session.draft.restore(
+      prompt,
+      const [],
+      selection: TextSelection(
+        baseOffset: start,
+        extentOffset: start + placeholder.length,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: ChatComposer(session: session, draft: session.draft),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    final controller = _controller(tester, 0);
+    expect(controller.text, prompt);
+    expect(
+      controller.selection,
+      TextSelection(
+        baseOffset: start,
+        extentOffset: start + placeholder.length,
+      ),
+    );
+    expect(tester.takeException(), isNull);
   });
 }

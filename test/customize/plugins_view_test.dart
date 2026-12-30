@@ -1,4 +1,6 @@
+import 'package:bao_markdown/bao_markdown.dart';
 import 'package:baocode/chat/chat_screen.dart';
+import 'package:baocode/chat/composer/composer_controller.dart';
 import 'package:baocode/chat/chat_width.dart';
 import 'package:baocode/chat/widgets/scroll_edge_fade.dart';
 import 'package:baocode/customize/agent_plugins_pane.dart';
@@ -14,6 +16,7 @@ import 'package:baocode/ide/ide_switch.dart';
 import 'package:baocode/kernel/kernel_types.dart' show KernelHealthStatus;
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
 import 'package:baocode/keybindings/keybinding_service.dart';
+import 'package:baocode/l10n/app_localizations_en.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/theme/app_theme.dart';
@@ -718,12 +721,23 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(PluginsView), findsNothing);
       expect(find.byType(ChatScreen), findsOneWidget);
+      final en = AppLocalizationsEn();
+      final placeholder = en.pluginsCreatePromptPlaceholder;
+      final expectedPrompt = en.pluginsCreatePrompt(placeholder);
       expect(
-        find.textContaining(
-          'Help me build and connect a new BaoCode plugin for',
-          findRichText: true,
-        ),
+        find.textContaining(placeholder, findRichText: true),
         findsOneWidget,
+      );
+      final editor = tester.widget<MarkdownEditor>(find.byType(MarkdownEditor));
+      final controller = editor.controller as ComposerController;
+      expect(controller.text, expectedPrompt);
+      final start = expectedPrompt.indexOf(placeholder);
+      expect(
+        controller.selection,
+        TextSelection(
+          baseOffset: start,
+          extentOffset: start + placeholder.length,
+        ),
       );
     },
   );
