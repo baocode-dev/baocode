@@ -5,7 +5,19 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart'
-    show killTree, trackManagedChildProcess;
+    show WindowsChildJob, killTree, trackManagedChildProcess;
+
+export 'isolate_process.dart' show IsolateProcess, isolateProcessJobTerminator;
+
+/// Ensures the shared background `processes` isolate is running; returns
+/// `false` if this runtime cannot spawn isolates.
+Future<bool> ensureProcessIsolateStarted() async =>
+    (await _Starter.shared) != null;
+
+/// Registers [listener] to be notified if the shared background `processes`
+/// isolate exits unexpectedly. Returns an unregister callback.
+void Function()? registerProcessIsolateExitListener(void Function() listener) =>
+    _Starter.registerExitListener(listener);
 
 /// Runs [body], which starts processes, on an isolate of its own, for what
 /// it returns or throws (both sent back, so to be sent). A process is
@@ -17,6 +29,33 @@ Future<T> onProcessIsolate<T>(Future<T> Function() body) async {
   final starter = await _Starter.shared;
   if (starter == null) return body();
   return await starter.run(body) as T;
+}
+
+/// Starts a detached child process (`ProcessStartMode.detached`) on the shared
+/// background process isolate and returns its PID without blocking the caller's
+/// isolate (e.g. Windows `CreateProcessW`).
+Future<int> startDetachedOnProcessIsolate(
+  String executable,
+  List<String> arguments, {
+  String? workingDirectory,
+  Map<String, String>? environment,
+  bool includeParentEnvironment = true,
+  bool runInShell = false,
+}) {
+  final args = List<String>.of(arguments);
+  final env = environment == null ? null : Map<String, String>.of(environment);
+  return onProcessIsolate(() async {
+    final process = await Process.start(
+      executable,
+      args,
+      workingDirectory: workingDirectory,
+      environment: env,
+      includeParentEnvironment: includeParentEnvironment,
+      runInShell: runInShell,
+      mode: ProcessStartMode.detached,
+    );
+    return process.pid;
+  });
 }
 
 /// What a process ran to: its exit code, and what it wrote.
@@ -112,26 +151,35 @@ Future<ProcessResult> _runCommand(
     includeParentEnvironment: includeParentEnvironment,
     runInShell: runInShell,
   );
-  trackManagedChildProcess(process.pid);
+  final childJob = WindowsChildJob.attach(process.pid);
+  if (childJob == null) {
+    trackManagedChildProcess(process.pid);
+  }
   final decoder = Utf8Decoder(allowMalformed: allowMalformedUtf8);
   final stdoutFuture = process.stdout.transform(decoder).join();
   final stderrFuture = process.stderr.transform(decoder).join();
   unawaited(process.stdin.close().catchError((Object _) {}));
   final int exitCode;
-  if (timeout != null) {
-    try {
-      exitCode = await process.exitCode.timeout(timeout);
-    } on TimeoutException {
-      unawaited(killTree(process.pid, force: true));
-      unawaited(stdoutFuture.catchError((Object _) => ''));
-      unawaited(stderrFuture.catchError((Object _) => ''));
-      rethrow;
+  try {
+    if (timeout != null) {
+      try {
+        exitCode = await process.exitCode.timeout(timeout);
+      } on TimeoutException {
+        if (!(childJob?.terminateAndClose() ?? false)) {
+          unawaited(killTree(process.pid, force: true));
+        }
+        unawaited(stdoutFuture.catchError((Object _) => ''));
+        unawaited(stderrFuture.catchError((Object _) => ''));
+        rethrow;
+      }
+    } else {
+      exitCode = await process.exitCode;
     }
-  } else {
-    exitCode = await process.exitCode;
+    final results = await Future.wait<String>([stdoutFuture, stderrFuture]);
+    return ProcessResult(process.pid, exitCode, results[0], results[1]);
+  } finally {
+    childJob?.close();
   }
-  final results = await Future.wait<String>([stdoutFuture, stderrFuture]);
-  return ProcessResult(process.pid, exitCode, results[0], results[1]);
 }
 
 /// A [ProcessRun] on its way, its output not copied.
@@ -157,29 +205,38 @@ Future<ProcessRun> _run(
     workingDirectory: workingDirectory,
     environment: environment,
   );
-  trackManagedChildProcess(process.pid);
-  final stdout = BytesBuilder(copy: false);
-  final stderr = StringBuffer();
-  final reading = Future.wait([
-    process.stdout.listen(stdout.add).asFuture<void>(),
-    process.stderr
-        .transform(const Utf8Decoder(allowMalformed: true))
-        .listen(stderr.write)
-        .asFuture<void>(),
-  ]);
-  // It may be done before it read it all.
-  unawaited(process.stdin.done.catchError((Object _) {}));
-  if (input != null) process.stdin.add(input);
-  unawaited(process.stdin.close().catchError((Object _) {}));
-  final code = await process.exitCode.timeout(
-    timeout,
-    onTimeout: () {
-      unawaited(killTree(process.pid, force: true));
-      return -1;
-    },
-  );
-  await reading;
-  return (exitCode: code, stdout: stdout.takeBytes(), stderr: '$stderr');
+  final childJob = WindowsChildJob.attach(process.pid);
+  if (childJob == null) {
+    trackManagedChildProcess(process.pid);
+  }
+  try {
+    final stdout = BytesBuilder(copy: false);
+    final stderr = StringBuffer();
+    final reading = Future.wait([
+      process.stdout.listen(stdout.add).asFuture<void>(),
+      process.stderr
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .listen(stderr.write)
+          .asFuture<void>(),
+    ]);
+    // It may be done before it read it all.
+    unawaited(process.stdin.done.catchError((Object _) {}));
+    if (input != null) process.stdin.add(input);
+    unawaited(process.stdin.close().catchError((Object _) {}));
+    final code = await process.exitCode.timeout(
+      timeout,
+      onTimeout: () {
+        if (!(childJob?.terminateAndClose() ?? false)) {
+          unawaited(killTree(process.pid, force: true));
+        }
+        return -1;
+      },
+    );
+    await reading;
+    return (exitCode: code, stdout: stdout.takeBytes(), stderr: '$stderr');
+  } finally {
+    childJob?.close();
+  }
 }
 
 /// The isolate the processes are started from.
@@ -187,9 +244,15 @@ final class _Starter {
   _Starter._();
 
   static Future<_Starter?>? _starting;
+  static final Set<void Function()> _exitListeners = {};
 
   /// Null where no isolate starts.
   static Future<_Starter?> get shared => _starting ??= _spawn();
+
+  static void Function() registerExitListener(void Function() listener) {
+    _exitListeners.add(listener);
+    return () => _exitListeners.remove(listener);
+  }
 
   final _replies = RawReceivePort();
   final _requests = Completer<SendPort>();
@@ -247,6 +310,9 @@ final class _Starter {
           done.completeError(gone);
         }
         if (!_requests.isCompleted) _requests.completeError(gone);
+        for (final listener in List.of(_exitListeners)) {
+          listener();
+        }
     }
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'package:path/path.dart' as p;
 
@@ -649,9 +650,11 @@ class DataDirectoryService extends ChangeNotifier {
         FileSystemEntityType.directory) {
       return;
     }
-    await Process.run('chmod', ['700', directory]);
+    await runCommandOnProcessIsolate('chmod', ['700', directory]);
     await for (final entity in Directory(directory).list(followLinks: false)) {
-      if (entity is File) await Process.run('chmod', ['600', entity.path]);
+      if (entity is File) {
+        await runCommandOnProcessIsolate('chmod', ['600', entity.path]);
+      }
     }
   }
 

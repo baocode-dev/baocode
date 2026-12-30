@@ -338,7 +338,7 @@ Future<void> _download(
       if (current.type != type) throw IdeFileConflictException(to);
       final mode = current.mode & 0x1ff;
       if (mode != (staged.mode & 0x1ff)) {
-        final result = await Process.run('chmod', [
+        final result = await runCommandOnProcessIsolate('chmod', [
           '--',
           mode.toRadixString(8),
           part.path,

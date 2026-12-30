@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../platform/process_isolate.dart' show IsolateProcess;
 import '../platform/process_tree.dart';
 import 'ssh_launcher.dart';
 
@@ -11,12 +12,14 @@ import 'ssh_launcher.dart';
 Future<List<String>> wslHosts({String wsl = 'wsl.exe'}) async {
   if (!Platform.isWindows) return const [];
   try {
-    final process = await Process.start(
+    final process = await IsolateProcess.start(
       wsl,
       const ['--list', '--quiet'],
       environment: const {'WSL_UTF8': '1'},
     );
-    trackManagedChildProcess(process.pid);
+    if (process is! IsolateProcess) {
+      trackManagedChildProcess(process.pid);
+    }
     unawaited(process.stdin.close().catchError((Object _) {}));
     unawaited(process.stderr.drain<void>().catchError((Object _) {}));
     final output = process.stdout.fold<List<int>>(

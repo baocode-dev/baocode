@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path/path.dart' as p;
 
@@ -75,7 +76,7 @@ Future<ClaudeOnboardingOutcome> ensureClaudeOnboarding({
       flush: true,
     );
     if (!Platform.isWindows) {
-      final result = await Process.run('/bin/chmod', [
+      final result = await runCommandOnProcessIsolate('/bin/chmod', [
         mode.toRadixString(8),
         replacement.path,
       ]);

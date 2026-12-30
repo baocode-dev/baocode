@@ -4,7 +4,12 @@ import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart' show Shell, newUuid;
 import 'package:bao_remote/local.dart'
-    show WindowsChildJob, stopProcessTree, trackManagedChildProcess;
+    show
+        IsolateProcess,
+        WindowsChildJob,
+        isolateProcessJobTerminator,
+        stopProcessTree,
+        trackManagedChildProcess;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../bash_exe/bao_bash.dart';
@@ -25,9 +30,11 @@ import 'local_claude_io.dart';
 class ProcessTransport implements ClaudeCodeTransport {
   ProcessTransport._(this._process, {this.executable}) {
     _live.add(this);
-    _childJob = WindowsChildJob.attach(_process.pid);
-    if (_childJob == null) {
-      trackManagedChildProcess(_process.pid);
+    if (_process is! IsolateProcess) {
+      _childJob = WindowsChildJob.attach(_process.pid);
+      if (_childJob == null) {
+        trackManagedChildProcess(_process.pid);
+      }
     }
     unawaited(registry.add(_process.pid));
     _process.stdout
@@ -93,6 +100,7 @@ class ProcessTransport implements ClaudeCodeTransport {
         exited: _process.exitCode.then<void>((_) {}),
         force: true,
         childJob: _childJob,
+        terminateJob: isolateProcessJobTerminator(_process),
       );
     }
   }
@@ -244,7 +252,7 @@ class ProcessTransport implements ClaudeCodeTransport {
       ),
     );
     try {
-      final process = await Process.start(
+      final process = await IsolateProcess.start(
         cli.executable,
         started.arguments,
         workingDirectory: launch.cwd,
@@ -381,6 +389,7 @@ class ProcessTransport implements ClaudeCodeTransport {
         exited: _process.exitCode.then<void>((_) {}),
         timeout: killTimeout,
         childJob: _childJob,
+        terminateJob: isolateProcessJobTerminator(_process),
         gracefulClose: () => _process.stdin.close().catchError((Object _) {}),
         gracefulTimeout: gracefulTimeout,
       );

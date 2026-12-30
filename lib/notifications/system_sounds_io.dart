@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:bao_remote/local.dart' show startDetachedOnProcessIsolate;
 import 'package:path/path.dart' as p;
 
 /// The system's sounds, name to file: macOS's alert sounds (Glass, Ping…)
@@ -69,7 +70,7 @@ Future<void> playLinuxSound({String? path, Uint8List? bytes}) async {
   if (file == null) return;
   for (final player in linuxSoundPlayers) {
     try {
-      await Process.start(player, [file], mode: ProcessStartMode.detached);
+      await startDetachedOnProcessIsolate(player, [file]);
       return;
     } on ProcessException {
       // Not installed: the next.
@@ -101,11 +102,11 @@ Future<String> _soundFile(Uint8List bytes) async {
 /// there is one: no sound of its own, and nothing when clicked.
 Future<void> notifyLinux(String title, String body) async {
   try {
-    await Process.start('notify-send', [
+    await startDetachedOnProcessIsolate('notify-send', [
       '--app-name=BaoCode',
       title,
       body,
-    ], mode: ProcessStartMode.detached);
+    ]);
   } on ProcessException {
     // No libnotify.
   }

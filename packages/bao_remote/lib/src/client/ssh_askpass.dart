@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
+import '../platform/process_isolate.dart' show runCommandOnProcessIsolate;
 import 'ssh_launcher.dart' show SshTarget;
 
 /// What `ssh` asks while signing in to [target]: a password, a key's
@@ -161,7 +162,11 @@ exit 0
           } else {
             await file.writeAsString(script, flush: true);
             if (!Platform.isWindows) {
-              await Process.run('chmod', ['700', root.path, file.path]);
+              await runCommandOnProcessIsolate('chmod', [
+                '700',
+                root.path,
+                file.path,
+              ]);
             }
           }
           return root;

@@ -4,7 +4,8 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:bao_remote/client.dart';
-import 'package:bao_remote/local.dart' show ClaudeEnvironment;
+import 'package:bao_remote/local.dart'
+    show ClaudeEnvironment, runCommandOnProcessIsolate;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
 
@@ -442,7 +443,7 @@ class SourceServerBinaries implements RemoteServerBinaries {
     );
     if (!await out.exists()) {
       await out.parent.create(recursive: true);
-      final result = await Process.run(
+      final result = await runCommandOnProcessIsolate(
         _dart,
         [
           'compile',

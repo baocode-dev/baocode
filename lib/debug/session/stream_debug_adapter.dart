@@ -21,7 +21,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/local.dart'
-    show stopProcessTree, trackManagedChildProcess;
+    show
+        IsolateProcess,
+        isolateProcessJobTerminator,
+        stopProcessTree,
+        trackManagedChildProcess;
 
 import '../common/debug_types.dart';
 import 'dap_framing.dart';
@@ -56,7 +60,7 @@ final class StdioDebugAdapterTransport extends EmitterDebugAdapterTransport {
   Future<void> start() async {
     final Process process;
     try {
-      process = await Process.start(
+      process = await IsolateProcess.start(
         executable,
         arguments,
         workingDirectory: workingDirectory,
@@ -67,7 +71,9 @@ final class StdioDebugAdapterTransport extends EmitterDebugAdapterTransport {
       rethrow;
     }
     _process = process;
-    trackManagedChildProcess(process.pid);
+    if (process is! IsolateProcess) {
+      trackManagedChildProcess(process.pid);
+    }
     final reader = DapMessageReader(
       onMessage: acceptMessage,
       onError: fireError,
@@ -105,6 +111,7 @@ final class StdioDebugAdapterTransport extends EmitterDebugAdapterTransport {
       process.pid,
       exited: process.exitCode.then<void>((_) {}),
       timeout: const Duration(seconds: 2),
+      terminateJob: isolateProcessJobTerminator(process),
       gracefulClose: () => process.stdin.close().catchError((Object _) {}),
       gracefulTimeout: const Duration(seconds: 2),
     );
@@ -122,6 +129,7 @@ final class StdioDebugAdapterTransport extends EmitterDebugAdapterTransport {
           process.pid,
           exited: process.exitCode.then<void>((_) {}),
           force: true,
+          terminateJob: isolateProcessJobTerminator(process),
         ),
       );
     }

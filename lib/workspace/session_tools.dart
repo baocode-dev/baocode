@@ -504,6 +504,16 @@ abstract final class SessionTools {
     _reports?.unwatch(thread);
   }
 
+  static SessionStartLimiter _startLimiter = SessionStartLimiter();
+
+  /// Replaces the `session_new` cold-start concurrency/stagger limiter for
+  /// tests; passing `null` restores defaults.
+  @visibleForTesting
+  static void setStartLimiterForTesting(SessionStartLimiter? limiter) {
+    _startLimiter.dispose();
+    _startLimiter = limiter ?? SessionStartLimiter();
+  }
+
   static void unregister() {
     for (final name in names) {
       ClaudeSdkTools.unregister(name);
@@ -528,6 +538,8 @@ abstract final class SessionTools {
     _sent.clear();
     _worktrees.clear();
     _spawnCleanups.clear();
+    _startLimiter.dispose();
+    _startLimiter = SessionStartLimiter();
   }
 
   /// A project's agent's with the setting on (or while in Orchestrator Mode);
@@ -962,106 +974,108 @@ abstract final class SessionTools {
           if (plan != null) {
             var spawned = false;
             try {
-              final worktree = switch (plan.worktreeBranch) {
-                final String branch when branch.trim().isNotEmpty =>
-                  await _newWorktree(workspace, project, branch.trim()),
-                _ => null,
-              };
-              final targetKernel = kernelNamed(workspace, plan.agentId);
-              SessionRecord? forkedRecord;
-              final sameKernel =
-                  targetKernel == null ||
-                  caller == null ||
-                  targetKernel.id == caller.kernel.id;
-              if (plan.fork &&
-                  caller != null &&
-                  sameKernel &&
-                  caller.session.canFork) {
-                try {
-                  forkedRecord = await caller.session.fork(
-                    title: plan.assignedName,
-                  );
-                } on Object {
-                  forkedRecord = null;
+              return await _startLimiter.run(() async {
+                final worktree = switch (plan.worktreeBranch) {
+                  final String branch when branch.trim().isNotEmpty =>
+                    await _newWorktree(workspace, project, branch.trim()),
+                  _ => null,
+                };
+                final targetKernel = kernelNamed(workspace, plan.agentId);
+                SessionRecord? forkedRecord;
+                final sameKernel =
+                    targetKernel == null ||
+                    caller == null ||
+                    targetKernel.id == caller.kernel.id;
+                if (plan.fork &&
+                    caller != null &&
+                    sameKernel &&
+                    caller.session.canFork) {
+                  try {
+                    forkedRecord = await caller.session.fork(
+                      title: plan.assignedName,
+                    );
+                  } on Object {
+                    forkedRecord = null;
+                  }
                 }
-              }
-              final thread = workspace.startAgent(
-                project,
-                kernel:
-                    targetKernel ??
-                    (forkedRecord != null ? caller?.kernel : null),
-                cwd: worktree?.path ?? forkedRecord?.cwd,
-                resume: forkedRecord,
-                approvesAll: true,
-                noQuestions: true,
-                disallowedTools: const [
-                  'AskUserQuestion',
-                  'EnterPlanMode',
-                  'ExitPlanMode',
-                ],
-                hideFromSidebar: true,
-                parentSessionId: plan.parentSessionId,
-                workerName: plan.assignedName,
-              );
-              if (worktree != null) _worktrees[thread] = worktree;
-              if (forkedRecord != null) {
-                await _opened(thread);
-              }
-              final session = thread.session;
-              bridge!.selectModelForAgent(
-                session,
-                plan.agentId,
-                plan.model,
-                effort: plan.effort,
-              );
-              workspace.rename(thread, plan.assignedName);
-              await bridge.onWorkerSpawned(
-                callerSessionId: call.sessionId ?? plan.parentSessionId,
-                plan: plan,
-                thread: thread,
-                worktreePath: worktree?.path,
-              );
-              spawned = true;
-              SessionTools.releaseSpawnCleanup(plan, run: false);
-              final suppressAutoReport = _suppressAutoReport(call, thread);
-              final handAsGoal = _isGoalCommand(text);
-              final worktreeNote = switch (worktree) {
-                (:final path, :final branch) =>
-                  'Work in $path (branch $branch, a worktree made for this '
-                      'task): read and edit the files and run the commands '
-                      'there.',
-                null => null,
-              };
-              _hand(
-                workspace,
-                call,
-                thread,
-                handAsGoal || worktreeNote == null
-                    ? text
-                    : '$worktreeNote\n\n$text',
-                replaceSystemNote: plan.workerSystemNote,
-                extraNote: handAsGoal ? worktreeNote : null,
-              );
-              return [
-                'Started: ${plan.assignedName} in ${project.name}'
-                    '${switch (_modelOf(thread)) {
-                      final model? => ', on $model',
-                      null => '',
-                    }}.',
-                if (worktree case (:final path, :final branch))
-                  'It works in $path, on the new branch $branch.',
-                if (forkedRecord != null)
-                  'Forked context from caller conversation.',
-                if (handAsGoal)
-                  'Forwarded /goal directly (check session_read for goal '
-                      'activation).',
-                if (suppressAutoReport)
-                  'Updates arrive on the shared board via board_post (@mentions); '
-                      'end your turn once all workers are spawned and wait for '
-                      'automatic @指挥官 wakeups.'
-                else
-                  _toldOf(call.cwd),
-              ].join(' ');
+                final thread = workspace.startAgent(
+                  project,
+                  kernel:
+                      targetKernel ??
+                      (forkedRecord != null ? caller?.kernel : null),
+                  cwd: worktree?.path ?? forkedRecord?.cwd,
+                  resume: forkedRecord,
+                  approvesAll: true,
+                  noQuestions: true,
+                  disallowedTools: const [
+                    'AskUserQuestion',
+                    'EnterPlanMode',
+                    'ExitPlanMode',
+                  ],
+                  hideFromSidebar: true,
+                  parentSessionId: plan.parentSessionId,
+                  workerName: plan.assignedName,
+                );
+                if (worktree != null) _worktrees[thread] = worktree;
+                if (forkedRecord != null) {
+                  await _opened(thread);
+                }
+                final session = thread.session;
+                bridge!.selectModelForAgent(
+                  session,
+                  plan.agentId,
+                  plan.model,
+                  effort: plan.effort,
+                );
+                workspace.rename(thread, plan.assignedName);
+                await bridge.onWorkerSpawned(
+                  callerSessionId: call.sessionId ?? plan.parentSessionId,
+                  plan: plan,
+                  thread: thread,
+                  worktreePath: worktree?.path,
+                );
+                spawned = true;
+                SessionTools.releaseSpawnCleanup(plan, run: false);
+                final suppressAutoReport = _suppressAutoReport(call, thread);
+                final handAsGoal = _isGoalCommand(text);
+                final worktreeNote = switch (worktree) {
+                  (:final path, :final branch) =>
+                    'Work in $path (branch $branch, a worktree made for this '
+                        'task): read and edit the files and run the commands '
+                        'there.',
+                  null => null,
+                };
+                _hand(
+                  workspace,
+                  call,
+                  thread,
+                  handAsGoal || worktreeNote == null
+                      ? text
+                      : '$worktreeNote\n\n$text',
+                  replaceSystemNote: plan.workerSystemNote,
+                  extraNote: handAsGoal ? worktreeNote : null,
+                );
+                return [
+                  'Started: ${plan.assignedName} in ${project.name}'
+                      '${switch (_modelOf(thread)) {
+                        final model? => ', on $model',
+                        null => '',
+                      }}.',
+                  if (worktree case (:final path, :final branch))
+                    'It works in $path, on the new branch $branch.',
+                  if (forkedRecord != null)
+                    'Forked context from caller conversation.',
+                  if (handAsGoal)
+                    'Forwarded /goal directly (check session_read for goal '
+                        'activation).',
+                  if (suppressAutoReport)
+                    'Updates arrive on the shared board via board_post (@mentions); '
+                        'end your turn once all workers are spawned and wait for '
+                        'automatic @指挥官 wakeups.'
+                  else
+                    _toldOf(call.cwd),
+                ].join(' ');
+              });
             } finally {
               if (!spawned) {
                 SessionTools.releaseSpawnCleanup(plan, run: true);
@@ -1077,103 +1091,106 @@ abstract final class SessionTools {
             ),
             null => null,
           };
-          final worktree = switch (requestedWorktree) {
-            final String branch => await _newWorktree(
-              workspace,
-              project,
-              branch,
-            ),
-            null => null,
-          };
           final targetKernel = requestedAgent == null
               ? null
               : kernelNamed(workspace, requestedAgent);
-          SessionRecord? forkedRecord;
-          final sameKernel =
-              targetKernel == null ||
-              caller == null ||
-              targetKernel.id == caller.kernel.id;
-          if (requestedFork &&
-              caller != null &&
-              sameKernel &&
-              caller.session.canFork) {
-            try {
-              forkedRecord = await caller.session.fork(
-                title: requestedName ?? '${caller.title} (fork)',
-              );
-            } on Object {
-              forkedRecord = null;
+          return await _startLimiter.run(() async {
+            final worktree = switch (requestedWorktree) {
+              final String branch => await _newWorktree(
+                workspace,
+                project,
+                branch,
+              ),
+              null => null,
+            };
+            SessionRecord? forkedRecord;
+            final sameKernel =
+                targetKernel == null ||
+                caller == null ||
+                targetKernel.id == caller.kernel.id;
+            if (requestedFork &&
+                caller != null &&
+                sameKernel &&
+                caller.session.canFork) {
+              try {
+                forkedRecord = await caller.session.fork(
+                  title: requestedName ?? '${caller.title} (fork)',
+                );
+              } on Object {
+                forkedRecord = null;
+              }
             }
-          }
-          final thread =
-              targetKernel != null || worktree != null || forkedRecord != null
-              ? workspace.startAgent(
-                  project,
-                  kernel:
-                      targetKernel ??
-                      (forkedRecord != null ? caller?.kernel : null),
-                  cwd: worktree?.path ?? forkedRecord?.cwd,
-                  resume: forkedRecord,
-                )
-              : workspace.startAgent(project);
-          if (worktree != null) _worktrees[thread] = worktree;
-          if (forkedRecord != null) {
-            await _opened(thread);
-          }
-          final session = thread.session;
-          if (model != null) {
-            _select(session.models, model.id);
-          }
-          if (requestedEffort != null) {
-            _selectEffortIfPresent(session, model?.id ?? '', requestedEffort);
-          }
-          // A bot's leave (all, with no one at the computer) not passed on:
-          // the user's default for new conversations.
-          if (_botAt(call.cwd) == null) {
-            if (caller?.session.selected(KernelChoiceKind.permission)
-                case final permission?) {
-              _select(session.permissions, permission);
+            final thread =
+                targetKernel != null || worktree != null || forkedRecord != null
+                ? workspace.startAgent(
+                    project,
+                    kernel:
+                        targetKernel ??
+                        (forkedRecord != null ? caller?.kernel : null),
+                    cwd: worktree?.path ?? forkedRecord?.cwd,
+                    resume: forkedRecord,
+                  )
+                : workspace.startAgent(project);
+            if (worktree != null) _worktrees[thread] = worktree;
+            if (forkedRecord != null) {
+              await _opened(thread);
             }
-            if (caller != null && !workspace.isAppFolder(caller.project.path)) {
-              workspace.attachChild(thread, caller);
+            final session = thread.session;
+            if (model != null) {
+              _select(session.models, model.id);
             }
-          }
-          if (requestedName != null) {
-            workspace.rename(thread, requestedName);
-          }
-          final handAsGoal = _isGoalCommand(text);
-          final worktreeNote = switch (worktree) {
-            (:final path, :final branch) =>
-              'Work in $path (branch $branch, a worktree made for this '
-                  'task): read and edit the files and run the commands '
-                  'there.',
-            null => null,
-          };
-          _hand(
-            workspace,
-            call,
-            thread,
-            handAsGoal || worktreeNote == null
-                ? text
-                : '$worktreeNote\n\n$text',
-            extraNote: handAsGoal ? worktreeNote : null,
-          );
-          _reports?.trackBackgroundSession(thread);
-          return [
-            'Started: ${idOf(thread)} in ${project.name}'
-                '${switch (_modelOf(thread)) {
-                  final model? => ', on $model',
-                  null => '',
-                }}.',
-            if (worktree case (:final path, :final branch))
-              'It works in $path, on the new branch $branch.',
-            if (forkedRecord != null)
-              'Forked context from caller conversation.',
-            if (handAsGoal)
-              'Forwarded /goal directly (check session_read for goal '
-                  'activation).',
-            _toldOf(call.cwd),
-          ].join(' ');
+            if (requestedEffort != null) {
+              _selectEffortIfPresent(session, model?.id ?? '', requestedEffort);
+            }
+            // A bot's leave (all, with no one at the computer) not passed on:
+            // the user's default for new conversations.
+            if (_botAt(call.cwd) == null) {
+              if (caller?.session.selected(KernelChoiceKind.permission)
+                  case final permission?) {
+                _select(session.permissions, permission);
+              }
+              if (caller != null &&
+                  !workspace.isAppFolder(caller.project.path)) {
+                workspace.attachChild(thread, caller);
+              }
+            }
+            if (requestedName != null) {
+              workspace.rename(thread, requestedName);
+            }
+            final handAsGoal = _isGoalCommand(text);
+            final worktreeNote = switch (worktree) {
+              (:final path, :final branch) =>
+                'Work in $path (branch $branch, a worktree made for this '
+                    'task): read and edit the files and run the commands '
+                    'there.',
+              null => null,
+            };
+            _hand(
+              workspace,
+              call,
+              thread,
+              handAsGoal || worktreeNote == null
+                  ? text
+                  : '$worktreeNote\n\n$text',
+              extraNote: handAsGoal ? worktreeNote : null,
+            );
+            _reports?.trackBackgroundSession(thread);
+            return [
+              'Started: ${idOf(thread)} in ${project.name}'
+                  '${switch (_modelOf(thread)) {
+                    final model? => ', on $model',
+                    null => '',
+                  }}.',
+              if (worktree case (:final path, :final branch))
+                'It works in $path, on the new branch $branch.',
+              if (forkedRecord != null)
+                'Forked context from caller conversation.',
+              if (handAsGoal)
+                'Forwarded /goal directly (check session_read for goal '
+                    'activation).',
+              _toldOf(call.cwd),
+            ].join(' ');
+          });
         },
         required: ['text'],
         summary: (input, _) =>
@@ -2544,3 +2561,104 @@ class _Reports {
 }
 
 enum _CallerMatch { none, exact, prefix }
+
+/// Caps concurrent cold-starts in `session_new` (e.g. an orchestrator spawning
+/// 10+ workers at once) and staggers releases so Windows CSRSS/Defender does
+/// not serialize every `CreateProcessW` at the same instant.
+///
+/// Limits only the cold-start window (worktree/fork/startAgent/initial handoff)
+/// and releases immediately in `finally` so spawned sessions execute model
+/// turns in full parallel. [dispose] fails any queued waiters immediately so
+/// teardown never deadlocks.
+@visibleForTesting
+class SessionStartLimiter {
+  SessionStartLimiter({
+    this.maxConcurrent = defaultMaxConcurrent,
+    this.staggerDelay = defaultStaggerDelay,
+    DateTime Function()? clock,
+  }) : assert(maxConcurrent > 0),
+       _clock = clock ?? DateTime.now;
+
+  static const defaultMaxConcurrent = 3;
+  static const defaultStaggerDelay = Duration(milliseconds: 100);
+
+  final int maxConcurrent;
+  final Duration staggerDelay;
+  final DateTime Function() _clock;
+
+  int _active = 0;
+  bool _disposed = false;
+  DateTime? _lastGrantAt;
+  Timer? _staggerTimer;
+  final List<Completer<void>> _queue = [];
+
+  int get activeCount => _active;
+  int get queuedCount => _queue.length;
+
+  /// Acquires a cold-start permit, runs [action], and releases the permit in
+  /// `finally` even if [action] throws.
+  Future<T> run<T>(Future<T> Function() action) async {
+    await _acquire();
+    try {
+      return await action();
+    } finally {
+      _release();
+    }
+  }
+
+  Future<void> _acquire() {
+    if (_disposed) {
+      return Future<void>.error(
+        StateError('Session start limiter was disposed'),
+      );
+    }
+    final completer = Completer<void>();
+    _queue.add(completer);
+    _pump();
+    return completer.future;
+  }
+
+  void _release() {
+    if (_active > 0) _active--;
+    _pump();
+  }
+
+  void _pump() {
+    if (_disposed || _queue.isEmpty || _active >= maxConcurrent) return;
+    if (_staggerTimer != null) return;
+    final now = _clock();
+    final last = _lastGrantAt;
+    if (last != null && staggerDelay > Duration.zero) {
+      final elapsed = now.difference(last);
+      if (elapsed < staggerDelay) {
+        _staggerTimer = Timer(staggerDelay - elapsed, () {
+          _staggerTimer = null;
+          _pump();
+        });
+        return;
+      }
+    }
+    _lastGrantAt = now;
+    _active++;
+    final next = _queue.removeAt(0);
+    if (!next.isCompleted) next.complete();
+    if (_queue.isNotEmpty && _active < maxConcurrent) {
+      _pump();
+    }
+  }
+
+  /// Cancels any pending stagger timer and fails queued waiters immediately so
+  /// disposal or unregister never deadlocks.
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    _staggerTimer?.cancel();
+    _staggerTimer = null;
+    final pending = List.of(_queue);
+    _queue.clear();
+    final error = StateError('Session start limiter was disposed');
+    for (final waiter in pending) {
+      if (!waiter.isCompleted) waiter.completeError(error);
+    }
+  }
+}
