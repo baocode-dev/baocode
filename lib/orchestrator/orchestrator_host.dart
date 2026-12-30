@@ -1641,25 +1641,36 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
                 rateLimitPattern.hasMatch(text) &&
                 _rateLimitInFlight.add(memberName)) {
               final firstLine = text.split('\n').first.trim();
-              unawaited(
-                handoverOnRateLimit(memberName, reason: firstLine).then(
-                  (replacement) {
-                    if (replacement == null) {
+              // Defer outside the synchronous ChatSession/KernelEvent broadcast
+              // callback so `_spawnReplacementWorker` -> `detachedOld.session.stop()`
+              // never re-enters an actively emitting kernel stream or mutates
+              // listeners mid-notification.
+              scheduleMicrotask(() {
+                if (_disposed ||
+                    !identical(_workerThreads[memberName], thread)) {
+                  _rateLimitInFlight.remove(memberName);
+                  return;
+                }
+                unawaited(
+                  handoverOnRateLimit(memberName, reason: firstLine).then(
+                    (replacement) {
+                      if (replacement == null) {
+                        scheduleMicrotask(
+                          () => _maybeNotifyWorkerTurnError(memberName, thread),
+                        );
+                      }
+                    },
+                    onError: (Object error, StackTrace _) {
+                      debugPrint(
+                        'Orchestrator rate-limit handover failed for $memberName: $error',
+                      );
                       scheduleMicrotask(
                         () => _maybeNotifyWorkerTurnError(memberName, thread),
                       );
-                    }
-                  },
-                  onError: (Object error, StackTrace _) {
-                    debugPrint(
-                      'Orchestrator rate-limit handover failed for $memberName: $error',
-                    );
-                    scheduleMicrotask(
-                      () => _maybeNotifyWorkerTurnError(memberName, thread),
-                    );
-                  },
-                ),
-              );
+                    },
+                  ),
+                );
+              });
             }
           }
         }

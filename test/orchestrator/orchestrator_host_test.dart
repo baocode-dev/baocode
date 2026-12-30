@@ -74,7 +74,9 @@ class _FakeKernel
     String? initialModelId,
     String initialEffort = 'medium',
     this.restartingModels = const {},
-  }) : model = _ChoiceSource(
+    bool syncEvents = false,
+  }) : _events = StreamController<KernelEvent>.broadcast(sync: syncEvents),
+       model = _ChoiceSource(
          options:
              modelOptions ??
              const [
@@ -139,7 +141,7 @@ class _FakeKernel
 
   final Set<String> restartingModels;
 
-  final _events = StreamController<KernelEvent>.broadcast();
+  final StreamController<KernelEvent> _events;
   final _stopped = Completer<void>();
   final List<KernelTurn> receivedTurns = [];
   final List<(String, InteractionAnswer)> answers = [];
@@ -372,6 +374,7 @@ void main() {
       String? coordInitialModel,
       String coordInitialEffort = 'high',
       Set<String> restartingModels = const {},
+      bool syncEvents = false,
     }) {
       spawnedKernels = [];
       late KernelDescriptor claudeDesc;
@@ -391,6 +394,7 @@ void main() {
             initialModelId: idx == 1 ? coordInitialModel : null,
             initialEffort: idx == 1 ? coordInitialEffort : 'medium',
             restartingModels: restartingModels,
+            syncEvents: syncEvents,
           );
           spawnedKernels.add(k);
           return k;
@@ -406,6 +410,7 @@ void main() {
           final k = _FakeKernel(
             codexDesc,
             sessionId: 'codex-worker-$idx',
+            syncEvents: syncEvents,
             modelOptions: const [
               KernelOption(
                 'gpt-5.4-codex',
@@ -2909,6 +2914,51 @@ void main() {
       await runtime.postMessage(from: '指挥官', text: 'reopen without mentions');
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(spawnedKernels.length, beforeCloseQueue);
+    });
+
+    test('rate-limit handover from synchronous kernel event defers stop without re-entering stream', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60), syncEvents: true);
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build API',
+      );
+      host.attachWorkerThread('后端', wThread);
+
+      wThread.session.send(const ComposerMessage(text: 'turn 1'));
+      expect(wThread.session.isStreaming, isTrue);
+
+      // Emitting a rate-limit error on a sync: true broadcast stream must NOT
+      // synchronously call `detachedOld.session.stop()` inside the listener.
+      expect(
+        () => wKernel.emitError('429 rate limit exceeded'),
+        returnsNormally,
+      );
+      expect(wKernel.cancelCalls, 0);
+      expect(host.threadForMember('后端'), same(wThread));
+
+      // Once the microtask runs, handover stops the old worker cleanly and
+      // spawns the fallback replacement without spurious system error posts.
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(wKernel.cancelCalls, 1);
+      final replacement = host.threadForMember('后端');
+      expect(replacement, isNotNull);
+      expect(replacement, isNot(same(wThread)));
+      expect(runtime.snapshot.memberByNameOrSession('后端')!.fallbackCount, 1);
+      expect(host.isRateLimitInFlight('后端'), isFalse);
+      expect(
+        runtime.snapshot.messages.where(
+          (m) => isOrchestratorSystemName(m.from),
+        ),
+        isEmpty,
+      );
     });
   });
 }
