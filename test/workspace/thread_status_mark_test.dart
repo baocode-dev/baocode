@@ -63,7 +63,7 @@ class _BgKernel implements AgentKernel, RunsBackgroundTasks {
   void restart() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void dispose() => _events.close();
