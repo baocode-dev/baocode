@@ -741,8 +741,8 @@ IdeGitHead _parseBranchLine(String line) {
   const initial = 'Initial commit on ';
   for (final prefix in [unborn, initial]) {
     if (line.startsWith(prefix)) {
-      // With its upstream too, when it has one (`main...origin/main
-      // [gone]`).
+      // With its upstream too, when it has one and it still exists
+      // (`main...origin/main`).
       final head = _parseBranchLine(line.substring(prefix.length));
       return IdeGitHead(
         branch: head.branch,
@@ -757,9 +757,11 @@ IdeGitHead _parseBranchLine(String line) {
   var rest = line;
   var ahead = 0;
   var behind = 0;
+  var gone = false;
   final bracket = rest.indexOf(' [');
   if (bracket >= 0 && rest.endsWith(']')) {
     final counts = rest.substring(bracket + 2, rest.length - 1);
+    if (counts.trim() == 'gone') gone = true;
     for (final part in counts.split(', ')) {
       if (part.startsWith('ahead ')) {
         ahead = int.tryParse(part.substring(6)) ?? 0;
@@ -775,7 +777,7 @@ IdeGitHead _parseBranchLine(String line) {
       ? IdeGitHead(branch: rest)
       : IdeGitHead(
           branch: rest.substring(0, dots),
-          upstream: rest.substring(dots + 3),
+          upstream: gone ? null : rest.substring(dots + 3),
           ahead: ahead,
           behind: behind,
         );
@@ -820,7 +822,8 @@ class IdeGitRef {
   final int? ahead;
   final int? behind;
 
-  /// A branch's upstream: `origin/main`.
+  /// A branch's upstream: `origin/main`; null when it has none or the
+  /// remote branch is gone.
   final String? upstream;
 }
 
@@ -896,6 +899,7 @@ List<IdeGitRef> parseGitRefs(String output) {
     final subject = either(7, 6);
     final status = field(8);
     final upstream = field(9);
+    final gone = status.trim() == '[gone]';
     final commitDetails =
         parents.isNotEmpty &&
             subject.isNotEmpty &&
@@ -922,9 +926,13 @@ List<IdeGitRef> parseGitRefs(String output) {
           IdeGitRefKind.branch,
           commit: commit,
           details: commitDetails,
-          ahead: status.isEmpty ? null : int.tryParse(track?[1] ?? '') ?? 0,
-          behind: status.isEmpty ? null : int.tryParse(track?[2] ?? '') ?? 0,
-          upstream: upstream.isEmpty ? null : upstream,
+          ahead: gone || status.isEmpty
+              ? null
+              : int.tryParse(track?[1] ?? '') ?? 0,
+          behind: gone || status.isEmpty
+              ? null
+              : int.tryParse(track?[2] ?? '') ?? 0,
+          upstream: gone || upstream.isEmpty ? null : upstream,
         ),
       );
     } else if (ref.startsWith('refs/remotes/')) {

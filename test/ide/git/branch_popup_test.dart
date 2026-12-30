@@ -22,7 +22,12 @@ void main() {
   setUp(() {
     git = FakeGit(testRoot)
       ..status = '## main...origin/main\x00'
-      ..log = gitLogRecord(_main, [], 'Main work', refs: 'HEAD -> refs/heads/main')
+      ..log = gitLogRecord(
+        _main,
+        [],
+        'Main work',
+        refs: 'HEAD -> refs/heads/main',
+      )
       ..forEachRef = [
         gitRefRecord('refs/heads/main', _main, upstream: 'origin/main'),
         gitRefRecord('refs/heads/feature', _feature),
@@ -162,7 +167,7 @@ void main() {
     await tester.tap(find.text('Rebase'));
     await tester.pumpAndSettle();
     expect(git.callsTo('fetch'), [
-      ['fetch', '--all', '--tags'],
+      ['fetch', '--prune', '--all', '--tags'],
     ]);
     expect(git.callsTo('pull'), [
       ['pull', '--rebase', '--autostash', 'origin', 'main'],
