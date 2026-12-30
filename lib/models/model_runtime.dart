@@ -2,6 +2,7 @@
 // models, the local proxy, and the environment a session on a provider
 // starts with. None of it on the web.
 
+import 'antigravity_images.dart';
 import 'codex/codex_service.dart';
 import 'image_api.dart';
 import 'model_provider.dart';
@@ -33,14 +34,17 @@ Future<List<GeneratedImage>> generateImages(
   ProviderModel model,
   ImageRequest request, {
   String? session,
+  Future<void>? cancel,
   void Function(ProviderAccount account)? onAccount,
-}) => platform.generateImages(
-  provider,
-  model,
-  request,
-  session: session,
-  onAccount: onAccount,
-);
+}) => identical(provider, AntigravityImages.provider)
+    ? AntigravityImages.generate(request, cancel: cancel)
+    : platform.generateImages(
+        provider,
+        model,
+        request,
+        session: session,
+        onAccount: onAccount,
+      );
 
 /// The ChatGPT (Codex) providers' accounts: signing in, their quota.
 CodexService get codexService => platform.codexService;

@@ -619,6 +619,35 @@ void main() {
   });
 
   group('PluginProcess + PluginTransportChannel v2 RPCs', () {
+    test('status probe does not idle out a concurrent plugin action', () async {
+      final process = PluginProcess(
+        pluginId: 'demo',
+        pluginDir: '/pkg',
+        entryPath: 'src/index.ts',
+        pluginDataDir: p.join(temp.path, 'data'),
+        logsDir: p.join(temp.path, 'logs'),
+        idleTtl: const Duration(milliseconds: 20),
+        channelFactory: (_) async => _MockChannel(
+          onFrame: (ch, msg) {
+            final id = msg['id'];
+            if (id == null || msg['method'] == 'plugin/action') return;
+            ch.sendResult(id, {'protocolVersion': 2, 'setupStage': 'ready'});
+          },
+        ),
+      );
+      addTearDown(process.stop);
+      final cancel = Completer<void>();
+      final action = expectLater(
+        process.runAction('slow', cancel: cancel.future),
+        throwsA(isA<RpcCancelled>()),
+      );
+      await process.getStatus();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(process.isRunning, isTrue);
+      cancel.complete();
+      await action;
+    });
+
     test(
       r'handles v2 RPCs, $/cancel, secret key validation, and host callbacks',
       () async {
