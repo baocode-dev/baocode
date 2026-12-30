@@ -31,6 +31,7 @@ import 'code_citation.dart';
 import 'fade_curve.dart';
 import 'image_thumbnails.dart';
 import 'inline_code.dart';
+import 'own_selection.dart';
 import 'selectable_token.dart';
 
 /// A sent user message, echoed as text: `@paths`, `[path:lines]` and a
@@ -362,18 +363,22 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
           Positioned(
             top: _rewindTop,
             // In bubble mode the circle sits flush with the bubble's tail edge
-            // so it floats across the right rim (matching the target pill); in
-            // sticky mode it aligns with the reserved trailing lane inside the
-            // bubble padding so long text is never occluded.
+            // (_MessageShape.tailWidth = 7px) so it floats across the rounded
+            // right rim while staying 100% inside the Stack hit-test box and
+            // adding zero static right-side gutter. In sticky mode it aligns
+            // with the reserved trailing lane inside the bubble padding so
+            // long text is never occluded.
             right: fitted ? 0 : _stickyRewindInset,
-            child: MouseRegion(
-              onEnter: (_) => _setActionHover(true),
-              onExit: (_) => _setActionHover(false),
-              child: _RewindCircleButton(
-                visible: _hovered && !snapshot,
-                tooltip: context.l10n.chatRewindToMessage,
-                onTap: onRewind,
-                onHidden: _handleRewindHidden,
+            child: OwnSelection(
+              child: MouseRegion(
+                onEnter: (_) => _setActionHover(true),
+                onExit: (_) => _setActionHover(false),
+                child: _RewindCircleButton(
+                  visible: _hovered && !snapshot,
+                  tooltip: context.l10n.chatRewindToMessage,
+                  onTap: onRewind,
+                  onHidden: _handleRewindHidden,
+                ),
               ),
             ),
           ),
@@ -527,7 +532,7 @@ class _RewindCircleButtonState extends State<_RewindCircleButton>
 
   void _handleStatus(AnimationStatus status) {
     if (status == AnimationStatus.dismissed && !widget.visible) {
-      widget.onHidden();
+      _scheduleHidden();
     }
   }
 
@@ -547,10 +552,15 @@ class _RewindCircleButtonState extends State<_RewindCircleButton>
     if (_disableAnimations) {
       _controller.value = widget.visible ? 1.0 : 0.0;
       if (!widget.visible) _scheduleHidden();
-    } else if (widget.visible &&
-        _controller.status != AnimationStatus.forward &&
-        _controller.status != AnimationStatus.completed) {
-      _controller.forward();
+    } else if (widget.visible) {
+      if (_controller.status != AnimationStatus.forward &&
+          _controller.status != AnimationStatus.completed) {
+        _controller.forward();
+      }
+    } else if (_controller.value == 0.0) {
+      _scheduleHidden();
+    } else if (_controller.status != AnimationStatus.reverse) {
+      _controller.reverse();
     }
   }
 
@@ -565,6 +575,8 @@ class _RewindCircleButtonState extends State<_RewindCircleButton>
     }
     if (widget.visible) {
       _controller.forward();
+    } else if (_controller.value == 0.0) {
+      _scheduleHidden();
     } else {
       _controller.reverse();
     }
@@ -579,10 +591,15 @@ class _RewindCircleButtonState extends State<_RewindCircleButton>
   BoxDecoration _decoration(BuildContext context, ThemeSurfaceStyle? style) {
     final highContrast = themeColors.highContrast;
     if (highContrast) {
+      final hoverBorder =
+          themeColors.get('contrastActiveBorder') ?? AppColors.borderStrong;
       return BoxDecoration(
         color: AppColors.surfaceRaised,
         shape: BoxShape.circle,
-        border: Border.all(color: AppColors.borderStrong),
+        border: Border.all(
+          color: _hovered ? hoverBorder : AppColors.borderStrong,
+          width: _hovered ? 2.0 : 1.0,
+        ),
       );
     }
     final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1.0;
@@ -686,11 +703,12 @@ class _RewindCircleButtonState extends State<_RewindCircleButton>
   @override
   Widget build(BuildContext context) {
     final style = ThemeSurfaceStyle.current;
+    final highContrast = themeColors.highContrast;
     final isDark =
         style != null ||
         ThemeData.estimateBrightnessForColor(AppColors.bubbleFill) ==
             Brightness.dark;
-    final iconColor = _hovered
+    final iconColor = highContrast || _hovered
         ? AppColors.textPrimary
         : AppColors.textPrimary.withValues(alpha: isDark ? 0.88 : 0.78);
     return IgnorePointer(
@@ -699,11 +717,12 @@ class _RewindCircleButtonState extends State<_RewindCircleButton>
         opacity: _opacity,
         child: ScaleTransition(
           scale: _scale,
-          child: Semantics(
-            button: true,
-            label: widget.tooltip,
-            child: IdeHover(
-              message: widget.tooltip,
+          child: IdeHover(
+            message: widget.tooltip,
+            excludeFromSemantics: true,
+            child: Semantics(
+              button: true,
+              label: widget.tooltip,
               child: MouseRegion(
                 cursor: SystemMouseCursors.click,
                 onEnter: (_) => setState(() => _hovered = true),
@@ -718,8 +737,12 @@ class _RewindCircleButtonState extends State<_RewindCircleButton>
                   onTapCancel: () => setState(() => _pressed = false),
                   onTap: widget.onTap,
                   child: AnimatedScale(
-                    scale: _pressed ? 0.92 : (_hovered ? 1.03 : 1.0),
-                    duration: const Duration(milliseconds: 90),
+                    scale: _disableAnimations
+                        ? 1.0
+                        : (_pressed ? 0.92 : (_hovered ? 1.03 : 1.0)),
+                    duration: _disableAnimations
+                        ? Duration.zero
+                        : const Duration(milliseconds: 90),
                     curve: Curves.easeOutCubic,
                     child: Container(
                       width: _RewindCircleButton.size,

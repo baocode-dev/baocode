@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:bao_markdown/bao_markdown.dart';
 import 'package:baocode/chat/chat_models.dart';
@@ -14,6 +13,7 @@ import 'package:baocode/chat/user_message_style.dart';
 import 'package:baocode/chat/widgets/code_citation.dart'
     show MarkdownSnapshotScope;
 import 'package:baocode/chat/widgets/inline_code.dart';
+import 'package:baocode/chat/widgets/own_selection.dart';
 import 'package:baocode/chat/widgets/user_message_bubble.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
@@ -23,8 +23,12 @@ import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/theme_surface_style.dart';
 import 'package:baocode/theme/workbench_theme.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kSecondaryButton;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -1215,12 +1219,14 @@ void main() {
     testWidgets('renders circular rewind cleanly across Bao Light and Obsidian '
         'Indigo for ultra-short and long multiline messages', (tester) async {
       final themes = WorkbenchThemeService.instance;
-      final previousSetting = themes.colorThemeSetting;
+      final before = themes.colorTheme;
       final previousStyle = UserMessageStyle.current.value;
-      addTearDown(() async {
+      addTearDown(() {
         UserMessageStyle.current.value = previousStyle;
-        themes.restore(setting: previousSetting);
-        await themes.setColorTheme(ThemeSettingDefaults.colorThemeDark);
+        themes.restore(
+          setting: before.settingsId,
+          data: before.isLoaded ? before.toStorage() : null,
+        );
       });
 
       const messages = [
@@ -1229,6 +1235,9 @@ void main() {
             '第二行继续填充更多文字以确认右上角锚点与行高对齐稳定。'
             '第三行再补一段内容确保折叠态与常规态均正常。',
       ];
+
+      BoxDecoration? lightDecoration;
+      BoxDecoration? obsidianDecoration;
 
       for (final themeId in [
         ThemeSettingDefaults.colorThemeLight,
@@ -1282,10 +1291,345 @@ void main() {
             expect(rect.height, closeTo(28, 0.5));
             expect(find.byType(SvgPicture), findsOneWidget);
 
+            if (style == UserMessageStyle.bubble && text == '好的') {
+              final circle = tester.widget<Container>(
+                find.descendant(
+                  of: _rewindButton(),
+                  matching: find.byType(Container),
+                ),
+              );
+              final decoration = circle.decoration! as BoxDecoration;
+              if (themeId == ThemeSettingDefaults.colorThemeLight) {
+                lightDecoration = decoration;
+              } else {
+                obsidianDecoration = decoration;
+              }
+            }
+
             await gesture.removePointer();
             await tester.pumpWidget(const SizedBox());
           }
         }
+      }
+
+      expect(lightDecoration, isNotNull);
+      expect(obsidianDecoration, isNotNull);
+      expect(lightDecoration!.color, isNotNull);
+      expect(obsidianDecoration!.gradient, isA<LinearGradient>());
+      final obsidianTop =
+          (obsidianDecoration.gradient! as LinearGradient).colors.first;
+      expect(obsidianTop, isNot(equals(lightDecoration.color)));
+    });
+
+    testWidgets(
+      'disableAnimations unmounts cleanly and disables AnimatedScale',
+      (tester) async {
+        final previousStyle = UserMessageStyle.current.value;
+        UserMessageStyle.current.value = UserMessageStyle.bubble;
+        addTearDown(() => UserMessageStyle.current.value = previousStyle);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: MediaQuery(
+              data: const MediaQueryData(disableAnimations: true),
+              child: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: 340,
+                    child: UserMessageBubble(
+                      text: '好的',
+                      onEdit: () {},
+                      onRewind: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final bubbleBox = find.ancestor(
+          of: find.byType(InlineCodeText),
+          matching: find.byType(Container),
+        );
+        final gesture = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await gesture.addPointer(location: Offset.zero);
+        addTearDown(gesture.removePointer);
+
+        await gesture.moveTo(tester.getRect(bubbleBox.first).center);
+        await tester.pump();
+        expect(_rewindButton(), findsOneWidget);
+
+        // Hover the button itself; AnimatedScale must stay instant at 1.0.
+        await gesture.moveTo(tester.getRect(_rewindButton()).center);
+        await tester.pump();
+        final scale = tester.widget<AnimatedScale>(
+          find.descendant(
+            of: _rewindButton(),
+            matching: find.byType(AnimatedScale),
+          ),
+        );
+        expect(scale.scale, 1.0);
+        expect(scale.duration, Duration.zero);
+
+        // Exit and verify unmount happens cleanly without sync setState errors.
+        await gesture.moveTo(Offset.zero);
+        await tester.pump();
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(_rewindButton(), findsNothing);
+      },
+    );
+
+    testWidgets('same-frame enter then exit unmounts cleanly without leaking', (
+      tester,
+    ) async {
+      final previousStyle = UserMessageStyle.current.value;
+      UserMessageStyle.current.value = UserMessageStyle.bubble;
+      addTearDown(() => UserMessageStyle.current.value = previousStyle);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 340,
+                child: UserMessageBubble(
+                  text: '好的',
+                  onEdit: () {},
+                  onRewind: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final bubbleBox = find.ancestor(
+        of: find.byType(InlineCodeText),
+        matching: find.byType(Container),
+      );
+      final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await gesture.addPointer(location: Offset.zero);
+      addTearDown(gesture.removePointer);
+
+      // Enter then immediately exit before any animation frame ticks.
+      await gesture.moveTo(tester.getRect(bubbleBox.first).center);
+      await gesture.moveTo(Offset.zero);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(_rewindButton(), findsNothing);
+    });
+
+    testWidgets('OwnSelection prevents drag or Shift+click on rewind from '
+        'altering chat text selection', (tester) async {
+      String? copied;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+            if (call.method == 'Clipboard.setData') {
+              copied = (call.arguments as Map)['text'] as String;
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+
+      final (:session, :cli) = await _pumpChat(tester);
+      await _sendTwoTurns(tester, session, cli);
+
+      // Select 'second prompt' in ChatHistoryView.
+      final textFinder = find.byWidgetPredicate(
+        (w) => w is RichText && w.text.toPlainText() == 'second prompt',
+      );
+      final paragraph = tester.renderObject<RenderParagraph>(textFinder.first);
+      final boxes = paragraph.getBoxesForSelection(
+        const TextSelection(baseOffset: 0, extentOffset: 13),
+      );
+      final start = paragraph.localToGlobal(
+        Offset(boxes.first.left + 0.5, boxes.first.toRect().center.dy),
+      );
+      final end = paragraph.localToGlobal(
+        Offset(boxes.last.right - 0.5, boxes.last.toRect().center.dy),
+      );
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: start);
+      addTearDown(mouse.removePointer);
+      await mouse.down(start);
+      await tester.pump();
+      await mouse.moveTo(end);
+      await tester.pump();
+      await mouse.up();
+      await tester.pump();
+
+      final copyModifier = defaultTargetPlatform == TargetPlatform.macOS
+          ? LogicalKeyboardKey.metaLeft
+          : LogicalKeyboardKey.controlLeft;
+      Future<void> copy() async {
+        await tester.sendKeyDownEvent(copyModifier);
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+        await tester.sendKeyUpEvent(copyModifier);
+        await tester.pump();
+      }
+
+      // Confirm 'second prompt' is selected before touching the rewind button.
+      await copy();
+      expect(copied, 'second prompt');
+      copied = null;
+
+      // Hover 'first prompt' so its circular rewind button appears.
+      await mouse.moveTo(tester.getCenter(_bubble('first prompt').first));
+      await tester.pumpAndSettle();
+      expect(_rewindButton(), findsOneWidget);
+      expect(
+        find.ancestor(of: _rewindButton(), matching: find.byType(OwnSelection)),
+        findsOneWidget,
+      );
+
+      // Press and micro-drag across the rewind button while holding Shift,
+      // then cancel before tap fires: selection must remain untouched.
+      final btnCenter = tester.getRect(_rewindButton()).center;
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await mouse.moveTo(btnCenter);
+      await tester.pump();
+      await mouse.down(btnCenter);
+      await tester.pump();
+      await mouse.moveTo(btnCenter + const Offset(8, 0));
+      await tester.pump();
+      await mouse.cancel();
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+
+      expect(find.text('Rewind to this message?'), findsNothing);
+      await copy();
+      expect(copied, 'second prompt');
+      copied = null;
+
+      // Press and drag past touchSlop with Shift held: OwnSelection must
+      // neither start a new selection nor clear the existing one.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await mouse.moveTo(btnCenter);
+      await tester.pump();
+      await mouse.down(btnCenter);
+      await tester.pump();
+      await mouse.moveTo(btnCenter + const Offset(28, 0));
+      await tester.pump();
+      await mouse.up();
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+
+      expect(find.text('Rewind to this message?'), findsNothing);
+      await copy();
+      expect(copied, 'second prompt');
+
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('Default High Contrast uses opaque icon and distinct hover '
+        'border without duplicate semantics', (tester) async {
+      final themes = WorkbenchThemeService.instance;
+      final before = themes.colorTheme;
+      final previousStyle = UserMessageStyle.current.value;
+      UserMessageStyle.current.value = UserMessageStyle.bubble;
+      addTearDown(() {
+        UserMessageStyle.current.value = previousStyle;
+        themes.restore(
+          setting: before.settingsId,
+          data: before.isLoaded ? before.toStorage() : null,
+        );
+      });
+      await tester.runAsync(
+        () => themes.setColorTheme(
+          ThemeSettingDefaults.colorThemeHcDark,
+          preview: true,
+        ),
+      );
+      expect(themeColors.highContrast, isTrue);
+
+      final semanticsHandle = tester.ensureSemantics();
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildAppTheme(),
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 340,
+                  child: UserMessageBubble(
+                    text: '好的',
+                    onEdit: () {},
+                    onRewind: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final bubbleBox = find.ancestor(
+          of: find.byType(InlineCodeText),
+          matching: find.byType(Container),
+        );
+        final gesture = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await gesture.addPointer(location: Offset.zero);
+        addTearDown(gesture.removePointer);
+        await gesture.moveTo(tester.getRect(bubbleBox.first).center);
+        await tester.pumpAndSettle();
+
+        // Hover label is excluded from semantics so 'Rewind to here' is unique.
+        final hoverWidget = tester.widget<IdeHover>(_rewindButton());
+        expect(hoverWidget.excludeFromSemantics, isTrue);
+        expect(find.bySemanticsLabel('Rewind to here'), findsOneWidget);
+
+        BoxDecoration circleDecoration() {
+          final circle = tester.widget<Container>(
+            find.descendant(
+              of: _rewindButton(),
+              matching: find.byType(Container),
+            ),
+          );
+          return circle.decoration! as BoxDecoration;
+        }
+
+        // Check resting opaque icon color and 1px border.
+        final restSvg = tester.widget<SvgPicture>(
+          find.descendant(
+            of: _rewindButton(),
+            matching: find.byType(SvgPicture),
+          ),
+        );
+        expect(
+          restSvg.colorFilter,
+          ColorFilter.mode(AppColors.textPrimary, BlendMode.srcIn),
+        );
+        expect(AppColors.textPrimary.a, 1.0);
+        final restBorder = circleDecoration().border! as Border;
+        expect(restBorder.top.width, 1.0);
+
+        // Hover the rewind button itself for clear high-contrast border feedback.
+        await gesture.moveTo(tester.getRect(_rewindButton()).center);
+        await tester.pumpAndSettle();
+        final hoverBorder = circleDecoration().border! as Border;
+        expect(hoverBorder.top.width, 2.0);
+        expect(
+          hoverBorder.top.color,
+          themeColors.get('contrastActiveBorder') ?? AppColors.borderStrong,
+        );
+      } finally {
+        semanticsHandle.dispose();
       }
     });
   });
