@@ -711,46 +711,13 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
       _lastCoordinatorStreaming = false;
     }
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final shadowBase = isDark ? Colors.black : AppColors.text;
-
     return Column(
       key: const ValueKey('orchestrator-side-panel'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildHeader(context, snapshot: _snapshot, summary: _headerSummary),
         if (_controlError != null) _buildControlErrorStrip(),
-        Expanded(
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              _buildActiveTabBody(context, _snapshot),
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                height: 16,
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    key: const ValueKey('orchestrator-header-mask-shadow'),
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          shadowBase.withValues(alpha: isDark ? 0.28 : 0.08),
-                          shadowBase.withValues(alpha: isDark ? 0.10 : 0.025),
-                          shadowBase.withValues(alpha: 0),
-                        ],
-                        stops: const [0.0, 0.45, 1.0],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
+        Expanded(child: _buildActiveTabBody(context, _snapshot)),
       ],
     );
   }
@@ -1133,7 +1100,7 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
           ],
         );
         if (shrinkWrap) return scrollView;
-        return ScrollEdgeFade(fadeLength: 20, child: scrollView);
+        return ScrollEdgeFade(fadeLength: 28, child: scrollView);
       },
     );
   }
