@@ -5,15 +5,15 @@
     "leookun",
     "kun6687"
   ],
-  "updatedAt": "2026-12-30T05:17:23.397Z",
+  "updatedAt": "2026-12-30T07:12:06.708Z",
   "summary": {
     "totalContributors": 100,
-    "totalContributions": 359,
-    "totalPrs": 184,
-    "totalMergedPrs": 184,
+    "totalContributions": 360,
+    "totalPrs": 185,
+    "totalMergedPrs": 185,
     "totalIssues": 175,
     "totalRootCauseIssues": 49,
-    "totalPoints": 13507.2,
+    "totalPoints": 13578.3,
     "tiers": {
       "S": 10,
       "A": 13,
@@ -25,23 +25,23 @@
     {
       "login": "bestK",
       "tier": "A",
-      "totalPoints": 4088.5,
-      "prPoints": 4083.5,
+      "totalPoints": 4159.6,
+      "prPoints": 4154.6,
       "issuePoints": 5,
-      "prCount": 59,
-      "mergedPrCount": 59,
+      "prCount": 60,
+      "mergedPrCount": 60,
       "supersededPrCount": 0,
       "issueCount": 1,
       "rootCauseIssueCount": 0,
       "avgQuality": 77.3,
       "avgDesign": 15.7,
-      "cleanMergeRate": 0.525,
+      "cleanMergeRate": 0.517,
       "specialties": [
         "l10n",
         "editor",
         "remote"
       ],
-      "lastActiveAt": "2026-12-30T04:36:04Z",
+      "lastActiveAt": "2026-12-30T07:11:36Z",
       "highlights": [
         {
           "id": "pr#1656",
@@ -2781,6 +2781,46 @@
     }
   ],
   "contributions": [
+    {
+      "id": "pr#1964",
+      "kind": "pr",
+      "number": 1964,
+      "author": "bestK",
+      "title": "fix(macos,clipboard): materialize UU Remote lazy-transfer clipboard sentinels on paste",
+      "state": "merged",
+      "mergedAt": "2026-12-30T07:11:36Z",
+      "mergeSha": "763d93124188",
+      "filesChanged": 7,
+      "additions": 1086,
+      "deletions": 14,
+      "testFilesCount": 1,
+      "files": [
+        "lib/ide/ide_explorer.dart",
+        "lib/platform/uuremote_paste.dart",
+        "lib/platform/uuremote_paste_io.dart",
+        "lib/platform/uuremote_paste_stub.dart",
+        "lib/workspace/window_controls.dart",
+        "macos/Runner/MainFlutterWindow.swift",
+        "test/platform/uuremote_paste_test.dart"
+      ],
+      "linkedIssues": [],
+      "rubric": {
+        "impact": 15,
+        "design": 16,
+        "craft": 14,
+        "verification": 16,
+        "scope": 18
+      },
+      "tier": "standard",
+      "polish": "minor",
+      "scoringMode": "ai",
+      "scoredBy": "neon+deepseek",
+      "summary": "独立平台模块实现 macOS UU Remote 0 字节剪贴板哨兵物化与清剪贴板后二次粘贴回退，架构克制测试扎实，经维护者少量原子 staging/空目录/回退边界加固后合入。",
+      "quality": 79,
+      "multiplier": 1,
+      "polishFactor": 0.9,
+      "points": 71.1
+    },
     {
       "id": "pr#1948",
       "kind": "pr",

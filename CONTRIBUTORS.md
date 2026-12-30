@@ -4,13 +4,13 @@
 
 Community contributions to [`baocode-dev/baocode`](https://github.com/baocode-dev/baocode) are scored by **Value × Taste × Craftsmanship** — never by LOC or raw PR count. See [`docs/contributor-scoring.md`](docs/contributor-scoring.md) for the full rubric and anti-gaming rules.
 
-> **Snapshot (2026-12-30)**: **100** community contributors · **184** credited PRs · **175** accepted issues (**49** root-cause) · **13507.2** total points · Tiers: S=10, A=13, B=21, C=56
+> **Snapshot (2026-12-30)**: **100** community contributors · **185** credited PRs · **175** accepted issues (**49** root-cause) · **13578.3** total points · Tiers: S=10, A=13, B=21, C=56
 
 ## Community Leaderboard
 
 | Rank | Contributor | Tier | Points | PRs | Issues | Avg Q | Avg Design | Clean | Specialties | Top Highlight |
 | ---: | :--- | :---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- | :--- |
-| 1 | [@bestK](https://github.com/bestK) | **A** | **4088.5** | 59 | 1 | 77.3 | 15.7 | 53% | `l10n`, `editor`, `remote` | [#1656](https://github.com/baocode-dev/baocode/pull/1656) feat(browser): identify profiles with zero perm… |
+| 1 | [@bestK](https://github.com/bestK) | **A** | **4159.6** | 60 | 1 | 77.3 | 15.7 | 52% | `l10n`, `editor`, `remote` | [#1656](https://github.com/baocode-dev/baocode/pull/1656) feat(browser): identify profiles with zero perm… |
 | 2 | [@zkldwxz](https://github.com/zkldwxz) | **S** | **1138.2** | 17 | 4 | 82.8 | 16.6 | 53% | `chat`, `l10n`, `kernels` | [#1790](https://github.com/baocode-dev/baocode/pull/1790) feat(models): support session Fast toggle for M… |
 | 3 | [@timerring](https://github.com/timerring) | **S** | **876** | 11 | 6 | 79.8 | 16.4 | 64% | `l10n`, `remote`, `workbench` | [#1799](https://github.com/baocode-dev/baocode/pull/1799) fix(ide): preserve local files when SSH downloa… |
 | 4 | [@calonye](https://github.com/calonye) | **A** | **690** | 8 | 2 | 73.8 | 14.6 | 50% | `chat`, `editor`, `l10n` | [#1476](https://github.com/baocode-dev/baocode/pull/1476) fix(usage): disambiguate duplicate row keys tha… |
