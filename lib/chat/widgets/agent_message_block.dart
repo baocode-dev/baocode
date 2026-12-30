@@ -15,6 +15,7 @@ import '../../theme/codicons.dart';
 import '../message_times.dart';
 import '../selection/chat_selection.dart';
 import 'hover_builder.dart';
+import 'code_citation.dart' show MarkdownSnapshotScope;
 import 'shimmer_text.dart';
 
 /// Direction of an inter-agent or peer message relative to the viewed session.
@@ -84,7 +85,9 @@ class ChatKernelScope extends InheritedWidget {
   /// Normalizes a peer/member display name (`@core-bus` -> `core-bus`).
   static String normalizePeerKey(String name) {
     final trimmed = name.trim();
-    final bare = trimmed.startsWith('@') ? trimmed.substring(1).trim() : trimmed;
+    final bare = trimmed.startsWith('@')
+        ? trimmed.substring(1).trim()
+        : trimmed;
     return bare.toLowerCase();
   }
 
@@ -149,15 +152,12 @@ class ChatKernelAvatar extends StatelessWidget {
     Widget icon = SizedBox.square(
       dimension: size,
       child: Center(
-        child: _buildIcon(
-          raw: raw,
-          normalized: normalized,
-          fg: fg,
-          size: size,
-        ),
+        child: _buildIcon(raw: raw, normalized: normalized, fg: fg, size: size),
       ),
     );
-    if (tooltip != null && tooltip!.trim().isNotEmpty) {
+    if (tooltip != null &&
+        tooltip!.trim().isNotEmpty &&
+        !MarkdownSnapshotScope.active(context)) {
       icon = Tooltip(message: tooltip!, child: icon);
     }
     return ChatUnselectable(child: icon);
@@ -325,11 +325,7 @@ class ChatKernelAvatar extends StatelessWidget {
 
     // Neutral muted fallback for unknown/unspecified kernels — never render
     // Claude's orange starburst for non-Claude or unknown kernels.
-    return Icon(
-      Codicons.sparkle,
-      size: glyphSize,
-      color: AppColors.textMuted,
-    );
+    return Icon(Codicons.sparkle, size: glyphSize, color: AppColors.textMuted);
   }
 }
 
@@ -521,6 +517,7 @@ class _AgentMessageBlockState extends State<AgentMessageBlock> {
 
   @override
   Widget build(BuildContext context) {
+    final snapshot = MarkdownSnapshotScope.active(context);
     final isOutbound = widget.direction == AgentMessageDirection.outbound;
     final expanded = _isExpanded;
     final peer = _cleanPeerName(widget.peerName);
@@ -528,7 +525,9 @@ class _AgentMessageBlockState extends State<AgentMessageBlock> {
     final plainSummary = peer.isEmpty ? verb : '$verb $peer';
 
     Widget header = HoverBuilder(
-      cursor: _hasBody ? SystemMouseCursors.click : MouseCursor.defer,
+      cursor: !snapshot && _hasBody
+          ? SystemMouseCursors.click
+          : MouseCursor.defer,
       builder: (context, hovered) {
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 3),
@@ -627,7 +626,7 @@ class _AgentMessageBlockState extends State<AgentMessageBlock> {
                   ChatUnselectable(child: widget.trailingTime!),
                 ],
               ],
-              if (_hasBody) ...[
+              if (_hasBody && (!snapshot || expanded)) ...[
                 const SizedBox(width: 2),
                 ChatUnselectable(
                   child: Opacity(
@@ -650,7 +649,7 @@ class _AgentMessageBlockState extends State<AgentMessageBlock> {
       },
     );
 
-    if (_hasBody) {
+    if (_hasBody && !snapshot) {
       // Plain click listener (4px slop, ignores Shift-click) so drag text
       // selection still works cleanly without toggling.
       header = Listener(

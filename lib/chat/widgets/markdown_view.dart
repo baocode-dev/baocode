@@ -14,7 +14,8 @@ import '../../theme/material_file_icons.dart';
 import '../../theme/pixel_snapped_text_scaler.dart';
 import '../../theme/workbench_theme.dart' show WorkbenchThemeScope, themeColors;
 import '../../workspace/editor_launcher.dart';
-import '../selection/chat_selection.dart' show ChatUnselectable;
+import '../selection/chat_selection.dart'
+    show ChatSelectionBlock, ChatUnselectable, MarkdownBlockSpan;
 import '../side_panel/file_link.dart';
 import '../side_panel/file_link_menu.dart';
 import '../composer/composer_embeds.dart' show FileImageChip;
@@ -38,12 +39,27 @@ import 'will_change_paint.dart';
 /// (and task lists), code blocks, quotes, tables, rules, and inline
 /// strong, emphasis, strikethrough, code, links and TeX math.
 class MarkdownView extends StatefulWidget {
-  const MarkdownView(this.data, {super.key, this.style});
+  const MarkdownView(
+    this.data, {
+    super.key,
+    this.style,
+    this.markTopBlocks = false,
+    this.blockRange,
+  });
 
   final String data;
 
   /// [baseStyle] when null.
   final TextStyle? style;
+
+  /// When true, wraps each visible top-level markdown block with a
+  /// [ChatSelectionBlock] carrying its [MarkdownBlockSpan] so selections can
+  /// snap cleanly to whole blocks.
+  final bool markTopBlocks;
+
+  /// Optional inclusive slice (`start..end`) of visible top-level blocks to
+  /// render instead of the entire document (used for block-aligned snapshots).
+  final ({int start, int end})? blockRange;
 
   static TextStyle get baseStyle =>
       TextStyle(color: AppColors.text, fontSize: 13.5, height: 1.6);
@@ -84,6 +100,51 @@ class MarkdownView extends StatefulWidget {
       return const [];
     }
     return _imageSources(document(tags: true).parse(markdown));
+  }
+
+  /// Image `src` attributes appearing in the inclusive top-level [blockRange]
+  /// of [markdown] (or the whole document when [blockRange] is null).
+  static List<String> imageSourcesInRange(
+    String markdown, {
+    ({int start, int end})? blockRange,
+  }) {
+    if (blockRange == null) return imageSources(markdown);
+    if (!markdown.contains('![') && !markdown.contains('<img')) {
+      return const [];
+    }
+    final nodes = _sliceTopLevelNodes(markdown, blockRange);
+    return nodes.isEmpty ? const [] : _imageSources(nodes);
+  }
+
+  /// Number of visible top-level blocks in [markdown].
+  @visibleForTesting
+  static int topLevelBlockCount(String markdown) =>
+      _allTopLevelNodes(markdown).length;
+
+  /// Approximate character length of the inclusive top-level [range] of
+  /// [markdown], used by pre-flight snapshot limits when slicing a small block
+  /// range out of a very large reply.
+  static int slicedTextLength(String markdown, ({int start, int end}) range) =>
+      _sliceTopLevelNodes(
+        markdown,
+        range,
+      ).fold(0, (sum, node) => sum + node.textContent.length);
+
+  static List<md.Node> _allTopLevelNodes(String markdown) => [
+    for (final seg in markdownSegments(markdown))
+      for (final node in _MarkdownViewState._parse(seg, keep: false))
+        if (_shows(node)) node,
+  ];
+
+  static List<md.Node> _sliceTopLevelNodes(
+    String markdown,
+    ({int start, int end}) range,
+  ) {
+    final all = _allTopLevelNodes(markdown);
+    if (all.isEmpty) return const [];
+    final start = range.start.clamp(0, all.length - 1);
+    final end = range.end.clamp(start, all.length - 1);
+    return all.sublist(start, end + 1);
   }
 
   static final _trailingNewlines = RegExp(r'\n+$');
@@ -236,6 +297,8 @@ class _MarkdownViewState extends State<MarkdownView> {
     final from = (
       widget.data,
       widget.style,
+      widget.markTopBlocks,
+      widget.blockRange,
       themeColors,
       WorkbenchThemeScope.restyles,
       snapRatio,
@@ -248,12 +311,33 @@ class _MarkdownViewState extends State<MarkdownView> {
   Widget _build(BuildContext context, double? snapRatio) {
     final from = (
       widget.style,
+      widget.markTopBlocks,
+      widget.blockRange,
       themeColors,
       WorkbenchThemeScope.restyles,
       snapRatio,
     );
     if (from != _segmentsFrom) _segments = const [];
     _segmentsFrom = from;
+    if (widget.blockRange case final range?) {
+      final sliced = MarkdownView._sliceTopLevelNodes(widget.data, range);
+      _segments = const [];
+      _gallery.clear();
+      if (sliced.isEmpty) return const SizedBox.shrink();
+      final files = FileOpenScope.maybeOf(context);
+      if (files != null) {
+        for (final src in _imageSources(sliced)) {
+          if (markdownImagePath(src, files) case final path?) {
+            _gallery.add(path);
+          }
+        }
+      }
+      return _buildBlocks(
+        context,
+        _Segment(widget.data, sliced),
+        blockOffset: widget.markTopBlocks ? range.start : null,
+      );
+    }
     final old = _segments;
     final texts = markdownSegmentsGrown(widget.data, [
       for (final segment in old) segment.text,
@@ -267,23 +351,46 @@ class _MarkdownViewState extends State<MarkdownView> {
     _gallery.clear();
     final options = MarkdownOptions();
     final children = <Widget>[];
+    var blockOffset = 0;
     for (final (i, segment) in _segments.indexed) {
-      final first = segment.nodes.where(_shows).firstOrNull;
+      md.Node? first;
+      var visibleCount = 0;
+      for (final node in segment.nodes) {
+        if (!_shows(node)) continue;
+        first ??= node;
+        visibleCount++;
+      }
       if (first == null) continue;
       if (children.isNotEmpty) {
         children.add(SizedBox(height: _gapBefore(first, options)));
       }
-      final blocks = segment.widget ??= _buildBlocks(context, segment);
+      final offset = widget.markTopBlocks ? blockOffset : null;
+      if (segment.widget == null || segment.blockOffset != offset) {
+        segment
+          ..blockOffset = offset
+          ..widget = _buildBlocks(context, segment, blockOffset: offset);
+      }
+      final blocks = segment.widget!;
+      final Widget entry = _segments.length == 1
+          ? blocks
+          : LazySegment(
+              key: ValueKey(i),
+              text: segment.text,
+              keep: i == _segments.length - 1,
+              child: blocks,
+            );
       children.add(
-        _segments.length == 1
-            ? blocks
-            : LazySegment(
-                key: ValueKey(i),
-                text: segment.text,
-                keep: i == _segments.length - 1,
-                child: blocks,
-              ),
+        widget.markTopBlocks && _segments.length > 1
+            ? ChatSelectionBlock(
+                tag: MarkdownBlockSpan(
+                  blockOffset,
+                  blockOffset + visibleCount - 1,
+                ),
+                child: entry,
+              )
+            : entry,
       );
+      blockOffset += visibleCount;
     }
     final files = FileOpenScope.maybeOf(context);
     if (files != null) {
@@ -328,7 +435,11 @@ class _MarkdownViewState extends State<MarkdownView> {
     return nodes;
   }
 
-  Widget _buildBlocks(BuildContext context, _Segment segment) {
+  Widget _buildBlocks(
+    BuildContext context,
+    _Segment segment, {
+    int? blockOffset,
+  }) {
     final _Segment(text: data, :nodes) = segment;
     final style = widget.style;
     final baseStyle = MarkdownView.baseStyle;
@@ -336,7 +447,11 @@ class _MarkdownViewState extends State<MarkdownView> {
     // inline code naming one once it is known to be there.
     final files = FileOpenScope.maybeOf(context);
     if (files == null) {
-      return MarkdownBlocks(nodes: nodes, style: style ?? baseStyle);
+      return MarkdownBlocks(
+        nodes: nodes,
+        style: style ?? baseStyle,
+        blockOffset: blockOffset,
+      );
     }
     Widget? icon(FileLink? link) {
       // Another machine's (see FileLink.machine): not looked for here.
@@ -391,6 +506,7 @@ class _MarkdownViewState extends State<MarkdownView> {
       nodes: nodes,
       style: style ?? baseStyle,
       options: options,
+      blockOffset: blockOffset,
     );
     // Code is a link, and a link's icon a file's, once the file (or the
     // folder) is found.
@@ -585,6 +701,7 @@ class _Segment {
 
   final String text;
   final List<md.Node> nodes;
+  int? blockOffset;
   Widget? widget;
 }
 
@@ -717,22 +834,40 @@ class MarkdownBlocks extends StatelessWidget {
     required this.nodes,
     required this.style,
     this.options = const MarkdownOptions(),
+    this.blockOffset,
   });
 
   final List<md.Node> nodes;
   final TextStyle style;
   final MarkdownOptions options;
 
+  /// When non-null, wraps each emitted top-level block with a
+  /// [ChatSelectionBlock] carrying `MarkdownBlockSpan(index, index)` starting
+  /// at [blockOffset]. Nested blocks (inside quotes or tag sections) leave
+  /// this null so they belong to their enclosing top-level block.
+  final int? blockOffset;
+
   @override
   Widget build(BuildContext context) {
     final scaler = MediaQuery.textScalerOf(context);
     final snappedStyle = PixelSnappedTextScaler.snapLineHeight(style, scaler);
     final children = <Widget>[];
+    var blockIndex = blockOffset;
     for (final node in nodes) {
       final block = _block(node, snappedStyle, options, scaler);
       if (block == null) continue;
       if (children.isNotEmpty) children.add(SizedBox(height: _gap(node)));
-      children.add(block);
+      if (blockIndex != null) {
+        children.add(
+          ChatSelectionBlock(
+            tag: MarkdownBlockSpan(blockIndex, blockIndex),
+            child: block,
+          ),
+        );
+        blockIndex++;
+      } else {
+        children.add(block);
+      }
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

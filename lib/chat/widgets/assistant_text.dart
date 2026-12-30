@@ -28,10 +28,24 @@ TextSpan inlineCodeSpan(String text, TextStyle style) {
 
 /// Assistant prose, as markdown.
 class AssistantText extends StatelessWidget {
-  const AssistantText(this.text, {super.key});
+  const AssistantText(
+    this.text, {
+    super.key,
+    this.markTopBlocks = false,
+    this.blockRange,
+  });
 
   final String text;
 
+  /// When true, wraps each top-level markdown block with a
+  /// [ChatSelectionBlock] carrying its [MarkdownBlockSpan] index.
+  final bool markTopBlocks;
+
+  /// Optional inclusive top-level block slice (`start..end`) to render instead
+  /// of the entire document (used when exporting a selected block range).
+  final ({int start, int end})? blockRange;
+
   @override
-  Widget build(BuildContext context) => MarkdownView(text);
+  Widget build(BuildContext context) =>
+      MarkdownView(text, markTopBlocks: markTopBlocks, blockRange: blockRange);
 }

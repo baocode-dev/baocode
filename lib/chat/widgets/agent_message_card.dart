@@ -5,6 +5,7 @@ import '../panels/interaction_panel.dart' show PanelButton;
 import '../session_links.dart';
 import 'agent_message_block.dart';
 import 'assistant_text.dart';
+import 'code_citation.dart' show MarkdownSnapshotScope;
 
 /// A message another agent sent the agent, not the user's bubble: a
 /// subagent's (SendMessage), under its name (what it was given to do), or
@@ -21,6 +22,8 @@ class AgentMessageCard extends StatelessWidget {
     required this.text,
     this.session,
     this.sentAt,
+    this.expanded,
+    this.onToggle,
     this.onOpen,
   });
 
@@ -34,6 +37,13 @@ class AgentMessageCard extends StatelessWidget {
 
   /// When this message was sent, shown when [MessageTimes.shown] is on.
   final DateTime? sentAt;
+
+  /// Controlled expansion state forwarded to [AgentMessageBlock]; when null,
+  /// expansion is managed locally.
+  final bool? expanded;
+
+  /// Controlled toggle callback forwarded to [AgentMessageBlock].
+  final VoidCallback? onToggle;
 
   /// Opens the subagent's own view (e.g. a swarm worker's [SubagentFeed]) when
   /// clicked, where [session] is null.
@@ -81,7 +91,9 @@ class AgentMessageCard extends StatelessWidget {
       semanticsLabel: l10n.chatAgentMessageSemantics(agent),
       preview: extractMessagePreview(text),
       sentAt: sentAt,
-      trailingAction: opens
+      expanded: expanded,
+      onToggle: onToggle,
+      trailingAction: opens && !MarkdownSnapshotScope.active(context)
           ? _AnswerButton(links: links, session: linkedSession)
           : null,
       bodyBuilder: (_) => AssistantText(text),

@@ -424,24 +424,84 @@ class RenderChatTextRow extends RenderProxyBox {
   String separator;
 }
 
-/// A piece of text found in an item, and the groups it is in (outermost
-/// first): what joins it to the one before on a line is the innermost
-/// group's both are in.
-typedef _Found = ({ChatTextLeaf leaf, List<RenderChatTextRow> groups});
+/// Identifies a distinct visual part inside a single conversation row (a fold
+/// header line or the row's own item body) for block-aligned selection export.
+enum ChatSelectionPart { workFold, stepsFold, itemBody }
+
+/// An item hit by the selection and either [whole] (entire row selected) or
+/// the specific [ChatSelectionBlock.tag] values hit within it.
+typedef SelectedItemBlocks = ({int index, bool whole, Set<Object> blocks});
+
+/// Contiguous inclusive range of top-level markdown blocks (`[start, end]`)
+/// inside an assistant reply, attached via [ChatSelectionBlock].
+@immutable
+class MarkdownBlockSpan {
+  const MarkdownBlockSpan(this.start, this.end);
+
+  final int start;
+  final int end;
+
+  @override
+  bool operator ==(Object other) =>
+      other is MarkdownBlockSpan && other.start == start && other.end == end;
+
+  @override
+  int get hashCode => Object.hash(start, end);
+
+  @override
+  String toString() => 'MarkdownBlockSpan($start..$end)';
+}
+
+/// Marks a logical block or row part inside a [ChatSelectionItem] so selection
+/// consumers can map arbitrary character selections to whole visual blocks
+/// without cropping inside paragraphs, lists, code blocks, tables, or bubbles.
+class ChatSelectionBlock extends SingleChildRenderObjectWidget {
+  const ChatSelectionBlock({super.key, required this.tag, super.child});
+
+  final Object tag;
+
+  @override
+  RenderChatSelectionBlock createRenderObject(BuildContext context) =>
+      RenderChatSelectionBlock(tag);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    RenderChatSelectionBlock renderObject,
+  ) => renderObject.tag = tag;
+}
+
+class RenderChatSelectionBlock extends RenderProxyBox {
+  RenderChatSelectionBlock(this.tag);
+
+  Object tag;
+}
+
+/// A piece of text found in an item, the groups it is in (outermost first),
+/// and the innermost [ChatSelectionBlock.tag] enclosing it (if any).
+typedef _Found = ({
+  ChatTextLeaf leaf,
+  List<RenderChatTextRow> groups,
+  Object? block,
+});
 
 void _collect(
   RenderObject object,
   List<ChatTextLeaf> leaves, [
   List<List<RenderChatTextRow>>? paths,
   List<RenderChatTextRow> groups = const [],
+  List<Object?>? blocks,
+  Object? block,
 ]) {
   if (object is RenderChatUnselectable) return;
   if (object is RenderOffstage && object.offstage) return;
   if (object is RenderBox && !object.hasSize) return;
+  final currentBlock = object is RenderChatSelectionBlock ? object.tag : block;
   if (object is ChatTextLeafSource) {
     if ((object as ChatTextLeafSource).chatTextLeaf case final leaf?) {
       leaves.add(leaf);
       paths?.add(groups);
+      blocks?.add(currentBlock);
       return;
     }
   }
@@ -450,19 +510,26 @@ void _collect(
     if (object.registrar != null) {
       leaves.add(_ParagraphLeaf(object));
       paths?.add(groups);
+      blocks?.add(currentBlock);
     }
     return;
   }
   final inner = object is RenderChatTextRow ? [...groups, object] : groups;
-  object.visitChildren((child) => _collect(child, leaves, paths, inner));
+  object.visitChildren(
+    (child) => _collect(child, leaves, paths, inner, blocks, currentBlock),
+  );
 }
 
 List<_Found> _findLeaves(RenderObject root) {
   final leaves = <ChatTextLeaf>[];
   final paths = <List<RenderChatTextRow>>[];
-  root.visitChildren((child) => _collect(child, leaves, paths));
+  final blocks = <Object?>[];
+  root.visitChildren(
+    (child) => _collect(child, leaves, paths, const [], blocks),
+  );
   return [
-    for (var i = 0; i < leaves.length; i++) (leaf: leaves[i], groups: paths[i]),
+    for (var i = 0; i < leaves.length; i++)
+      (leaf: leaves[i], groups: paths[i], block: blocks[i]),
   ];
 }
 
@@ -486,7 +553,11 @@ List<ChatTextLeaf> chatTextLeaves(RenderObject root) => [
 /// from once it is no longer built.
 @immutable
 class ChatItemText {
-  const ChatItemText(this.pieces, {this.rich = const []});
+  const ChatItemText(
+    this.pieces, {
+    this.rich = const [],
+    this.blocks = const [],
+  });
 
   /// Each piece's text, its copy, how it joins the one before, what each
   /// placeholder character in its text copies as (a chip's label, a
@@ -509,6 +580,44 @@ class ChatItemText {
     ({String Function()? copied, List<String Function()?> placeholders})
   >
   rich;
+
+  /// Optional enclosing [ChatSelectionBlock.tag] parallel to [pieces].
+  final List<Object?> blocks;
+
+  /// Which block tags (if any) have non-whitespace selected text between
+  /// [start] and [end] (null for start/end of this item).
+  ({bool hasContent, Set<Object> blocks}) selectedBlocks(
+    ChatTextPos? start,
+    ChatTextPos? end,
+  ) {
+    final hit = <Object>{};
+    var hasContent = false;
+    for (var i = 0; i < pieces.length; i++) {
+      if (start != null && i < start.leaf) continue;
+      if (end != null && i > end.leaf) break;
+      final piece = pieces[i];
+      final from = start != null && i == start.leaf ? start.offset : 0;
+      final to = end != null && i == end.leaf ? end.offset : piece.text.length;
+      if (to <= from) continue;
+      final part = (from == 0 && to >= piece.text.length)
+          ? piece.copied
+          : _slice(
+              piece.text,
+              piece.placeholders,
+              const [],
+              piece.ignored,
+              from,
+              to,
+              rich: false,
+            ).text;
+      if (part.trim().isEmpty) continue;
+      hasContent = true;
+      if (i < blocks.length) {
+        if (blocks[i] case final tag?) hit.add(tag);
+      }
+    }
+    return (hasContent: hasContent, blocks: hit);
+  }
 
   /// The text from [start] to [end] (null for its start or end), pieces
   /// joined as they show.
@@ -1135,6 +1244,45 @@ class ChatSelectionController extends ChangeNotifier {
     return (plain: plain, rich: hasRich ? richParts.join('\n') : null);
   }
 
+  /// For each item touched by the current selection (in order), whether the
+  /// entire item is selected ([whole]) or the specific [ChatSelectionBlock]
+  /// tags hit inside it ([blocks]). Whitespace-only endpoint selections are
+  /// omitted so dragging from beside a preceding message does not pull it in.
+  List<SelectedItemBlocks> selectedItemBlocks() {
+    _syncEnds();
+    final range = this.range;
+    if (range == null) return const [];
+    final count = itemCount();
+    if (count == 0) return const [];
+    if (_all) {
+      return [
+        for (var i = 0; i < count; i++)
+          (index: i, whole: true, blocks: const <Object>{}),
+      ];
+    }
+    final (start, end) = range;
+    final result = <SelectedItemBlocks>[];
+    for (var index = start.item; index <= end.item && index < count; index++) {
+      final from = index == start.item ? start : null;
+      final to = index == end.item ? end : null;
+      if (from == null && to == null) {
+        result.add((index: index, whole: true, blocks: const <Object>{}));
+        continue;
+      }
+      final ChatItemText? itemText;
+      if (_items[index] case final item? when item.attached) {
+        itemText = item.text();
+      } else {
+        itemText = _endText[index];
+      }
+      if (itemText == null) continue;
+      final hit = itemText.selectedBlocks(from, to);
+      if (!hit.hasContent) continue;
+      result.add((index: index, whole: hit.blocks.isEmpty, blocks: hit.blocks));
+    }
+    return result;
+  }
+
   // --- Places ------------------------------------------------------------------
 
   /// The place in the text nearest [global], among the items built (of
@@ -1486,9 +1634,10 @@ class RenderChatSelectionItem extends RenderProxyBox {
         <
           ({String Function()? copied, List<String Function()?> placeholders})
         >[];
+    final blocks = <Object?>[];
     Rect? previous;
     List<RenderChatTextRow> previousGroups = const [];
-    for (final (:leaf, :groups) in found) {
+    for (final (:leaf, :groups, :block) in found) {
       final sameLine = _joinOnLine(previousGroups, groups);
       previousGroups = groups;
       final box = _bounds(leaf);
@@ -1508,9 +1657,10 @@ class RenderChatSelectionItem extends RenderProxyBox {
         ignored: leaf.ignoredOffsets,
       ));
       rich.add((copied: leaf.richCopy, placeholders: leaf.richPlaceholders()));
+      blocks.add(block);
       previous = box ?? previous;
     }
-    return ChatItemText(pieces, rich: rich);
+    return ChatItemText(pieces, rich: rich, blocks: blocks);
   }
 
   Rect? _bounds(ChatTextLeaf leaf) {

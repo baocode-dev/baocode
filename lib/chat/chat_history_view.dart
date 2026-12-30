@@ -19,6 +19,7 @@ import '../ide/ide_find_widget.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_menu.dart';
 import '../ide/ide_motion.dart';
+import '../ide/ide_notifications.dart';
 import '../ide/selection_bubble.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/plugins/plugin_model_ref.dart'
@@ -77,6 +78,7 @@ import 'widgets/content_image.dart' show ChatImage, ChatImages;
 import 'widgets/fold_line.dart';
 import 'widgets/hover_builder.dart';
 import 'widgets/message_time.dart';
+import 'widgets/reply_image.dart';
 import 'widgets/turn_footer.dart';
 import 'widgets/user_message_bubble.dart';
 
@@ -240,6 +242,8 @@ typedef _SavedEditDraft = ({
 final Expando<Map<int, _SavedEditDraft>> _editDrafts = Expando(
   'chat history edit drafts',
 );
+
+enum _SelectionImageCopyState { idle, copying, copied }
 
 class _ChatHistoryViewState extends State<ChatHistoryView>
     with TickerProviderStateMixin, ChatKeyTarget {
@@ -1710,6 +1714,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _find.feed = widget.feed;
       // Another conversation: what was selected was in the one before.
       _selection.clear();
+      _resetBubbleImageState();
       _stickyKeys.clear();
       _stickyIndices = const {};
       _editingIndex = null;
@@ -1844,6 +1849,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _bubble.dispose();
     _bubbleLinkTimer?.cancel();
     _bubbleLink.dispose();
+    _bubbleImageTimer?.cancel();
+    _bubbleImageState.dispose();
     _inertSelection.dispose();
     _listController.dispose();
     _scrollController.dispose();
@@ -3218,6 +3225,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
               enabled: selected,
               onSelected: _copySelection,
             ),
+            if (selected)
+              IdeMenuAction(
+                l10n.turnCopyAsImage,
+                onSelected: () =>
+                    unawaited(_copySelectionAsImage(fromBubble: false)),
+              ),
             if (selectedLink case final link?)
               IdeMenuAction(
                 l10n.chatOpenLink,
@@ -3269,6 +3282,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// The link the bar's Open button opens, when what is selected is one.
   final ValueNotifier<Uri?> _bubbleLink = ValueNotifier(null);
 
+  /// Copy-as-Image button feedback state in the floating selection bar.
+  final ValueNotifier<_SelectionImageCopyState> _bubbleImageState =
+      ValueNotifier(_SelectionImageCopyState.idle);
+  Timer? _bubbleImageTimer;
+  int _bubbleImageGen = 0;
+
   /// Delays parsing [_bubbleLink] during active drags so moving the pointer
   /// does not walk the item's RenderObject subtree every frame.
   Timer? _bubbleLinkTimer;
@@ -3309,7 +3328,80 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _bubbleLinkTimer?.cancel();
     _bubbleLinkTimer = null;
     _bubbleLinkStale = false;
+    _resetBubbleImageState();
     _bubble.value = 0;
+  }
+
+  void _resetBubbleImageState() {
+    _bubbleImageGen++;
+    _bubbleImageTimer?.cancel();
+    _bubbleImageTimer = null;
+    if (_bubbleImageState.value != _SelectionImageCopyState.idle) {
+      _bubbleImageState.value = _SelectionImageCopyState.idle;
+    }
+  }
+
+  double? _selectionImageWidth() {
+    final list = _listKey.currentContext?.findRenderObject() as RenderBox?;
+    if (list == null || !list.attached || !list.hasSize) return null;
+    final width = _columnIn(list.size.width).width;
+    return width > 0 ? width : null;
+  }
+
+  Future<void> _copySelectionAsImage({required bool fromBubble}) async {
+    if (fromBubble &&
+        _bubbleImageState.value == _SelectionImageCopyState.copying) {
+      return;
+    }
+    final notifications = IdeNotificationsScope.maybeOf(context);
+    final failedText = context.l10n.chatCopyAsImageFailed;
+    final blocks = resolveSelectionImageBlocks(
+      selected: _selection.selectedItemBlocks(),
+      itemCount: _feed.itemCount,
+      itemAt: _shownAt,
+      rowAt: _rowAt,
+      isExpanded: _isExpanded,
+      isFoldOpen: _isFoldOpen,
+      summaryOf: _summaryOf,
+      isHistoricalTodo: _folds.isSupersededTodo,
+      isLiveTodo: _folds.isLiveTodo,
+    );
+    if (blocks.isEmpty) {
+      if (fromBubble) {
+        _hideBubble();
+      } else {
+        notifications?.notify(IdeSeverity.warning, failedText);
+      }
+      return;
+    }
+    final gen = ++_bubbleImageGen;
+    _bubbleImageTimer?.cancel();
+    _bubbleImageTimer = null;
+    if (fromBubble) {
+      _bubbleImageState.value = _SelectionImageCopyState.copying;
+    }
+    final image = await renderSelectionBlocksImage(
+      context,
+      blocks,
+      contentWidth: _selectionImageWidth(),
+    );
+    if (!mounted || gen != _bubbleImageGen) return;
+    final ok = image != null && await writeReplyImageToClipboard(image);
+    if (!mounted || gen != _bubbleImageGen) return;
+    if (ok) {
+      if (fromBubble && _bubble.value != 0) {
+        _bubbleImageState.value = _SelectionImageCopyState.copied;
+        _bubbleImageTimer = Timer(const Duration(milliseconds: 900), () {
+          if (mounted && gen == _bubbleImageGen) _hideBubble();
+        });
+      } else {
+        _bubbleImageState.value = _SelectionImageCopyState.idle;
+      }
+      return;
+    }
+    _bubbleImageState.value = _SelectionImageCopyState.idle;
+    if (fromBubble) _hideBubble();
+    notifications?.notify(IdeSeverity.warning, failedText);
   }
 
   void _refreshBubbleLink() {
@@ -3335,6 +3427,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   }
 
   void _selectionChanged() {
+    _resetBubbleImageState();
     if (!_selection.hasSelection || _selection.selectsAll) {
       _bubbleLinkTimer?.cancel();
       _bubbleLinkTimer = null;
@@ -3486,48 +3579,76 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                   },
                   child: PopIn(
                     // As the user's messages are: their fill and line.
-                    child: ValueListenableBuilder<Uri?>(
-                      valueListenable: _bubbleLink,
-                      builder: (context, link, _) => SelectionBubble(
-                        color: AppColors.bubbleFill,
-                        border: AppColors.bubbleBorder(),
-                        children: [
-                          SelectionBubbleButton(
-                            icon: SvgIcons.copy,
-                            label: l10n.commonCopy,
-                            color: color,
-                            hover: AppColors.bubbleHover,
-                            onTap: () {
-                              _copySelection();
-                              _hideBubble();
-                            },
-                          ),
-                          if (link != null)
+                    child: ListenableBuilder(
+                      listenable: Listenable.merge([
+                        _bubbleLink,
+                        _bubbleImageState,
+                      ]),
+                      builder: (context, _) {
+                        final link = _bubbleLink.value;
+                        final imageState = _bubbleImageState.value;
+                        final imageCopied =
+                            imageState == _SelectionImageCopyState.copied;
+                        final imageCopying =
+                            imageState == _SelectionImageCopyState.copying;
+                        return SelectionBubble(
+                          color: AppColors.bubbleFill,
+                          border: AppColors.bubbleBorder(),
+                          children: [
                             SelectionBubbleButton(
-                              icon: Codicons.linkExternal,
-                              label: l10n.chatOpenLink,
+                              icon: SvgIcons.copy,
+                              label: l10n.commonCopy,
                               color: color,
                               hover: AppColors.bubbleHover,
-                              onTap: () => _openSelectedLink(link),
+                              onTap: () {
+                                _copySelection();
+                                _hideBubble();
+                              },
                             ),
-                          if (widget.onQuote case final quote?)
                             SelectionBubbleButton(
-                              icon: SvgIcons.quote,
-                              label: l10n.chatQuote,
+                              icon: imageCopied
+                                  ? Codicons.check
+                                  : SvgIcons.image,
+                              label: imageCopied
+                                  ? l10n.turnCopied
+                                  : l10n.turnCopyAsImage,
                               color: color,
                               hover: AppColors.bubbleHover,
-                              onTap: () => _quoteSelection(quote),
+                              active: imageCopied,
+                              busy: imageCopying,
+                              onTap: imageCopying
+                                  ? null
+                                  : () => unawaited(
+                                      _copySelectionAsImage(fromBubble: true),
+                                    ),
                             ),
-                          if (widget.onQuoteAside case final aside?)
-                            SelectionBubbleButton(
-                              icon: SvgIcons.aside,
-                              label: l10n.chatQuoteAside,
-                              color: color,
-                              hover: AppColors.bubbleHover,
-                              onTap: () => _quoteSelection(aside),
-                            ),
-                        ],
-                      ),
+                            if (link != null)
+                              SelectionBubbleButton(
+                                icon: Codicons.linkExternal,
+                                label: l10n.chatOpenLink,
+                                color: color,
+                                hover: AppColors.bubbleHover,
+                                onTap: () => _openSelectedLink(link),
+                              ),
+                            if (widget.onQuote case final quote?)
+                              SelectionBubbleButton(
+                                icon: SvgIcons.quote,
+                                label: l10n.chatQuote,
+                                color: color,
+                                hover: AppColors.bubbleHover,
+                                onTap: () => _quoteSelection(quote),
+                              ),
+                            if (widget.onQuoteAside case final aside?)
+                              SelectionBubbleButton(
+                                icon: SvgIcons.aside,
+                                label: l10n.chatQuoteAside,
+                                color: color,
+                                hover: AppColors.bubbleHover,
+                                onTap: () => _quoteSelection(aside),
+                              ),
+                          ],
+                        );
+                      },
                     ),
                   ),
                 )
@@ -3741,6 +3862,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         _feed.isStreaming && !_feed.isUnprompted && !_liveTurnFromAgent;
     _syncOrchestratorBinding();
     _refold();
+    if (_bubble.value != 0 && _pointerSelects) _bubbleStale = true;
     // Once folded: what of them is hidden takes no room.
     if (moved > 0) {
       // If prepending earlier history completed a split turn (or split quick
@@ -4977,20 +5099,23 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         },
         onSetGoal: widget.onSetGoal,
       );
-      shown = switch (item) {
-        // Meanwhile over the item it gave way to.
-        LiveStatusItem() when _handoffIndex != null => const SizedBox(
-          width: double.infinity,
-        ),
-        LiveStatusItem() => view,
-        _ => _Appear(
-          key: ValueKey(('appear', index)),
-          appear: _appearing.contains(index),
-          onShown: () => _appearing.remove(index),
-          ghost: index == _handoffIndex ? _statusGhost(index) : null,
-          child: view,
-        ),
-      };
+      shown = ChatSelectionBlock(
+        tag: ChatSelectionPart.itemBody,
+        child: switch (item) {
+          // Meanwhile over the item it gave way to.
+          LiveStatusItem() when _handoffIndex != null => const SizedBox(
+            width: double.infinity,
+          ),
+          LiveStatusItem() => view,
+          _ => _Appear(
+            key: ValueKey(('appear', index)),
+            appear: _appearing.contains(index),
+            onShown: () => _appearing.remove(index),
+            ghost: index == _handoffIndex ? _statusGhost(index) : null,
+            child: view,
+          ),
+        },
+      );
     }
     return _selectable(
       index,
@@ -5004,36 +5129,42 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                 children: [
                   ?dateDivider,
                   if (row.work case StepFold(:final worked?) && final fold) ...[
-                    () {
-                      final summary = _summaryOf(fold);
-                      return WorkFoldLine(
-                        worked: worked,
-                        stopped: fold.stopped,
-                        tally: summary.tally,
-                        edits: summary.edits,
-                        images: summary.images,
-                        imageFiles: summary.imageFiles,
-                        webIcons: summary.webIcons,
-                        expanded: _isFoldOpen(fold),
-                        onToggle: () => _toggleFold(fold),
-                      );
-                    }(),
+                    ChatSelectionBlock(
+                      tag: ChatSelectionPart.workFold,
+                      child: () {
+                        final summary = _summaryOf(fold);
+                        return WorkFoldLine(
+                          worked: worked,
+                          stopped: fold.stopped,
+                          tally: summary.tally,
+                          edits: summary.edits,
+                          images: summary.images,
+                          imageFiles: summary.imageFiles,
+                          webIcons: summary.webIcons,
+                          expanded: _isFoldOpen(fold),
+                          onToggle: () => _toggleFold(fold),
+                        );
+                      }(),
+                    ),
                     // Words under it stand apart, as under any step.
                     if (row.steps == null && row.item && !_isStepRow(item))
                       const SizedBox(height: 10),
                   ],
                   if (row.steps case final fold?)
-                    () {
-                      final summary = _summaryOf(fold);
-                      return StepsFoldLine(
-                        tally: summary.tally,
-                        images: summary.images,
-                        imageFiles: summary.imageFiles,
-                        webIcons: summary.webIcons,
-                        expanded: _isFoldOpen(fold),
-                        onToggle: () => _toggleFold(fold),
-                      );
-                    }(),
+                    ChatSelectionBlock(
+                      tag: ChatSelectionPart.stepsFold,
+                      child: () {
+                        final summary = _summaryOf(fold);
+                        return StepsFoldLine(
+                          tally: summary.tally,
+                          images: summary.images,
+                          imageFiles: summary.imageFiles,
+                          webIcons: summary.webIcons,
+                          expanded: _isFoldOpen(fold),
+                          onToggle: () => _toggleFold(fold),
+                        );
+                      }(),
+                    ),
                   ?shown,
                   ?footer,
                 ],
@@ -5748,6 +5879,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       _selection,
                       _bubble,
                       _bubbleLink,
+                      _bubbleImageState,
                     ]),
                     child: Listener(
                       onPointerSignal: _wheelList,
