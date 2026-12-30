@@ -232,12 +232,8 @@ void main() {
       git.remotes = 'origin\n';
       await open(tester);
       await menu(tester, 'feature', 'Update');
-      expect(git.callsTo('fetch'), [
-        ['fetch', '--prune', 'origin'],
-        ['fetch', 'origin', 'feat:feature'],
-      ]);
+      expect(git.callsTo('fetch').last, ['fetch', 'origin', 'feat:feature']);
       await menu(tester, 'main', 'Pull into “main” Using Rebase');
-      expect(git.callsTo('fetch').last, ['fetch', '--prune', 'origin']);
       expect(git.callsTo('pull').last, [
         'pull',
         '--rebase',

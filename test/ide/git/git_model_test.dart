@@ -281,9 +281,8 @@ void main() {
         main.details!.date,
         DateTime.fromMillisecondsSinceEpoch(1767225600000),
       );
-      // Gone counts as level; no tracking (or level with it) as none.
-      expect((refs[1].ahead, refs[1].behind), (0, 0));
-      // A gone upstream is no upstream.
+      // A gone upstream counts as no tracking / no upstream.
+      expect((refs[1].ahead, refs[1].behind), (null, null));
       expect(refs[1].upstream, isNull);
       expect((refs[2].ahead, refs[2].behind), (null, null));
       expect(refs[2].details, isNull);

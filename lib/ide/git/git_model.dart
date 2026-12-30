@@ -926,8 +926,12 @@ List<IdeGitRef> parseGitRefs(String output) {
           IdeGitRefKind.branch,
           commit: commit,
           details: commitDetails,
-          ahead: status.isEmpty ? null : int.tryParse(track?[1] ?? '') ?? 0,
-          behind: status.isEmpty ? null : int.tryParse(track?[2] ?? '') ?? 0,
+          ahead: gone || status.isEmpty
+              ? null
+              : int.tryParse(track?[1] ?? '') ?? 0,
+          behind: gone || status.isEmpty
+              ? null
+              : int.tryParse(track?[2] ?? '') ?? 0,
           upstream: gone || upstream.isEmpty ? null : upstream,
         ),
       );

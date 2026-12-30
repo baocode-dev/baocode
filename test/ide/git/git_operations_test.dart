@@ -199,8 +199,9 @@ void main() {
         '--tags',
       ]);
 
+      final fetchesBeforePull = git.callsTo('fetch').length;
       await repository.pull();
-      expect(git.callsTo('fetch').last, ['fetch', '--prune', 'origin']);
+      expect(git.callsTo('fetch'), hasLength(fetchesBeforePull));
       expect(git.callsTo('pull').single, ['pull', '--tags', 'origin', 'main']);
 
       await repository.push();

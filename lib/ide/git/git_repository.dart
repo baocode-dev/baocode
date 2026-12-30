@@ -707,7 +707,7 @@ class IdeGitRepository extends ChangeNotifier {
   Future<void> updateProject({required bool rebase}) => _whileSyncing(() async {
     await service.fetch();
     final (remote, name) = await _upstream('update');
-    await service.pullInto(remote, name, rebase: rebase, prune: false);
+    await service.pullInto(remote, name, rebase: rebase);
   });
 
   /// Fast-forwards the branch [name], not checked out, to [upstream].
