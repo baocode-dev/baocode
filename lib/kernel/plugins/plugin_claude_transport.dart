@@ -599,7 +599,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   String? _effort;
   String? _contextSize;
   String? _fast;
-  String? _appliedPermissionForMode;
+  bool _syncingPermissionMode = false;
+  String? _lastModeSyncTarget;
+  int _modeSyncAttempts = 0;
+  String? _lastPermSyncTarget;
+  int _permSyncAttempts = 0;
   String? _remoteSessionId;
   String? _syncedUuid;
   Map<String, Object?> _hooks = const {};
@@ -756,7 +760,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         _mode = nextMode;
         if (nextMode != 'plan') _prePlanMode = nextMode;
         if (!_isClaudeStream) {
-          _appliedPermissionForMode = null;
+          _resetPermissionSyncAttempts();
           _syncPermissionMode();
         }
       }
@@ -838,7 +842,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         }
         _respond(id);
       case 'set_permission_mode':
-        _respond(id, {'mode': _mode});
+        final plugin = _plugin;
+        if (plugin is PluginKernel) {
+          await plugin.flushPendingSelects();
+        }
+        if (!_closed) _respond(id, {'mode': _mode});
       case 'set_max_thinking_tokens':
         _respond(id);
       case 'apply_flag_settings':
@@ -1564,12 +1572,17 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             updatedAt: DateTime.now(),
             cwd: launch.cwd,
           );
-    final settings = <String, String>{
+    Map<String, String> buildSettings() => <String, String>{
       if (_model case final m? when m.isNotEmpty) 'model': m,
       if (_effort case final e? when e.isNotEmpty) 'effort': e,
       if (_contextSize case final c? when c.isNotEmpty) 'context': c,
       if (_fast case final f? when f.isNotEmpty) 'fast': f,
+      if (!_isClaudeStream) ...{
+        'mode': _mode == 'plan' ? 'plan' : 'agent',
+        'permission': _mode == 'plan' ? 'default' : _mode,
+      },
     };
+    final settings = buildSettings();
     final workspace = KernelWorkspace(
       folders: launch.folderInstructions ? launch.directories : const [],
       reaches: launch.folderInstructions ? const [] : launch.directories,
@@ -1600,7 +1613,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         ..mcpServersProvider = _ensureMcpServers
         ..sdkServersProvider = (() => List<String>.unmodifiable(_sdkServers))
         ..briefProvider = (() => _ensureBriefPayload(markSent: true))
-        ..launchOptions = _buildLaunchOptions(plugin)
+        ..settingsProvider = buildSettings
+        ..launchOptionsProvider = (() => _buildLaunchOptions(plugin))
         ..onMcpCall = _handleMcpCall
         ..onStoreNote = _handleStoreNote
         ..onReadStoreChain = _readStoreChain
@@ -1608,7 +1622,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         ..onStream = _isClaudeStream ? _handleStreamMessage : null;
     }
     _plugin = plugin;
-    _appliedPermissionForMode = null;
+    _resetPermissionSyncAttempts();
     _pluginSub = plugin.events.listen(_handlePluginEvent);
     _onPluginInfoChanged();
     return plugin;
@@ -1848,43 +1862,93 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
   }
 
+  static const _maxPermissionSyncAttempts = 3;
+
+  void _resetPermissionSyncAttempts() {
+    _lastModeSyncTarget = null;
+    _modeSyncAttempts = 0;
+    _lastPermSyncTarget = null;
+    _permSyncAttempts = 0;
+  }
+
   void _syncPermissionMode() {
     final plugin = _plugin;
-    if (plugin == null || _appliedPermissionForMode == _mode) return;
-    var applied = false;
-    if (_hasCapability(plugin, KernelCapability.mode) &&
-        plugin is SelectsMode) {
-      final modeSource = (plugin as SelectsMode).mode;
-      if (_mode == 'plan') {
-        final planOpt = _matchOption(modeSource.options, const ['plan']);
-        if (planOpt != null) {
-          if (modeSource.selected != planOpt) modeSource.select(planOpt);
-          applied = true;
+    if (plugin == null || _syncingPermissionMode) return;
+    _syncingPermissionMode = true;
+    try {
+      if (_hasCapability(plugin, KernelCapability.mode) &&
+          plugin is SelectsMode) {
+        final modeSource = (plugin as SelectsMode).mode;
+        final options = modeSource.options;
+        if (options.isNotEmpty) {
+          final planOpt = _matchOption(options, const ['plan']);
+          final String? targetOpt;
+          if (_mode == 'plan') {
+            targetOpt = planOpt;
+          } else {
+            final agentOpt = _matchOption(options, const [
+              'agent',
+              'code',
+              'default',
+              'build',
+            ]);
+            final selected = modeSource.selected;
+            final isPlanSelected =
+                (planOpt != null && selected == planOpt) ||
+                (selected != null && selected.toLowerCase().contains('plan'));
+            targetOpt =
+                agentOpt ??
+                (isPlanSelected
+                    ? options
+                          .where((o) => o.id != planOpt && o.id != selected)
+                          .firstOrNull
+                          ?.id
+                    : null);
+          }
+          if (targetOpt != null) {
+            if (modeSource.selected == targetOpt) {
+              _lastModeSyncTarget = targetOpt;
+              _modeSyncAttempts = 0;
+            } else {
+              if (_lastModeSyncTarget != targetOpt) {
+                _lastModeSyncTarget = targetOpt;
+                _modeSyncAttempts = 0;
+              }
+              if (_modeSyncAttempts < _maxPermissionSyncAttempts) {
+                _modeSyncAttempts++;
+                modeSource.select(targetOpt);
+              }
+            }
+          }
         }
-      } else if (modeSource.selected == 'plan') {
-        final agentOpt = _matchOption(modeSource.options, const [
-          'agent',
-          'code',
-          'default',
-          'build',
-        ]);
-        if (agentOpt != null) modeSource.select(agentOpt);
       }
-    }
 
-    if (_hasCapability(plugin, KernelCapability.permission) &&
-        plugin is SelectsPermission) {
-      final permSource = (plugin as SelectsPermission).permission;
-      final options = permSource.options;
-      if (options.isNotEmpty) {
-        final matched = _matchPermissionOption(_mode, options);
-        if (matched != null && permSource.selected != matched) {
-          permSource.select(matched);
+      if (_hasCapability(plugin, KernelCapability.permission) &&
+          plugin is SelectsPermission) {
+        final permSource = (plugin as SelectsPermission).permission;
+        final options = permSource.options;
+        if (options.isNotEmpty) {
+          final matched = _matchPermissionOption(_mode, options);
+          if (matched != null) {
+            if (permSource.selected == matched) {
+              _lastPermSyncTarget = matched;
+              _permSyncAttempts = 0;
+            } else {
+              if (_lastPermSyncTarget != matched) {
+                _lastPermSyncTarget = matched;
+                _permSyncAttempts = 0;
+              }
+              if (_permSyncAttempts < _maxPermissionSyncAttempts) {
+                _permSyncAttempts++;
+                permSource.select(matched);
+              }
+            }
+          }
         }
-        applied = true;
       }
+    } finally {
+      _syncingPermissionMode = false;
     }
-    if (applied) _appliedPermissionForMode = _mode;
   }
 
   static String? _matchPermissionOption(

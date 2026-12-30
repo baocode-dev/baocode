@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:bao_remote/local.dart'
     show
         ClaudeEnvironment,
+        WindowsChildJob,
         machinePlatform,
         stopProcessTree,
         trackManagedChildProcess;
@@ -411,7 +412,10 @@ class PluginProcess {
         );
       }
 
-      trackManagedChildProcess(process.pid);
+      final childJob = WindowsChildJob.attach(process.pid);
+      if (childJob == null) {
+        trackManagedChildProcess(process.pid);
+      }
       if (_generation != gen) {
         process.stdin.done.ignore();
         unawaited(
@@ -419,7 +423,8 @@ class PluginProcess {
             process.pid,
             exited: process.exitCode.then<void>((_) {}),
             force: true,
-          ),
+            childJob: childJob,
+          ).whenComplete(() => childJob?.close()),
         );
         throw StateError('Plugin "$pluginId" was stopped while starting.');
       }
@@ -437,6 +442,7 @@ class PluginProcess {
         process,
         registry: _processRegistry,
         shutdownGrace: shutdownGrace,
+        childJob: childJob,
       );
       unawaited(_processRegistry.add(process.pid));
     }
@@ -1476,16 +1482,23 @@ class _LocalProcessChannel implements PluginTransportChannel {
     this._process, {
     required this._registry,
     required this._shutdownGrace,
+    this.childJob,
   }) {
     _process.stdin.done.ignore();
     unawaited(
-      _process.exitCode.whenComplete(() => _registry.remove(_process.pid)),
+      _process.exitCode.whenComplete(() {
+        final job = childJob;
+        childJob = null;
+        job?.close();
+        unawaited(_registry.remove(_process.pid));
+      }),
     );
   }
 
   final Process _process;
   final ChildProcessRegistry _registry;
   final Duration _shutdownGrace;
+  WindowsChildJob? childJob;
 
   int get pid => _process.pid;
 
@@ -1513,16 +1526,20 @@ class _LocalProcessChannel implements PluginTransportChannel {
 
   @override
   Future<void> close() async {
+    final job = childJob;
+    childJob = null;
     await stopProcessTree(
       _process.pid,
       exited: _process.exitCode.then<void>((_) {}),
       timeout: const Duration(seconds: 1),
+      childJob: job,
       gracefulClose: () => _process.stdin
           .close()
           .timeout(const Duration(milliseconds: 500))
           .catchError((Object _) {}),
       gracefulTimeout: _shutdownGrace,
     );
+    job?.close();
     await _registry.remove(_process.pid);
   }
 }

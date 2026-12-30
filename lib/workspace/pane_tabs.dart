@@ -125,7 +125,7 @@ class _PaneTab extends StatelessWidget {
       detach: true,
       child: ThreadStatusBuilder(
         tab,
-        (context, status) => HoverBuilder(
+        (context, indicator) => HoverBuilder(
           cursor: SystemMouseCursors.click,
           builder: (context, hovered) {
             final foreground = active || hovered
@@ -133,9 +133,9 @@ class _PaneTab extends StatelessWidget {
                 : AppColors.textMuted;
             // The close button while hovered or shown; else what its agent
             // is waiting on, if anything.
-            final mark = switch (status) {
-              ThreadStatus.needsInput ||
-              ThreadStatus.unread => ThreadStatusMark(status),
+            final mark = switch (indicator) {
+              ThreadIndicator.needsInput ||
+              ThreadIndicator.unread => ThreadStatusMark.indicator(indicator),
               _ => null,
             };
             final style = ThemeSurfaceStyle.current;

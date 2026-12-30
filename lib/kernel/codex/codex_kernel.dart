@@ -58,7 +58,7 @@ class CodexKernel
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void restart() {}
@@ -157,24 +157,48 @@ class CodexKernel
   @override
   void send(KernelTurn turn) {
     if (!_sentTurns.add(turn.id)) return;
-    _turn = turn.id;
-    _turnStarted = DateTime.now();
-    emit(TurnStarted(nextSeq, turn.id));
-    final fromAgent = ClaudeTranslator.agentMessage(turn.text);
-    emit(
-      ItemUpserted(
-        nextSeq,
-        turn.id,
-        UserMessageItem(
-          text: fromAgent?.text ?? turn.text,
-          images: turn.images,
-          sentAt: _turnStarted,
-          fromAgent: fromAgent?.from,
-          fromSession: fromAgent?.session,
+    final prevTurn = _turn;
+    final prevTurnStarted = _turnStarted;
+    var startedEmitted = false;
+    try {
+      _turn = turn.id;
+      _turnStarted = DateTime.now();
+      emit(TurnStarted(nextSeq, turn.id));
+      startedEmitted = true;
+      final fromAgent = ClaudeTranslator.agentMessage(turn.text);
+      emit(
+        ItemUpserted(
+          nextSeq,
+          turn.id,
+          UserMessageItem(
+            text: fromAgent?.text ?? turn.text,
+            images: turn.images,
+            sentAt: _turnStarted,
+            fromAgent: fromAgent?.from,
+            fromSession: fromAgent?.session,
+          ),
         ),
-      ),
-    );
-    unawaited(_start(turn));
+      );
+      unawaited(_start(turn));
+    } catch (_) {
+      if (startedEmitted && _turn == turn.id) {
+        try {
+          _endTurn(turn.id, interrupted: true);
+        } on Object {
+          _turn = prevTurn;
+          _turnStarted = prevTurnStarted;
+        }
+        if (_turn == turn.id) {
+          _turn = prevTurn;
+          _turnStarted = prevTurnStarted;
+        }
+      } else if (_turn == turn.id) {
+        _turn = prevTurn;
+        _turnStarted = prevTurnStarted;
+        _sentTurns.remove(turn.id);
+      }
+      rethrow;
+    }
   }
 
   Future<void> _start(KernelTurn turn) async {

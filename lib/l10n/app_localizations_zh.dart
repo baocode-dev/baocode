@@ -1888,6 +1888,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarRunning => '运行中';
 
   @override
+  String get sidebarBackgroundCommand => '后台命令运行中';
+
+  @override
   String get sidebarUnread => '未读';
 
   @override
@@ -14154,6 +14157,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String get rewindFilesRemember => '记住我的选择';
 
   @override
+  String get chatRewindToMessage => '回退到此处';
+
+  @override
+  String get rewindHereConfirmTitle => '回退到此处？';
+
+  @override
+  String get rewindHereConfirmDetail => '这条消息及之后的对话会被丢弃，消息会回到输入框，不会自动发送。';
+
+  @override
+  String get rewindHereRevertFiles => '这条消息之后的文件改动会一并撤回。';
+
+  @override
+  String get rewindHereKeepFiles => '这条消息之后的文件改动会保留。';
+
+  @override
+  String get rewindHereFailed => '无法回退到这条消息。';
+
+  @override
   String get generalSettingsRewindFiles => '修改历史消息';
 
   @override
@@ -15734,4 +15755,352 @@ class AppLocalizationsZh extends AppLocalizations {
   String voiceInputFailed(String error) {
     return '语音输入失败：$error';
   }
+
+  @override
+  String get sidebarTagFilterEmpty => '没有匹配所选标签的对话';
+
+  @override
+  String get sidebarTagFilterClear => '清除筛选';
+
+  @override
+  String get sidebarSchedules => '定时任务';
+
+  @override
+  String get schedulesClose => '关闭定时任务';
+
+  @override
+  String get schedulesFilterAll => '全部';
+
+  @override
+  String get schedulesFilterEnabled => '启用中';
+
+  @override
+  String get schedulesFilterPaused => '已暂停';
+
+  @override
+  String get schedulesSearchPlaceholder => '筛选定时任务…';
+
+  @override
+  String get schedulesNewButton => '新建任务';
+
+  @override
+  String get schedulesEmptyTitle => '暂无定时任务';
+
+  @override
+  String get schedulesEmptyBody =>
+      '按循环 Cron 或一次性计划自动向会话发送提示词。可在此直接新建，或让 Agent 通过 baocode-schedule 创建。';
+
+  @override
+  String get schedulesNoMatches => '没有匹配的定时任务';
+
+  @override
+  String get schedulesClearFilters => '清除筛选';
+
+  @override
+  String get schedulesRunNow => '立即运行';
+
+  @override
+  String get schedulesEdit => '编辑';
+
+  @override
+  String get schedulesDelete => '删除';
+
+  @override
+  String schedulesToggleSemantic(String name) {
+    return '切换定时任务 $name';
+  }
+
+  @override
+  String get schedulesDeleteTitle => '删除定时任务';
+
+  @override
+  String schedulesDeleteConfirm(String name) {
+    return '确定删除“$name”？此操作无法撤销。';
+  }
+
+  @override
+  String get schedulesOpenSession => '打开绑定会话';
+
+  @override
+  String schedulesSessionMissing(String id) {
+    return '会话不可用 ($id)';
+  }
+
+  @override
+  String get schedulesTargetNewChat => '新建会话';
+
+  @override
+  String get schedulesTargetSession => '指定会话';
+
+  @override
+  String schedulesNextRun(String time) {
+    return '下次 $time';
+  }
+
+  @override
+  String schedulesLastRun(String time) {
+    return '上次 $time';
+  }
+
+  @override
+  String get schedulesDueSoon => '等待空闲执行';
+
+  @override
+  String get schedulesCompleted => '已完成';
+
+  @override
+  String schedulesRunCount(int count) {
+    return '已运行 $count 次';
+  }
+
+  @override
+  String schedulesRunCountCapped(int count, int max) {
+    return '$count/$max 次';
+  }
+
+  @override
+  String schedulesRunDelivered(String name) {
+    return '已触发“$name”';
+  }
+
+  @override
+  String get schedulesRunDeferred => '目标会话正忙，空闲后将自动执行';
+
+  @override
+  String schedulesRunFailed(String error) {
+    return '触发失败：$error';
+  }
+
+  @override
+  String get schedulesCannotResumeTooltip => '已完成或已过期，请编辑时间后重新启用';
+
+  @override
+  String get schedulesDetailPrompt => '提示词';
+
+  @override
+  String get schedulesDetailDirectory => '工作目录';
+
+  @override
+  String get schedulesDetailId => '任务 ID';
+
+  @override
+  String get schedulesDetailLastError => '最近错误';
+
+  @override
+  String get schedulesEditorCreateTitle => '新建定时任务';
+
+  @override
+  String get schedulesEditorEditTitle => '编辑定时任务';
+
+  @override
+  String get schedulesEditorSave => '保存';
+
+  @override
+  String get schedulesEditorCreate => '创建';
+
+  @override
+  String get schedulesFieldName => '名称';
+
+  @override
+  String get schedulesFieldNamePlaceholder => '可选，留空则从提示词自动生成';
+
+  @override
+  String get schedulesFieldPrompt => '提示词';
+
+  @override
+  String get schedulesFieldPromptPlaceholder => '触发时发送到会话的指令内容…';
+
+  @override
+  String get schedulesFieldKind => '调度方式';
+
+  @override
+  String get schedulesKindCron => '循环 (Cron)';
+
+  @override
+  String get schedulesKindOnce => '一次性';
+
+  @override
+  String get schedulesFieldCron => 'Cron 表达式';
+
+  @override
+  String get schedulesFieldCronPlaceholder => '分 时 日 月 周（如 */15 * * * *）';
+
+  @override
+  String get schedulesNextRunsLabel => '未来触发';
+
+  @override
+  String get schedulesFieldMaxRuns => '最大次数';
+
+  @override
+  String get schedulesFieldMaxRunsPlaceholder => '不限制';
+
+  @override
+  String get schedulesFieldRunAt => '执行时间';
+
+  @override
+  String get schedulesFieldRunAtPlaceholder => 'YYYY-MM-DD HH:mm';
+
+  @override
+  String get schedulesFieldRunAtInvalid => '请输入未来的日期时间（YYYY-MM-DD HH:mm）';
+
+  @override
+  String get schedulesFieldRunAtPast => '执行时间需至少晚于当前 5 秒';
+
+  @override
+  String get schedulesFieldTarget => '投递目标';
+
+  @override
+  String get schedulesFieldSession => '目标会话';
+
+  @override
+  String get schedulesFieldDirectory => '工作目录';
+
+  @override
+  String get schedulesFieldDirectoryPlaceholder => '本地项目路径（可选）';
+
+  @override
+  String get schedulesPickDirectory => '选择文件夹';
+
+  @override
+  String get schedulesNoSessions => '暂无可用的本地会话';
+
+  @override
+  String get schedulesNoProjects => '使用当前工作区';
+
+  @override
+  String get schedulesRemoteDirUnsupported => '定时任务暂不支持远程 SSH 目录';
+
+  @override
+  String get schedulesPresetEvery15m => '每 15 分钟';
+
+  @override
+  String get schedulesPresetHourly => '每小时';
+
+  @override
+  String get schedulesPresetDaily9 => '每天 09:00';
+
+  @override
+  String get schedulesPresetWeekdays9 => '工作日 09:00';
+
+  @override
+  String get schedulesPresetMonday9 => '每周一 09:00';
+
+  @override
+  String get schedulesOnceIn5m => '5 分钟后';
+
+  @override
+  String get schedulesOnceIn15m => '15 分钟后';
+
+  @override
+  String get schedulesOnceIn30m => '30 分钟后';
+
+  @override
+  String get schedulesOnceIn1h => '1 小时后';
+
+  @override
+  String get schedulesOnceTomorrow9 => '明天 09:00';
+
+  @override
+  String get schedulesHumanEveryMinute => '每分钟';
+
+  @override
+  String schedulesHumanEveryNMinutes(int count) {
+    return '每 $count 分钟';
+  }
+
+  @override
+  String get schedulesHumanHourly => '每小时';
+
+  @override
+  String schedulesHumanHourlyAt(String minute) {
+    return '每小时 :$minute';
+  }
+
+  @override
+  String schedulesHumanEveryNHours(int count) {
+    return '每 $count 小时';
+  }
+
+  @override
+  String schedulesHumanDaily(String time) {
+    return '每天 $time';
+  }
+
+  @override
+  String schedulesHumanWeekdays(String time) {
+    return '工作日 $time';
+  }
+
+  @override
+  String schedulesHumanWeekends(String time) {
+    return '周末 $time';
+  }
+
+  @override
+  String schedulesHumanWeekly(String weekday, String time) {
+    return '每$weekday $time';
+  }
+
+  @override
+  String schedulesHumanMonthly(int day, String time) {
+    return '每月 $day 日 $time';
+  }
+
+  @override
+  String schedulesHumanOnce(String time) {
+    return '一次性 · $time';
+  }
+
+  @override
+  String schedulesTimeToday(String time) {
+    return '今天 $time';
+  }
+
+  @override
+  String schedulesTimeTomorrow(String time) {
+    return '明天 $time';
+  }
+
+  @override
+  String schedulesTimeInMinutes(int count) {
+    return '$count 分钟后';
+  }
+
+  @override
+  String get schedulesTimeInLessThanMinute => '1 分钟内';
+
+  @override
+  String schedulesTimeMinutesAgo(int count) {
+    return '$count 分钟前';
+  }
+
+  @override
+  String get schedulesTimeJustNow => '刚刚';
+
+  @override
+  String get schedulesWeekdaySun => '周日';
+
+  @override
+  String get schedulesWeekdayMon => '周一';
+
+  @override
+  String get schedulesWeekdayTue => '周二';
+
+  @override
+  String get schedulesWeekdayWed => '周三';
+
+  @override
+  String get schedulesWeekdayThu => '周四';
+
+  @override
+  String get schedulesWeekdayFri => '周五';
+
+  @override
+  String get schedulesWeekdaySat => '周六';
+
+  @override
+  String get schedulesCronNoMatch => '该表达式在未来没有匹配日期';
+
+  @override
+  String get schedulesMaxRunsInvalid => '请输入大于 0 的整数';
 }

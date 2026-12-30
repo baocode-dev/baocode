@@ -145,8 +145,11 @@ class _FakeKernel
   final _stopped = Completer<void>();
   final List<KernelTurn> receivedTurns = [];
   final List<(String, InteractionAnswer)> answers = [];
+  final List<bool> releaseCalls = [];
   int cancelCalls = 0;
   int _seq = 0;
+
+  int get forceReleaseCalls => releaseCalls.where((f) => f).length;
 
   @override
   Stream<KernelEvent> get events => _events.stream;
@@ -259,7 +262,10 @@ class _FakeKernel
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {
+    releaseCalls.add(force);
+    if (force) finishLastTurn();
+  }
 
   @override
   void dispose() {
@@ -371,6 +377,7 @@ void main() {
     void setupWorkspace({
       Duration stallDelay = const Duration(milliseconds: 40),
       Duration liveThrottleDuration = const Duration(milliseconds: 120),
+      Duration doneIdleReleaseDelay = const Duration(seconds: 15),
       String? coordInitialModel,
       String coordInitialEffort = 'high',
       Set<String> restartingModels = const {},
@@ -439,6 +446,7 @@ void main() {
         cwd: '/repo',
         stallDelay: stallDelay,
         liveThrottleDuration: liveThrottleDuration,
+        doneIdleReleaseDelay: doneIdleReleaseDelay,
       );
       runtime = OrchestratorRuntime(
         host: host,
@@ -2916,7 +2924,182 @@ void main() {
       expect(spawnedKernels.length, beforeCloseQueue);
     });
 
-    test('rate-limit handover from synchronous kernel event defers stop without re-entering stream', () async {
+    test('recordKill force-releases both streaming and idle workers while '
+        'keeping transcript history open', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 30));
+      final project = workspace.projectAt('/repo');
+      final busyThread = workspace.startAgent(project, hideFromSidebar: true);
+      busyThread.session;
+      final busyKernel = spawnedKernels.last;
+      final idleThread = workspace.startAgent(project, hideFromSidebar: true);
+      idleThread.session;
+      final idleKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: 'busy-w',
+        sessionId: busyKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Busy work',
+      );
+      host.attachWorkerThread('busy-w', busyThread);
+      await runtime.recordSpawn(
+        name: 'idle-w',
+        sessionId: idleKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Idle work',
+      );
+      host.attachWorkerThread('idle-w', idleThread);
+
+      busyThread.session.send(const ComposerMessage(text: 'working'));
+      await Future<void>.delayed(Duration.zero);
+      expect(busyThread.session.isStreaming, isTrue);
+      expect(idleThread.session.isStreaming, isFalse);
+
+      await runtime.recordKill('busy-w', reason: 'done');
+      await runtime.recordKill('idle-w', reason: 'cleanup');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(busyKernel.cancelCalls, 1);
+      expect(busyKernel.forceReleaseCalls, 1);
+      expect(idleKernel.cancelCalls, 0);
+      expect(idleKernel.forceReleaseCalls, 1);
+      // Threads remain open so transcripts stay inspectable in the UI.
+      expect(busyThread.isOpen, isTrue);
+      expect(idleThread.isOpen, isTrue);
+    });
+
+    test('pause, stopAll, replacement, board close, and runtime dispose all '
+        'force-release live workers', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 30));
+      final project = workspace.projectAt('/repo');
+      final w1Thread = workspace.startAgent(project, hideFromSidebar: true);
+      w1Thread.session;
+      final w1Kernel = spawnedKernels.last;
+      final w2Thread = workspace.startAgent(project, hideFromSidebar: true);
+      w2Thread.session;
+      final w2Kernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: 'w1',
+        sessionId: w1Kernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'W1',
+      );
+      host.attachWorkerThread('w1', w1Thread);
+      await runtime.recordSpawn(
+        name: 'w2',
+        sessionId: w2Kernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'W2',
+      );
+      host.attachWorkerThread('w2', w2Thread);
+
+      // 1. pauseMember force-releases the worker even when idle.
+      await runtime.pauseMember('w1');
+      await Future<void>.delayed(Duration.zero);
+      expect(w1Kernel.forceReleaseCalls, 1);
+      expect(w1Thread.isOpen, isTrue);
+
+      // 2. stopAllMembers force-releases every attached worker.
+      host.stopAllMembers();
+      expect(w1Kernel.forceReleaseCalls, 2);
+      expect(w2Kernel.forceReleaseCalls, 1);
+
+      // 3. Cross-kernel replacement force-releases the replaced worker.
+      await host.switchMemberModel(
+        member: runtime.snapshot.memberByNameOrSession('w1')!,
+        agentId: 'codex',
+        modelId: 'gpt-5.4-codex',
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(w1Kernel.forceReleaseCalls, 3);
+      final w1Replacement = spawnedKernels.last;
+      expect(w1Replacement.forceReleaseCalls, 0);
+
+      // 4. Closing the board force-releases all live workers once.
+      await runtime.postMessage(from: '指挥官', text: '[done] wrap up');
+      await Future<void>.delayed(Duration.zero);
+      expect(w1Replacement.forceReleaseCalls, 1);
+      expect(w2Kernel.forceReleaseCalls, 2);
+
+      // Duplicate board-changed notification while still closed does not spam.
+      host.notifyBoardChanged();
+      expect(w1Replacement.forceReleaseCalls, 1);
+      expect(w2Kernel.forceReleaseCalls, 2);
+
+      // 5. Reopen board and verify runtime.dispose() (detachRuntime) releases.
+      await runtime.postMessage(from: '指挥官', text: 'reopen');
+      await Future<void>.delayed(Duration.zero);
+      runtime.dispose();
+      expect(w1Replacement.forceReleaseCalls, 2);
+      expect(w2Kernel.forceReleaseCalls, 3);
+    });
+
+    test('worker [done] schedules graceful idle auto-release and cancels when '
+        'viewed or woken', () async {
+      setupWorkspace(
+        stallDelay: const Duration(seconds: 30),
+        doneIdleReleaseDelay: const Duration(milliseconds: 40),
+      );
+      final project = workspace.projectAt('/repo');
+      final wAutoThread = workspace.startAgent(project, hideFromSidebar: true);
+      wAutoThread.session;
+      final wAutoKernel = spawnedKernels.last;
+      final wViewedThread = workspace.startAgent(
+        project,
+        hideFromSidebar: true,
+      );
+      wViewedThread.session;
+      final wViewedKernel = spawnedKernels.last;
+      final wWokenThread = workspace.startAgent(project, hideFromSidebar: true);
+      wWokenThread.session;
+      final wWokenKernel = spawnedKernels.last;
+
+      for (final entry in [
+        ('auto', wAutoThread, wAutoKernel),
+        ('viewed', wViewedThread, wViewedKernel),
+        ('woken', wWokenThread, wWokenKernel),
+      ]) {
+        await runtime.recordSpawn(
+          name: entry.$1,
+          sessionId: entry.$3.sessionId!,
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: entry.$1,
+        );
+        host.attachWorkerThread(entry.$1, entry.$2);
+      }
+
+      // Attach a UI view to `viewed` so it is not auto-released while open.
+      wViewedThread.session.attach();
+      addTearDown(wViewedThread.session.detach);
+
+      await runtime.postMessage(from: 'auto', text: '[done] finished');
+      await runtime.postMessage(from: 'viewed', text: '[done] finished');
+      await runtime.postMessage(from: 'woken', text: '[done] finished');
+
+      // Wake `woken` before the idle timer fires.
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await runtime.postMessage(from: '指挥官', text: '@woken follow up');
+
+      // Wait past doneIdleReleaseDelay.
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      // `auto` received graceful release(force: false).
+      expect(wAutoKernel.releaseCalls, [false]);
+      expect(wAutoKernel.forceReleaseCalls, 0);
+      // `viewed` has an attached UI view -> skipped.
+      expect(wViewedKernel.releaseCalls, isEmpty);
+      // `woken` is actively working again -> timer cancelled, not released.
+      expect(wWokenKernel.releaseCalls, isEmpty);
+    });
+
+    test('rate-limit handover from synchronous kernel event defers stop and '
+        'force-release without re-entering stream', () async {
       setupWorkspace(stallDelay: const Duration(seconds: 60), syncEvents: true);
       final project = workspace.projectAt('/repo');
       final wThread = workspace.startAgent(project, hideFromSidebar: true);
@@ -2936,18 +3119,22 @@ void main() {
       expect(wThread.session.isStreaming, isTrue);
 
       // Emitting a rate-limit error on a sync: true broadcast stream must NOT
-      // synchronously call `detachedOld.session.stop()` inside the listener.
+      // synchronously call `stop()` or `release(force: true)` inside the
+      // listener.
       expect(
         () => wKernel.emitError('429 rate limit exceeded'),
         returnsNormally,
       );
       expect(wKernel.cancelCalls, 0);
+      expect(wKernel.forceReleaseCalls, 0);
+      expect(host.isRateLimitInFlight('后端'), isTrue);
       expect(host.threadForMember('后端'), same(wThread));
 
-      // Once the microtask runs, handover stops the old worker cleanly and
-      // spawns the fallback replacement without spurious system error posts.
+      // Once the microtask runs, handover stops and force-releases the old
+      // worker cleanly and spawns the fallback replacement.
       await Future<void>.delayed(const Duration(milliseconds: 30));
       expect(wKernel.cancelCalls, 1);
+      expect(wKernel.forceReleaseCalls, 1);
       final replacement = host.threadForMember('后端');
       expect(replacement, isNotNull);
       expect(replacement, isNot(same(wThread)));
@@ -2959,6 +3146,238 @@ void main() {
         ),
         isEmpty,
       );
+    });
+
+    test('rate-limit handover does not flush deferred wakes to the dying '
+        'worker even when TurnEnded precedes the 429 notice', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60), syncEvents: true);
+      final project = workspace.projectAt('/repo');
+      final wThread = workspace.startAgent(project, hideFromSidebar: true);
+      wThread.session;
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build API',
+      );
+      host.attachWorkerThread('后端', wThread);
+
+      wThread.session.send(const ComposerMessage(text: 'turn 1'));
+      expect(wThread.session.isStreaming, isTrue);
+      expect(wKernel.receivedTurns, hasLength(1));
+
+      // Mentioning a streaming worker queues a deferred wake.
+      await runtime.postMessage(from: '指挥官', text: '@后端 follow up');
+      expect(wKernel.receivedTurns, hasLength(1));
+
+      // End the turn (schedules `_flushDeferredWorkerWakes` microtask) and
+      // immediately emit the 429 notice on the same stack before microtasks
+      // drain: the queued wake MUST NOT revive the dying 429 worker.
+      wKernel.finishLastTurn();
+      wKernel.emitError('429 rate limit exceeded');
+
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(wKernel.receivedTurns, hasLength(1));
+      expect(wKernel.forceReleaseCalls, 1);
+      final replacement = host.threadForMember('后端');
+      expect(replacement, isNotNull);
+      expect(replacement, isNot(same(wThread)));
+      expect(host.isRateLimitInFlight('后端'), isFalse);
+    });
+
+    ({
+      AgentThread Function(Project project) startCapturedWorker,
+      List<void Function()> Function(_FakeKernel kernel) emitRateLimit,
+    })
+    makeRateLimitMicrotaskHarness() {
+      var captureMicrotasks = false;
+      final captured = <void Function()>[];
+      final captureZone = Zone.current.fork(
+        specification: ZoneSpecification(
+          scheduleMicrotask: (self, parent, zone, f) {
+            if (captureMicrotasks) {
+              captured.add(() => parent.run(zone, f));
+            } else {
+              parent.scheduleMicrotask(zone, f);
+            }
+          },
+        ),
+      );
+      return (
+        startCapturedWorker: (project) => captureZone.run(() {
+          final thread = workspace.startAgent(project, hideFromSidebar: true);
+          thread.session;
+          return thread;
+        }),
+        emitRateLimit: (kernel) {
+          captured.clear();
+          captureMicrotasks = true;
+          try {
+            kernel.emitError('429 rate limit exceeded');
+          } finally {
+            captureMicrotasks = false;
+          }
+          return List.of(captured);
+        },
+      );
+    }
+
+    test('rate-limit handover microtask skips when paused during window and '
+        'releases lock', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60), syncEvents: true);
+      final harness = makeRateLimitMicrotaskHarness();
+      final project = workspace.projectAt('/repo');
+      final wThread = harness.startCapturedWorker(project);
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build API',
+      );
+      host.attachWorkerThread('后端', wThread);
+      wThread.session.send(const ComposerMessage(text: 'turn 1'));
+
+      final spawnedBefore = spawnedKernels.length;
+      final microtasks = harness.emitRateLimit(wKernel);
+      expect(microtasks, isNotEmpty);
+      expect(host.isRateLimitInFlight('后端'), isTrue);
+
+      await runtime.pauseMember('后端');
+      for (final fn in microtasks) {
+        fn();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(spawnedKernels.length, spawnedBefore);
+      expect(host.threadForMember('后端'), same(wThread));
+      expect(runtime.snapshot.memberByNameOrSession('后端')!.fallbackCount, 0);
+      expect(host.isRateLimitInFlight('后端'), isFalse);
+    });
+
+    test('rate-limit handover microtask skips when stopAllMembers runs during '
+        'window', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60), syncEvents: true);
+      final harness = makeRateLimitMicrotaskHarness();
+      final project = workspace.projectAt('/repo');
+      final wThread = harness.startCapturedWorker(project);
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build API',
+      );
+      host.attachWorkerThread('后端', wThread);
+      wThread.session.send(const ComposerMessage(text: 'turn 1'));
+
+      final spawnedBefore = spawnedKernels.length;
+      final microtasks = harness.emitRateLimit(wKernel);
+      expect(microtasks, isNotEmpty);
+      expect(host.isRateLimitInFlight('后端'), isTrue);
+
+      host.stopAllMembers();
+      expect(host.isRateLimitInFlight('后端'), isFalse);
+      for (final fn in microtasks) {
+        fn();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(spawnedKernels.length, spawnedBefore);
+      expect(host.threadForMember('后端'), same(wThread));
+      expect(host.isRateLimitInFlight('后端'), isFalse);
+    });
+
+    test('rate-limit handover microtask skips when board closes during window '
+        'and releases lock', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60), syncEvents: true);
+      final harness = makeRateLimitMicrotaskHarness();
+      final project = workspace.projectAt('/repo');
+      final wThread = harness.startCapturedWorker(project);
+      final wKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: wKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build API',
+      );
+      host.attachWorkerThread('后端', wThread);
+      wThread.session.send(const ComposerMessage(text: 'turn 1'));
+
+      final spawnedBefore = spawnedKernels.length;
+      final microtasks = harness.emitRateLimit(wKernel);
+      expect(microtasks, isNotEmpty);
+      expect(host.isRateLimitInFlight('后端'), isTrue);
+
+      await runtime.postMessage(from: '指挥官', text: '[done] close board');
+      for (final fn in microtasks) {
+        fn();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(spawnedKernels.length, spawnedBefore);
+      expect(host.threadForMember('后端'), same(wThread));
+      expect(host.isRateLimitInFlight('后端'), isFalse);
+    });
+
+    test('stale rate-limit microtask skips without clearing lock claimed by a '
+        'same-named replacement worker', () async {
+      setupWorkspace(stallDelay: const Duration(seconds: 60), syncEvents: true);
+      final harness = makeRateLimitMicrotaskHarness();
+      final project = workspace.projectAt('/repo');
+      final oldThread = harness.startCapturedWorker(project);
+      final oldKernel = spawnedKernels.last;
+
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: oldKernel.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build API',
+      );
+      host.attachWorkerThread('后端', oldThread);
+      oldThread.session.send(const ComposerMessage(text: 'turn 1'));
+
+      final oldMicrotasks = harness.emitRateLimit(oldKernel);
+      expect(oldMicrotasks, isNotEmpty);
+      expect(host.isRateLimitInFlight('后端'), isTrue);
+
+      await host.stopMember(runtime.snapshot.memberByNameOrSession('后端')!);
+      final newThread = harness.startCapturedWorker(project);
+      final newKernel = spawnedKernels.last;
+      host.attachWorkerThread('后端', newThread);
+      newThread.session.send(const ComposerMessage(text: 'turn 2'));
+
+      final newMicrotasks = harness.emitRateLimit(newKernel);
+      expect(newMicrotasks, isNotEmpty);
+      expect(host.isRateLimitInFlight('后端'), isTrue);
+
+      // Running stale microtask #1 must skip AND preserve new worker's lock.
+      for (final fn in oldMicrotasks) {
+        fn();
+      }
+      expect(host.isRateLimitInFlight('后端'), isTrue);
+      expect(host.threadForMember('后端'), same(newThread));
+      expect(newKernel.forceReleaseCalls, 0);
+
+      // Running microtask #2 completes handover cleanly for the new worker.
+      for (final fn in newMicrotasks) {
+        fn();
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(newKernel.forceReleaseCalls, 1);
+      final finalThread = host.threadForMember('后端');
+      expect(finalThread, isNotNull);
+      expect(finalThread, isNot(same(oldThread)));
+      expect(finalThread, isNot(same(newThread)));
+      expect(runtime.snapshot.memberByNameOrSession('后端')!.fallbackCount, 1);
+      expect(host.isRateLimitInFlight('后端'), isFalse);
     });
   });
 }

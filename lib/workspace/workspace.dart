@@ -131,6 +131,27 @@ enum ThreadStatus {
   idle,
 }
 
+/// The mark beside a conversation, in priority order when asides are folded.
+/// A background command keeps the thread active but has its own static mark.
+enum ThreadIndicator {
+  needsInput(ThreadStatus.needsInput),
+  running(ThreadStatus.running),
+  unread(ThreadStatus.unread),
+  command(ThreadStatus.running),
+  idle(ThreadStatus.idle);
+
+  const ThreadIndicator(this.status);
+  final ThreadStatus status;
+
+  String? label(AppLocalizations l10n) => switch (this) {
+    needsInput => l10n.sidebarNeedsInput,
+    running => l10n.sidebarRunning,
+    unread => l10n.sidebarUnread,
+    command => l10n.sidebarBackgroundCommand,
+    idle => null,
+  };
+}
+
 /// Turns a user's message into a single-line plain-text snippet for compact
 /// previews (stripping image refs, system-reminder tags, and Markdown syntax
 /// while keeping inline code/angle brackets intact); null when empty.
@@ -276,6 +297,12 @@ class AgentThread {
   /// The user named it: a title generated meanwhile is dropped.
   bool _named = false;
 
+  /// Incremented on every explicit user rename (via [Workspace.rename] or a
+  /// live `/rename`), so in-flight title regeneration detects concurrent
+  /// manual renames without being fooled by history-replay title updates.
+  int _manualRenameVersion = 0;
+  int get manualRenameVersion => _manualRenameVersion;
+
   /// The app's auxiliary titler is generating a title for it.
   bool _titling = false;
 
@@ -363,6 +390,28 @@ class AgentThread {
         false;
   }
 
+  /// Preserve the spinner for agents and tasks of unknown kinds. Only
+  /// commands such as a dev server can be identified as shell work alone.
+  KernelTaskKind? get _backgroundKind {
+    if (hasRunningSubagents) return KernelTaskKind.agent;
+    final tasks = _session?.tasks;
+    if (tasks == null || tasks.isEmpty) return null;
+    return tasks.every((task) => task.kind == KernelTaskKind.command)
+        ? KernelTaskKind.command
+        : KernelTaskKind.other;
+  }
+
+  ThreadIndicator get indicator => switch (status) {
+    ThreadStatus.needsInput => ThreadIndicator.needsInput,
+    ThreadStatus.running => ThreadIndicator.running,
+    final status => switch (_backgroundKind) {
+      KernelTaskKind.agent || KernelTaskKind.other => ThreadIndicator.running,
+      _ when status == ThreadStatus.unread => ThreadIndicator.unread,
+      KernelTaskKind.command => ThreadIndicator.command,
+      null => ThreadIndicator.idle,
+    },
+  };
+
   /// [status] as the lists show it: running too while something it started
   /// runs on in the background. What tells the user a turn ended (a
   /// notification, the window's attention) goes by [status].
@@ -413,8 +462,7 @@ class AgentThread {
   /// What the sidebar shows of it, to tell when that changed.
   _Snapshot get _snapshot => (
     status: status,
-    background: runsInBackground,
-    subagents: hasRunningSubagents,
+    background: _backgroundKind,
     lastCompletedSeq: _completedSeq,
     title: title,
     lastUserMessage: lastUserMessage,
@@ -431,8 +479,7 @@ class AgentThread {
 
 typedef _Snapshot = ({
   ThreadStatus status,
-  bool background,
-  bool subagents,
+  KernelTaskKind? background,
   int lastCompletedSeq,
   String title,
   String? lastUserMessage,
@@ -3406,6 +3453,48 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   bool hasThreadTag(AgentThread thread, String tagId) =>
       _tagIdsOf(thread).contains(tagId);
 
+  /// Active sidebar tag filter (in-memory view state). Empty means "All"
+  /// (all conversations including untagged ones are shown).
+  final Set<String> _sidebarTagFilter = {};
+
+  /// Tag IDs currently filtering sidebar and attention conversations.
+  Set<String> get sidebarTagFilter => Set.unmodifiable(_sidebarTagFilter);
+
+  /// Whether any sidebar tag filter is currently active.
+  bool get hasSidebarTagFilter => _sidebarTagFilter.isNotEmpty;
+
+  /// Whether [tagId] is currently active in the sidebar tag filter.
+  bool isSidebarTagFilterSelected(String tagId) =>
+      _sidebarTagFilter.contains(tagId);
+
+  /// Whether [thread] passes the active sidebar tag filter.
+  /// Empty filter ("All") matches every conversation; non-empty matches any
+  /// conversation carrying at least one selected tag.
+  bool matchesSidebarTagFilter(AgentThread thread) {
+    if (_sidebarTagFilter.isEmpty) return true;
+    for (final id in _tagIdsOf(thread)) {
+      if (_sidebarTagFilter.contains(id)) return true;
+    }
+    return false;
+  }
+
+  /// Toggles [tagId] in the sidebar tag filter. Unselecting the last active
+  /// tag automatically returns to "All".
+  void toggleSidebarTagFilter(String tagId) {
+    if (!_threadTags.any((tag) => tag.id == tagId)) return;
+    if (!_sidebarTagFilter.remove(tagId)) {
+      _sidebarTagFilter.add(tagId);
+    }
+    notifyListeners();
+  }
+
+  /// Clears all active sidebar tag filters, returning to "All".
+  void clearSidebarTagFilter() {
+    if (_sidebarTagFilter.isEmpty) return;
+    _sidebarTagFilter.clear();
+    notifyListeners();
+  }
+
   /// Creates a new tag definition, optionally attaching it to [attachTo].
   ThreadTag createThreadTag({
     String label = '',
@@ -3458,6 +3547,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       tags.remove(id);
       return tags.isEmpty;
     });
+    _sidebarTagFilter.remove(id);
     _save();
     notifyListeners();
     return true;
@@ -4183,6 +4273,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
           _threadTags.add(tag);
         }
       }
+      _sidebarTagFilter.retainWhere(seen.contains);
     }
     if (kept['threadTagLinks'] case final Map<Object?, Object?> rawLinks) {
       final knownIds = {for (final tag in _threadTags) tag.id};
@@ -4515,7 +4606,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       if (automatic) {
         _noteAutomaticTitle(thread, title);
       } else {
-        rename(thread, title);
+        _applyRename(thread, title, manual: !session.loadingHistory);
       }
     }
     // An agent of the app's own (a bot's) or an orchestrator worker is named
@@ -4677,7 +4768,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     var changed = false;
     for (final thread in _threads) {
       if (thread.archived ||
-          thread.shownStatus != ThreadStatus.unread ||
+          thread.indicator != ThreadIndicator.unread ||
           !isVisibleInSidebar(thread)) {
         continue;
       }
@@ -6011,19 +6102,32 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     });
   }
 
-  void rename(AgentThread thread, String title) {
+  void rename(AgentThread thread, String title) =>
+      _applyRename(thread, title, manual: true);
+
+  void _applyRename(AgentThread thread, String title, {required bool manual}) {
     final trimmed = title.trim();
     if (trimmed.isEmpty || trimmed == thread._title) return;
     thread
       .._named = true
       .._wantsTitle = false
       .._fallbackTitle = null;
+    if (manual) thread._manualRenameVersion++;
     // Kept here too: its CLI takes the name only once running.
     if (thread._id case final id?) {
       _names[id] = trimmed;
       _save();
     }
     _retitle(thread, trimmed);
+  }
+
+  /// Whether [summarizeTitle] has what it needs for [thread], without
+  /// opening a closed session (its history is read when asked).
+  bool canSummarizeTitle(AgentThread thread) {
+    if (titler == null) return false;
+    if (!thread.isOpen) return thread.id != null;
+    final session = thread.session;
+    return session.loadingHistory ? thread.id != null : hasAskedText(session);
   }
 
   /// A new title for [thread] by [titler], from what the user asked in it
@@ -6033,6 +6137,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final titler = this.titler;
     if (titler == null) return null;
     final session = thread.session;
+    if (session.loadingHistory) await _historyRead(session);
+    if (_disposed || !_threads.contains(thread)) return null;
     final text = askedText(session);
     if (text.isEmpty) return null;
     return titler(

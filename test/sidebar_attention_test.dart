@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/widgets/hover_scroll_text.dart';
+import 'package:baocode/chat/widgets/pixel_loader.dart';
 import 'package:baocode/chat/widgets/scroll_edge_fade.dart';
+import 'package:baocode/ide/ide_hover.dart' show ideHoverDelay;
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
@@ -15,7 +17,7 @@ import 'package:baocode/sidebar/sidebar_attention.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/workspace/workspace.dart';
 
-class _FakeKernel implements AgentKernel {
+class _FakeKernel implements AgentKernel, RunsBackgroundTasks {
   _FakeKernel(this.descriptor, {this.sessionId});
 
   @override
@@ -44,6 +46,15 @@ class _FakeKernel implements AgentKernel {
   void answer(String requestId, InteractionAnswer answer) {}
 
   @override
+  void stopTask(String taskId) {}
+
+  @override
+  void moveToBackground(String toolUseId) {}
+
+  @override
+  bool get interruptStopsBackgroundTasks => false;
+
+  @override
   void cancel() {}
 
   @override
@@ -53,7 +64,7 @@ class _FakeKernel implements AgentKernel {
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void dispose() {
@@ -464,6 +475,204 @@ void main() {
     final expiredAt = active.lastCompletedAt!.add(const Duration(hours: 25));
     final expired = collectSidebarAttention(ws, now: expiredAt);
     expect(expired.entries, isEmpty);
+  });
+
+  testWidgets('a background command yields to unread replies and active agents '
+      'in the sidebar and folded project', (tester) async {
+    final env = _makeWorkspace([
+      SessionRecord(
+        id: 'dev',
+        title: 'Dev server',
+        cwd: '/tmp/app',
+        updatedAt: DateTime.now(),
+      ),
+      // Project headers fold only when there is more than one project.
+      SessionRecord(
+        id: 'other',
+        title: 'Other',
+        cwd: '/tmp/other',
+        updatedAt: DateTime.now(),
+      ),
+    ]);
+    final ws = env.workspace;
+    addTearDown(ws.dispose);
+    await tester.runAsync(ws.load);
+    final thread = _thread(ws, 'dev')..session;
+    final kernel = env.kernels['dev']!;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Sidebar(workspace: ws, onCollapse: () {}),
+      ),
+    );
+    KernelTask task(KernelTaskKind kind) => KernelTask(
+      id: kind.name,
+      description: kind.name,
+      kind: kind,
+      status: CommandStatus.running,
+      startedAt: DateTime(2026),
+    );
+    final command = task(KernelTaskKind.command);
+    final agent = task(KernelTaskKind.agent);
+    final spinner = _inSidebar(find.byType(PixelLoader));
+    final terminal = _inSidebar(find.byIcon(Codicons.terminal));
+
+    kernel
+      ..emit((seq) => TurnStarted(seq, 'start'))
+      ..emit((seq) => TasksReported(seq, [command]))
+      ..emit((seq) => TurnEnded(seq, 'start'));
+    await tester.pump();
+    expect(thread.shownStatus, ThreadStatus.running);
+    expect(spinner, findsNothing);
+    expect(terminal, findsNothing);
+    expect(
+      _inSidebar(
+        find.byWidgetPredicate(
+          (w) => w is StatusIndicator && w.status == ThreadStatus.unread,
+        ),
+      ),
+      findsOneWidget,
+    );
+
+    expect(collectSidebarAttention(ws).hasUnread, isTrue);
+    ws.markAllUnreadSeen();
+    await tester.pump();
+    expect(terminal, findsOneWidget);
+    final read = collectSidebarAttention(ws);
+    expect(read.hasUnread, isFalse);
+    expect(read.projects.first.activity, ThreadIndicator.command);
+
+    // No nested hover card on the leading terminal icon; the row-level hover
+    // over the title reports "Background command running" cleanly once.
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.addPointer(location: Offset.zero);
+    await mouse.moveTo(tester.getCenter(terminal));
+    await tester.pump(ideHoverDelay + const Duration(milliseconds: 50));
+    expect(find.text('Background command running'), findsNothing);
+    await mouse.moveTo(tester.getCenter(_inSidebar(find.text('Dev server'))));
+    await tester.pump(ideHoverDelay + const Duration(milliseconds: 50));
+    expect(find.textContaining('Background command running'), findsOneWidget);
+    await mouse.moveTo(Offset.zero);
+    await tester.pump(const Duration(milliseconds: 200));
+
+    ws.select(thread);
+    kernel.emit((seq) => TurnStarted(seq, 'again'));
+    await tester.pump();
+    expect(spinner, findsOneWidget);
+    expect(terminal, findsNothing);
+
+    kernel.emit(
+      (seq) => InteractionRequested(
+        seq,
+        const ApprovalRequest(id: 'run', title: 'Run', toolName: 'Bash'),
+      ),
+    );
+    await tester.pump();
+    expect(thread.indicator, ThreadIndicator.needsInput);
+    expect(spinner, findsNothing);
+    expect(terminal, findsNothing);
+
+    kernel
+      ..emit((seq) => InteractionResolved(seq, 'run'))
+      ..emit((seq) => TasksReported(seq, [command, agent]))
+      ..emit((seq) => TurnEnded(seq, 'again'));
+    await tester.pump();
+    expect(spinner, findsOneWidget);
+    expect(terminal, findsNothing);
+
+    await tester.tap(_inSidebar(find.text('app')));
+    await tester.pump();
+    expect(_inSidebar(find.text('Dev server')), findsNothing);
+    expect(spinner, findsOneWidget);
+    kernel.emit((seq) => TasksReported(seq, [command]));
+    await tester.pump();
+    expect(spinner, findsNothing);
+    expect(terminal, findsOneWidget);
+
+    // A change in task kind alone must refresh the header.
+    kernel.emit((seq) => TasksReported(seq, [task(KernelTaskKind.other)]));
+    await tester.pump();
+    expect(spinner, findsOneWidget);
+    expect(terminal, findsNothing);
+
+    kernel.emit((seq) => TasksReported(seq, []));
+    await tester.pump();
+    expect(terminal, findsNothing);
+    expect(spinner, findsNothing);
+  });
+
+  test('background-command unread uses unread rank/timestamp and projectActivity prefers running over command', () async {
+    final now = DateTime.now();
+    final env = _makeWorkspace([
+      SessionRecord(
+        id: 'cmd-unread',
+        title: 'Dev server unread',
+        cwd: '/tmp/proj',
+        updatedAt: now.subtract(const Duration(hours: 2)),
+      ),
+      SessionRecord(
+        id: 'active-agent',
+        title: 'Active agent',
+        cwd: '/tmp/proj',
+        updatedAt: now.subtract(const Duration(minutes: 1)),
+      ),
+    ]);
+    final ws = env.workspace;
+    addTearDown(ws.dispose);
+    await ws.load();
+
+    final cmdThread = _thread(ws, 'cmd-unread')..session;
+    final activeThread = _thread(ws, 'active-agent')..session;
+    final cmdKernel = env.kernels['cmd-unread']!;
+    final activeKernel = env.kernels['active-agent']!;
+
+    final command = KernelTask(
+      id: 'dev',
+      description: 'npm run dev',
+      kind: KernelTaskKind.command,
+      status: CommandStatus.running,
+      startedAt: now.subtract(const Duration(hours: 1)),
+    );
+
+    // Background-command thread finishes a turn while unselected (unread),
+    // while activeThread is actively streaming.
+    ws.select(activeThread);
+    cmdKernel
+      ..emit((seq) => TurnStarted(seq, 'c1'))
+      ..emit((seq) => TasksReported(seq, [command]))
+      ..emit((seq) => TurnEnded(seq, 'c1'));
+    activeKernel.emit((seq) => TurnStarted(seq, 'a1'));
+    await Future<void>.delayed(Duration.zero);
+
+    final snap1 = collectSidebarAttention(ws, now: DateTime.now());
+    expect(snap1.entries.map((e) => e.thread.id), [
+      'cmd-unread',
+      'active-agent',
+    ]);
+    final unreadEntry = snap1.entries.first;
+    expect(unreadEntry.bucket, AttentionBucket.unread);
+    expect(unreadEntry.reason, AttentionReason.unread);
+    expect(unreadEntry.at, cmdThread.lastCompletedAt);
+    expect(unreadEntry.score, greaterThan(snap1.entries.last.score));
+    expect(snap1.projects.single.badge, ThreadStatus.unread);
+    expect(snap1.projects.single.activity, ThreadIndicator.running);
+
+    // Mark unread seen: cmdThread becomes command-only running, while
+    // activeThread is still actively running -> projectActivity stays running.
+    ws.markAllUnreadSeen();
+    final snap2 = collectSidebarAttention(ws, now: DateTime.now());
+    expect(snap2.hasUnread, isFalse);
+    expect(snap2.projects.single.badge, isNull);
+    expect(snap2.projects.single.activity, ThreadIndicator.running);
+
+    // Stop activeThread (already selected, so idle) -> only background
+    // command remains -> projectActivity degrades cleanly to command.
+    activeKernel.emit((seq) => TurnEnded(seq, 'a1'));
+    await Future<void>.delayed(Duration.zero);
+    final snap3 = collectSidebarAttention(ws, now: DateTime.now());
+    expect(snap3.projects.single.badge, isNull);
+    expect(snap3.projects.single.activity, ThreadIndicator.command);
+    expect(cmdThread.indicator, ThreadIndicator.command);
   });
 
   testWidgets(
@@ -907,7 +1116,9 @@ void main() {
       bool isSelected(Finder chip) =>
           tester
               .widget<Semantics>(
-                find.descendant(of: chip, matching: find.byType(Semantics)).first,
+                find
+                    .descendant(of: chip, matching: find.byType(Semantics))
+                    .first,
               )
               .properties
               .selected ==

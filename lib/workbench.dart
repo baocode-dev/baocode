@@ -123,6 +123,9 @@ import 'platform/local_paths.dart'
     if (dart.library.io) 'platform/local_paths_io.dart';
 import 'platform/open_requests.dart';
 import 'platform/shell_command.dart';
+import 'scheduler/builtin_scheduler.dart';
+import 'scheduler/schedules_view.dart';
+import 'scheduler/task_scheduler_service.dart';
 import 'search/conversation_search.dart';
 import 'search/search_palette.dart';
 import 'settings/app_settings.dart';
@@ -225,6 +228,7 @@ class Workbench extends StatefulWidget {
     this.settings,
     this.conversations = const NoConversationSearch(),
     this.customizations,
+    this.scheduler,
     this.windows,
     this.window,
   });
@@ -270,6 +274,10 @@ class Workbench extends StatefulWidget {
   /// Claude Code's customizations, shown by the sidebar's Customize; no
   /// Customize without them.
   final CustomizationStore? customizations;
+
+  /// Optional built-in scheduler override (defaults to
+  /// [BuiltinScheduler.current]'s service when running on desktop).
+  final TaskSchedulerService? scheduler;
 
   /// What the settings dialog shows; without it, only what needs nothing
   /// more (e.g. under test).
@@ -1555,6 +1563,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ChatCommandIds.searchAgents: _searchAgents,
       ChatCommandIds.search: () => unawaited(_openPalette()),
       if (widget.customizations != null) _pluginsCommand: _showPlugins,
+      if (_effectiveScheduler != null) _schedulesCommand: _showSchedules,
       if (widget.customizations != null) _customizeCommand: _showCustomize,
       if (StashController.current != null) _stashCommand: _showStash,
       if (current != null) ...{
@@ -1840,6 +1849,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// Plugins' command, for the palette.
   static const _pluginsCommand = 'baocode.chat.plugins';
 
+  /// Schedules' command, for the palette.
+  static const _schedulesCommand = 'baocode.chat.schedules';
+
   /// Customize's command, for the palette.
   static const _customizeCommand = 'baocode.chat.customize';
 
@@ -1852,6 +1864,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   bool _pluginsOpen = false;
   String? _selectedPluginId;
   final GlobalKey<PluginsViewState> _pluginsKey = GlobalKey();
+
+  /// The built-in task scheduler shows in place of the chat.
+  bool _schedulesOpen = false;
+
+  TaskSchedulerService? get _effectiveScheduler =>
+      widget.scheduler ?? BuiltinScheduler.current?.service;
 
   /// The customizations of each remote host the sidebar has been on.
   final Map<String, CustomizationStore> _hostCustomizations = {};
@@ -1870,6 +1888,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       _customizing = true;
       _stashing = false;
       _pluginsOpen = false;
+      _schedulesOpen = false;
       if (kind != null) _customizeKind = kind;
     });
   }
@@ -1883,7 +1902,20 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       _pluginsOpen = true;
       _customizing = false;
       _stashing = false;
+      _schedulesOpen = false;
       _selectedPluginId = pluginId;
+    });
+  }
+
+  /// Shows the built-in task scheduler in place of the chat.
+  void _showSchedules() {
+    if (_effectiveScheduler == null) return;
+    _closeDrawer();
+    setState(() {
+      _schedulesOpen = true;
+      _pluginsOpen = false;
+      _customizing = false;
+      _stashing = false;
     });
   }
 
@@ -1916,10 +1948,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _focusChat(thread);
   }
 
-  /// The conversations show again, in place of Plugins, Customize or the stashes.
+  /// The conversations show again, in place of Plugins, Schedules, Customize or
+  /// the stashes.
   void _closeCustomize() {
-    if (_customizing || _stashing || _pluginsOpen) {
-      setState(() => _customizing = _stashing = _pluginsOpen = false);
+    if (_customizing || _stashing || _pluginsOpen || _schedulesOpen) {
+      setState(
+        () => _customizing = _stashing = _pluginsOpen = _schedulesOpen = false,
+      );
     }
   }
 
@@ -1934,7 +1969,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   final GlobalKey<StashViewState> _stashKey = GlobalKey();
 
   /// Something shows in place of the conversations.
-  bool get _replacingChat => _customizing || _stashing || _pluginsOpen;
+  bool get _replacingChat =>
+      _customizing || _stashing || _pluginsOpen || _schedulesOpen;
 
   /// Shows the stashes, [id]'s if given.
   void _showStash([int? id]) {
@@ -1945,6 +1981,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       _stashing = true;
       _customizing = false;
       _pluginsOpen = false;
+      _schedulesOpen = false;
       _stashShown = id;
     });
   }
@@ -2058,6 +2095,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         id: id,
         label: switch (id) {
           _pluginsCommand => l10n.sidebarPlugins,
+          _schedulesCommand => l10n.sidebarSchedules,
           _customizeCommand => l10n.sidebarCustomize,
           _ => localizedCommandLabel(l10n, id, commandCatalog[id]?.title ?? id),
         },
@@ -2070,6 +2108,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     return [
       ?action(ChatCommandIds.newChat, Codicons.add),
       ?action(_pluginsCommand, Codicons.extensions),
+      ?action(_schedulesCommand, Codicons.clock),
       ?action(_customizeCommand, Codicons.plug),
       ?action(openSettingsCommandId, Codicons.settingsGear),
       ?action(openKeybindingsCommandId, Codicons.keyboard),
@@ -3989,6 +4028,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           ? null
           : () => _pluginsOpen ? _closeCustomize() : _showPlugins(),
       pluginsOpen: _pluginsOpen,
+      onSchedules: agent != null || _effectiveScheduler == null
+          ? null
+          : () => _schedulesOpen ? _closeCustomize() : _showSchedules(),
+      schedulesOpen: _schedulesOpen,
       onCustomize: agent != null || widget.customizations == null
           ? null
           : () => _customizing ? _closeCustomize() : _showCustomize(),
@@ -5429,6 +5472,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         return _footless(_buildPlugins(store, showToggle: showToggle));
       }
     }
+    if (_schedulesOpen) {
+      if (_effectiveScheduler case final scheduler?) {
+        return _footless(_buildSchedules(scheduler, showToggle: showToggle));
+      }
+    }
     if (_stashing) {
       if (StashController.current case final stash?) {
         return _footless(_buildStash(stash, showToggle: showToggle));
@@ -5536,6 +5584,21 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       island: AppColors.conversationSurface,
     );
   }
+
+  /// Schedules, in place of the conversations, under the window's title bar.
+  Widget _buildSchedules(
+    TaskSchedulerService scheduler, {
+    required bool showToggle,
+  }) => SchedulesView(
+    scheduler: scheduler,
+    workspace: _workspace,
+    onClose: _closeCustomize,
+    onOpenAgent: _openAgent,
+    showTitleBar: false,
+    leading: null,
+    titleBarInset: 12.0,
+    island: AppColors.conversationSurface,
+  );
 
   /// An agent from the sidebar, or a pane's title bar, released over the
   /// conversations.
@@ -5805,7 +5868,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         title: thread.localizedTitle(context.l10n),
         autofocus: thread.session.itemCount == 0,
         onRename: (title) => _workspace.rename(thread, title),
-        onSummarizeTitle: () => _workspace.summarizeTitle(thread),
+        onSummarizeTitle: _workspace.canSummarizeTitle(thread)
+            ? () => _workspace.summarizeTitle(thread)
+            : null,
         // Those under it as tabs in place of its title, where they show so.
         titleTabs: !embedded && _workspace.paneTabs && under.isNotEmpty
             ? _paneTabStrip(thread, tabs, drag: draggable ? _drag : null)

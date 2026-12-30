@@ -323,7 +323,7 @@ class _FakeModelKernel
   @override
   void prepare() {}
   @override
-  void release() {}
+  void release({bool force = false}) {}
   @override
   void dispose() => closeEvents();
 }
@@ -943,7 +943,10 @@ void main() {
       final geminiRect = tester.getRect(find.text('Gemini Models'));
       final claudeRect = tester.getRect(find.text('Claude and GPT models'));
       final weeklyPctRect = tester.getRect(find.text('95%'));
-      expect((geminiRect.center.dy - weeklyPctRect.center.dy).abs(), lessThan(4.0));
+      expect(
+        (geminiRect.center.dy - weeklyPctRect.center.dy).abs(),
+        lessThan(4.0),
+      );
       expect(claudeRect.top, greaterThan(geminiRect.bottom));
 
       // Ultra-compact overall card height matching UsageRankList rows.

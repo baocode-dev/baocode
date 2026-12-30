@@ -81,7 +81,7 @@ class _HungPluginKernel with KernelEventSource implements AgentKernel {
   void restart() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void dispose() {
@@ -122,144 +122,138 @@ void main() {
     return completer.future.timeout(const Duration(seconds: 3));
   }
 
-  test(
-    'interrupt force-recycles hung plugin after cancelGrace and next turn succeeds on fresh plugin',
-    () async {
-      final created = <_HungPluginKernel>[];
-      final transport = await PluginClaudeTransport.start(
-        ClaudeLaunch(
-          cwd: tempDir.path,
-          resume: 'conv-stall-1',
-          pluginId: 'hung-plugin',
-        ),
+  test('interrupt force-recycles hung plugin after cancelGrace and next turn succeeds on fresh plugin', () async {
+    final created = <_HungPluginKernel>[];
+    final transport = await PluginClaudeTransport.start(
+      ClaudeLaunch(
+        cwd: tempDir.path,
+        resume: 'conv-stall-1',
         pluginId: 'hung-plugin',
-        label: 'Hung Plugin',
-        store: SessionStore(sessionId: 'conv-stall-1', cwd: tempDir.path),
-        cancelGrace: const Duration(milliseconds: 80),
-        createKernel: (_) {
-          final k = _HungPluginKernel(
-            ignoreCancel: true,
-            instanceIndex: created.length + 1,
-          );
-          created.add(k);
-          return k;
-        },
-      );
-      addTearDown(transport.close);
+      ),
+      pluginId: 'hung-plugin',
+      label: 'Hung Plugin',
+      store: SessionStore(sessionId: 'conv-stall-1', cwd: tempDir.path),
+      cancelGrace: const Duration(milliseconds: 80),
+      createKernel: (_) {
+        final k = _HungPluginKernel(
+          ignoreCancel: true,
+          instanceIndex: created.length + 1,
+        );
+        created.add(k);
+        return k;
+      },
+    );
+    addTearDown(transport.close);
 
-      final seen = <Map<String, Object?>>[];
-      final sub = transport.messages.listen(seen.add);
-      addTearDown(sub.cancel);
+    final seen = <Map<String, Object?>>[];
+    final sub = transport.messages.listen(seen.add);
+    addTearDown(sub.cancel);
 
-      // Start hung turn.
-      final firstResult = waitForResult(transport.messages, () {
-        transport.write({
-          'type': 'user',
-          'uuid': 'u-hang',
-          'message': {'role': 'user', 'content': 'HANG'},
-        });
-      });
-
-      // Wait until the hung plugin received the turn.
-      while (created.isEmpty || created.first.sentTurns.isEmpty) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
-
-      // Send interrupt: plugin ignores cancel(), so cancelGrace forces disposal and turn completion.
+    // Start hung turn.
+    final firstResult = waitForResult(transport.messages, () {
       transport.write({
-        'type': 'control_request',
-        'request_id': 'req-int-1',
-        'request': {'subtype': 'interrupt'},
+        'type': 'user',
+        'uuid': 'u-hang',
+        'message': {'role': 'user', 'content': 'HANG'},
       });
+    });
 
-      final res1 = await firstResult;
-      expect(res1['subtype'], 'error_during_execution');
-      expect(created.first.cancelCalled, isTrue);
-      expect(created.first.disposed, isTrue);
+    // Wait until the hung plugin received the turn.
+    while (created.isEmpty || created.first.sentTurns.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
 
-      // Follow-up turn creates a fresh plugin instance and completes normally.
-      final res2 = await waitForResult(transport.messages, () {
-        transport.write({
-          'type': 'user',
-          'uuid': 'u-ok',
-          'message': {'role': 'user', 'content': 'hello'},
-        });
+    // Send interrupt: plugin ignores cancel(), so cancelGrace forces disposal and turn completion.
+    transport.write({
+      'type': 'control_request',
+      'request_id': 'req-int-1',
+      'request': {'subtype': 'interrupt'},
+    });
+
+    final res1 = await firstResult;
+    expect(res1['subtype'], 'error_during_execution');
+    expect(created.first.cancelCalled, isTrue);
+    expect(created.first.disposed, isTrue);
+
+    // Follow-up turn creates a fresh plugin instance and completes normally.
+    final res2 = await waitForResult(transport.messages, () {
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-ok',
+        'message': {'role': 'user', 'content': 'hello'},
       });
-      expect(res2['subtype'], 'success');
-      expect(created, hasLength(2));
-      expect(created[1].disposed, isFalse);
-      expect(
-        seen.any(
-          (m) =>
-              m['type'] == 'assistant' &&
-              '${m['message']}'.contains('reply-2:hello'),
-        ),
-        isTrue,
-      );
-    },
-  );
+    });
+    expect(res2['subtype'], 'success');
+    expect(created, hasLength(2));
+    expect(created[1].disposed, isFalse);
+    expect(
+      seen.any(
+        (m) =>
+            m['type'] == 'assistant' &&
+            '${m['message']}'.contains('reply-2:hello'),
+      ),
+      isTrue,
+    );
+  });
 
-  test(
-    'responsive plugin cancel completes before cancelGrace without disposing plugin',
-    () async {
-      final created = <_HungPluginKernel>[];
-      final transport = await PluginClaudeTransport.start(
-        ClaudeLaunch(
-          cwd: tempDir.path,
-          resume: 'conv-stall-2',
-          pluginId: 'hung-plugin',
-        ),
+  test('responsive plugin cancel completes before cancelGrace without disposing plugin', () async {
+    final created = <_HungPluginKernel>[];
+    final transport = await PluginClaudeTransport.start(
+      ClaudeLaunch(
+        cwd: tempDir.path,
+        resume: 'conv-stall-2',
         pluginId: 'hung-plugin',
-        label: 'Hung Plugin',
-        store: SessionStore(sessionId: 'conv-stall-2', cwd: tempDir.path),
-        cancelGrace: const Duration(milliseconds: 150),
-        createKernel: (_) {
-          final k = _HungPluginKernel(
-            ignoreCancel: false,
-            instanceIndex: created.length + 1,
-          );
-          created.add(k);
-          return k;
-        },
-      );
-      addTearDown(transport.close);
+      ),
+      pluginId: 'hung-plugin',
+      label: 'Hung Plugin',
+      store: SessionStore(sessionId: 'conv-stall-2', cwd: tempDir.path),
+      cancelGrace: const Duration(milliseconds: 150),
+      createKernel: (_) {
+        final k = _HungPluginKernel(
+          ignoreCancel: false,
+          instanceIndex: created.length + 1,
+        );
+        created.add(k);
+        return k;
+      },
+    );
+    addTearDown(transport.close);
 
-      final firstResult = waitForResult(transport.messages, () {
-        transport.write({
-          'type': 'user',
-          'uuid': 'u-cancel-ok',
-          'message': {'role': 'user', 'content': 'HANG'},
-        });
-      });
-
-      while (created.isEmpty || created.first.sentTurns.isEmpty) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
-
+    final firstResult = waitForResult(transport.messages, () {
       transport.write({
-        'type': 'control_request',
-        'request_id': 'req-int-2',
-        'request': {'subtype': 'interrupt'},
+        'type': 'user',
+        'uuid': 'u-cancel-ok',
+        'message': {'role': 'user', 'content': 'HANG'},
       });
+    });
 
-      final res1 = await firstResult;
-      expect(res1['subtype'], 'error_during_execution');
+    while (created.isEmpty || created.first.sentTurns.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
 
-      // Wait past cancelGrace to verify timer was cancelled and plugin was NOT disposed.
-      await Future<void>.delayed(const Duration(milliseconds: 220));
-      expect(created, hasLength(1));
-      expect(created.first.disposed, isFalse);
+    transport.write({
+      'type': 'control_request',
+      'request_id': 'req-int-2',
+      'request': {'subtype': 'interrupt'},
+    });
 
-      // Next turn reuses the same warm plugin instance.
-      final res2 = await waitForResult(transport.messages, () {
-        transport.write({
-          'type': 'user',
-          'uuid': 'u-warm',
-          'message': {'role': 'user', 'content': 'still-warm'},
-        });
+    final res1 = await firstResult;
+    expect(res1['subtype'], 'error_during_execution');
+
+    // Wait past cancelGrace to verify timer was cancelled and plugin was NOT disposed.
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    expect(created, hasLength(1));
+    expect(created.first.disposed, isFalse);
+
+    // Next turn reuses the same warm plugin instance.
+    final res2 = await waitForResult(transport.messages, () {
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-warm',
+        'message': {'role': 'user', 'content': 'still-warm'},
       });
-      expect(res2['subtype'], 'success');
-      expect(created, hasLength(1));
-    },
-  );
+    });
+    expect(res2['subtype'], 'success');
+    expect(created, hasLength(1));
+  });
 }

@@ -976,8 +976,10 @@ class IdeGitService {
     );
   }
 
-  /// `git fetch <remote> [--tags]` for one remote, or `git fetch --all
-  /// [--tags]` for every remote (`git.fetch`/`git.fetchAll`).
+  /// `git fetch --prune <remote> [--tags]` for one remote, or `git fetch
+  /// --prune --all [--tags]` for every remote
+  /// (`git.fetch`/`git.fetchAll`). Pruning drops remote branches deleted on
+  /// the remote.
   ///
   /// When [nonInteractive] is true (background auto-fetch), disables GUI
   /// credential managers and askpass prompts in addition to terminal prompts so
@@ -997,6 +999,7 @@ class IdeGitService {
           'core.askPass=',
         ],
         'fetch',
+        '--prune',
         ?remote,
         if (remote == null) '--all',
         if (tags) '--tags',

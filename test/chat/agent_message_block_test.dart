@@ -185,8 +185,7 @@ void main() {
           AgentMessageCard(
             agent: '代码库调研员',
             sentAt: sentAt,
-            text:
-                '## 调研结论\n全局 `toRaw(` 命中 4 处，仅 `styles-helper.ts:310` 存在风险。\n\n第二段补充细节。',
+            text: '## 调研结论\n全局 `toRaw(` 命中 4 处，仅 `styles-helper.ts:310` 存在风险。\n\n第二段补充细节。',
           ),
           kernelId: 'codex',
           locale: const Locale('zh'),
@@ -251,84 +250,74 @@ void main() {
     },
   );
 
-  test(
-    'ChatSession streams native transcript items directly without hidden projection drift',
-    () async {
-      late _DummyKernel kernel;
-      late final KernelDescriptor descriptor;
-      descriptor = KernelDescriptor(
-        id: 'claude-code',
-        label: 'Claude Code',
-        icon: Icons.auto_awesome_rounded,
-        description: '',
-        create: (_) => kernel = _DummyKernel(descriptor),
-      );
-      final session = ChatSession(
-        kernel: descriptor,
-        kernels: [descriptor],
-        kernelContext: const KernelContext(cwd: '/workspace/baocode'),
-        historyCount: 0,
-        orchestratorHost: NoopOrchestratorHostDelegate(),
-        orchestratorBoardStore: OrchestratorBoardStore(
-          storage: MemoryOrchestratorBoardStorage(),
-        ),
-      );
-      addTearDown(session.dispose);
+  test('ChatSession streams native transcript items directly without hidden projection drift', () async {
+    late _DummyKernel kernel;
+    late final KernelDescriptor descriptor;
+    descriptor = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      create: (_) => kernel = _DummyKernel(descriptor),
+    );
+    final session = ChatSession(
+      kernel: descriptor,
+      kernels: [descriptor],
+      kernelContext: const KernelContext(cwd: '/workspace/baocode'),
+      historyCount: 0,
+      orchestratorHost: NoopOrchestratorHostDelegate(),
+      orchestratorBoardStore: OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      ),
+    );
+    addTearDown(session.dispose);
 
-      session.enterOrchestratorMode();
+    session.enterOrchestratorMode();
 
-      kernel.emitItem(
-        'agent-msg-1',
-        const UserMessageItem(
-          text: '已完成接口核对',
-          fromAgent: '后端',
-          fromSession: 'worker-be-1',
-        ),
-      );
-      await Future<void>.delayed(Duration.zero);
+    kernel.emitItem(
+      'agent-msg-1',
+      const UserMessageItem(
+        text: '已完成接口核对',
+        fromAgent: '后端',
+        fromSession: 'worker-be-1',
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
 
-      final items = [
-        for (var i = 0; i < session.itemCount; i++) session.itemAt(i),
-      ];
-      expect(items.whereType<UserMessageItem>(), hasLength(1));
-      expect(items.whereType<UserMessageItem>().single.fromAgent, '后端');
-    },
-  );
+    final items = [
+      for (var i = 0; i < session.itemCount; i++) session.itemAt(i),
+    ];
+    expect(items.whereType<UserMessageItem>(), hasLength(1));
+    expect(items.whereType<UserMessageItem>().single.fromAgent, '后端');
+  });
 
-  test(
-    'OrchestratorRuntimeRegistry resolves bound worker memberName by live sessionId',
-    () {
-      final runtime = OrchestratorRuntime(
-        boardStore: OrchestratorBoardStore(
-          storage: MemoryOrchestratorBoardStorage(),
-        ),
-      );
-      addTearDown(() {
-        OrchestratorRuntimeRegistry.unregister(runtime);
-        runtime.dispose();
-      });
-
-      OrchestratorRuntimeRegistry.bindWorkerSession(
-        runtime,
-        'live-worker-sid-42',
-        memberName: 'reviewer',
-        worktreePath: '/tmp/wt-reviewer',
-      );
-      expect(
-        OrchestratorRuntimeRegistry.resolveWorkerMemberName(
-          'live-worker-sid-42',
-        ),
-        'reviewer',
-      );
+  test('OrchestratorRuntimeRegistry resolves bound worker memberName by live sessionId', () {
+    final runtime = OrchestratorRuntime(
+      boardStore: OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      ),
+    );
+    addTearDown(() {
       OrchestratorRuntimeRegistry.unregister(runtime);
-      expect(
-        OrchestratorRuntimeRegistry.resolveWorkerMemberName(
-          'live-worker-sid-42',
-        ),
-        isNull,
-      );
-    },
-  );
+      runtime.dispose();
+    });
+
+    OrchestratorRuntimeRegistry.bindWorkerSession(
+      runtime,
+      'live-worker-sid-42',
+      memberName: 'reviewer',
+      worktreePath: '/tmp/wt-reviewer',
+    );
+    expect(
+      OrchestratorRuntimeRegistry.resolveWorkerMemberName('live-worker-sid-42'),
+      'reviewer',
+    );
+    OrchestratorRuntimeRegistry.unregister(runtime);
+    expect(
+      OrchestratorRuntimeRegistry.resolveWorkerMemberName('live-worker-sid-42'),
+      isNull,
+    );
+  });
 
   group('ChatKernelAvatar & ChatKernelScope resolution', () {
     testWidgets(
@@ -378,10 +367,7 @@ void main() {
                   kernelId: 'mystery-custom-engine',
                   outbound: false,
                 ),
-                ChatKernelAvatar(
-                  key: ValueKey('null-scope'),
-                  outbound: false,
-                ),
+                ChatKernelAvatar(key: ValueKey('null-scope'), outbound: false),
               ],
             ),
             kernelId: null,
@@ -473,10 +459,7 @@ void main() {
         );
         addTearDown(session.dispose);
 
-        expect(
-          ChatHistoryView.resolveSessionKernelId(session),
-          'antigravity',
-        );
+        expect(ChatHistoryView.resolveSessionKernelId(session), 'antigravity');
 
         session.setSwarmForTest(
           const SwarmSnapshot(
@@ -555,18 +538,12 @@ void main() {
             input: {'name': 'core-bus'},
           ),
         );
-        kernel.emitItem(
-          'p1',
-          const AssistantTextItem('汇总完成，准备进入下一阶段。'),
-        );
+        kernel.emitItem('p1', const AssistantTextItem('汇总完成，准备进入下一阶段。'));
         kernel.emitItem(
           'm5',
           const UserMessageItem(text: '收到，准备收尾', fromAgent: '@core-bus'),
         );
-        kernel.emitItem(
-          'p2',
-          const AssistantTextItem('全部完成。'),
-        );
+        kernel.emitItem('p2', const AssistantTextItem('全部完成。'));
         await tester.pumpWidget(
           MaterialApp(
             locale: const Locale('zh'),
@@ -604,7 +581,9 @@ void main() {
         );
         final firstProseRect = tester.getRect(find.byType(AssistantText).first);
         final firstFooterRect = tester.getRect(find.byType(TurnFooter).first);
-        final secondProseRect = tester.getRect(find.byType(AssistantText).at(1));
+        final secondProseRect = tester.getRect(
+          find.byType(AssistantText).at(1),
+        );
         final firstVerbLeft = tester
             .getRect(
               find.descendant(
@@ -617,7 +596,10 @@ void main() {
         expect((firstCardRect.left - firstProseRect.left).abs(), lessThan(0.5));
         expect((secondCardRect.top - firstCardRect.bottom).abs(), lessThan(1));
         expect((sessionRect.top - fourthCardRect.bottom).abs(), lessThan(1));
-        expect((firstProseRect.top - sessionRect.bottom - 10).abs(), lessThan(1));
+        expect(
+          (firstProseRect.top - sessionRect.bottom - 10).abs(),
+          lessThan(1),
+        );
         expect(
           (fifthCardRect.top - firstFooterRect.bottom - 10).abs(),
           lessThan(1),
@@ -963,18 +945,9 @@ void main() {
           ),
         );
 
-        expect(
-          find.text('已读取蜂群消息板 #10+', findRichText: true),
-          findsOneWidget,
-        );
-        expect(
-          find.text('已查看蜂群状态', findRichText: true),
-          findsOneWidget,
-        );
-        expect(
-          find.text('已等待蜂群消息 #11+', findRichText: true),
-          findsOneWidget,
-        );
+        expect(find.text('已读取蜂群消息板 #10+', findRichText: true), findsOneWidget);
+        expect(find.text('已查看蜂群状态', findRichText: true), findsOneWidget);
+        expect(find.text('已等待蜂群消息 #11+', findRichText: true), findsOneWidget);
       },
     );
 
@@ -1066,30 +1039,15 @@ void main() {
           [stopTaskIcon],
         );
 
-        expect(
-          find.text('已读取消息板 #5+', findRichText: true),
-          findsOneWidget,
-        );
-        expect(
-          find.text('已查看团队状态', findRichText: true),
-          findsOneWidget,
-        );
-        expect(
-          find.text('已暂停 workers', findRichText: true),
-          findsOneWidget,
-        );
-        expect(
-          find.text('已恢复 worker-1', findRichText: true),
-          findsOneWidget,
-        );
+        expect(find.text('已读取消息板 #5+', findRichText: true), findsOneWidget);
+        expect(find.text('已查看团队状态', findRichText: true), findsOneWidget);
+        expect(find.text('已暂停 workers', findRichText: true), findsOneWidget);
+        expect(find.text('已恢复 worker-1', findRichText: true), findsOneWidget);
         expect(
           find.text('已切换成员模型 worker-1 → gpt-5.4-codex', findRichText: true),
           findsOneWidget,
         );
-        expect(
-          find.text('已停止成员 worker-1', findRichText: true),
-          findsOneWidget,
-        );
+        expect(find.text('已停止成员 worker-1', findRichText: true), findsOneWidget);
       },
     );
 
@@ -1145,9 +1103,7 @@ void main() {
     testWidgets(
       'AgentMessageCard prefers authoritative rosterKernel over linkedModel display label and AgentMessageBlock never overflows in narrow panes',
       (tester) async {
-        final links = _FakeSessionLinkHost(const {
-          'sid-agy': 'Gemini 4 Neon',
-        });
+        final links = _FakeSessionLinkHost(const {'sid-agy': 'Gemini 4 Neon'});
 
         await tester.pumpWidget(
           wrap(
@@ -1243,7 +1199,7 @@ class _DummyKernel implements AgentKernel {
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void dispose() {

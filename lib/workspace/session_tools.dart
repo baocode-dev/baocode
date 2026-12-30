@@ -120,6 +120,12 @@ abstract final class SessionTools {
   /// What was sent lately, by whom to whom: the same task not sent twice.
   static final Map<(String?, String), (String, DateTime)> _sent = {};
 
+  /// Delay before an idle background `session_new` conversation with no
+  /// attached UI view (`hasView == false`) automatically releases its kernel
+  /// runtime to reclaim memory and MCP child processes (overridable in tests).
+  @visibleForTesting
+  static Duration backgroundIdleReleaseDelay = const Duration(seconds: 60);
+
   /// Worktrees created via `session_new`, by thread, for `session_merge`.
   static final Map<AgentThread, ({String path, String branch})> _worktrees =
       Map.identity();
@@ -299,7 +305,7 @@ abstract final class SessionTools {
     for (final MapEntry(key: refId, value: refTitle) in refs.entries) {
       AgentThread? target;
       for (final thread in workspace.threads) {
-        if (_idsOf(thread).contains(refId)) {
+        if (_threadMatchesId(thread, refId)) {
           target = thread;
           break;
         }
@@ -564,7 +570,7 @@ abstract final class SessionTools {
 
     AgentThread? findThreadById(String candidate) {
       for (final thread in workspace.threads) {
-        if (_idsOf(thread).contains(candidate)) {
+        if (_threadMatchesId(thread, candidate)) {
           return thread;
         }
       }
@@ -1152,6 +1158,7 @@ abstract final class SessionTools {
                 : '$worktreeNote\n\n$text',
             extraNote: handAsGoal ? worktreeNote : null,
           );
+          _reports?.trackBackgroundSession(thread);
           return [
             'Started: ${idOf(thread)} in ${project.name}'
                 '${switch (_modelOf(thread)) {
@@ -1802,6 +1809,13 @@ abstract final class SessionTools {
   /// from run to run), else the one it goes by until then.
   static String idOf(AgentThread thread) => thread.id ?? BotTools.idOf(thread);
 
+  static bool _threadMatchesId(AgentThread thread, String id) {
+    if (id.isEmpty) return false;
+    if (thread.id == id) return true;
+    if (BotTools.idOf(thread) == id) return true;
+    return BotTools.syntheticAliasOf(thread) == id;
+  }
+
   static Iterable<String> _idsOf(AgentThread thread) sync* {
     final primary = thread.id;
     if (primary != null && primary.isNotEmpty) yield primary;
@@ -1845,7 +1859,7 @@ abstract final class SessionTools {
 
     // Tier 1: Exact ID match (including synthetic new-* aliases).
     for (final thread in list) {
-      if (_idsOf(thread).contains(query)) return thread;
+      if (_threadMatchesId(thread, query)) return thread;
     }
 
     final lower = query.toLowerCase();
@@ -1937,8 +1951,9 @@ abstract final class SessionTools {
   /// The conversation [id] names ([idOf], the one it went by before its
   /// session started, or an orchestrator short name); null for none.
   static AgentThread? threadOf(Workspace workspace, String id) {
+    if (id.isEmpty) return null;
     for (final thread in workspace.threads) {
-      if (_idsOf(thread).contains(id)) return thread;
+      if (_threadMatchesId(thread, id)) return thread;
     }
     final bridge = orchestratorBridge;
     if (bridge != null) {
@@ -1947,7 +1962,7 @@ abstract final class SessionTools {
           bridge.resolveMemberSessionId(null, id);
       if (resolved != null && resolved != id) {
         for (final thread in workspace.threads) {
-          if (_idsOf(thread).contains(resolved)) {
+          if (_threadMatchesId(thread, resolved)) {
             return thread;
           }
         }
@@ -1956,29 +1971,49 @@ abstract final class SessionTools {
     return null;
   }
 
+  /// The child or peer conversation id referenced by [item] for the handed-work
+  /// strip (`session_new`, `session_send`, or `<agent-message>`), or `null` if
+  /// [item] carries no handed reference.
+  static String? handedIdOf(ChatItem item) => switch (item) {
+    ToolCallItem(tool: 'session_new', :final output?) => _started.firstMatch(
+      output,
+    )?[1],
+    ToolCallItem(tool: 'session_send', :final input) =>
+      switch (input['session']) {
+        final String id => id,
+        _ => null,
+      },
+    UserMessageItem(fromSession: final id?) => id,
+    _ => null,
+  };
+
+  /// Whether [item] is an in-flight `session_new` or `session_send` call whose
+  /// handed session id has not arrived yet and may populate in place without
+  /// changing [ChatSession.itemCount].
+  static bool isPendingHandedItem(ChatItem item) =>
+      item is ToolCallItem &&
+      handedIdOf(item) == null &&
+      ((item.tool == 'session_new' && item.output == null) ||
+          (item.tool == 'session_send' && item.status == ToolStatus.running));
+
   /// The conversations [session] handed work to (session_new,
   /// session_send) or heard from, in the order it first did: as its steps
   /// and messages say, from run to run.
   static List<AgentThread> handedFrom(
     ChatSession session,
-    Workspace workspace,
-  ) {
+    Workspace workspace, {
+    AgentThread? Function(String id)? lookup,
+  }) {
     final ids = <String>{};
     for (var i = 0; i < session.itemCount; i++) {
-      switch (session.itemAt(i)) {
-        case ToolCallItem(tool: 'session_new', :final output?):
-          if (_started.firstMatch(output)?[1] case final id?) ids.add(id);
-        case ToolCallItem(tool: 'session_send', :final input):
-          if (input['session'] case final String id) ids.add(id);
-        case UserMessageItem(fromSession: final id?):
-          ids.add(id);
-        default:
-      }
+      if (handedIdOf(session.itemAt(i)) case final id?) ids.add(id);
     }
+    if (ids.isEmpty) return const [];
+    final resolve = lookup ?? (String id) => threadOf(workspace, id);
+    final seen = Set<AgentThread>.identity();
     final threads = <AgentThread>[];
     for (final id in ids) {
-      if (threadOf(workspace, id) case final thread?
-          when !threads.contains(thread)) {
+      if (resolve(id) case final thread? when seen.add(thread)) {
         threads.add(thread);
       }
     }
@@ -2268,10 +2303,83 @@ class _Reports {
   final List<(String, AgentThread, ({String text, String note}))> _undelivered =
       [];
 
+  /// Non-orchestrator background conversations spawned via `session_new` that
+  /// should release their idle kernel runtime once out of view.
+  final Set<AgentThread> _backgroundOwned = Set.identity();
+  final Map<AgentThread, Timer> _idleReleaseTimers = Map.identity();
+  bool _disposed = false;
+
   void follow(String by, AgentThread thread) {
     (mine[by] ??= {}).add(thread);
     (_told[thread] ??= {}).add(by);
     _was[thread] = _State.sent;
+    _cancelBackgroundRelease(thread);
+  }
+
+  void trackBackgroundSession(AgentThread thread) {
+    if (_disposed || workspace.isOrchestratorWorkerThread(thread)) return;
+    _backgroundOwned.add(thread);
+    _cancelBackgroundRelease(thread);
+    _syncBackgroundIdleRelease(thread, workspace.threads.toSet());
+  }
+
+  void _cancelBackgroundRelease(AgentThread thread) {
+    _idleReleaseTimers.remove(thread)?.cancel();
+  }
+
+  void _syncBackgroundIdleRelease(
+    AgentThread thread,
+    Set<AgentThread> liveThreads,
+  ) {
+    if (_disposed ||
+        !liveThreads.contains(thread) ||
+        thread.archived ||
+        workspace.isOrchestratorWorkerThread(thread) ||
+        !thread.isOpen ||
+        thread.session.isDisposed) {
+      _cancelBackgroundRelease(thread);
+      _backgroundOwned.remove(thread);
+      return;
+    }
+    final session = thread.session;
+    final state = SessionTools._stateOf(thread);
+    final busyOrViewed =
+        state == _State.running ||
+        state == _State.sent ||
+        state == _State.waiting ||
+        session.pendingInteraction != null ||
+        session.hasView;
+    if (busyOrViewed) {
+      _cancelBackgroundRelease(thread);
+      return;
+    }
+    if (_idleReleaseTimers.containsKey(thread)) return;
+    _idleReleaseTimers[thread] = Timer(
+      SessionTools.backgroundIdleReleaseDelay,
+      () {
+        _idleReleaseTimers.remove(thread);
+        if (_disposed) return;
+        if (!workspace.threads.contains(thread) || thread.archived) {
+          _backgroundOwned.remove(thread);
+          return;
+        }
+        if (!thread.isOpen || thread.session.isDisposed) {
+          _backgroundOwned.remove(thread);
+          return;
+        }
+        final currentSession = thread.session;
+        final currentState = SessionTools._stateOf(thread);
+        if (currentSession.hasView ||
+            currentSession.isStreaming ||
+            currentSession.pendingInteraction != null ||
+            currentState == _State.running ||
+            currentState == _State.sent ||
+            currentState == _State.waiting) {
+          return;
+        }
+        currentSession.release();
+      },
+    );
   }
 
   void unfollow(String by, AgentThread thread) {
@@ -2300,6 +2408,8 @@ class _Reports {
 
   void unwatch(AgentThread thread) {
     _forget(thread);
+    _cancelBackgroundRelease(thread);
+    _backgroundOwned.remove(thread);
     _undelivered.removeWhere((report) => identical(report.$2, thread));
     for (final set in mine.values) {
       set.remove(thread);
@@ -2341,6 +2451,12 @@ class _Reports {
       }
     }
     if (_told.isNotEmpty) _look();
+    if (_backgroundOwned.isNotEmpty) {
+      final liveThreads = workspace.threads.toSet();
+      for (final thread in List.of(_backgroundOwned)) {
+        _syncBackgroundIdleRelease(thread, liveThreads);
+      }
+    }
     if (_undelivered.isNotEmpty) scheduleMicrotask(_deliver);
   }
 
@@ -2416,7 +2532,15 @@ class _Reports {
     }
   }
 
-  void dispose() => workspace.removeListener(_changed);
+  void dispose() {
+    _disposed = true;
+    for (final timer in _idleReleaseTimers.values) {
+      timer.cancel();
+    }
+    _idleReleaseTimers.clear();
+    _backgroundOwned.clear();
+    workspace.removeListener(_changed);
+  }
 }
 
 enum _CallerMatch { none, exact, prefix }

@@ -4540,10 +4540,9 @@ export class AgyTransport implements KernelSession {
       this.toldBriefSig = briefSignature(this.currentBrief);
     }
 
+    const sessionAcpMode = AgyTransport.acpModeFromSession(sessionInfo);
     this.currentAcpMode =
-      AgyTransport.acpModeFromSession(sessionInfo) ??
-      this.currentAcpMode ??
-      "default";
+      sessionAcpMode ?? (resumed ? null : (this.currentAcpMode ?? "default"));
     if (sessionInfo && this.model === null) {
       const options = Array.isArray(sessionInfo.configOptions)
         ? sessionInfo.configOptions

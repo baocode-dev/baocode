@@ -212,6 +212,7 @@ void main() {
         '-c',
         'core.askPass=',
         'fetch',
+        '--prune',
         'upstream',
       ]);
       expect(git.environments, isNotEmpty);

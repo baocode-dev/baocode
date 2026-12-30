@@ -620,7 +620,7 @@ class _DragChip extends StatelessWidget {
         children: [
           SizedBox(
             width: 14,
-            child: Center(child: StatusIndicator(thread.shownStatus)),
+            child: Center(child: StatusIndicator.from(thread.indicator)),
           ),
           const SizedBox(width: 6),
           Flexible(

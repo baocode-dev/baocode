@@ -48,6 +48,7 @@ class BackgroundTask {
   int? exitCode;
   DateTime? ended;
   Process? process;
+  WindowsChildJob? childJob;
 
   /// Whether it was started in the background, or sent there.
   bool backgrounded = true;
@@ -179,8 +180,13 @@ class TaskManager {
       environment: session.shellEnvironment,
       includeParentEnvironment: false,
     );
-    task.process = process;
-    trackManagedChildProcess(process.pid);
+    final childJob = WindowsChildJob.attach(process.pid);
+    if (childJob == null) {
+      trackManagedChildProcess(process.pid);
+    }
+    task
+      ..process = process
+      ..childJob = childJob;
     unawaited(process.stdin.close().catchError((_) {}));
     final sink = File(task.outputFile).openWrite(mode: FileMode.append);
     final output = ProcessOutput(process, sink.add, sink.add);
@@ -194,12 +200,14 @@ class TaskManager {
               killTree(
                 process.pid,
                 exited: process.exitCode.then<void>((_) {}),
+                childJob: childJob,
               ),
             );
           });
     unawaited(() async {
       final code = await process.exitCode;
       timer?.cancel();
+      childJob?.close();
       await output.ended();
       await sink.flush();
       await sink.close();
@@ -227,6 +235,7 @@ class TaskManager {
     );
     task
       ..process = command.process
+      ..childJob = command.childJob
       ..backgrounded = false;
     command.registered = task;
     _started(task);
@@ -251,7 +260,9 @@ class TaskManager {
         toolUseId: command.toolUseId,
         command: command.command,
       );
-      task.process = command.process;
+      task
+        ..process = command.process
+        ..childJob = command.childJob;
       command.background(task);
       _started(task);
     }
@@ -375,8 +386,13 @@ class TaskManager {
     task.status = TaskStatus.killed;
     task.cancel.cancel('stopped');
     if (task.process case final process?) {
-      await killTree(process.pid, exited: process.exitCode.then<void>((_) {}));
+      await killTree(
+        process.pid,
+        exited: process.exitCode.then<void>((_) {}),
+        childJob: task.childJob,
+      );
     }
+    task.childJob?.close();
     if (!task.isShell) finish(task, TaskStatus.killed);
     // A shell's end is noted when its process exits: soon after.
     await task.done.timeout(const Duration(seconds: 3), onTimeout: () {});
@@ -395,7 +411,9 @@ class TaskManager {
       await killTree(
         command.process.pid,
         exited: command.process.exitCode.then<void>((_) {}),
+        childJob: command.childJob,
       );
+      command.childJob?.close();
     }
   }
 }
@@ -408,9 +426,11 @@ class ForegroundCommand {
     required this.command,
     required this.description,
     required this.toolUseId,
+    this.childJob,
   });
 
   final Process process;
+  final WindowsChildJob? childJob;
   final String command;
   final String description;
   final String toolUseId;

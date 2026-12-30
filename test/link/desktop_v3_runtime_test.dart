@@ -3114,7 +3114,7 @@ class _RecordingV3Kernel implements AgentKernel, AcceptsImages {
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void dispose() {

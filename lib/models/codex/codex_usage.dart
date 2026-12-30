@@ -165,11 +165,17 @@ class CodexUsage {
         useCreditsAfterFiveHours && !limitReached && hasCredits;
     final full = [
       for (final window in windows)
-        if (limitReached ||
-            (window.usedPercent >= 100 &&
-                !(skipFiveHours && _isFiveHours(window))))
+        if (window.usedPercent >= 100 &&
+            !(skipFiveHours && _isFiveHours(window)))
           ?window.resetsAt,
     ];
+    // A server limit need not apply to every window. Fall back to all
+    // resets only when no exhausted window tells us when it resets.
+    if (full.isEmpty && limitReached) {
+      full.addAll(
+        windows.map((window) => window.resetsAt).whereType<DateTime>(),
+      );
+    }
     if (full.isEmpty) return null;
     return full.reduce((a, b) => a.isAfter(b) ? a : b);
   }

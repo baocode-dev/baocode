@@ -42,8 +42,9 @@ abstract interface class AgentKernel {
   void prepare();
 
   /// Frees what it holds while idle and out of view; it starts again when
-  /// next used.
-  void release();
+  /// next used. When [force] is true, tears down the runtime immediately even
+  /// while busy (e.g. a killed or paused background worker).
+  void release({bool force = false});
 
   void dispose();
 
@@ -640,11 +641,9 @@ mixin KernelEventSource {
       }
     } finally {
       _emitting = false;
-      if (_closing) {
-        _pendingEvents.clear();
-        if (!_events.isClosed) _events.close();
-      } else if (_events.isClosed) {
-        _pendingEvents.clear();
+      _pendingEvents.clear();
+      if (_closing && !_events.isClosed) {
+        _events.close();
       }
     }
   }

@@ -14,6 +14,7 @@ import 'package:super_sliver_list/super_sliver_list.dart';
 import '../base/smooth_scroll.dart';
 import '../diagnostics/frame_watch.dart';
 import '../ide/ide_commands.dart' show IdeKeybinding;
+import '../ide/ide_dialog.dart';
 import '../ide/ide_find_widget.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_menu.dart';
@@ -904,6 +905,150 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       from: UserPlace.computer,
       revertFiles: revertFiles,
     );
+  }
+
+  /// Rewinds the conversation to before the user message at [index],
+  /// without sending it; null where it cannot.
+  VoidCallback? _rewindAt(int index) {
+    if (!_feed.canEditMessages || index < 0 || index >= _feed.itemCount) {
+      return null;
+    }
+    final item = _feed.itemAt(index);
+    if (item is! UserMessageItem || item.queued || item.fromAgent != null) {
+      return null;
+    }
+    return () => unawaited(_rewindToMessage(index));
+  }
+
+  /// Resolves a previously snapshotted rewind target after an async dialog,
+  /// returning null if the message disappeared, changed, or became queued.
+  int? _resolveRewindTarget(
+    ChatSession feed, {
+    required int originalIndex,
+    required String? targetId,
+    required UserMessageItem snapshot,
+    required int userOrdinal,
+  }) {
+    bool matches(UserMessageItem item) =>
+        !item.queued &&
+        item.fromAgent == null &&
+        item.text == snapshot.text &&
+        listEquals(item.images, snapshot.images);
+
+    if (targetId != null) {
+      final at = feed.indexOfItem(targetId);
+      if (at == null || at < 0 || at >= feed.itemCount) return null;
+      final current = feed.itemAt(at);
+      return current is UserMessageItem && matches(current) ? at : null;
+    }
+    if (originalIndex < 0 ||
+        originalIndex >= feed.itemCount ||
+        feed.itemIdAt(originalIndex) != null) {
+      return null;
+    }
+    final current = feed.itemAt(originalIndex);
+    if (current is! UserMessageItem || !matches(current)) return null;
+    var ordinal = 0;
+    for (var i = 0; i < originalIndex; i++) {
+      if (feed.itemAt(i) is UserMessageItem) ordinal++;
+    }
+    return ordinal == userOrdinal ? originalIndex : null;
+  }
+
+  /// Rewinds the conversation to before the user message at [index]
+  /// without sending it: asks about the files and whether to go ahead,
+  /// drops it and everything after, and puts it back in the composer.
+  Future<void> _rewindToMessage(int index) async {
+    final feed = _feed;
+    if (feed is! ChatSession || _askingRewind || !feed.canEditMessages) return;
+    if (index < 0 || index >= feed.itemCount) return;
+    final initial = feed.itemAt(index);
+    if (initial is! UserMessageItem ||
+        initial.queued ||
+        initial.fromAgent != null) {
+      return;
+    }
+    final targetId = feed.itemIdAt(index);
+    var userOrdinal = 0;
+    if (targetId == null) {
+      for (var i = 0; i < index; i++) {
+        if (feed.itemAt(i) is UserMessageItem) userOrdinal++;
+      }
+    }
+    _askingRewind = true;
+    try {
+      final revertFiles = await askRewindFiles(
+        context,
+        () {
+          final at = _resolveRewindTarget(
+            feed,
+            originalIndex: index,
+            targetId: targetId,
+            snapshot: initial,
+            userOrdinal: userOrdinal,
+          );
+          return at == null ? Future.value(const []) : feed.rewindPlanAt(at);
+        },
+        sending: false,
+        confirm: (revert, hasFiles) async {
+          if (!mounted) return false;
+          final l10n = context.l10n;
+          final result = await showIdeInputDialog(
+            context,
+            message: l10n.rewindHereConfirmTitle,
+            detail: [
+              l10n.rewindHereConfirmDetail,
+              if (hasFiles)
+                revert ? l10n.rewindHereRevertFiles : l10n.rewindHereKeepFiles,
+            ].join('\n\n'),
+            buttons: [l10n.chatRewindToMessage],
+            type: IdeDialogType.question,
+          );
+          return result != null && result.button >= 0;
+        },
+      );
+      if (revertFiles == null || !mounted || !identical(_feed, feed)) return;
+      final resolved = _resolveRewindTarget(
+        feed,
+        originalIndex: index,
+        targetId: targetId,
+        snapshot: initial,
+        userOrdinal: userOrdinal,
+      );
+      final message = resolved == null
+          ? null
+          : await feed.rewindToMessage(resolved, rewindFiles: revertFiles);
+      if (message == null || resolved == null) {
+        if (mounted && identical(_feed, feed)) {
+          await showIdeDialog(
+            context,
+            type: IdeDialogType.warning,
+            message: context.l10n.rewindHereFailed,
+            buttons: const [],
+            cancel: context.l10n.commonOk,
+          );
+        }
+        return;
+      }
+      _editDrafts[feed]?.removeWhere((i, _) => i >= resolved);
+      if (_editDrafts[feed]?.isEmpty ?? false) _editDrafts[feed] = null;
+      if (mounted && identical(_feed, feed)) {
+        setState(() {
+          // Everything from the message on is gone; so are its steps.
+          _expanded.removeWhere((i, _) => i >= resolved);
+          _foldOpen.removeWhere((key, _) => key.$2 >= resolved);
+          _unfoldedTurns.clear();
+          if (_editingIndex case final editing? when editing >= resolved) {
+            feed.editing = null;
+            _editingIndex = _editingBaseline = _closingIndex = null;
+            _clearEditorScrollTracking();
+          }
+        });
+      }
+      feed.draft.restore(message.text, message.images);
+    } finally {
+      _askingRewind = false;
+    }
   }
 
   /// Under the status row of the turn under way, the last of all, whether
@@ -4332,6 +4477,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                           text: item.text,
                           images: item.images,
                           onEdit: () => _startEditing(index),
+                          onRewind: !item.queued && item.fromAgent == null
+                              ? _rewindAt(index)
+                              : null,
                         ),
                       ),
                     ),
@@ -4807,6 +4955,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         onToggle: () => _toggle(index),
         onEdit: item is UserMessageItem && item.fromAgent == null
             ? () => _startEditing(index)
+            : null,
+        onRewind:
+            item is UserMessageItem && !item.queued && item.fromAgent == null
+            ? _rewindAt(index)
             : null,
         onMoveToBackground: _feed.moveToBackgroundAt(index),
         onStop: _feed.stopAt(index),

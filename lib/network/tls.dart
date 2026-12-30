@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:bao_remote/local.dart' show runCommandOnProcessIsolate;
 import 'package:flutter/foundation.dart';
@@ -12,6 +13,22 @@ import 'package:path/path.dart' as p;
 
 import '../platform/data_dir.dart';
 import '../platform/shell_command_io.dart' show windowsPowerShell;
+
+/// Certificates loaded into [SecurityContext] per event-loop turn so building
+/// the context from hundreds of OS roots never stalls a UI frame.
+const _certBatchSize = 16;
+
+/// Test hook overriding OS root certificate discovery.
+@visibleForTesting
+Future<String> Function()? systemCertificatesProviderForTesting;
+
+/// Clears cached certificates and [SecurityContext] (for tests).
+@visibleForTesting
+void resetTlsCacheForTesting() {
+  _context = null;
+  _pem = null;
+  _certificatesFile = null;
+}
 
 /// What [error] was: Dart's own message says only that the handshake
 /// failed, its reason in the OS error it carries ("CERTIFICATE_VERIFY_FAILED:
@@ -31,19 +48,58 @@ String handshakeFailure(HandshakeException error) {
 /// trusts those, and an upstream whose certificate chains to one answers
 /// there; with the bundled roots alone it is refused, as if it had none
 /// (#393).
-Future<SecurityContext> upstreamSecurityContext() =>
-    _context ??= _buildContext();
+Future<SecurityContext> upstreamSecurityContext() {
+  final cached = _context;
+  if (cached != null) return cached;
+  late final Future<SecurityContext> pending;
+  pending = _buildContext().catchError((Object error, StackTrace stack) {
+    if (identical(_context, pending)) _context = null;
+    Error.throwWithStackTrace(error, stack);
+  });
+  return _context = pending;
+}
 
 Future<SecurityContext>? _context;
 
-Future<SecurityContext> _buildContext() async =>
-    contextTrusting(await systemCertificatesPem());
+Future<SecurityContext> _buildContext() async {
+  final pem = await systemCertificatesPem();
+  if (pem.isEmpty) return SecurityContext(withTrustedRoots: true);
+  // Extract, deduplicate, and UTF-8 encode PEM blocks off the UI isolate, then
+  // feed them to BoringSSL in short slices so hundreds of OS roots do not jank
+  // a frame.
+  final encoded = await Isolate.run(() => _encodeUniquePemCertificates(pem));
+  final context = SecurityContext(withTrustedRoots: true);
+  for (var i = 0; i < encoded.length; i++) {
+    try {
+      context.setTrustedCertificatesBytes(encoded[i]);
+    } on TlsException {
+      // Among the bundled ones already: it is trusted either way.
+    }
+    if ((i + 1) % _certBatchSize == 0 && i + 1 < encoded.length) {
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+  return context;
+}
+
+List<Uint8List> _encodeUniquePemCertificates(String pem) {
+  final seen = <String>{};
+  final encoded = <Uint8List>[];
+  for (final certificate in pemCertificates(pem)) {
+    if (seen.add(certificate)) {
+      encoded.add(utf8.encode(certificate));
+    }
+  }
+  return encoded;
+}
 
 /// Dart's bundled roots, and those [pem] holds.
 @visibleForTesting
 SecurityContext contextTrusting(String pem) {
   final context = SecurityContext(withTrustedRoots: true);
+  final seen = <String>{};
   for (final certificate in pemCertificates(pem)) {
+    if (!seen.add(certificate)) continue;
     try {
       context.setTrustedCertificatesBytes(utf8.encode(certificate));
     } on TlsException {
@@ -62,6 +118,9 @@ Future<String>? _pem;
 
 Future<String> _readSystemCertificates() async {
   try {
+    if (systemCertificatesProviderForTesting case final provider?) {
+      return await provider();
+    }
     if (Platform.isMacOS) return await _macOsCertificates();
     if (Platform.isWindows) return await _windowsCertificates();
     return await _linuxCertificates();
@@ -85,7 +144,7 @@ Future<String> _macOsCertificates() async {
   ];
   final pem = StringBuffer();
   for (final keychain in keychains) {
-    if (!File(keychain).existsSync()) continue;
+    if (!await File(keychain).exists()) continue;
     try {
       final result = await runCommandOnProcessIsolate('/usr/bin/security', [
         'find-certificate',
@@ -133,7 +192,7 @@ Future<String> _linuxCertificates() async {
     '/etc/pki/tls/certs/ca-bundle.crt',
     '/etc/ssl/cert.pem',
   ]) {
-    if (File(path).existsSync()) return readCertificateFile(path);
+    if (await File(path).exists()) return readCertificateFile(path);
   }
   return '';
 }
@@ -184,7 +243,7 @@ Future<String?> _writeCertificatesFile() async {
   try {
     final directory = Directory(p.join(DataDirectory.current.cacheDir, 'tls'));
     final file = File(p.join(directory.path, 'system-ca.pem'));
-    if (!file.existsSync() || await file.readAsString() != pem) {
+    if (!await file.exists() || await file.readAsString() != pem) {
       await directory.create(recursive: true);
       await writeFileAtomically(file, pem);
     }

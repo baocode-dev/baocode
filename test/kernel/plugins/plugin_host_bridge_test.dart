@@ -62,6 +62,18 @@ class _MockChannel implements PluginTransportChannel {
     }
   }
 
+  void sendError(Object id, int code, String message) {
+    if (!_stdout.isClosed) {
+      _stdout.add(
+        jsonEncode({
+          'jsonrpc': '2.0',
+          'id': id,
+          'error': {'code': code, 'message': message},
+        }),
+      );
+    }
+  }
+
   void sendNotification(String method, Object? params) {
     if (!_stdout.isClosed) {
       _stdout.add(
@@ -182,7 +194,7 @@ class _FakeUsageKernel
   void restart() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void dispose() => closeEvents();
@@ -3509,6 +3521,175 @@ void main() {
       expect(store.chain[2]['toolUseResult'], {
         'originalFile': 'HUGE_OLD_FILE_CONTENT',
       });
+    });
+
+    test('PluginKernel.release(force: true) disposes host session, resumes on '
+        'new generation, and isolates cancelled in-flight session/create', () async {
+      late _MockChannel channel;
+      final createParams = <Map<String, Object?>>[];
+      final disposeInstanceIds = <String>[];
+      final sendInstanceIds = <String>[];
+      final createGates = <String, Completer<void>>{};
+      final failingCreates = <String>{};
+      final proc = makeProcess((ch, msg) {
+        channel = ch;
+        final id = msg['id'];
+        if (id == null) return;
+        switch (msg['method']) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            final params = (msg['params'] as Map).cast<String, Object?>();
+            createParams.add(params);
+            final instId = params['instanceId']! as String;
+            final gate = createGates[instId];
+            if (gate != null) {
+              unawaited(
+                gate.future.then((_) {
+                  if (failingCreates.contains(instId)) {
+                    ch.sendError(id, -32000, 'stale create boom');
+                  } else {
+                    ch.sendResult(id, {'ok': true, 'sessionId': 'sess-1'});
+                  }
+                }),
+              );
+            } else {
+              ch.sendResult(id, {'ok': true, 'sessionId': 'sess-1'});
+            }
+          case 'session/send':
+            final params = (msg['params'] as Map).cast<String, Object?>();
+            sendInstanceIds.add(params['instanceId']! as String);
+            ch.sendResult(id, {'ok': true});
+          case 'session/dispose':
+            final params = (msg['params'] as Map).cast<String, Object?>();
+            disposeInstanceIds.add(params['instanceId']! as String);
+            ch.sendResult(id, {'ok': true});
+          case 'shutdown':
+            ch.sendResult(id, {'ok': true});
+          default:
+            ch.sendResult(id, {'ok': true});
+        }
+      });
+      addTearDown(proc.stop);
+
+      final kernel = makeKernel(KernelContext(cwd: cwd), proc);
+      addTearDown(kernel.dispose);
+      final events = <KernelEvent>[];
+      final sub = kernel.events.listen(events.add);
+      addTearDown(sub.cancel);
+
+      // 1. Force release on an active session interrupts turns and calls
+      //    `session/dispose` on host (reclaiming Antigravity/ACP sessions that
+      //    lack a `release()` hook) while retaining `sessionId`.
+      kernel.send(const KernelTurn(id: 't1', text: 'working'));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(kernel.sessionId, 'sess-1');
+      expect(kernel.instanceId, 'inst-1');
+
+      kernel.release(force: true);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      expect(
+        events.whereType<TurnEnded>().any(
+          (e) => e.turnId == 't1' && e.interrupted,
+        ),
+        isTrue,
+      );
+      expect(kernel.health.status, KernelHealthStatus.idle);
+      expect(disposeInstanceIds, contains('inst-1'));
+      expect(kernel.instanceId, 'inst-1#1');
+
+      // 2. Cancel an in-flight `session/create` (inst-1#1) and IMMEDIATELY
+      //    send a new turn (inst-1#2): the late old create resolving must ONLY
+      //    dispose `inst-1#1` and must NOT disrupt or detach `inst-1#2`!
+      final staleOkGate = Completer<void>();
+      createGates['inst-1#1'] = staleOkGate;
+      kernel.prepare();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      kernel.release(force: true);
+      expect(kernel.instanceId, 'inst-1#2');
+
+      kernel.send(const KernelTurn(id: 't2', text: 'resumed work'));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(kernel.health.status, KernelHealthStatus.ready);
+      expect(sendInstanceIds, contains('inst-1#2'));
+
+      // Verify resume metadata was preserved across force release.
+      final resumedCreate = createParams.last;
+      expect(resumedCreate['instanceId'], 'inst-1#2');
+      expect((resumedCreate['resume'] as Map?)?['id'], 'sess-1');
+      expect(
+        (resumedCreate['settings'] as Map?)?['historyAlreadyShown'],
+        'true',
+      );
+
+      // Now let stale `inst-1#1` complete -> only `inst-1#1` is disposed,
+      // and `inst-1#2` keeps receiving live events cleanly!
+      staleOkGate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(disposeInstanceIds, contains('inst-1#1'));
+      expect(disposeInstanceIds, isNot(contains('inst-1#2')));
+      expect(kernel.health.status, KernelHealthStatus.ready);
+
+      channel.sendNotification('session/event', {
+        'instanceId': 'inst-1#1',
+        'event': {
+          'type': 'itemCompleted',
+          'id': 'stale-a1',
+          'item': {'type': 'text', 'text': 'leaked-from-old-gen'},
+        },
+      });
+      channel.sendNotification('session/event', {
+        'instanceId': 'inst-1#2',
+        'event': {
+          'type': 'itemCompleted',
+          'id': 'a2',
+          'item': {'type': 'text', 'text': 'alive'},
+        },
+      });
+      channel.sendNotification('session/event', {
+        'instanceId': 'inst-1#2',
+        'event': {'type': 'turnEnded', 'turnId': 't2', 'interrupted': false},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(
+        events.whereType<ItemCompleted>().any(
+          (e) =>
+              e.item is AssistantTextItem &&
+              (e.item as AssistantTextItem).text == 'alive',
+        ),
+        isTrue,
+      );
+      expect(
+        events.whereType<ItemCompleted>().any(
+          (e) =>
+              e.item is AssistantTextItem &&
+              (e.item as AssistantTextItem).text == 'leaked-from-old-gen',
+        ),
+        isFalse,
+      );
+
+      // 3. Stale `session/create` failing after a new generation is active must
+      //    NOT corrupt `_created` or flip health to `failed`.
+      kernel.release(force: true);
+      expect(kernel.instanceId, 'inst-1#3');
+      final staleErrGate = Completer<void>();
+      createGates['inst-1#3'] = staleErrGate;
+      failingCreates.add('inst-1#3');
+      kernel.prepare();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      kernel.release(force: true);
+      expect(kernel.instanceId, 'inst-1#4');
+      kernel.send(const KernelTurn(id: 't3', text: 'healthy gen 4'));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(kernel.health.status, KernelHealthStatus.ready);
+
+      staleErrGate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(kernel.health.status, KernelHealthStatus.ready);
+      expect(disposeInstanceIds, isNot(contains('inst-1#4')));
     });
   });
 }

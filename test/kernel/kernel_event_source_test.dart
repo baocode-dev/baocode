@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -56,27 +58,107 @@ void main() {
       },
     );
 
-    test(
-      'drops queued re-entrant events if closeEvents is called mid-dispatch',
-      () {
-        final source = _TestEventSource();
-        final seen = <KernelEvent>[];
+    test('drops queued re-entrant events and defers closing until dispatch '
+        'unwinds when closeEvents is called mid-dispatch', () {
+      final source = _TestEventSource();
+      final seen = <KernelEvent>[];
+      var doneFiredDuringDispatch = false;
+      var doneFired = false;
+      var inDispatch = false;
 
-        source.events.listen((event) {
+      source.events.listen(
+        (event) {
           seen.add(event);
           if (event is TurnEnded) {
             source.emit(TurnStarted(source.nextSeq, 'turn-2'));
             source.closeEvents();
           }
-        });
+        },
+        onDone: () {
+          doneFired = true;
+          if (inDispatch) doneFiredDuringDispatch = true;
+        },
+      );
 
-        expect(
-          () => source.emit(TurnEnded(source.nextSeq, 'turn-1')),
-          returnsNormally,
-        );
-        expect(seen, hasLength(1));
-        expect(seen.single, isA<TurnEnded>());
-      },
-    );
+      inDispatch = true;
+      expect(
+        () => source.emit(TurnEnded(source.nextSeq, 'turn-1')),
+        returnsNormally,
+      );
+      inDispatch = false;
+
+      // Post-close emits are ignored.
+      source.emit(KernelInfoChanged(source.nextSeq));
+
+      expect(seen, hasLength(1));
+      expect(seen.single, isA<TurnEnded>());
+      expect(doneFired, isTrue);
+      // Closing runs in finally as emit() unwinds, never throwing mid-add.
+      expect(doneFiredDuringDispatch, isTrue);
+    });
+
+    test('resets _emitting and drains/cleans pending re-entrant events when a '
+        'listener throws during dispatch', () {
+      final source = _TestEventSource();
+      addTearDown(source.closeEvents);
+      final seen = <KernelEvent>[];
+      final errors = <Object>[];
+
+      runZonedGuarded(() {
+        source.events.listen((event) {
+          seen.add(event);
+          if (event is TurnEnded) {
+            source.emit(TurnStarted(source.nextSeq, 'reentrant-after-err'));
+            throw StateError('listener boom');
+          }
+        });
+      }, (error, _) => errors.add(error));
+
+      expect(
+        () => source.emit(TurnEnded(source.nextSeq, 'turn-1')),
+        returnsNormally,
+      );
+      expect(errors, hasLength(1));
+      expect(errors.single, isA<StateError>());
+      expect(seen.map((e) => e.runtimeType).toList(), [TurnEnded, TurnStarted]);
+
+      // Subsequent emits continue to dispatch cleanly with no stale events
+      // and `_emitting` properly reset.
+      seen.clear();
+      expect(
+        () => source.emit(KernelInfoChanged(source.nextSeq)),
+        returnsNormally,
+      );
+      expect(seen, hasLength(1));
+      expect(seen.single, isA<KernelInfoChanged>());
+    });
+
+    test('clears pending re-entrant events and closes cleanly if a listener '
+        'calls closeEvents and throws mid-dispatch', () {
+      final source = _TestEventSource();
+      final seen = <KernelEvent>[];
+      final errors = <Object>[];
+      var doneFired = false;
+
+      runZonedGuarded(() {
+        source.events.listen((event) {
+          seen.add(event);
+          if (event is TurnEnded) {
+            source.emit(TurnStarted(source.nextSeq, 'dropped-turn'));
+            source.closeEvents();
+            throw StateError('boom during close');
+          }
+        }, onDone: () => doneFired = true);
+      }, (error, _) => errors.add(error));
+
+      expect(
+        () => source.emit(TurnEnded(source.nextSeq, 'turn-1')),
+        returnsNormally,
+      );
+      expect(errors, hasLength(1));
+      expect(seen, hasLength(1));
+      expect(seen.single, isA<TurnEnded>());
+      expect(doneFired, isTrue);
+    });
   });
 }

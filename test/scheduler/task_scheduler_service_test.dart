@@ -1,10 +1,15 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
+import 'package:baocode/l10n/app_localizations_en.dart';
+import 'package:baocode/l10n/app_localizations_zh.dart';
+import 'package:baocode/scheduler/cron_expression.dart';
 import 'package:baocode/scheduler/schedule_control_server.dart';
+import 'package:baocode/scheduler/schedule_formatter.dart';
 import 'package:baocode/scheduler/schedule_store_io.dart';
 import 'package:baocode/scheduler/scheduled_task.dart';
 import 'package:baocode/scheduler/task_scheduler_service.dart';
@@ -607,188 +612,638 @@ void main() {
       // Disposing the dispatcher must not throw debugAssertNotDisposed.
       expect(() => dispatcher.dispose(), returnsNormally);
     });
+  });
 
-    test('waking on idle does not re-enter sync kernel stream or brick subsequent sends', () async {
-      final clis = <FakeCli>[];
-      final descriptor = makeDescriptor(clis);
-      final workspace = Workspace(kernels: [descriptor]);
-      addTearDown(workspace.dispose);
+  group('TaskSchedulerService updateTask & runTaskNow', () {
+    test(
+      'updateTask preserves identity, updates spec/target, and persists',
+      () async {
+        var now = DateTime(2026, 6, 15, 10, 0);
+        final store = MemoryScheduleStore();
+        final service = TaskSchedulerService(store: store, clock: () => now);
+        addTearDown(service.dispose);
+        await service.load();
 
-      final project = workspace.projectAt('/tmp/project-reentry');
-      final thread = workspace.startAgent(
-        project,
-        resume: SessionRecord(
-          id: 'sess-reentry',
-          title: 'Reentry Chat',
-          updatedAt: DateTime(2026, 6, 15, 10, 0),
-          cwd: '/tmp/project-reentry',
-        ),
-      );
-      final session = thread.session;
-      await pumpEventQueue();
+        final created = await service.createTask(
+          cron: '*/15 * * * *',
+          prompt: 'Initial check',
+          name: 'Initial',
+          sessionId: 'sess-1',
+          cwd: '/tmp/a',
+        );
 
-      var now = DateTime(2026, 6, 15, 10, 0, 0);
+        final updated = await service.updateTask(
+          created.id,
+          cron: '0 9 * * 1-5',
+          prompt: 'Updated weekday report',
+          name: 'Weekday Report',
+          maxRuns: 10,
+          newChat: true,
+          cwd: '/tmp/b',
+        );
+
+        expect(updated.id, created.id);
+        expect(updated.createdAt, created.createdAt);
+        expect(updated.name, 'Weekday Report');
+        expect(updated.prompt, 'Updated weekday report');
+        expect(updated.cron, '0 9 * * 1-5');
+        expect(updated.maxRuns, 10);
+        expect(updated.newChat, isTrue);
+        expect(updated.sessionId, isNull);
+        expect(updated.cwd, '/tmp/b');
+        expect(updated.nextRunAt, DateTime(2026, 6, 16, 9, 0));
+        expect(store.saved.single.name, 'Weekday Report');
+      },
+    );
+
+    test(
+      'updateTask resets runCount when rescheduling a completed one-shot task',
+      () async {
+        var now = DateTime(2026, 6, 15, 10, 0);
+        final store = MemoryScheduleStore();
+        final service = TaskSchedulerService(
+          store: store,
+          clock: () => now,
+          dispatcher: (_, _) async =>
+              (outcome: ScheduleDispatchOutcome.delivered, error: null),
+        );
+        addTearDown(service.dispose);
+        await service.load();
+
+        final created = await service.createTask(
+          delay: '5m',
+          prompt: 'Ping once',
+          newChat: true,
+          cwd: '/tmp/a',
+        );
+        now = DateTime(2026, 6, 15, 10, 6);
+        await service.processDueTasks();
+        expect(service.getTask(created.id)!.isExhausted, isTrue);
+        expect(service.getTask(created.id)!.enabled, isFalse);
+
+        final rescheduled = await service.updateTask(
+          created.id,
+          runAt: DateTime(2026, 6, 15, 12, 0).toIso8601String(),
+          prompt: 'Ping again',
+          newChat: true,
+          cwd: '/tmp/a',
+          enabled: true,
+        );
+        expect(rescheduled.enabled, isTrue);
+        expect(rescheduled.runCount, 0);
+        expect(rescheduled.isExhausted, isFalse);
+        expect(rescheduled.nextRunAt, DateTime(2026, 6, 15, 12, 0));
+      },
+    );
+
+    test(
+      'runTaskNow delivers immediately while preserving paused state',
+      () async {
+        var now = DateTime(2026, 6, 15, 10, 0);
+        final delivered = <String>[];
+        final store = MemoryScheduleStore();
+        final service = TaskSchedulerService(
+          store: store,
+          clock: () => now,
+          dispatcher: (task, formatted) async {
+            delivered.add(formatted);
+            return (outcome: ScheduleDispatchOutcome.delivered, error: null);
+          },
+        );
+        addTearDown(service.dispose);
+        await service.load();
+
+        final task = await service.createTask(
+          cron: '0 9 * * *',
+          prompt: 'Run manually',
+          name: 'Manual Check',
+          newChat: true,
+          cwd: '/tmp/a',
+        );
+        await service.pauseTask(task.id);
+        expect(service.getTask(task.id)!.enabled, isFalse);
+
+        now = DateTime(2026, 6, 15, 10, 30);
+        final res = await service.runTaskNow(task.id);
+        expect(res.outcome, ScheduleDispatchOutcome.delivered);
+        expect(delivered, hasLength(1));
+
+        final after = service.getTask(task.id)!;
+        expect(after.enabled, isFalse);
+        expect(after.nextRunAt, isNull);
+        expect(after.runCount, 1);
+        expect(after.lastRunAt, now);
+        expect(after.lastError, isNull);
+      },
+    );
+
+    test(
+      'runTaskNow records error on failed dispatch without disabling cron',
+      () async {
+        var now = DateTime(2026, 6, 15, 10, 0);
+        final service = TaskSchedulerService(
+          store: MemoryScheduleStore(),
+          clock: () => now,
+          dispatcher: (_, _) async => (
+            outcome: ScheduleDispatchOutcome.failed,
+            error: 'Target session missing',
+          ),
+        );
+        addTearDown(service.dispose);
+        await service.load();
+
+        final task = await service.createTask(
+          cron: '*/10 * * * *',
+          prompt: 'Check',
+          sessionId: 'sess-missing',
+        );
+
+        final res = await service.runTaskNow(task.id);
+        expect(res.outcome, ScheduleDispatchOutcome.failed);
+        final after = service.getTask(task.id)!;
+        expect(after.enabled, isTrue);
+        expect(after.lastError, 'Target session missing');
+      },
+    );
+
+    test('runTaskNow deferredBusy retries on wakeSoon for paused task while preserving paused state', () async {
+      var now = DateTime(2026, 6, 15, 10, 0);
+      var busy = true;
+      final dispatches = <String>[];
       final service = TaskSchedulerService(
         store: MemoryScheduleStore(),
         clock: () => now,
+        dispatcher: (task, _) async {
+          dispatches.add(task.id);
+          if (busy) {
+            return (outcome: ScheduleDispatchOutcome.deferredBusy, error: null);
+          }
+          return (outcome: ScheduleDispatchOutcome.delivered, error: null);
+        },
       );
-      await service.load();
       addTearDown(service.dispose);
+      await service.load();
 
-      // Wire dispatcher exactly as IoBuiltinScheduler.attachWorkspace does.
-      final dispatcher = WorkspaceScheduleDispatcher(
-        workspace: workspace,
-        onSessionIdle: service.wakeSoon,
-      );
-      addTearDown(dispatcher.dispose);
-      service.dispatcher = dispatcher.dispatch;
-
-      // Start an active turn on the session.
-      session.send(const ComposerMessage(text: 'initial busy turn'));
-      await pumpEventQueue();
-      expect(session.isStreaming, isTrue);
-      expect(clis.single.users, hasLength(1));
-
-      // Schedule a due cron task on the busy session -> defers and attaches idle watcher.
       final task = await service.createTask(
-        cron: '*/20 * * * *',
-        name: 'v5-train-monitor',
-        prompt: 'Check training status',
-        cwd: '/tmp/project-reentry',
-        sessionId: 'sess-reentry',
+        cron: '0 9 * * *',
+        prompt: 'Paused manual trigger',
+        name: 'Paused Manual',
+        newChat: true,
+        cwd: '/tmp/a',
       );
-      now = DateTime(2026, 6, 15, 10, 20, 0);
-      await service.processDueTasks();
+      await service.pauseTask(task.id);
+
+      final first = await service.runTaskNow(task.id);
+      expect(first.outcome, ScheduleDispatchOutcome.deferredBusy);
+      expect(dispatches, [task.id]);
       expect(service.getTask(task.id)!.runCount, 0);
-      expect(service.getTask(task.id)!.lastError, isNull);
-      expect(dispatcher.idleWatcherCount, 1);
 
-      // Complete turn 1: previously this synchronously re-entered KernelEventSource.emit
-      // inside TurnEnded, throwing "Cannot fire new event. Controller is already firing
-      // an event" and leaving ClaudeCodeKernel._turn permanently non-null while UI was idle.
-      clis.single.push({
-        'type': 'result',
-        'subtype': 'success',
-        'is_error': false,
-      });
-      await pumpEventQueue();
+      // Target session becomes idle and notifies wakeSoon(): the pending
+      // manual run fires automatically and preserves paused state.
+      busy = false;
+      now = DateTime(2026, 6, 15, 10, 0, 2);
+      service.wakeSoon();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await service.flush();
 
-      final afterWake = service.getTask(task.id)!;
-      expect(afterWake.lastError, isNull);
-      expect(afterWake.runCount, 1);
-      expect(dispatcher.idleWatcherCount, 0);
-      expect(session.isStreaming, isTrue);
-      expect(clis.single.users, hasLength(2));
-      expect(
-        jsonEncode(clis.single.users.last),
-        contains('[Scheduled Task ${task.id}: v5-train-monitor]'),
-      );
-
-      // Complete the scheduled turn and ensure follow-up user messages start immediately
-      // rather than getting stuck queued behind a phantom turn.
-      clis.single.push({
-        'type': 'result',
-        'subtype': 'success',
-        'is_error': false,
-      });
-      await pumpEventQueue();
-      expect(session.isStreaming, isFalse);
-
-      session.send(const ComposerMessage(text: 'follow-up user prompt'));
-      await pumpEventQueue();
-      expect(session.isStreaming, isTrue);
-      expect(session.queued, isEmpty);
-      expect(clis.single.users, hasLength(3));
-      expect(
-        jsonEncode(clis.single.users.last),
-        contains('follow-up user prompt'),
-      );
+      expect(dispatches, [task.id, task.id]);
+      final after = service.getTask(task.id)!;
+      expect(after.enabled, isFalse);
+      expect(after.nextRunAt, isNull);
+      expect(after.runCount, 1);
+      expect(after.lastRunAt, now);
     });
 
-    test('deferred scheduled wake lets user-queued prompt run before scheduled task', () async {
-      final clis = <FakeCli>[];
-      final descriptor = makeDescriptor(clis);
-      final workspace = Workspace(kernels: [descriptor]);
-      addTearDown(workspace.dispose);
-
-      final project = workspace.projectAt('/tmp/project-priority');
-      final thread = workspace.startAgent(
-        project,
-        resume: SessionRecord(
-          id: 'sess-priority',
-          title: 'Priority Chat',
-          updatedAt: DateTime(2026, 6, 15, 10, 0),
-          cwd: '/tmp/project-priority',
-        ),
-      );
-      final session = thread.session;
-      await pumpEventQueue();
-
-      var now = DateTime(2026, 6, 15, 10, 0, 0);
+    test('runTaskNow deferredBusy retries on wakeSoon for future recurring cron without losing future nextRunAt', () async {
+      var now = DateTime(2026, 6, 15, 10, 0);
+      var busy = true;
+      var deliveredCount = 0;
       final service = TaskSchedulerService(
         store: MemoryScheduleStore(),
         clock: () => now,
+        dispatcher: (_, _) async {
+          if (busy) {
+            return (outcome: ScheduleDispatchOutcome.deferredBusy, error: null);
+          }
+          deliveredCount++;
+          return (outcome: ScheduleDispatchOutcome.delivered, error: null);
+        },
       );
-      await service.load();
       addTearDown(service.dispose);
+      await service.load();
 
-      final dispatcher = WorkspaceScheduleDispatcher(
-        workspace: workspace,
-        onSessionIdle: service.wakeSoon,
-      );
-      addTearDown(dispatcher.dispose);
-      service.dispatcher = dispatcher.dispatch;
-
-      // Turn 1 is active, and the user queues a follow-up message behind it.
-      session.send(const ComposerMessage(text: 'turn 1'));
-      await pumpEventQueue();
-      session.send(const ComposerMessage(text: 'user queued turn 2'));
-      await pumpEventQueue();
-      expect(session.isStreaming, isTrue);
-      expect(session.queued, hasLength(1));
-
-      // A scheduled task also becomes due while turn 1 is active.
       final task = await service.createTask(
-        delay: '10s',
-        name: 'Periodic check',
-        prompt: 'Scheduled turn 3',
-        cwd: '/tmp/project-priority',
-        sessionId: 'sess-priority',
+        cron: '0 12 * * *',
+        prompt: 'Noon digest',
+        name: 'Noon',
+        newChat: true,
+        cwd: '/tmp/a',
       );
-      now = DateTime(2026, 6, 15, 10, 0, 10);
-      await service.processDueTasks();
-      expect(service.getTask(task.id)!.runCount, 0);
+      final originalNext = task.nextRunAt;
+      expect(originalNext, DateTime(2026, 6, 15, 12, 0));
 
-      // Turn 1 finishes: the user's queued message must take over first,
-      // keeping the scheduled task deferred until turn 2 finishes.
-      clis.single.push({
-        'type': 'result',
-        'subtype': 'success',
-        'is_error': false,
-      });
-      await pumpEventQueue();
-      expect(session.isStreaming, isTrue);
-      expect(session.queued, isEmpty);
-      expect(clis.single.users, hasLength(2));
-      expect(
-        jsonEncode(clis.single.users.last),
-        contains('user queued turn 2'),
-      );
-      expect(service.getTask(task.id)!.runCount, 0);
-      expect(service.getTask(task.id)!.lastError, isNull);
+      final res = await service.runTaskNow(task.id);
+      expect(res.outcome, ScheduleDispatchOutcome.deferredBusy);
+      expect(deliveredCount, 0);
 
-      // Turn 2 finishes: now the session is truly idle and the scheduled task runs.
-      clis.single.push({
-        'type': 'result',
-        'subtype': 'success',
-        'is_error': false,
-      });
-      await pumpEventQueue();
-      expect(session.isStreaming, isTrue);
-      expect(service.getTask(task.id)!.runCount, 1);
-      expect(service.getTask(task.id)!.lastError, isNull);
-      expect(clis.single.users, hasLength(3));
-      expect(jsonEncode(clis.single.users.last), contains('Scheduled turn 3'));
+      // Session becomes idle long before 12:00: manual retry fires right away
+      // and keeps the scheduled 12:00 nextRunAt intact.
+      busy = false;
+      now = DateTime(2026, 6, 15, 10, 1);
+      service.wakeSoon();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await service.flush();
+
+      expect(deliveredCount, 1);
+      final after = service.getTask(task.id)!;
+      expect(after.enabled, isTrue);
+      expect(after.runCount, 1);
+      expect(after.nextRunAt, originalNext);
     });
+
+    test('runTaskNow disables task when hitting maxRuns cap and advances overdue cron nextRunAt', () async {
+      var now = DateTime(2026, 6, 15, 10, 0);
+      var dispatches = 0;
+      final service = TaskSchedulerService(
+        store: MemoryScheduleStore(),
+        clock: () => now,
+        dispatcher: (_, _) async {
+          dispatches++;
+          return (outcome: ScheduleDispatchOutcome.delivered, error: null);
+        },
+      );
+      addTearDown(service.dispose);
+      await service.load();
+
+      final capped = await service.createTask(
+        cron: '0 * * * *',
+        prompt: 'Capped check',
+        maxRuns: 1,
+        newChat: true,
+        cwd: '/tmp/a',
+      );
+      await service.runTaskNow(capped.id);
+      final cappedAfter = service.getTask(capped.id)!;
+      expect(cappedAfter.runCount, 1);
+      expect(cappedAfter.enabled, isFalse);
+      expect(cappedAfter.nextRunAt, isNull);
+
+      // Overdue recurring cron: runTaskNow fulfills it and advances nextRunAt
+      // so an immediate processDueTasks() does not double-fire.
+      final overdue = await service.createTask(
+        cron: '*/15 * * * *',
+        prompt: 'Overdue check',
+        newChat: true,
+        cwd: '/tmp/a',
+      );
+      expect(overdue.nextRunAt, DateTime(2026, 6, 15, 10, 15));
+      now = DateTime(2026, 6, 15, 10, 20);
+      dispatches = 0;
+
+      await service.runTaskNow(overdue.id);
+      expect(dispatches, 1);
+      expect(
+        service.getTask(overdue.id)!.nextRunAt,
+        DateTime(2026, 6, 15, 10, 30),
+      );
+
+      await service.processDueTasks();
+      expect(dispatches, 1);
+    });
+
+    test('processDueTasks skips a task already launched in-flight by concurrent runTaskNow', () async {
+      var now = DateTime(2026, 6, 15, 10, 0);
+      final gateA = Completer<ScheduleDispatchResult>();
+      final gateB = Completer<ScheduleDispatchResult>();
+      final callsByTask = <String, int>{};
+
+      final service = TaskSchedulerService(
+        store: MemoryScheduleStore(),
+        clock: () => now,
+        dispatcher: (task, _) {
+          callsByTask[task.id] = (callsByTask[task.id] ?? 0) + 1;
+          if (task.name == 'Task A') return gateA.future;
+          return gateB.future;
+        },
+      );
+      addTearDown(service.dispose);
+      await service.load();
+
+      final taskA = await service.createTask(
+        delay: '1m',
+        prompt: 'Run A',
+        name: 'Task A',
+        newChat: true,
+        cwd: '/tmp/a',
+      );
+      final taskB = await service.createTask(
+        delay: '1m',
+        prompt: 'Run B',
+        name: 'Task B',
+        newChat: true,
+        cwd: '/tmp/a',
+      );
+
+      // Both tasks are due at 10:02.
+      now = DateTime(2026, 6, 15, 10, 2);
+      final tickFuture = service.processDueTasks();
+      await Future<void>.delayed(Duration.zero);
+      expect(callsByTask[taskA.id], 1);
+      expect(callsByTask[taskB.id], isNull);
+
+      // Concurrently trigger Task B manually while Task A is in flight.
+      final manualBFuture = service.runTaskNow(taskB.id);
+      await Future<void>.delayed(Duration.zero);
+      expect(callsByTask[taskB.id], 1);
+
+      // Release Task A; processDueTasks must skip Task B because it is in flight.
+      gateA.complete((outcome: ScheduleDispatchOutcome.delivered, error: null));
+      await tickFuture;
+      expect(callsByTask[taskB.id], 1);
+
+      // Complete Task B's manual dispatch cleanly.
+      gateB.complete((outcome: ScheduleDispatchOutcome.delivered, error: null));
+      await manualBFuture;
+      expect(callsByTask[taskB.id], 1);
+      expect(service.getTask(taskB.id)!.runCount, 1);
+    });
+
+    test('in-flight dispatch completion never overwrites or disables a task rescheduled via updateTask', () async {
+      var now = DateTime(2026, 6, 15, 10, 0);
+      final gateDelivered = Completer<ScheduleDispatchResult>();
+      final gateFailed = Completer<ScheduleDispatchResult>();
+      var dispatchSeq = 0;
+
+      final service = TaskSchedulerService(
+        store: MemoryScheduleStore(),
+        clock: () => now,
+        dispatcher: (_, _) {
+          dispatchSeq++;
+          return dispatchSeq == 1 ? gateDelivered.future : gateFailed.future;
+        },
+      );
+      addTearDown(service.dispose);
+      await service.load();
+
+      final task = await service.createTask(
+        delay: '1m',
+        prompt: 'Original once',
+        name: 'Once',
+        newChat: true,
+        cwd: '/tmp/a',
+      );
+
+      // 1. Stale delivered outcome from processDueTasks must not disable the
+      // rescheduled future one-shot task.
+      now = DateTime(2026, 6, 15, 10, 2);
+      final tickFuture = service.processDueTasks();
+      await Future<void>.delayed(Duration.zero);
+
+      final futureTarget = DateTime(2026, 6, 15, 14, 0);
+      await service.updateTask(
+        task.id,
+        runAt: futureTarget.toIso8601String(),
+        prompt: 'Rescheduled once',
+        name: 'Once v2',
+        newChat: true,
+        cwd: '/tmp/a',
+        enabled: true,
+      );
+
+      gateDelivered.complete((
+        outcome: ScheduleDispatchOutcome.delivered,
+        error: null,
+      ));
+      await tickFuture;
+
+      final afterDelivered = service.getTask(task.id)!;
+      expect(afterDelivered.enabled, isTrue);
+      expect(afterDelivered.runCount, 0);
+      expect(afterDelivered.nextRunAt, futureTarget);
+      expect(afterDelivered.prompt, 'Rescheduled once');
+
+      // 2. Stale failed outcome from runTaskNow must not write lastError onto
+      // a newly updated cron schedule.
+      final manualFuture = service.runTaskNow(task.id);
+      await Future<void>.delayed(Duration.zero);
+
+      await service.updateTask(
+        task.id,
+        cron: '0 9 * * *',
+        prompt: 'Switched to daily cron',
+        name: 'Daily',
+        newChat: true,
+        cwd: '/tmp/a',
+        enabled: true,
+      );
+
+      gateFailed.complete((
+        outcome: ScheduleDispatchOutcome.failed,
+        error: 'Stale error from old target',
+      ));
+      await manualFuture;
+
+      final afterFailed = service.getTask(task.id)!;
+      expect(afterFailed.enabled, isTrue);
+      expect(afterFailed.cron, '0 9 * * *');
+      expect(afterFailed.lastError, isNull);
+      expect(afterFailed.nextRunAt, DateTime(2026, 6, 16, 9, 0));
+    });
+
+    test('createTask and updateTask reject remote SSH and peer working directories at service layer', () async {
+      final service = TaskSchedulerService(
+        store: MemoryScheduleStore(),
+        clock: () => DateTime(2026, 6, 15, 10, 0),
+      );
+      addTearDown(service.dispose);
+      await service.load();
+
+      await expectLater(
+        service.createTask(
+          cron: '0 9 * * *',
+          prompt: 'Remote check',
+          newChat: true,
+          cwd: 'ssh://prod/srv/app',
+        ),
+        throwsA(isA<ScheduleException>()),
+      );
+      await expectLater(
+        service.createTask(
+          cron: '0 9 * * *',
+          prompt: 'Remote session check',
+          sessionId: 'sess-1',
+          cwd: 'peer://peer-1/srv/app',
+        ),
+        throwsA(isA<ScheduleException>()),
+      );
+
+      final local = await service.createTask(
+        cron: '0 9 * * *',
+        prompt: 'Local check',
+        sessionId: 'sess-1',
+        cwd: '/tmp/local-repo',
+      );
+
+      await expectLater(
+        service.updateTask(
+          local.id,
+          cron: '0 9 * * *',
+          prompt: 'Updated check',
+          newChat: false,
+          sessionId: 'sess-1',
+          cwd: 'ssh://prod/srv/app',
+        ),
+        throwsA(isA<ScheduleException>()),
+      );
+    });
+
+    test('_arm skips in-flight tasks so due or pending-retry tasks never spin Timer.zero while runTaskNow awaits', () async {
+      var now = DateTime(2026, 6, 15, 10, 0);
+      var zeroTimerCount = 0;
+      final gate = Completer<ScheduleDispatchResult>();
+      var dispatchCalls = 0;
+
+      await runZoned(
+        () async {
+          final service = TaskSchedulerService(
+            store: MemoryScheduleStore(),
+            clock: () => now,
+            dispatcher: (_, _) {
+              dispatchCalls++;
+              if (dispatchCalls == 1) {
+                // Seed _pendingManualRuns so both _arm() loops are exercised.
+                return Future.value((
+                  outcome: ScheduleDispatchOutcome.deferredBusy,
+                  error: null,
+                ));
+              }
+              return gate.future;
+            },
+          );
+          addTearDown(service.dispose);
+          await service.load();
+
+          final task = await service.createTask(
+            cron: '*/15 * * * *',
+            prompt: 'Overdue spin guard',
+            name: 'Spin Guard',
+            newChat: true,
+            cwd: '/tmp/a',
+          );
+          expect(task.nextRunAt, DateTime(2026, 6, 15, 10, 15));
+
+          // Advance past nextRunAt and seed a pending manual retry <= now.
+          now = DateTime(2026, 6, 15, 10, 20);
+          final busyRes = await service.runTaskNow(task.id);
+          expect(busyRes.outcome, ScheduleDispatchOutcome.deferredBusy);
+
+          // Launch runTaskNow that stays in-flight on `gate`.
+          now = DateTime(2026, 6, 15, 10, 21);
+          final inFlightRun = service.runTaskNow(task.id);
+          await Future<void>.delayed(Duration.zero);
+          expect(dispatchCalls, 2);
+
+          // Trigger processDueTasks() while the task is in-flight: _arm()
+          // must skip it rather than scheduling a Duration.zero spin loop.
+          zeroTimerCount = 0;
+          await service.processDueTasks();
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+          expect(zeroTimerCount, 0);
+          expect(dispatchCalls, 2);
+
+          // Release the in-flight dispatcher and verify state advances cleanly.
+          gate.complete((
+            outcome: ScheduleDispatchOutcome.delivered,
+            error: null,
+          ));
+          final finalRes = await inFlightRun;
+          expect(finalRes.outcome, ScheduleDispatchOutcome.delivered);
+
+          final after = service.getTask(task.id)!;
+          expect(after.runCount, 1);
+          expect(after.enabled, isTrue);
+          expect(after.nextRunAt, DateTime(2026, 6, 15, 10, 30));
+          expect(zeroTimerCount, 0);
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, f) {
+            if (duration == Duration.zero) zeroTimerCount++;
+            return parent.createTimer(zone, duration, f);
+          },
+        ),
+      );
+    });
+  });
+
+  group('CronExpression.nextRunsAfter & schedule_formatter', () {
+    test('nextRunsAfter returns requested upcoming occurrences', () {
+      final expr = CronExpression.parse('*/15 * * * *');
+      final runs = expr.nextRunsAfter(DateTime(2026, 6, 15, 10, 2), count: 3);
+      expect(runs, [
+        DateTime(2026, 6, 15, 10, 15),
+        DateTime(2026, 6, 15, 10, 30),
+        DateTime(2026, 6, 15, 10, 45),
+      ]);
+      expect(
+        expr.nextRunsAfter(DateTime(2026, 6, 15, 10, 2), count: 0),
+        isEmpty,
+      );
+    });
+
+    test('describeCron produces human-readable text in EN and ZH', () {
+      final en = AppLocalizationsEn();
+      final zh = AppLocalizationsZh();
+
+      expect(describeCron('*/20 * * * *', en), 'Every 20 min');
+      expect(describeCron('*/20 * * * *', zh), '每 20 分钟');
+      expect(describeCron('0 * * * *', en), 'Hourly');
+      expect(describeCron('0 9 * * *', zh), '每天 09:00');
+      expect(describeCron('0 9 * * 1-5', en), 'Weekdays 09:00');
+      expect(describeCron('0 9 * * 1-5', zh), '工作日 09:00');
+      expect(describeCron('30 8 * * 1', zh), '每周一 08:30');
+      expect(describeCron('0 10 1 * *', en), 'Monthly day 1 10:00');
+      // Complex expressions fall back cleanly to the normalized cron string.
+      expect(describeCron('5,35 9-17 * * 1-5', en), '5,35 9-17 * * 1-5');
+    });
+
+    test(
+      'parseDateTimeInput and formatDateTimeInput preserve non-zero seconds',
+      () {
+        expect(
+          parseDateTimeInput('2026-12-31 09:30'),
+          DateTime(2026, 12, 31, 9, 30),
+        );
+        expect(
+          parseDateTimeInput('2026-12-31 09:30:37'),
+          DateTime(2026, 12, 31, 9, 30, 37),
+        );
+        expect(
+          formatDateTimeInput(DateTime(2026, 12, 31, 9, 30)),
+          '2026-12-31 09:30',
+        );
+        expect(
+          formatDateTimeInput(DateTime(2026, 12, 31, 9, 30, 37)),
+          '2026-12-31 09:30:37',
+        );
+        expect(parseDateTimeInput('2026-02-30 09:00'), isNull);
+        expect(parseDateTimeInput('not-a-date'), isNull);
+      },
+    );
+
+    test(
+      'formatScheduleTime uses UTC calendar-day delta for Tomorrow label',
+      () {
+        final en = AppLocalizationsEn();
+        expect(
+          formatScheduleTime(
+            DateTime(2026, 3, 9, 9, 0),
+            en,
+            now: DateTime(2026, 3, 8, 1, 0),
+            includeRelative: false,
+          ),
+          'Tomorrow 09:00',
+        );
+      },
+    );
   });
 }

@@ -5,7 +5,7 @@ import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart' show SseDecoder;
 import 'package:bao_remote/local.dart'
-    show stopProcessTree, trackManagedChildProcess;
+    show WindowsChildJob, stopProcessTree, trackManagedChildProcess;
 
 import '../kernel/claude_code/claude_environment.dart';
 import 'mcp_probe.dart';
@@ -104,7 +104,10 @@ Future<McpProbeResult> _probeCommand(
   } on ProcessException catch (error) {
     return McpProbeResult(McpProbeStatus.failed, message: error.message);
   }
-  trackManagedChildProcess(process.pid);
+  final childJob = WindowsChildJob.attach(process.pid);
+  if (childJob == null) {
+    trackManagedChildProcess(process.pid);
+  }
   final stderr = McpLogTail();
   final answered = Completer<McpProbeResult>();
   final listed = Completer<List<McpProbeTool>?>();
@@ -173,7 +176,8 @@ Future<McpProbeResult> _probeCommand(
       // Gone already.
     }
   }
-  await _stop(process);
+  await _stop(process, childJob: childJob);
+  childJob?.close();
   for (final subscription in subscriptions) {
     unawaited(subscription.cancel());
   }
@@ -241,13 +245,15 @@ McpProbeResult _answer(Map<String, Object?> message) {
 /// servers): snapshots descendants before closing stdin, waits briefly for a
 /// polite MCP exit, then terminates the tree and sweeps any surviving
 /// descendants on all platforms.
-Future<void> _stop(Process process) => stopProcessTree(
-  process.pid,
-  exited: process.exitCode.then<void>((_) {}),
-  timeout: const Duration(seconds: 2),
-  gracefulClose: () => process.stdin.close().catchError((Object _) {}),
-  gracefulTimeout: const Duration(seconds: 1),
-);
+Future<void> _stop(Process process, {WindowsChildJob? childJob}) =>
+    stopProcessTree(
+      process.pid,
+      exited: process.exitCode.then<void>((_) {}),
+      timeout: const Duration(seconds: 2),
+      childJob: childJob,
+      gracefulClose: () => process.stdin.close().catchError((Object _) {}),
+      gracefulTimeout: const Duration(seconds: 1),
+    );
 
 /// Greets a remote server at [url]: Streamable HTTP's POST of
 /// `initialize`, or the old SSE transport's stream opened ([sse]).

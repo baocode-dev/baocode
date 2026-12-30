@@ -1944,6 +1944,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarRunning => 'Running';
 
   @override
+  String get sidebarBackgroundCommand => 'Background command running';
+
+  @override
   String get sidebarUnread => 'Unread';
 
   @override
@@ -15017,6 +15020,27 @@ class AppLocalizationsEn extends AppLocalizations {
   String get rewindFilesRemember => 'Remember my choice';
 
   @override
+  String get chatRewindToMessage => 'Rewind to here';
+
+  @override
+  String get rewindHereConfirmTitle => 'Rewind to this message?';
+
+  @override
+  String get rewindHereConfirmDetail =>
+      'This message and everything after it will be discarded. It goes back to the input box and is not sent.';
+
+  @override
+  String get rewindHereRevertFiles =>
+      'The file changes made after this message will be undone.';
+
+  @override
+  String get rewindHereKeepFiles =>
+      'The file changes made after this message will be kept.';
+
+  @override
+  String get rewindHereFailed => 'Couldn\'t rewind to this message.';
+
+  @override
   String get generalSettingsRewindFiles => 'Edited Messages';
 
   @override
@@ -16716,4 +16740,361 @@ class AppLocalizationsEn extends AppLocalizations {
   String voiceInputFailed(String error) {
     return 'Voice input failed: $error';
   }
+
+  @override
+  String get sidebarTagFilterEmpty =>
+      'No conversations match the selected tags';
+
+  @override
+  String get sidebarTagFilterClear => 'Clear filter';
+
+  @override
+  String get sidebarSchedules => 'Schedules';
+
+  @override
+  String get schedulesClose => 'Close schedules';
+
+  @override
+  String get schedulesFilterAll => 'All';
+
+  @override
+  String get schedulesFilterEnabled => 'Active';
+
+  @override
+  String get schedulesFilterPaused => 'Paused';
+
+  @override
+  String get schedulesSearchPlaceholder => 'Filter schedules…';
+
+  @override
+  String get schedulesNewButton => 'New Schedule';
+
+  @override
+  String get schedulesEmptyTitle => 'No scheduled tasks';
+
+  @override
+  String get schedulesEmptyBody =>
+      'Automatically send prompts to a chat on a recurring cron or one-time schedule. Create one here or ask an agent to use baocode-schedule.';
+
+  @override
+  String get schedulesNoMatches => 'No matching schedules';
+
+  @override
+  String get schedulesClearFilters => 'Clear filters';
+
+  @override
+  String get schedulesRunNow => 'Run now';
+
+  @override
+  String get schedulesEdit => 'Edit';
+
+  @override
+  String get schedulesDelete => 'Delete';
+
+  @override
+  String schedulesToggleSemantic(String name) {
+    return 'Toggle schedule $name';
+  }
+
+  @override
+  String get schedulesDeleteTitle => 'Delete schedule';
+
+  @override
+  String schedulesDeleteConfirm(String name) {
+    return 'Delete \"$name\"? This cannot be undone.';
+  }
+
+  @override
+  String get schedulesOpenSession => 'Open bound session';
+
+  @override
+  String schedulesSessionMissing(String id) {
+    return 'Session unavailable ($id)';
+  }
+
+  @override
+  String get schedulesTargetNewChat => 'New chat';
+
+  @override
+  String get schedulesTargetSession => 'Bound session';
+
+  @override
+  String schedulesNextRun(String time) {
+    return 'Next $time';
+  }
+
+  @override
+  String schedulesLastRun(String time) {
+    return 'Last $time';
+  }
+
+  @override
+  String get schedulesDueSoon => 'Pending idle';
+
+  @override
+  String get schedulesCompleted => 'Completed';
+
+  @override
+  String schedulesRunCount(int count) {
+    return '$count runs';
+  }
+
+  @override
+  String schedulesRunCountCapped(int count, int max) {
+    return '$count/$max runs';
+  }
+
+  @override
+  String schedulesRunDelivered(String name) {
+    return 'Sent \"$name\" to chat';
+  }
+
+  @override
+  String get schedulesRunDeferred =>
+      'Target session is busy; will retry when idle';
+
+  @override
+  String schedulesRunFailed(String error) {
+    return 'Failed to run: $error';
+  }
+
+  @override
+  String get schedulesCannotResumeTooltip =>
+      'Completed or past due — edit schedule to run again';
+
+  @override
+  String get schedulesDetailPrompt => 'Prompt';
+
+  @override
+  String get schedulesDetailDirectory => 'Directory';
+
+  @override
+  String get schedulesDetailId => 'Task ID';
+
+  @override
+  String get schedulesDetailLastError => 'Last error';
+
+  @override
+  String get schedulesEditorCreateTitle => 'New Schedule';
+
+  @override
+  String get schedulesEditorEditTitle => 'Edit Schedule';
+
+  @override
+  String get schedulesEditorSave => 'Save';
+
+  @override
+  String get schedulesEditorCreate => 'Create';
+
+  @override
+  String get schedulesFieldName => 'Name';
+
+  @override
+  String get schedulesFieldNamePlaceholder =>
+      'Optional — defaults to prompt summary';
+
+  @override
+  String get schedulesFieldPrompt => 'Prompt';
+
+  @override
+  String get schedulesFieldPromptPlaceholder =>
+      'Message sent to the session when triggered…';
+
+  @override
+  String get schedulesFieldKind => 'Schedule';
+
+  @override
+  String get schedulesKindCron => 'Recurring (Cron)';
+
+  @override
+  String get schedulesKindOnce => 'One-time';
+
+  @override
+  String get schedulesFieldCron => 'Cron expression';
+
+  @override
+  String get schedulesFieldCronPlaceholder =>
+      'min hour dom month dow (e.g. */15 * * * *)';
+
+  @override
+  String get schedulesNextRunsLabel => 'Upcoming';
+
+  @override
+  String get schedulesFieldMaxRuns => 'Max runs';
+
+  @override
+  String get schedulesFieldMaxRunsPlaceholder => 'Unlimited';
+
+  @override
+  String get schedulesFieldRunAt => 'Run at';
+
+  @override
+  String get schedulesFieldRunAtPlaceholder => 'YYYY-MM-DD HH:mm';
+
+  @override
+  String get schedulesFieldRunAtInvalid => 'Use YYYY-MM-DD HH:mm in the future';
+
+  @override
+  String get schedulesFieldRunAtPast =>
+      'Must be at least 5 seconds in the future';
+
+  @override
+  String get schedulesFieldTarget => 'Delivery target';
+
+  @override
+  String get schedulesFieldSession => 'Session';
+
+  @override
+  String get schedulesFieldDirectory => 'Working directory';
+
+  @override
+  String get schedulesFieldDirectoryPlaceholder =>
+      'Local project path (optional)';
+
+  @override
+  String get schedulesPickDirectory => 'Browse folder';
+
+  @override
+  String get schedulesNoSessions => 'No local sessions available';
+
+  @override
+  String get schedulesNoProjects => 'Use current workspace';
+
+  @override
+  String get schedulesRemoteDirUnsupported =>
+      'Remote SSH directories are not supported';
+
+  @override
+  String get schedulesPresetEvery15m => 'Every 15m';
+
+  @override
+  String get schedulesPresetHourly => 'Hourly';
+
+  @override
+  String get schedulesPresetDaily9 => 'Daily 09:00';
+
+  @override
+  String get schedulesPresetWeekdays9 => 'Weekdays 09:00';
+
+  @override
+  String get schedulesPresetMonday9 => 'Mon 09:00';
+
+  @override
+  String get schedulesOnceIn5m => 'In 5m';
+
+  @override
+  String get schedulesOnceIn15m => 'In 15m';
+
+  @override
+  String get schedulesOnceIn30m => 'In 30m';
+
+  @override
+  String get schedulesOnceIn1h => 'In 1h';
+
+  @override
+  String get schedulesOnceTomorrow9 => 'Tomorrow 09:00';
+
+  @override
+  String get schedulesHumanEveryMinute => 'Every minute';
+
+  @override
+  String schedulesHumanEveryNMinutes(int count) {
+    return 'Every $count min';
+  }
+
+  @override
+  String get schedulesHumanHourly => 'Hourly';
+
+  @override
+  String schedulesHumanHourlyAt(String minute) {
+    return 'Hourly at :$minute';
+  }
+
+  @override
+  String schedulesHumanEveryNHours(int count) {
+    return 'Every $count hr';
+  }
+
+  @override
+  String schedulesHumanDaily(String time) {
+    return 'Daily $time';
+  }
+
+  @override
+  String schedulesHumanWeekdays(String time) {
+    return 'Weekdays $time';
+  }
+
+  @override
+  String schedulesHumanWeekends(String time) {
+    return 'Weekends $time';
+  }
+
+  @override
+  String schedulesHumanWeekly(String weekday, String time) {
+    return 'Every $weekday $time';
+  }
+
+  @override
+  String schedulesHumanMonthly(int day, String time) {
+    return 'Monthly day $day $time';
+  }
+
+  @override
+  String schedulesHumanOnce(String time) {
+    return 'Once · $time';
+  }
+
+  @override
+  String schedulesTimeToday(String time) {
+    return 'Today $time';
+  }
+
+  @override
+  String schedulesTimeTomorrow(String time) {
+    return 'Tomorrow $time';
+  }
+
+  @override
+  String schedulesTimeInMinutes(int count) {
+    return 'in ${count}m';
+  }
+
+  @override
+  String get schedulesTimeInLessThanMinute => 'in <1m';
+
+  @override
+  String schedulesTimeMinutesAgo(int count) {
+    return '${count}m ago';
+  }
+
+  @override
+  String get schedulesTimeJustNow => 'just now';
+
+  @override
+  String get schedulesWeekdaySun => 'Sun';
+
+  @override
+  String get schedulesWeekdayMon => 'Mon';
+
+  @override
+  String get schedulesWeekdayTue => 'Tue';
+
+  @override
+  String get schedulesWeekdayWed => 'Wed';
+
+  @override
+  String get schedulesWeekdayThu => 'Thu';
+
+  @override
+  String get schedulesWeekdayFri => 'Fri';
+
+  @override
+  String get schedulesWeekdaySat => 'Sat';
+
+  @override
+  String get schedulesCronNoMatch => 'Expression has no upcoming calendar date';
+
+  @override
+  String get schedulesMaxRunsInvalid => 'Enter a positive integer';
 }
