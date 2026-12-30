@@ -15,6 +15,8 @@ import '../chat/chat_models.dart';
 import '../chat/chat_session.dart' show ComposerMessage, UserPlace;
 import '../customize/customization_store.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
+import '../orchestrator/orchestrator_board.dart' as orch;
+import '../orchestrator/orchestrator_runtime.dart' show OrchestratorRuntime;
 import '../workspace/workspace.dart';
 import 'chat_codec.dart';
 import 'interaction_codec.dart';
@@ -307,6 +309,8 @@ class V3WorkspaceService {
   final Map<String, String> _sessionByInteraction = {};
   final Set<String> _knownSessions = {};
   final Set<String> _knownBoards = {};
+  final Map<String, _WatchedBoard> _watchedBoards = {};
+  final Set<String> _projectedBoardKeys = {};
   CatalogScreenCapability? _lastScreenCapability;
   Future<int>? _activeProjection;
   bool _reprojectPending = false;
@@ -338,6 +342,11 @@ class V3WorkspaceService {
     _disposed = true;
     _catalogTimer?.cancel();
     _catalogTimer = null;
+    for (final watched in _watchedBoards.values.toList()) {
+      watched.dispose();
+    }
+    _watchedBoards.clear();
+    _projectedBoardKeys.clear();
     if (_started) {
       workspace.removeListener(_scheduleCatalogProjection);
       bots?.removeListener(_scheduleCatalogProjection);
@@ -488,7 +497,7 @@ class V3WorkspaceService {
           ? (thread.session.selected(KernelChoiceKind.model) ?? '')
           : '';
       final modeId = thread.isOpen
-          ? (thread.session.selected(KernelChoiceKind.mode) ?? '')
+          ? (WorkspaceBridge.wireModeOf(thread.session) ?? '')
           : '';
       final permMode = thread.isOpen
           ? (thread.session.selected(KernelChoiceKind.permission) ?? '')
@@ -664,7 +673,226 @@ class V3WorkspaceService {
       emitted++;
     }
 
+    emitted += _projectOrchestratorBoards(now);
+
     return emitted;
+  }
+
+  /// Projects live [OrchestratorRuntime] boards on open workspace threads into
+  /// [SyncHub.catalog], [SyncHub.boardStream], and `sync.board_snapshot`
+  /// pushes, attaching listeners so board events and live worker activity
+  /// stream in real time.
+  int _projectOrchestratorBoards(int now) {
+    var emitted = 0;
+    final catalog = syncHub.catalog;
+    final liveBoardKeys = <String>{};
+
+    for (final thread in workspace.threads) {
+      if (thread.archived || !thread.isOpen) continue;
+      final runtime = thread.session.orchestratorOrNull;
+      if (runtime == null) continue;
+      if (!runtime.isEnabled && !runtime.hasActivity) continue;
+      final sessionId = WorkspaceBridge.idOf(thread);
+      final boardKey = runtime.boardKey;
+      liveBoardKeys.add(boardKey);
+      _knownBoards.add(boardKey);
+      final watched = _ensureWatchedBoard(sessionId, runtime);
+      _syncWatchedBoard(watched, emitSnapshot: true);
+
+      final snap = runtime.snapshot;
+      final active = runtime.isEnabled || !snap.closed;
+      final lastMsgMs = snap.messages.isEmpty
+          ? 0
+          : snap.messages.last.ts.millisecondsSinceEpoch;
+      final updatedAtMs = lastMsgMs > 0
+          ? lastMsgMs
+          : thread.updatedAt.millisecondsSinceEpoch;
+      final existing = catalog.boards[boardKey];
+      if (existing == null ||
+          existing.title != snap.title ||
+          existing.headSeq != snap.head ||
+          existing.active != active) {
+        final op = catalog.upsertBoard(
+          CatalogBoardSummary(
+            boardKey: boardKey,
+            title: snap.title,
+            headSeq: snap.head,
+            updatedAtMs: updatedAtMs,
+            active: active,
+          ),
+          tsMs: now,
+        );
+        syncHub.publishCatalogOp(op);
+        _projectedBoardKeys.add(boardKey);
+        emitted++;
+      }
+    }
+
+    for (final staleKey in _watchedBoards.keys.toList()) {
+      if (!liveBoardKeys.contains(staleKey)) {
+        _watchedBoards.remove(staleKey)?.dispose();
+      }
+    }
+    for (final staleKey in _projectedBoardKeys.toList()) {
+      if (!liveBoardKeys.contains(staleKey)) {
+        _projectedBoardKeys.remove(staleKey);
+        final op = catalog.removeBoard(staleKey, tsMs: now);
+        if (op != null) {
+          syncHub.publishCatalogOp(op);
+          emitted++;
+        }
+      }
+    }
+
+    return emitted;
+  }
+
+  _WatchedBoard _ensureWatchedBoard(
+    String sessionId,
+    OrchestratorRuntime runtime,
+  ) {
+    final boardKey = runtime.boardKey;
+    final existing = _watchedBoards[boardKey];
+    if (existing != null && identical(existing.runtime, runtime)) {
+      existing.sessionId = sessionId;
+      return existing;
+    }
+    existing?.dispose();
+    late final _WatchedBoard watched;
+    watched = _WatchedBoard(
+      boardKey: boardKey,
+      sessionId: sessionId,
+      runtime: runtime,
+      onChanged: () => _scheduleBoardSync(watched),
+    );
+    _watchedBoards[boardKey] = watched;
+    return watched;
+  }
+
+  void _scheduleBoardSync(_WatchedBoard watched) {
+    if (_disposed || watched.disposed) return;
+    if (watched.timer != null) return;
+    watched.timer = Timer(throttle, () {
+      watched.timer = null;
+      if (_disposed || watched.disposed) return;
+      _syncWatchedBoard(watched, emitSnapshot: true);
+      _scheduleCatalogProjection();
+    });
+  }
+
+  void _syncWatchedBoard(_WatchedBoard watched, {required bool emitSnapshot}) {
+    if (_disposed || watched.disposed) return;
+    final runtime = watched.runtime;
+    final boardKey = runtime.boardKey;
+    _knownBoards.add(boardKey);
+
+    for (final event in runtime.events) {
+      if (event.seq <= watched.lastProjectedSeq) continue;
+      watched.lastProjectedSeq = event.seq;
+      publishBoardEvent(
+        boardKey: boardKey,
+        type: _wireBoardEventType(event.type),
+        payload: _encodeBoardEventPayload(event),
+        tsMs: event.ts.millisecondsSinceEpoch,
+      );
+    }
+
+    final snap = runtime.snapshot;
+    final now = _nowMs();
+    for (final m in snap.members) {
+      final rawSid = m.sessionId?.trim();
+      final phoneSid = (rawSid == null || rawSid.isEmpty)
+          ? ''
+          : WorkspaceBridge.phoneSessionOf(workspace, rawSid);
+      final sig = '$phoneSid|${m.status.name}|${m.currentActivity}';
+      if (watched.lastPresenceSig[m.name] == sig) continue;
+      watched.lastPresenceSig[m.name] = sig;
+      publishBoardPresence(
+        MemberPresence(
+          boardKey: boardKey,
+          memberName: m.name,
+          sessionId: phoneSid,
+          status: _wireLiveStatus(m.status),
+          activeTool: m.currentActivity,
+          updatedAtMs: now,
+        ),
+      );
+    }
+
+    if (!emitSnapshot) return;
+    final snapshotMap = WorkspaceBridge.encodeOrchestratorBoard(
+      workspace,
+      sessionId: watched.sessionId,
+      runtime: runtime,
+    );
+    final encoded = jsonEncode({'kind': 'board_snapshot', ...snapshotMap});
+    if (watched.lastSnapshotEncoded == encoded) return;
+    watched.lastSnapshotEncoded = encoded;
+    final bytes = Uint8List.fromList(utf8.encode(encoded));
+    for (final attached in _peers.values) {
+      if (attached.away) continue;
+      final allowed = attached.allowedSessions;
+      if (allowed != null &&
+          !allowed.contains(watched.sessionId) &&
+          !allowed.contains(boardKey)) {
+        continue;
+      }
+      attached.enqueuePush(
+        V3PushSubscriptions.board,
+        bytes,
+        method: 'sync.board_snapshot',
+      );
+    }
+  }
+
+  static OrchestratorEventType _wireBoardEventType(
+    orch.OrchestratorEventType type,
+  ) => switch (type) {
+    orch.OrchestratorEventType.title => OrchestratorEventType.title,
+    orch.OrchestratorEventType.spawn => OrchestratorEventType.spawn,
+    orch.OrchestratorEventType.post => OrchestratorEventType.post,
+    orch.OrchestratorEventType.model => OrchestratorEventType.model,
+    orch.OrchestratorEventType.pause => OrchestratorEventType.pause,
+    orch.OrchestratorEventType.resume => OrchestratorEventType.resume,
+    orch.OrchestratorEventType.merge => OrchestratorEventType.merge,
+    orch.OrchestratorEventType.kill => OrchestratorEventType.kill,
+    orch.OrchestratorEventType.close => OrchestratorEventType.close,
+  };
+
+  static OrchestratorLiveStatus _wireLiveStatus(
+    orch.OrchestratorLiveStatus status,
+  ) => switch (status) {
+    orch.OrchestratorLiveStatus.working => OrchestratorLiveStatus.working,
+    orch.OrchestratorLiveStatus.waiting => OrchestratorLiveStatus.waiting,
+    orch.OrchestratorLiveStatus.stopped => OrchestratorLiveStatus.stopped,
+    orch.OrchestratorLiveStatus.killed => OrchestratorLiveStatus.killed,
+  };
+
+  Map<String, Object?> _encodeBoardEventPayload(orch.OrchestratorEvent event) {
+    final rawSid = event.sessionId?.trim();
+    final phoneSid = (rawSid == null || rawSid.isEmpty)
+        ? null
+        : WorkspaceBridge.phoneSessionOf(workspace, rawSid);
+    return {
+      'title': ?event.title,
+      'name': ?event.name,
+      'sessionId': ?phoneSid,
+      'agent': ?event.agent,
+      'model': ?event.model,
+      'effort': ?event.effort,
+      'worktreeBranch': ?event.worktreeBranch,
+      if (event.filesOwned.isNotEmpty) 'filesOwned': event.filesOwned,
+      'brief': ?event.brief,
+      'from': ?event.from,
+      'text': ?event.text,
+      if (event.mentions.isNotEmpty) 'mentions': event.mentions,
+      if (event.isAll) 'isAll': true,
+      if (event.isDone) 'isDone': true,
+      if (event.adopted) 'adopted': true,
+      'reason': ?event.reason,
+      'summary': ?event.summary,
+      'broadcastTargets': ?event.broadcastTargets,
+    };
   }
 
   /// Stores a project/bot avatar or icon into [BlobPool.avatarsIcons] and
@@ -1184,11 +1412,40 @@ class V3WorkspaceService {
     if (streamId.isEmpty) return;
 
     if (cursor.scope == proto.SyncStreamScope.SYNC_STREAM_SCOPE_BOARD) {
-      if ((isEarlyData || cursor.readOnly) && !_hasKnownBoard(streamId)) {
+      final liveBoard = WorkspaceBridge.resolveOrchestratorBoard(
+        workspace,
+        sessionId: streamId,
+        boardKey: streamId,
+      );
+      final boardKey = liveBoard?.runtime.boardKey ?? streamId;
+      if (allowedSessions != null &&
+          !allowedSessions.contains(streamId) &&
+          !allowedSessions.contains(boardKey) &&
+          (liveBoard == null ||
+              !allowedSessions.contains(liveBoard.sessionId))) {
         return;
       }
-      _knownBoards.add(streamId);
-      final board = syncHub.boardStream(streamId);
+      if ((isEarlyData || cursor.readOnly) &&
+          liveBoard == null &&
+          !_hasKnownBoard(boardKey)) {
+        return;
+      }
+      Map<String, Object?>? snapshotJson;
+      if (liveBoard != null) {
+        liveBoard.runtime.invalidateLiveSnapshot();
+        final watched = _ensureWatchedBoard(
+          liveBoard.sessionId,
+          liveBoard.runtime,
+        );
+        _syncWatchedBoard(watched, emitSnapshot: false);
+        snapshotJson = WorkspaceBridge.encodeOrchestratorBoard(
+          workspace,
+          sessionId: liveBoard.sessionId,
+          runtime: liveBoard.runtime,
+        );
+      }
+      _knownBoards.add(boardKey);
+      final board = syncHub.boardStream(boardKey);
       final delta = board.eventsSince(
         cursor.tailSeq.toInt(),
         includePresence: true,
@@ -1199,7 +1456,7 @@ class V3WorkspaceService {
             : delta.toSeq;
         syncHub.subscribe(
           peerId: peerId,
-          streamId: streamId,
+          streamId: boardKey,
           streamKind: SyncStreamKind.board,
           ackedSeq: targetSeq,
           ackedEpoch: board.epoch,
@@ -1208,10 +1465,27 @@ class V3WorkspaceService {
       attached.enqueuePush(
         V3PushSubscriptions.board,
         Uint8List.fromList(
-          utf8.encode(jsonEncode({'kind': 'board_delta', ...delta.toJson()})),
+          utf8.encode(
+            jsonEncode({
+              'kind': 'board_delta',
+              ...delta.toJson(),
+              'snapshot': ?snapshotJson,
+            }),
+          ),
         ),
         method: 'sync.board',
       );
+      if (snapshotJson != null) {
+        attached.enqueuePush(
+          V3PushSubscriptions.board,
+          Uint8List.fromList(
+            utf8.encode(
+              jsonEncode({'kind': 'board_snapshot', ...snapshotJson}),
+            ),
+          ),
+          method: 'sync.board_snapshot',
+        );
+      }
       return;
     }
 
@@ -1306,11 +1580,44 @@ class V3WorkspaceService {
         );
       case 'orchestrator.subscribe':
         _requireScope(authGuard, peerId, MeshScope.sessionRead);
-        return _rpcOrchestratorSubscribe(peerId, request);
+        return _rpcOrchestratorSubscribe(
+          peerId,
+          request,
+          allowedSessions: allowedSessions,
+        );
       case 'orchestrator.unsubscribe':
         _rejectIfEarlyData(request, 'orchestrator.unsubscribe');
         _requireScope(authGuard, peerId, MeshScope.sessionRead);
         return _rpcOrchestratorUnsubscribe(peerId, request);
+      case WorkspaceBridge.orchestratorSnapshotMethod:
+        _requireScope(authGuard, peerId, MeshScope.sessionRead);
+        return _rpcOrchestratorSnapshot(
+          peerId,
+          request,
+          allowedSessions: allowedSessions,
+        );
+      case WorkspaceBridge.orchestratorStopMemberMethod:
+        _rejectIfEarlyData(
+          request,
+          WorkspaceBridge.orchestratorStopMemberMethod,
+        );
+        _requireScope(authGuard, peerId, MeshScope.sessionInteract);
+        return _rpcOrchestratorStopMember(
+          peerId,
+          request,
+          allowedSessions: allowedSessions,
+        );
+      case WorkspaceBridge.orchestratorRetryCoordinatorMethod:
+        _rejectIfEarlyData(
+          request,
+          WorkspaceBridge.orchestratorRetryCoordinatorMethod,
+        );
+        _requireScope(authGuard, peerId, MeshScope.sessionInteract);
+        return _rpcOrchestratorRetryCoordinator(
+          peerId,
+          request,
+          allowedSessions: allowedSessions,
+        );
       case 'read.watermark':
         _rejectIfEarlyData(request, 'read.watermark');
         _requireScope(authGuard, peerId, MeshScope.sessionRead);
@@ -1998,10 +2305,17 @@ class V3WorkspaceService {
     });
   }
 
-  Uint8List _rpcOrchestratorSubscribe(String peerId, V3RpcRequest request) {
+  Uint8List _rpcOrchestratorSubscribe(
+    String peerId,
+    V3RpcRequest request, {
+    Set<String>? allowedSessions,
+  }) {
     final params = _decodeJsonMap(request.payload);
-    final boardKey = params['boardKey'] as String? ?? '';
-    if (boardKey.isEmpty) {
+    final requestedKey =
+        (params['boardKey'] ?? params['session'] ?? params['sessionId'])
+            as String? ??
+        '';
+    if (requestedKey.isEmpty) {
       throw const V3ProtocolException(
         proto.ErrorCode.ERROR_CODE_INVALID_ARGUMENT,
         'boardKey is required',
@@ -2023,10 +2337,44 @@ class V3WorkspaceService {
         retryable: true,
       );
     }
-    if ((readOnly || request.isEarlyData) && !_hasKnownBoard(boardKey)) {
+
+    final liveBoard = WorkspaceBridge.resolveOrchestratorBoard(
+      workspace,
+      sessionId: requestedKey,
+      boardKey: requestedKey,
+    );
+    final boardKey = liveBoard?.runtime.boardKey ?? requestedKey;
+    if (allowedSessions != null &&
+        !allowedSessions.contains(requestedKey) &&
+        !allowedSessions.contains(boardKey) &&
+        (liveBoard == null || !allowedSessions.contains(liveBoard.sessionId))) {
+      throw V3ProtocolException(
+        proto.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+        'Peer is not authorized for board $requestedKey',
+        requiredCapability: MeshScope.sessionRead,
+      );
+    }
+    if ((readOnly || request.isEarlyData) &&
+        liveBoard == null &&
+        !_hasKnownBoard(boardKey)) {
       throw V3ProtocolException(
         proto.ErrorCode.ERROR_CODE_NOT_FOUND,
         'No board $boardKey',
+      );
+    }
+
+    Map<String, Object?>? snapshotJson;
+    if (liveBoard != null) {
+      liveBoard.runtime.invalidateLiveSnapshot();
+      final watched = _ensureWatchedBoard(
+        liveBoard.sessionId,
+        liveBoard.runtime,
+      );
+      _syncWatchedBoard(watched, emitSnapshot: false);
+      snapshotJson = WorkspaceBridge.encodeOrchestratorBoard(
+        workspace,
+        sessionId: liveBoard.sessionId,
+        runtime: liveBoard.runtime,
       );
     }
 
@@ -2046,16 +2394,168 @@ class V3WorkspaceService {
         ackedEpoch: board.epoch,
       );
     }
-    return _encodeJson({'kind': 'board_delta', ...delta.toJson()});
+    return _encodeJson({
+      'kind': 'board_delta',
+      ...delta.toJson(),
+      'snapshot': ?snapshotJson,
+    });
   }
 
   Uint8List _rpcOrchestratorUnsubscribe(String peerId, V3RpcRequest request) {
     final params = _decodeJsonMap(request.payload);
-    final boardKey = params['boardKey'] as String? ?? '';
-    if (boardKey.isNotEmpty) {
-      syncHub.unsubscribe(peerId, boardKey, streamKind: SyncStreamKind.board);
+    final requestedKey =
+        (params['boardKey'] ?? params['session'] ?? params['sessionId'])
+            as String? ??
+        '';
+    if (requestedKey.isNotEmpty) {
+      final liveBoard = WorkspaceBridge.resolveOrchestratorBoard(
+        workspace,
+        sessionId: requestedKey,
+        boardKey: requestedKey,
+      );
+      syncHub.unsubscribe(
+        peerId,
+        requestedKey,
+        streamKind: SyncStreamKind.board,
+      );
+      if (liveBoard != null && liveBoard.runtime.boardKey != requestedKey) {
+        syncHub.unsubscribe(
+          peerId,
+          liveBoard.runtime.boardKey,
+          streamKind: SyncStreamKind.board,
+        );
+      }
     }
-    return _encodeJson({'ok': true, 'boardKey': boardKey});
+    return _encodeJson({'ok': true, 'boardKey': requestedKey});
+  }
+
+  ({AgentThread? thread, String sessionId, OrchestratorRuntime runtime})?
+  _resolveAuthorizedBoard(
+    Map<String, Object?> params, {
+    required Set<String>? allowedSessions,
+    required String scope,
+  }) {
+    final sessionParam = (params['session'] ?? params['sessionId']) as String?;
+    final boardKeyParam = params['boardKey'] as String?;
+    final board = WorkspaceBridge.resolveOrchestratorBoard(
+      workspace,
+      sessionId: sessionParam,
+      boardKey: boardKeyParam,
+    );
+    if (allowedSessions != null) {
+      final ok =
+          (sessionParam != null && allowedSessions.contains(sessionParam)) ||
+          (boardKeyParam != null && allowedSessions.contains(boardKeyParam)) ||
+          (board != null &&
+              (allowedSessions.contains(board.sessionId) ||
+                  allowedSessions.contains(board.runtime.boardKey)));
+      if (!ok) {
+        throw V3ProtocolException(
+          proto.ErrorCode.ERROR_CODE_PERMISSION_REQUIRED,
+          'Peer is not authorized for board ${sessionParam ?? boardKeyParam}',
+          requiredCapability: scope,
+        );
+      }
+    }
+    return board;
+  }
+
+  Uint8List _rpcOrchestratorSnapshot(
+    String peerId,
+    V3RpcRequest request, {
+    Set<String>? allowedSessions,
+  }) {
+    final params = _decodeJsonMap(request.payload);
+    final board = _resolveAuthorizedBoard(
+      params,
+      allowedSessions: allowedSessions,
+      scope: MeshScope.sessionRead,
+    );
+    if (board == null) {
+      return _encodeJson({'found': false, 'snapshot': null});
+    }
+    board.runtime.invalidateLiveSnapshot();
+    final watched = _ensureWatchedBoard(board.sessionId, board.runtime);
+    _syncWatchedBoard(watched, emitSnapshot: false);
+    return _encodeJson({
+      'found': true,
+      'snapshot': WorkspaceBridge.encodeOrchestratorBoard(
+        workspace,
+        sessionId: board.sessionId,
+        runtime: board.runtime,
+      ),
+    });
+  }
+
+  Future<Uint8List> _rpcOrchestratorStopMember(
+    String peerId,
+    V3RpcRequest request, {
+    Set<String>? allowedSessions,
+  }) async {
+    final params = _decodeJsonMap(request.payload);
+    final board = _resolveAuthorizedBoard(
+      params,
+      allowedSessions: allowedSessions,
+      scope: MeshScope.sessionInteract,
+    );
+    if (board == null) {
+      throw V3ProtocolException(
+        proto.ErrorCode.ERROR_CODE_NOT_FOUND,
+        'No orchestrator board ${params['session'] ?? params['sessionId'] ?? params['boardKey']}',
+      );
+    }
+    try {
+      await WorkspaceBridge.stopOrchestratorMember(
+        workspace,
+        board.runtime,
+        member: params['member'] as String?,
+      );
+    } on LinkRemoteException catch (error) {
+      throw _mapLinkRemoteException(error);
+    }
+    final watched = _ensureWatchedBoard(board.sessionId, board.runtime);
+    _syncWatchedBoard(watched, emitSnapshot: true);
+    return _encodeJson({
+      'ok': true,
+      'snapshot': WorkspaceBridge.encodeOrchestratorBoard(
+        workspace,
+        sessionId: board.sessionId,
+        runtime: board.runtime,
+      ),
+    });
+  }
+
+  Future<Uint8List> _rpcOrchestratorRetryCoordinator(
+    String peerId,
+    V3RpcRequest request, {
+    Set<String>? allowedSessions,
+  }) async {
+    final params = _decodeJsonMap(request.payload);
+    final board = _resolveAuthorizedBoard(
+      params,
+      allowedSessions: allowedSessions,
+      scope: MeshScope.sessionInteract,
+    );
+    if (board == null) {
+      throw V3ProtocolException(
+        proto.ErrorCode.ERROR_CODE_NOT_FOUND,
+        'No orchestrator board ${params['session'] ?? params['sessionId'] ?? params['boardKey']}',
+      );
+    }
+    await board.runtime.resumeMember(
+      orch.orchestratorCoordinatorName,
+      text: params['text'] as String?,
+    );
+    final watched = _ensureWatchedBoard(board.sessionId, board.runtime);
+    _syncWatchedBoard(watched, emitSnapshot: true);
+    return _encodeJson({
+      'ok': true,
+      'snapshot': WorkspaceBridge.encodeOrchestratorBoard(
+        workspace,
+        sessionId: board.sessionId,
+        runtime: board.runtime,
+      ),
+    });
   }
 
   Uint8List _rpcReadWatermark(
@@ -2108,11 +2608,35 @@ class V3WorkspaceService {
     final params = _decodeJsonMap(request.payload);
     final away = params['away'] == true;
     final attached = _peers[peerId];
+    final wasAway = attached?.away ?? false;
     if (attached != null) {
       attached.away = away;
     }
     syncHub.setPeerAway(peerId, away: away);
     onPeerAwayChanged?.call(peerId, away);
+    if (wasAway && !away && attached != null) {
+      for (final watched in _watchedBoards.values) {
+        if (watched.disposed) continue;
+        final allowed = attached.allowedSessions;
+        if (allowed != null &&
+            !allowed.contains(watched.sessionId) &&
+            !allowed.contains(watched.boardKey)) {
+          continue;
+        }
+        final snapshotMap = WorkspaceBridge.encodeOrchestratorBoard(
+          workspace,
+          sessionId: watched.sessionId,
+          runtime: watched.runtime,
+        );
+        attached.enqueuePush(
+          V3PushSubscriptions.board,
+          Uint8List.fromList(
+            utf8.encode(jsonEncode({'kind': 'board_snapshot', ...snapshotMap})),
+          ),
+          method: 'sync.board_snapshot',
+        );
+      }
+    }
     return _encodeJson({'ok': true, 'away': away});
   }
 
@@ -2214,7 +2738,13 @@ class V3WorkspaceService {
 
   bool _hasKnownBoard(String boardKey) =>
       _knownBoards.contains(boardKey) ||
-      syncHub.catalog.boards.containsKey(boardKey);
+      syncHub.catalog.boards.containsKey(boardKey) ||
+      WorkspaceBridge.resolveOrchestratorBoard(
+            workspace,
+            sessionId: boardKey,
+            boardKey: boardKey,
+          ) !=
+          null;
 
   String? _authoritativeSessionForInteraction(String interactionId) {
     final resolved = syncHub.interactions.resolutionFor(interactionId);
@@ -2248,6 +2778,11 @@ class V3WorkspaceService {
   AgentThread? _findThread(String sessionId) {
     for (final thread in workspace.threads) {
       if (WorkspaceBridge.idOf(thread) == sessionId) {
+        return thread;
+      }
+    }
+    for (final thread in workspace.threads) {
+      if (thread.id == sessionId || thread.record?.id == sessionId) {
         return thread;
       }
     }
@@ -2402,6 +2937,35 @@ class V3WorkspaceService {
 /// Managed [BlobByteChannel] supporting explicit subscription/buffer disposal.
 abstract interface class ManagedBlobChannel implements BlobByteChannel {
   void dispose();
+}
+
+final class _WatchedBoard {
+  _WatchedBoard({
+    required this.boardKey,
+    required this.sessionId,
+    required this.runtime,
+    required this.onChanged,
+  }) {
+    runtime.addListener(onChanged);
+  }
+
+  final String boardKey;
+  String sessionId;
+  final OrchestratorRuntime runtime;
+  final void Function() onChanged;
+  Timer? timer;
+  int lastProjectedSeq = 0;
+  final Map<String, String> lastPresenceSig = {};
+  String? lastSnapshotEncoded;
+  bool disposed = false;
+
+  void dispose() {
+    if (disposed) return;
+    disposed = true;
+    timer?.cancel();
+    timer = null;
+    runtime.removeListener(onChanged);
+  }
 }
 
 final class _AttachedV3Peer {
