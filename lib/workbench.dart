@@ -856,6 +856,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _restoreSidePanel();
     _syncSidePanelState();
     _workspace.addListener(_syncSidePanelState);
+    if (_main) {
+      _workspace.addListener(_consumeOrchestratorPanelRequest);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _consumeOrchestratorPanelRequest();
+      });
+    }
     _workspace.addListener(_syncWorkspaceFolders);
     _workspace.addListener(_reloadedElsewhere);
     _workspace.addListener(_syncChatNavigation);
@@ -1430,6 +1436,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (_main) {
       OpenRequests.stop();
       _workspace.removeListener(_syncRecentMenu);
+      _workspace.removeListener(_consumeOrchestratorPanelRequest);
     }
     widget.settings?.files?.changes.removeListener(_settingsFilesChanged);
     _notifications.dispose();
@@ -4755,6 +4762,55 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (thread != null) _sidePanel.showSection(thread.session, section);
   }
 
+  void _consumeOrchestratorPanelRequest() {
+    final thread = _workspace.takeOrchestratorPanelRequest();
+    if (thread == null || !mounted) return;
+    if (!_workspace.threads.contains(thread) ||
+        (thread.isOpen && thread.session.isDisposed) ||
+        !isOrchestratorSectionOffered(thread.session)) {
+      return;
+    }
+    _closeCustomize();
+    if (!identical(thread, _workspace.current)) _workspace.select(thread);
+    _sidePanel.showSection(thread.session, SidePanelSection.orchestrator);
+  }
+
+  /// Opens the right side panel directly onto [SidePanelSection.orchestrator]
+  /// for [thread], or hides it if that section is already visible.
+  ///
+  /// When invoked from an IDE-embedded chat ([fromIde]), exits the IDE overlay
+  /// back to the chat view first (or dispatches to the main chat window when
+  /// running inside a detached IDE window) and forces the Orchestrator side
+  /// panel open.
+  void _openOrchestratorPanel(AgentThread thread, {bool fromIde = false}) {
+    if (fromIde) {
+      if (_ideWindow) {
+        _workspace.requestOrchestratorPanel(thread);
+        _windows?.showChat();
+        return;
+      }
+      if (_agentWindow) {
+        _showAgentChat();
+      } else if (_workspace.layout == WorkspaceLayout.ide) {
+        _workspace.layout = WorkspaceLayout.chat;
+      }
+      if (_agentThread == null && !identical(thread, _workspace.current)) {
+        _workspace.select(thread);
+      }
+      _sidePanel.showSection(thread.session, SidePanelSection.orchestrator);
+      return;
+    }
+    if (_agentThread == null && !identical(thread, _workspace.current)) {
+      _workspace.select(thread);
+    }
+    _sidePanel.toggleSection(
+      thread.session,
+      SidePanelSection.orchestrator,
+      currentlyShown: _sidePanelShownFor(thread),
+      orchestratorAvailable: isOrchestratorSectionOffered(thread.session),
+    );
+  }
+
   Map<String, VoidCallback> _sidePanelCommands() => {
     ChatCommandIds.toggleSidePanel: _toggleSidePanel,
     ChatCommandIds.toggleSidePanelPosition: () =>
@@ -4790,6 +4846,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final thread = _agentThread ?? _workspace.current;
     if (thread == null) return;
     final focus = _sidePanelFocusOf(thread);
+    final orchestratorAvailable = isOrchestratorSectionOffered(thread.session);
+    _sidePanel.effectiveSection(
+      thread.session,
+      orchestratorAvailable: orchestratorAvailable,
+    );
     // One with unsaved changes asks first whether to save them.
     if (_sidePanel.tabsOf(thread.session).current case final tab?
         when tab.dirty) {
@@ -4802,7 +4863,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       );
       return;
     }
-    _sidePanel.closeCurrent(thread.session);
+    _sidePanel.closeCurrent(
+      thread.session,
+      orchestratorAvailable: orchestratorAvailable,
+    );
     if (_sidePanelShownFor(thread)) focus.requestFocus();
   }
 
@@ -5938,6 +6002,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         onOpenTerminalTask: embedded
             ? (task) => _ide?.showTerminalTask(task.id)
             : (task) => _sidePanel.openTerminal(thread.session, task.id),
+        onOpenOrchestrator: () =>
+            _openOrchestratorPanel(thread, fromIde: embedded),
         colorizeCode: _colorizeCode,
         colorizeCodeBlock: _colorizeCodeBlock,
         codeSyntax: _codeSyntax,
@@ -6189,7 +6255,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       return null;
     }
     final tabs = _sidePanel.tabsOf(thread.session);
-    return switch (tabs.shown) {
+    final shown = _sidePanel.effectiveSection(
+      thread.session,
+      orchestratorAvailable: isOrchestratorSectionOffered(thread.session),
+    );
+    return switch (shown) {
       SidePanelSection.files => switch (tabs.active) {
         SidePanelTab(:final path, edit: final edit?) => OpenEditor.at(
           path,
@@ -6205,6 +6275,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       },
       SidePanelSection.terminal ||
       SidePanelSection.usage ||
+      SidePanelSection.orchestrator ||
       SidePanelSection.ports ||
       SidePanelSection.plan => null,
     };

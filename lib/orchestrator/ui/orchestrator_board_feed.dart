@@ -71,6 +71,7 @@ class OrchestratorBoardFeed extends StatefulWidget {
     this.coordinatorAgent,
     this.coordinatorModel,
     this.coordinatorEffort,
+    this.fillHeight = false,
   });
 
   final List<OrchestratorBoardMessage> messages;
@@ -79,6 +80,10 @@ class OrchestratorBoardFeed extends StatefulWidget {
   final String? coordinatorAgent;
   final String? coordinatorModel;
   final String? coordinatorEffort;
+
+  /// When true (e.g. inside the full-height right side panel), expands to fill
+  /// the available viewport and skips shrinkWrap layout.
+  final bool fillHeight;
 
   /// Total cached key references tracked across unresolved `#seq` buckets;
   /// exposed for eviction leak regression tests.
@@ -643,56 +648,67 @@ class _OrchestratorBoardFeedState extends State<OrchestratorBoardFeed> {
 
     final filtered = _filtered;
     final brightness = Theme.of(context).brightness;
-    final shrinkWrap = filtered.length <= _shrinkWrapThreshold;
 
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (_posters.length > 1)
-          _buildFilterStrip(
-            context,
-            _posters,
-            _posterCounts,
-            allMessages.length,
-          ),
-        Flexible(
-          child: Stack(
-            children: [
-              SuperListView.builder(
-                key: const ValueKey('orchestrator-board-scroll'),
-                controller: _scrollController,
-                listController: _listController,
-                shrinkWrap: shrinkWrap,
-                cacheExtent: _feedCacheExtent,
-                addAutomaticKeepAlives: false,
-                addRepaintBoundaries: true,
-                extentEstimation: _estimateRowExtent,
-                findChildIndexCallback: (key) => _filteredKeyToIndex[key],
-                padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
-                itemCount: filtered.length,
-                itemBuilder: (context, index) => _buildMessageRow(
-                  context,
-                  filtered[index],
-                  _existingSeqs,
-                  brightness,
-                ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final expandHeight =
+            widget.fillHeight && constraints.maxHeight.isFinite;
+        final shrinkWrap =
+            !expandHeight && filtered.length <= _shrinkWrapThreshold;
+
+        final listStack = Stack(
+          children: [
+            SuperListView.builder(
+              key: const ValueKey('orchestrator-board-scroll'),
+              controller: _scrollController,
+              listController: _listController,
+              shrinkWrap: shrinkWrap,
+              cacheExtent: _feedCacheExtent,
+              addAutomaticKeepAlives: false,
+              addRepaintBoundaries: true,
+              extentEstimation: _estimateRowExtent,
+              findChildIndexCallback: (key) => _filteredKeyToIndex[key],
+              padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
+              itemCount: filtered.length,
+              itemBuilder: (context, index) => _buildMessageRow(
+                context,
+                filtered[index],
+                _existingSeqs,
+                brightness,
               ),
-              ValueListenableBuilder<({bool show, int unseen})>(
-                valueListenable: _jumpLatestNotifier,
-                builder: (context, state, _) {
-                  if (!state.show) return const SizedBox.shrink();
-                  return Positioned(
-                    right: 10,
-                    bottom: 8,
-                    child: _buildJumpLatestPill(context, state.unseen),
-                  );
-                },
+            ),
+            ValueListenableBuilder<({bool show, int unseen})>(
+              valueListenable: _jumpLatestNotifier,
+              builder: (context, state, _) {
+                if (!state.show) return const SizedBox.shrink();
+                return Positioned(
+                  right: 10,
+                  bottom: 8,
+                  child: _buildJumpLatestPill(context, state.unseen),
+                );
+              },
+            ),
+          ],
+        );
+
+        return Column(
+          mainAxisSize: expandHeight ? MainAxisSize.max : MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_posters.length > 1)
+              _buildFilterStrip(
+                context,
+                _posters,
+                _posterCounts,
+                allMessages.length,
               ),
-            ],
-          ),
-        ),
-      ],
+            if (expandHeight)
+              Expanded(child: listStack)
+            else
+              Flexible(child: listStack),
+          ],
+        );
+      },
     );
   }
 

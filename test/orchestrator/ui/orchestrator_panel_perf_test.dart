@@ -1,7 +1,8 @@
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
-import 'package:baocode/orchestrator/ui/orchestrator_board_dock.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_board_feed.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_graph_view.dart';
+import 'package:baocode/orchestrator/ui/orchestrator_running_bar.dart';
+import 'package:baocode/orchestrator/ui/orchestrator_side_panel.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/workbench_theme.dart'
     show ThemeSettingDefaults, WorkbenchThemeService;
@@ -150,7 +151,7 @@ _buildLargeBoardFixture({
   return (runtime: runtime, host: host);
 }
 
-Widget _wrapLargeDock(
+Widget _wrapLargePanel(
   OrchestratorRuntime runtime, {
   double width = 620,
   double height = 540,
@@ -161,13 +162,7 @@ Widget _wrapLargeDock(
       body: SizedBox(
         width: width,
         height: height,
-        child: Align(
-          alignment: Alignment.bottomCenter,
-          child: SizedBox(
-            width: width,
-            child: OrchestratorBoardDock(runtime: runtime),
-          ),
-        ),
+        child: OrchestratorSidePanel(runtime: runtime),
       ),
     ),
   );
@@ -270,20 +265,14 @@ void main() {
         final runtime = fixture.runtime;
         addTearDown(runtime.dispose);
 
-        await tester.pumpWidget(_wrapLargeDock(runtime));
-        await _pumpFrames(tester);
-
-        // Expand dock -> lands on Overview tab.
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        );
+        await tester.pumpWidget(_wrapLargePanel(runtime));
         await _pumpFrames(tester);
         expect(tester.takeException(), isNull);
 
         // Must mount only a bounded viewport slice, NOT all 200 live members.
         final mountedLive = _countKeyPrefix(tester, 'orchestrator-member-w-');
         expect(mountedLive, greaterThan(5));
-        expect(mountedLive, lessThan(35));
+        expect(mountedLive, lessThan(45));
 
         // First working member is visible; far-down member is NOT mounted yet.
         expect(
@@ -330,7 +319,7 @@ void main() {
           'orchestrator-member-w-',
         );
         expect(mountedWithKilled, greaterThan(5));
-        expect(mountedWithKilled, lessThan(35));
+        expect(mountedWithKilled, lessThan(45));
         expect(
           find.byKey(const ValueKey('orchestrator-member-w-250')),
           findsOneWidget,
@@ -348,12 +337,7 @@ void main() {
         final runtime = fixture.runtime;
         addTearDown(runtime.dispose);
 
-        await tester.pumpWidget(_wrapLargeDock(runtime));
-        await _pumpFrames(tester);
-
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        );
+        await tester.pumpWidget(_wrapLargePanel(runtime));
         await _pumpFrames(tester);
         await tester.tap(find.byKey(const ValueKey('orchestrator-tab-board')));
         await _pumpFrames(tester);
@@ -468,12 +452,7 @@ void main() {
         OrchestratorGraphView.debugCaptionComputeCount = 0;
         OrchestratorGraphView.debugLayoutComputeCount = 0;
 
-        await tester.pumpWidget(_wrapLargeDock(runtime));
-        await _pumpFrames(tester);
-
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        );
+        await tester.pumpWidget(_wrapLargePanel(runtime));
         await _pumpFrames(tester);
         await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
         await _pumpFrames(tester);
@@ -637,35 +616,35 @@ void main() {
               key: ValueKey('app-$themeName'),
               theme: buildAppTheme(),
               home: Scaffold(
-                body: SizedBox(
-                  width: 620,
-                  height: 540,
-                  child: Align(
-                    alignment: Alignment.bottomCenter,
-                    child: SizedBox(
+                body: Column(
+                  children: [
+                    SizedBox(
                       width: 620,
-                      child: OrchestratorBoardDock(
-                        key: ValueKey('dock-$themeName'),
+                      child: OrchestratorRunningBar(
+                        key: ValueKey('bar-$themeName'),
                         runtime: runtime,
                       ),
                     ),
-                  ),
+                    Expanded(
+                      child: SizedBox(
+                        width: 620,
+                        child: OrchestratorSidePanel(
+                          key: ValueKey('panel-$themeName'),
+                          runtime: runtime,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
           );
           await _pumpFrames(tester);
-
-          // Expand to Overview
-          await tester.tap(
-            find.byKey(const ValueKey('orchestrator-board-dock-header')),
-          );
-          await _pumpFrames(tester);
           expect(tester.takeException(), isNull);
-          final dockRoot = tester.renderObject(
-            find.byKey(const ValueKey('orchestrator-board-dock')),
+          final panelRoot = tester.renderObject(
+            find.byKey(const ValueKey('orchestrator-side-panel')),
           );
-          expect(_countRenderObjects(dockRoot), lessThan(1400));
+          expect(_countRenderObjects(panelRoot), lessThan(1600));
 
           // Switch to Board
           await tester.tap(
@@ -673,7 +652,7 @@ void main() {
           );
           await _pumpFrames(tester);
           expect(tester.takeException(), isNull);
-          expect(_countRenderObjects(dockRoot), lessThan(1400));
+          expect(_countRenderObjects(panelRoot), lessThan(1600));
 
           // Switch to Graph
           await tester.tap(
@@ -681,7 +660,7 @@ void main() {
           );
           await _pumpFrames(tester);
           expect(tester.takeException(), isNull);
-          expect(_countRenderObjects(dockRoot), lessThan(1400));
+          expect(_countRenderObjects(panelRoot), lessThan(1600));
         }
       },
     );
@@ -1063,7 +1042,7 @@ void main() {
         expect(find.textContaining('Board A'), findsNothing);
         expect(find.textContaining('Board B 全新消息 3'), findsOneWidget);
 
-        // 2. OrchestratorBoardDock runtime swap under the SAME stateKey with
+        // 2. OrchestratorSidePanel runtime swap under the SAME stateKey with
         //    identical seq 1..3 MUST clear cached Overview `latestPostByMember`.
         final sharedStateKey = Object();
         final hostA = _PerfHostDelegate({
@@ -1110,32 +1089,26 @@ void main() {
         );
         await rtB.postMessage(from: 'worker', text: 'Board B 新预览内容');
 
-        Widget wrapDockWithKey(OrchestratorRuntime rt) => MaterialApp(
+        Widget wrapPanelWithKey(OrchestratorRuntime rt) => MaterialApp(
           theme: buildAppTheme(),
           home: Scaffold(
-            body: Align(
-              alignment: Alignment.bottomCenter,
-              child: SizedBox(
-                width: 620,
-                child: OrchestratorBoardDock(
-                  runtime: rt,
-                  stateKey: sharedStateKey,
-                ),
+            body: SizedBox(
+              width: 620,
+              height: 460,
+              child: OrchestratorSidePanel(
+                runtime: rt,
+                stateKey: sharedStateKey,
               ),
             ),
           ),
         );
 
-        await tester.pumpWidget(wrapDockWithKey(rtA));
-        await _pumpFrames(tester);
-        await tester.tap(
-          find.byKey(const ValueKey('orchestrator-board-dock-header')),
-        );
+        await tester.pumpWidget(wrapPanelWithKey(rtA));
         await _pumpFrames(tester);
         expect(find.text('Board A 旧预览内容'), findsOneWidget);
 
         // Swap to rtB keeping the exact same stateKey (both have seq 1..2).
-        await tester.pumpWidget(wrapDockWithKey(rtB));
+        await tester.pumpWidget(wrapPanelWithKey(rtB));
         await _pumpFrames(tester);
         expect(find.text('Board A 旧预览内容'), findsNothing);
         expect(find.text('Board B 新预览内容'), findsOneWidget);
@@ -1298,7 +1271,7 @@ void main() {
                     alignment: Alignment.topLeft,
                     child: SizedBox(
                       width: width,
-                      child: OrchestratorBoardDock.debugBuildNameActivityRow(
+                      child: OrchestratorSidePanel.debugBuildNameActivityRow(
                         name: const Text(
                           'long-worker-name-for-narrow-test',
                           maxLines: 1,

@@ -76,6 +76,7 @@ enum SidePanelSection {
   changes,
   terminal,
   usage,
+  orchestrator,
   plan,
 
   /// An SSH project's ports forwarded (see PortsView).
@@ -161,6 +162,7 @@ class SidePanelTabs {
     SidePanelSection.changes => activeDiff,
     SidePanelSection.terminal ||
     SidePanelSection.usage ||
+    SidePanelSection.orchestrator ||
     SidePanelSection.ports => null,
     SidePanelSection.plan => plan,
   };
@@ -634,6 +636,41 @@ class AgentSidePanel extends ChangeNotifier {
     _showFor(conversation);
   }
 
+  /// Resolves the section currently shown for [conversation], normalizing
+  /// [SidePanelTabs.section] back to [SidePanelSection.changes] whenever the
+  /// dynamic orchestrator section is no longer [orchestratorAvailable].
+  SidePanelSection effectiveSection(
+    Object conversation, {
+    required bool orchestratorAvailable,
+  }) {
+    final tabs = tabsOf(conversation);
+    if (!orchestratorAvailable &&
+        tabs.section == SidePanelSection.orchestrator) {
+      tabs.section = SidePanelSection.changes;
+    }
+    return tabs.shown;
+  }
+
+  /// Opens [section] for [conversation] (asking for the panel again if it is
+  /// hidden, gave way, or showing another section), or hides the panel if
+  /// [section] is already visible ([currentlyShown]).
+  void toggleSection(
+    Object conversation,
+    SidePanelSection section, {
+    required bool currentlyShown,
+    bool orchestratorAvailable = true,
+  }) {
+    final current = effectiveSection(
+      conversation,
+      orchestratorAvailable: orchestratorAvailable,
+    );
+    if (currentlyShown && current == section) {
+      hideFor(conversation);
+    } else {
+      showSection(conversation, section);
+    }
+  }
+
   /// Shows [id] on the terminal page: a terminal (its instance), or a
   /// background command's output (its id).
   void openTerminal(Object conversation, Object id) {
@@ -920,9 +957,13 @@ class AgentSidePanel extends ChangeNotifier {
 
   /// Closes the tab in front of [conversation]'s page shown, as Close
   /// Editor; hides the panel where the page has none.
-  void closeCurrent(Object conversation) {
+  void closeCurrent(Object conversation, {bool orchestratorAvailable = true}) {
     final tabs = tabsOf(conversation);
-    switch (tabs.section) {
+    final section = effectiveSection(
+      conversation,
+      orchestratorAvailable: orchestratorAvailable,
+    );
+    switch (section) {
       case SidePanelSection.files ||
           SidePanelSection.changes ||
           SidePanelSection.plan:
@@ -930,6 +971,7 @@ class AgentSidePanel extends ChangeNotifier {
       // Its tabs are the terminals themselves, killed by their own Close.
       case SidePanelSection.terminal ||
           SidePanelSection.usage ||
+          SidePanelSection.orchestrator ||
           SidePanelSection.ports:
         break;
     }

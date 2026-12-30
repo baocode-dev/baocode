@@ -16106,4 +16106,29 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get schedulesMaxRunsInvalid => '请输入大于 0 的整数';
+
+  @override
+  String get sidePanelOrchestrator => '编排';
+
+  @override
+  String orchestratorRunningCount(int count) {
+    return '$count 个在运行';
+  }
+
+  @override
+  String get orchestratorOpenSidePanel => '打开编排面板';
+
+  @override
+  String get orchestratorStatusQuotaBlocked => '额度受限';
+
+  @override
+  String get orchestratorStatusAuthBlocked => '需登录';
+
+  @override
+  String get orchestratorStatusStalled => '协作停滞';
+
+  @override
+  String orchestratorStatusErrors(int count) {
+    return '$count 异常';
+  }
 }

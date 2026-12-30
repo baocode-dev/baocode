@@ -1433,6 +1433,37 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// BaoCode; see AppWindows.openAgent): what [isShown] counts too.
   Set<AgentThread> _windowAgents = const {};
 
+  AgentThread? _pendingOrchestratorPanelThread;
+
+  /// Requests the main chat window to select [thread] and open its right side
+  /// panel onto `SidePanelSection.orchestrator` (used by detached IDE windows
+  /// whose own side panel is not mounted).
+  void requestOrchestratorPanel(AgentThread thread) {
+    if (_disposed ||
+        !_threads.contains(thread) ||
+        isAppFolder(thread.project.path) ||
+        (thread.isOpen && thread.session.isDisposed)) {
+      return;
+    }
+    _pendingOrchestratorPanelThread = thread;
+    if (!identical(thread, current)) select(thread);
+    if (_pendingOrchestratorPanelThread != null) notifyListeners();
+  }
+
+  /// Consumes any one-shot [requestOrchestratorPanel] request.
+  AgentThread? takeOrchestratorPanelRequest() {
+    final thread = _pendingOrchestratorPanelThread;
+    _pendingOrchestratorPanelThread = null;
+    if (thread == null ||
+        _disposed ||
+        !_threads.contains(thread) ||
+        isAppFolder(thread.project.path) ||
+        (thread.isOpen && thread.session.isDisposed)) {
+      return null;
+    }
+    return thread;
+  }
+
   void showAgentWindows(Iterable<AgentThread> threads) {
     _windowAgents = threads.toSet();
     if (_markShownSeen()) notifyListeners();
@@ -6031,6 +6062,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _seenWorkerUserMessageKeys.remove(thread);
     _pendingAsides.remove(thread);
     _pendingAsides.removeWhere((_, value) => identical(value.parent, thread));
+    if (identical(_pendingOrchestratorPanelThread, thread)) {
+      _pendingOrchestratorPanelThread = null;
+    }
     _threads.remove(thread);
     _leave(thread);
     _closeIdeChats(thread);
@@ -6387,6 +6421,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _workerDirectWatchReady.remove(thread);
     _seenWorkerUserMessageKeys.remove(thread);
     if (_draftKeys.remove(thread) case final key?) _forgetDraft(key);
+    if (identical(_pendingOrchestratorPanelThread, thread)) {
+      _pendingOrchestratorPanelThread = null;
+    }
     _threads.remove(thread);
     // Its project's last agent gone, the project stays listed: no catalog
     // lists a folder with no sessions (see [_folders]). A remote one is
@@ -6531,6 +6568,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   @override
   void dispose() {
     _disposed = true;
+    _pendingOrchestratorPanelThread = null;
     // Not done, then: nothing of them changed (see [_later]).
     for (final timer in _waiting) {
       timer.cancel();

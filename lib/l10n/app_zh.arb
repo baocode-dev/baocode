@@ -4612,5 +4612,12 @@
   "schedulesWeekdayFri": "周五",
   "schedulesWeekdaySat": "周六",
   "schedulesCronNoMatch": "该表达式在未来没有匹配日期",
-  "schedulesMaxRunsInvalid": "请输入大于 0 的整数"
+  "schedulesMaxRunsInvalid": "请输入大于 0 的整数",
+  "sidePanelOrchestrator": "编排",
+  "orchestratorRunningCount": "{count} 个在运行",
+  "orchestratorOpenSidePanel": "打开编排面板",
+  "orchestratorStatusQuotaBlocked": "额度受限",
+  "orchestratorStatusAuthBlocked": "需登录",
+  "orchestratorStatusStalled": "协作停滞",
+  "orchestratorStatusErrors": "{count} 异常"
 }

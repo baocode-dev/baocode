@@ -2714,7 +2714,7 @@ class OrchestratorRuntime extends ChangeNotifier {
   }
 
   /// Called by [host] whenever a live worker thread changes streaming state or
-  /// activity so UI listeners (`OrchestratorBoardDock`) refresh.
+  /// activity so UI listeners (`OrchestratorSidePanel`, `OrchestratorRunningBar`) refresh.
   ///
   /// Pass [structural] `true` for status/error transitions, `false` for pure
   /// activity-text / step-count ticks, or omit (`null`) to auto-detect live

@@ -89,6 +89,7 @@ class OrchestratorGraphView extends StatefulWidget {
     this.coordinatorModel,
     this.coordinatorEffort,
     this.coordinatorStreaming = false,
+    this.fillHeight = false,
   });
 
   final OrchestratorSnapshot snapshot;
@@ -97,6 +98,11 @@ class OrchestratorGraphView extends StatefulWidget {
   final String? coordinatorModel;
   final String? coordinatorEffort;
   final bool coordinatorStreaming;
+
+  /// When true (e.g. inside the full-height right side panel), lets the graph
+  /// canvas expand to occupy all vertical space above the caption and replay
+  /// scrubber instead of capping at [_preferredCanvasHeight].
+  final bool fillHeight;
 
   /// Incremented on caption regex/format cache misses; exposed for regression
   /// tests verifying repeated rebuilds do not re-run caption regexes.
@@ -1535,7 +1541,9 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
 
     return LayoutBuilder(
       builder: (context, outerConstraints) {
-        final double canvasHeight = outerConstraints.maxHeight.isFinite
+        final expandCanvas =
+            widget.fillHeight && outerConstraints.maxHeight.isFinite;
+        final double boundedCanvasHeight = outerConstraints.maxHeight.isFinite
             ? math.min(
                 _preferredCanvasHeight,
                 math.max(
@@ -1545,325 +1553,313 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
               )
             : _preferredCanvasHeight;
 
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(
-              height: canvasHeight,
-              child: model.nodes.isEmpty
-                  ? Stack(
+        final Widget canvasChild = model.nodes.isEmpty
+            ? Stack(
+                fit: StackFit.expand,
+                children: [
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: RepaintBoundary(
+                        child: CustomPaint(
+                          painter: _DotGridPainter(
+                            camera: _identityMatrix,
+                            fitMatrix: Matrix4.identity(),
+                            dotColor: dotColor,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Center(
+                    child: Text(
+                      '暂无协作成员',
+                      style: TextStyle(
+                        color: AppColors.textFaint,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
+              )
+            : LayoutBuilder(
+                builder: (context, constraints) {
+                  final viewport = Size(
+                    constraints.maxWidth.isFinite
+                        ? constraints.maxWidth
+                        : 480.0,
+                    constraints.maxHeight.isFinite
+                        ? math.max(96.0, constraints.maxHeight)
+                        : boundedCanvasHeight,
+                  );
+                  final layout = _getLayout(model, viewport);
+                  _lastViewportSize = viewport;
+                  _lastFitMatrix = layout.fitMatrix;
+                  _visibleNodeCanonicals = _computeVisibleNodeCanonicals(
+                    model,
+                    layout,
+                    viewport,
+                  );
+
+                  return ClipRect(
+                    child: Stack(
                       fit: StackFit.expand,
                       children: [
+                        // v2 dot-grid backdrop locked to live camera
+                        // via CustomPainter repaint listenable (zero
+                        // widget rebuilds on pan/zoom).
                         Positioned.fill(
                           child: IgnorePointer(
                             child: RepaintBoundary(
                               child: CustomPaint(
                                 painter: _DotGridPainter(
-                                  camera: _identityMatrix,
-                                  fitMatrix: Matrix4.identity(),
+                                  camera: _camera,
+                                  fitMatrix: layout.fitMatrix,
                                   dotColor: dotColor,
                                 ),
                               ),
                             ),
                           ),
                         ),
-                        Center(
-                          child: Text(
-                            '暂无协作成员',
-                            style: TextStyle(
-                              color: AppColors.textFaint,
-                              fontSize: 12,
+
+                        // Viewport-sized, viewport-culled edge layer
+                        // isolated in its own RepaintBoundary so 60fps
+                        // PixelLoader / OpticalRunningBorder animations
+                        // never repaint edges and giant scenes never
+                        // allocate oversized offscreen textures.
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: RepaintBoundary(
+                              child: CustomPaint(
+                                key: const ValueKey(
+                                  'orchestrator-graph-painter',
+                                ),
+                                painter: _GraphEdgesPainter(
+                                  repaint: _edgesRepaint,
+                                  camera: _camera,
+                                  fitMatrix: layout.fitMatrix,
+                                  rects: layout.rects,
+                                  edges: model.edges,
+                                  preparedEdges: layout.preparedEdges,
+                                  isReplayFocus: model.isReplayFocus,
+                                  activeMsgIsDone:
+                                      model.activeMessage?.isDone ?? false,
+                                  hoveredNode: _hoveredNodeNotifier,
+                                  isDark: isDark,
+                                  accentColor: accent,
+                                  passColor: pass,
+                                  edgeColor: edgeBase,
+                                  labelBgColor: AppColors.surfaceRaised,
+                                  labelBorderColor: AppColors.partBorder,
+                                  labelTextColor: AppColors.textPrimary,
+                                  textCache: _edgeCountTextCache,
+                                  countFontSize: countFontSize,
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                      ],
-                    )
-                  : LayoutBuilder(
-                      builder: (context, constraints) {
-                        final viewport = Size(
-                          constraints.maxWidth.isFinite
-                              ? constraints.maxWidth
-                              : 480.0,
-                          canvasHeight,
-                        );
-                        final layout = _getLayout(model, viewport);
-                        _lastViewportSize = viewport;
-                        _lastFitMatrix = layout.fitMatrix;
-                        _visibleNodeCanonicals = _computeVisibleNodeCanonicals(
-                          model,
-                          layout,
-                          viewport,
-                        );
 
-                        return ClipRect(
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              // v2 dot-grid backdrop locked to live camera
-                              // via CustomPainter repaint listenable (zero
-                              // widget rebuilds on pan/zoom).
-                              Positioned.fill(
-                                child: IgnorePointer(
-                                  child: RepaintBoundary(
-                                    child: CustomPaint(
-                                      painter: _DotGridPainter(
-                                        camera: _camera,
-                                        fitMatrix: layout.fitMatrix,
-                                        dotColor: dotColor,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-
-                              // Viewport-sized, viewport-culled edge layer
-                              // isolated in its own RepaintBoundary so 60fps
-                              // PixelLoader / OpticalRunningBorder animations
-                              // never repaint edges and giant scenes never
-                              // allocate oversized offscreen textures.
-                              Positioned.fill(
-                                child: IgnorePointer(
-                                  child: RepaintBoundary(
-                                    child: CustomPaint(
-                                      key: const ValueKey(
-                                        'orchestrator-graph-painter',
-                                      ),
-                                      painter: _GraphEdgesPainter(
-                                        repaint: _edgesRepaint,
-                                        camera: _camera,
-                                        fitMatrix: layout.fitMatrix,
-                                        rects: layout.rects,
-                                        edges: model.edges,
-                                        preparedEdges: layout.preparedEdges,
-                                        isReplayFocus: model.isReplayFocus,
-                                        activeMsgIsDone:
-                                            model.activeMessage?.isDone ??
-                                            false,
-                                        hoveredNode: _hoveredNodeNotifier,
-                                        isDark: isDark,
-                                        accentColor: accent,
-                                        passColor: pass,
-                                        edgeColor: edgeBase,
-                                        labelBgColor: AppColors.surfaceRaised,
-                                        labelBorderColor: AppColors.partBorder,
-                                        labelTextColor: AppColors.textPrimary,
-                                        textCache: _edgeCountTextCache,
-                                        countFontSize: countFontSize,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-
-                              // Interactive pan/zoom canvas with viewport-culled
-                              // v2 optical cards
-                              Listener(
-                                onPointerSignal: (event) {
-                                  if (event is PointerScrollEvent &&
-                                      (event.kind == PointerDeviceKind.mouse ||
-                                          event.kind ==
-                                              PointerDeviceKind.trackpad) &&
-                                      event.scrollDelta.dy != 0 &&
-                                      event.buttons == 0) {
-                                    final keys = HardwareKeyboard
-                                        .instance
-                                        .logicalKeysPressed;
-                                    final modHeld =
-                                        keys.contains(
-                                          LogicalKeyboardKey.controlLeft,
-                                        ) ||
-                                        keys.contains(
-                                          LogicalKeyboardKey.controlRight,
-                                        ) ||
-                                        keys.contains(
-                                          LogicalKeyboardKey.metaLeft,
-                                        ) ||
-                                        keys.contains(
-                                          LogicalKeyboardKey.metaRight,
-                                        );
-                                    if (modHeld) {
-                                      _zoomBy(
-                                        event.scrollDelta.dy > 0 ? 0.92 : 1.08,
-                                      );
-                                    }
-                                  }
-                                },
-                                child: InteractiveViewer(
-                                  key: _viewportKey,
-                                  transformationController: _camera,
-                                  constrained: false,
-                                  boundaryMargin: layout.boundaryMargin,
-                                  minScale: _minUserScale,
-                                  maxScale: _maxUserScale,
-                                  panEnabled: true,
-                                  scaleEnabled: true,
-                                  child: Transform(
-                                    alignment: Alignment.topLeft,
-                                    transform: layout.fitMatrix,
-                                    child: SizedBox(
-                                      width: layout.sceneSize.width,
-                                      height: layout.sceneSize.height,
-                                      child: ValueListenableBuilder<int>(
-                                        valueListenable: _visibleNodesVersion,
-                                        builder: (context, _, _) {
-                                          final teamRunning =
-                                              !widget.snapshot.closed &&
-                                              widget.snapshot.runningCount > 0;
-                                          return Stack(
-                                            clipBehavior: Clip.none,
-                                            children: [
-                                              for (final canon
-                                                  in _visibleNodeCanonicals)
-                                                if (model.nodeByCanonical[canon]
-                                                    case final node?)
-                                                  if (layout.rects[canon]
-                                                      case final rect?)
-                                                    Positioned(
-                                                      key: ValueKey(
-                                                        'graph-pos-${node.id}',
+                        // Interactive pan/zoom canvas with viewport-culled
+                        // v2 optical cards
+                        Listener(
+                          onPointerSignal: (event) {
+                            if (event is PointerScrollEvent &&
+                                (event.kind == PointerDeviceKind.mouse ||
+                                    event.kind == PointerDeviceKind.trackpad) &&
+                                event.scrollDelta.dy != 0 &&
+                                event.buttons == 0) {
+                              final keys =
+                                  HardwareKeyboard.instance.logicalKeysPressed;
+                              final modHeld =
+                                  keys.contains(
+                                    LogicalKeyboardKey.controlLeft,
+                                  ) ||
+                                  keys.contains(
+                                    LogicalKeyboardKey.controlRight,
+                                  ) ||
+                                  keys.contains(LogicalKeyboardKey.metaLeft) ||
+                                  keys.contains(LogicalKeyboardKey.metaRight);
+                              if (modHeld) {
+                                _zoomBy(event.scrollDelta.dy > 0 ? 0.92 : 1.08);
+                              }
+                            }
+                          },
+                          child: InteractiveViewer(
+                            key: _viewportKey,
+                            transformationController: _camera,
+                            constrained: false,
+                            boundaryMargin: layout.boundaryMargin,
+                            minScale: _minUserScale,
+                            maxScale: _maxUserScale,
+                            panEnabled: true,
+                            scaleEnabled: true,
+                            child: Transform(
+                              alignment: Alignment.topLeft,
+                              transform: layout.fitMatrix,
+                              child: SizedBox(
+                                width: layout.sceneSize.width,
+                                height: layout.sceneSize.height,
+                                child: ValueListenableBuilder<int>(
+                                  valueListenable: _visibleNodesVersion,
+                                  builder: (context, _, _) {
+                                    final teamRunning =
+                                        !widget.snapshot.closed &&
+                                        widget.snapshot.runningCount > 0;
+                                    return Stack(
+                                      clipBehavior: Clip.none,
+                                      children: [
+                                        for (final canon
+                                            in _visibleNodeCanonicals)
+                                          if (model.nodeByCanonical[canon]
+                                              case final node?)
+                                            if (layout.rects[canon]
+                                                case final rect?)
+                                              Positioned(
+                                                key: ValueKey(
+                                                  'graph-pos-${node.id}',
+                                                ),
+                                                left: rect.left,
+                                                top: rect.top,
+                                                width: rect.width,
+                                                height: rect.height,
+                                                child: GestureDetector(
+                                                  behavior:
+                                                      HitTestBehavior.opaque,
+                                                  supportedDevices:
+                                                      _nodeDragDevices,
+                                                  onPanStart: (d) =>
+                                                      _onNodePanStart(
+                                                        node.canonicalId,
+                                                        d,
                                                       ),
-                                                      left: rect.left,
-                                                      top: rect.top,
-                                                      width: rect.width,
-                                                      height: rect.height,
-                                                      child: GestureDetector(
-                                                        behavior:
-                                                            HitTestBehavior
-                                                                .opaque,
-                                                        supportedDevices:
-                                                            _nodeDragDevices,
-                                                        onPanStart: (d) =>
-                                                            _onNodePanStart(
-                                                              node.canonicalId,
-                                                              d,
-                                                            ),
-                                                        onPanUpdate: (d) =>
-                                                            _onNodePanUpdate(
-                                                              node.canonicalId,
-                                                              d,
-                                                            ),
-                                                        onPanEnd: (_) =>
-                                                            _onNodePanEnd(
-                                                              node.canonicalId,
-                                                            ),
-                                                        onPanCancel: () =>
-                                                            _onNodePanEnd(
-                                                              node.canonicalId,
-                                                            ),
-                                                        onTap:
-                                                            node.isCoordinator ||
-                                                                widget.onTapNode ==
-                                                                    null
-                                                            ? null
-                                                            : () =>
-                                                                  widget
-                                                                      .onTapNode!(
-                                                                    node.id,
-                                                                  ),
-                                                        child: _GraphNodeCard(
-                                                          key: ValueKey(
-                                                            'graph-node-${node.id}',
-                                                          ),
-                                                          node: node,
-                                                          isReplay: !_isLive,
-                                                          coordinatorAgent: widget
-                                                              .coordinatorAgent,
-                                                          coordinatorModel: widget
-                                                              .coordinatorModel,
-                                                          coordinatorEffort: widget
-                                                              .coordinatorEffort,
-                                                          coordinatorStreaming:
-                                                              widget
-                                                                  .coordinatorStreaming,
-                                                          coordinatorPaused: widget
-                                                              .snapshot
-                                                              .coordinatorPaused,
-                                                          teamRunning:
-                                                              teamRunning,
-                                                          dragging:
-                                                              _draggingNodeCanonical ==
-                                                              node.canonicalId,
-                                                          isActiveSender:
-                                                              model
-                                                                  .activeSenderCanonical ==
-                                                              node.canonicalId,
-                                                          isActiveTarget: model
-                                                              .activeTargetCanonicals
-                                                              .contains(
-                                                                node.canonicalId,
-                                                              ),
-                                                          clickable:
-                                                              !node
-                                                                  .isCoordinator &&
-                                                              widget.onTapNode !=
-                                                                  null,
-                                                          ports:
-                                                              layout
-                                                                  .portsByNode[node
-                                                                  .canonicalId] ??
-                                                              const {},
-                                                          onHoverChanged: (hovered) {
-                                                            if (hovered) {
-                                                              if (_hoveredNodeNotifier
-                                                                      .value !=
-                                                                  node.canonicalId) {
-                                                                _hoveredNodeNotifier
-                                                                    .value = node
-                                                                    .canonicalId;
-                                                              }
-                                                            } else if (_hoveredNodeNotifier
-                                                                    .value ==
-                                                                node.canonicalId) {
-                                                              _hoveredNodeNotifier
-                                                                      .value =
-                                                                  null;
-                                                            }
-                                                          },
+                                                  onPanUpdate: (d) =>
+                                                      _onNodePanUpdate(
+                                                        node.canonicalId,
+                                                        d,
+                                                      ),
+                                                  onPanEnd: (_) =>
+                                                      _onNodePanEnd(
+                                                        node.canonicalId,
+                                                      ),
+                                                  onPanCancel: () =>
+                                                      _onNodePanEnd(
+                                                        node.canonicalId,
+                                                      ),
+                                                  onTap:
+                                                      node.isCoordinator ||
+                                                          widget.onTapNode ==
+                                                              null
+                                                      ? null
+                                                      : () => widget.onTapNode!(
+                                                          node.id,
                                                         ),
-                                                      ),
+                                                  child: _GraphNodeCard(
+                                                    key: ValueKey(
+                                                      'graph-node-${node.id}',
                                                     ),
-                                            ],
-                                          );
-                                        },
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-
-                              // v2 borderless bottom-right zoom & reset indicator
-                              Positioned(
-                                right: 10,
-                                bottom: 5,
-                                child: ValueListenableBuilder<Matrix4>(
-                                  valueListenable: _camera,
-                                  builder: (context, cam, _) {
-                                    final userScale = cam.getMaxScaleOnAxis();
-                                    final effectiveScale =
-                                        (layout.fitScale * userScale).clamp(
-                                          0.25,
-                                          3.0,
-                                        );
-                                    final isDefaultCamera =
-                                        _dragOffsets.isEmpty &&
-                                        (userScale - 1.0).abs() < 0.01 &&
-                                        cam.storage[12].abs() < 0.5 &&
-                                        cam.storage[13].abs() < 0.5;
-                                    return _CanvasZoomControls(
-                                      scale: effectiveScale,
-                                      showReset: !isDefaultCamera,
-                                      onReset: _resetView,
+                                                    node: node,
+                                                    isReplay: !_isLive,
+                                                    coordinatorAgent:
+                                                        widget.coordinatorAgent,
+                                                    coordinatorModel:
+                                                        widget.coordinatorModel,
+                                                    coordinatorEffort: widget
+                                                        .coordinatorEffort,
+                                                    coordinatorStreaming: widget
+                                                        .coordinatorStreaming,
+                                                    coordinatorPaused: widget
+                                                        .snapshot
+                                                        .coordinatorPaused,
+                                                    teamRunning: teamRunning,
+                                                    dragging:
+                                                        _draggingNodeCanonical ==
+                                                        node.canonicalId,
+                                                    isActiveSender:
+                                                        model
+                                                            .activeSenderCanonical ==
+                                                        node.canonicalId,
+                                                    isActiveTarget: model
+                                                        .activeTargetCanonicals
+                                                        .contains(
+                                                          node.canonicalId,
+                                                        ),
+                                                    clickable:
+                                                        !node.isCoordinator &&
+                                                        widget.onTapNode !=
+                                                            null,
+                                                    ports:
+                                                        layout.portsByNode[node
+                                                            .canonicalId] ??
+                                                        const {},
+                                                    onHoverChanged: (hovered) {
+                                                      if (hovered) {
+                                                        if (_hoveredNodeNotifier
+                                                                .value !=
+                                                            node.canonicalId) {
+                                                          _hoveredNodeNotifier
+                                                                  .value =
+                                                              node.canonicalId;
+                                                        }
+                                                      } else if (_hoveredNodeNotifier
+                                                              .value ==
+                                                          node.canonicalId) {
+                                                        _hoveredNodeNotifier
+                                                                .value =
+                                                            null;
+                                                      }
+                                                    },
+                                                  ),
+                                                ),
+                                              ),
+                                      ],
                                     );
                                   },
                                 ),
                               ),
-                            ],
+                            ),
                           ),
-                        );
-                      },
+                        ),
+
+                        // v2 borderless bottom-right zoom & reset indicator
+                        Positioned(
+                          right: 10,
+                          bottom: 5,
+                          child: ValueListenableBuilder<Matrix4>(
+                            valueListenable: _camera,
+                            builder: (context, cam, _) {
+                              final userScale = cam.getMaxScaleOnAxis();
+                              final effectiveScale =
+                                  (layout.fitScale * userScale).clamp(
+                                    0.25,
+                                    3.0,
+                                  );
+                              final isDefaultCamera =
+                                  _dragOffsets.isEmpty &&
+                                  (userScale - 1.0).abs() < 0.01 &&
+                                  cam.storage[12].abs() < 0.5 &&
+                                  cam.storage[13].abs() < 0.5;
+                              return _CanvasZoomControls(
+                                scale: effectiveScale,
+                                showReset: !isDefaultCamera,
+                                onReset: _resetView,
+                              );
+                            },
+                          ),
+                        ),
+                      ],
                     ),
-            ),
+                  );
+                },
+              );
+
+        return Column(
+          mainAxisSize: expandCanvas ? MainAxisSize.max : MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (expandCanvas)
+              Expanded(child: canvasChild)
+            else
+              SizedBox(height: boundedCanvasHeight, child: canvasChild),
 
             // 1-line active message caption
             Container(

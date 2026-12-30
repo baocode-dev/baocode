@@ -21,8 +21,8 @@ import '../l10n/l10n.dart';
 import '../models/model_welcome.dart';
 import '../orchestrator/orchestrator_board.dart'
     show OrchestratorLiveStatus, orchestratorCoordinatorName;
-import '../orchestrator/ui/orchestrator_board_dock.dart';
 import '../orchestrator/ui/orchestrator_coordinator_blocked_banner.dart';
+import '../orchestrator/ui/orchestrator_running_bar.dart';
 import '../bash_exe/bao_bash.dart';
 import '../bash_exe/bao_bash_view.dart' show BaoBashHint;
 import '../remote/remote_location.dart';
@@ -122,6 +122,7 @@ class ChatScreen extends StatefulWidget {
     this.fileLinks,
     this.followPlan,
     this.onOpenTerminalTask,
+    this.onOpenOrchestrator,
     this.colorizeCode,
     this.colorizeCodeBlock,
     this.codeSyntax,
@@ -266,6 +267,9 @@ class ChatScreen extends StatefulWidget {
   final bool Function()? followPlan;
 
   final ValueChanged<KernelTask>? onOpenTerminalTask;
+
+  /// Opens (or toggles) the right side panel on the Orchestrator board section.
+  final VoidCallback? onOpenOrchestrator;
 
   /// Colors the code the agent cites.
   final CodeColorizer? colorizeCode;
@@ -2060,12 +2064,12 @@ class _ChatScreenState extends State<ChatScreen>
           listenable: _session.draft,
           builder: (context, _) => _SoftSlot(child: _buildReplySuggestions()),
         ),
-        // Right beneath suggestions and above all cards: Orchestrator board dock
-        // and the agent's live todo plan.
-        OrchestratorBoardDock(
-          key: ValueKey(('orchestrator-board-dock', _session)),
+        // Right beneath suggestions and above all cards: minimalist running-state
+        // Orchestrator pill (clicking opens the right side panel) and live todo.
+        OrchestratorRunningBar(
+          key: ValueKey(('orchestrator-running-bar', _session)),
           runtime: _session.orchestratorOrNull,
-          stateKey: _session,
+          onTap: widget.onOpenOrchestrator,
         ),
         TodoDock(
           key: ObjectKey(_session),
