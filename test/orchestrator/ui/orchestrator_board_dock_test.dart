@@ -487,13 +487,26 @@ void main() {
           find.byKey(const ValueKey('orchestrator-running-badge-idle-w')),
           findsOneWidget,
         );
-        expect(find.byType(ClaudeColorLogo), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('orchestrator-running-icon-stack')),
+            matching: find.byType(ClaudeColorLogo),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('orchestrator-running-ticker')),
+            matching: find.byType(ClaudeColorLogo),
+          ),
+          findsOneWidget,
+        );
         expect(
           find.byWidgetPredicate((w) => w is BrandLogo && w.name == 'deepseek'),
           findsNothing,
         );
         expect(find.text('正在运行 1'), findsOneWidget);
-        expect(find.text('重构编排器'), findsOneWidget);
+        expect(find.text('idle-w · 编码中', findRichText: true), findsOneWidget);
         expect(
           find.byKey(const ValueKey('orchestrator-running-overflow')),
           findsNothing,
@@ -688,7 +701,7 @@ void main() {
     );
 
     testWidgets(
-      '104 running workers renders 5 circular badges + +99 overflow + 正在运行 104 and skips rebuilds on pure live activity ticks',
+      '104 running workers renders 5 circular badges + +99 overflow + 正在运行 104 and skips rebuilds on pure step-count ticks',
       (tester) async {
         final host = _TestHostDelegate();
         final runtime = _makeRuntime(host: host, sessionId: 'bar-104');
@@ -739,8 +752,8 @@ void main() {
         expect(find.text('+99'), findsOneWidget);
         expect(find.text('正在运行 104'), findsOneWidget);
 
-        // Pure live activity-text / step-count ticks MUST trigger ZERO
-        // rebuilds of OrchestratorRunningBar.
+        // Pure step-count ticks with unchanged currentActivity MUST trigger
+        // ZERO rebuilds of OrchestratorRunningBar.
         final buildsBefore = OrchestratorRunningBar.debugBuildCount;
         expect(buildsBefore, greaterThan(0));
         for (var tick = 2; tick <= 10; tick++) {
@@ -750,7 +763,7 @@ void main() {
               isOpen: true,
               isStreaming: true,
               stepsCount: tick,
-              currentActivity: 'step $tick',
+              currentActivity: 'working',
             ),
           );
           runtime.notifyLiveChanged(structural: false);
@@ -918,9 +931,27 @@ void main() {
         );
         await _settleDock(tester);
 
-        // Installed manifest icon (BrandPluginIcon('vercel')) rendered, NOT DeepSeek!
+        // Installed manifest icon (BrandPluginIcon('vercel')) rendered in both
+        // the right badge stack and left ticker, NOT DeepSeek!
+        final stackFinder = find.byKey(
+          const ValueKey('orchestrator-running-icon-stack'),
+        );
         expect(
-          find.byWidgetPredicate((w) => w is BrandLogo && w.name == 'vercel'),
+          find.descendant(
+            of: stackFinder,
+            matching: find.byWidgetPredicate(
+              (w) => w is BrandLogo && w.name == 'vercel',
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const ValueKey('orchestrator-running-ticker')),
+            matching: find.byWidgetPredicate(
+              (w) => w is BrandLogo && w.name == 'vercel',
+            ),
+          ),
           findsOneWidget,
         );
         expect(
@@ -3068,12 +3099,17 @@ void main() {
         expect(opacityOf(stoppedNewBadge), lessThan(0.6));
         expect(opacityOf(stoppedOldBadge), lessThan(0.6));
 
-        // Right-side title typography matches ActivityStrip's running status.
-        final titleText = tester.widget<Text>(
-          find.byKey(const ValueKey('orchestrator-running-title')),
+        // Left-side 3D ticker falls back to active worker's brief first line
+        // with DockBar.fontSize typography.
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-ticker')),
+          findsOneWidget,
         );
-        expect(titleText.style?.fontSize, DockBar.fontSize);
-        expect(titleText.style?.color, AppColors.textMuted);
+        final tickerText = tester.widget<Text>(
+          find.byKey(const ValueKey('orchestrator-running-ticker-text')),
+        );
+        expect(tickerText.textSpan?.toPlainText(), 'active-1 · active');
+        expect(tickerText.strutStyle?.fontSize, DockBar.fontSize);
 
         // Verify reverse z-order: index 0 (active-1) is painted last (top-most)
         // while trailing dimmed teammates sit underneath.
@@ -3121,7 +3157,7 @@ void main() {
           hasWarning: true,
           interactive: true,
         ),
-        1,
+        0,
       );
 
       // Wide container comfortably displays all 5 icons.
@@ -3137,9 +3173,10 @@ void main() {
         5,
       );
 
-      // Monotonic non-decreasing across widths.
+      // Monotonic non-decreasing across widths, hiding gracefully to 0 when
+      // space is too tight for both ticker and badge stack.
       var prevCap = 0;
-      for (final width in const [140.0, 180.0, 220.0, 260.0, 320.0, 480.0]) {
+      for (final width in const [140.0, 220.0, 280.0, 320.0, 380.0, 520.0]) {
         final cap = computeOrchestratorVisibleIconCap(
           availableWidth: width,
           candidateCount: 5,
@@ -3149,7 +3186,7 @@ void main() {
           interactive: true,
         );
         expect(cap, greaterThanOrEqualTo(prevCap));
-        expect(cap, inInclusiveRange(1, 5));
+        expect(cap, inInclusiveRange(0, 5));
         prevCap = cap;
       }
       expect(prevCap, 5);
@@ -3157,27 +3194,27 @@ void main() {
       // Overflow cliff check: when totalMemberCount exceeds cap, "+N" width
       // is accounted for so the row doesn't spill past availableWidth.
       final capWithoutOverflow = computeOrchestratorVisibleIconCap(
-        availableWidth: 375,
+        availableWidth: 350,
         candidateCount: 5,
         totalMemberCount: 5,
         hasTitle: true,
-        hasWarning: true,
+        hasWarning: false,
         interactive: true,
       );
       final capWithOverflow = computeOrchestratorVisibleIconCap(
-        availableWidth: 375,
+        availableWidth: 350,
         candidateCount: 5,
         totalMemberCount: 6,
         hasTitle: true,
-        hasWarning: true,
+        hasWarning: false,
         interactive: true,
       );
       expect(capWithoutOverflow, 5);
       expect(capWithOverflow, lessThan(capWithoutOverflow));
 
-      // Warning and title tighten the icon budget on mid-width containers.
+      // Warning and ticker tighten the icon budget on mid-width containers.
       final capPlain = computeOrchestratorVisibleIconCap(
-        availableWidth: 360,
+        availableWidth: 400,
         candidateCount: 5,
         totalMemberCount: 12,
         hasTitle: false,
@@ -3185,7 +3222,7 @@ void main() {
         interactive: true,
       );
       final capWithTitleAndWarn = computeOrchestratorVisibleIconCap(
-        availableWidth: 360,
+        availableWidth: 400,
         candidateCount: 5,
         totalMemberCount: 12,
         hasTitle: true,
@@ -3194,33 +3231,41 @@ void main() {
       );
       expect(capWithTitleAndWarn, lessThan(capPlain));
 
-      // Never invert width on narrow bars by dropping from 2 or 3 candidate
-      // icons to 1 icon + "+1/+2" (which would be as wide as or wider than
-      // showing all candidate icons directly without an overflow tag).
-      for (final narrowWidth in const [140.0, 180.0, 241.0]) {
-        expect(
-          computeOrchestratorVisibleIconCap(
-            availableWidth: narrowWidth,
-            candidateCount: 2,
-            totalMemberCount: 2,
-            hasTitle: true,
-            hasWarning: true,
-            interactive: true,
-          ),
-          2,
-        );
-        expect(
-          computeOrchestratorVisibleIconCap(
-            availableWidth: narrowWidth,
-            candidateCount: 3,
-            totalMemberCount: 3,
-            hasTitle: true,
-            hasWarning: true,
-            interactive: true,
-          ),
-          3,
-        );
-      }
+      // Never invert width by dropping from 2 or 3 candidate icons to 1 icon +
+      // "+1/+2" (returns all 2/3 when they fit, or hides completely to 0).
+      expect(
+        computeOrchestratorVisibleIconCap(
+          availableWidth: 250,
+          candidateCount: 2,
+          totalMemberCount: 2,
+          hasTitle: true,
+          hasWarning: false,
+          interactive: true,
+        ),
+        2,
+      );
+      expect(
+        computeOrchestratorVisibleIconCap(
+          availableWidth: 270,
+          candidateCount: 3,
+          totalMemberCount: 3,
+          hasTitle: true,
+          hasWarning: false,
+          interactive: true,
+        ),
+        3,
+      );
+      expect(
+        computeOrchestratorVisibleIconCap(
+          availableWidth: 160,
+          candidateCount: 2,
+          totalMemberCount: 2,
+          hasTitle: true,
+          hasWarning: true,
+          interactive: true,
+        ),
+        0,
+      );
     });
 
     testWidgets(
@@ -3325,19 +3370,19 @@ void main() {
           const ValueKey('orchestrator-running-badge-run-2'),
         );
 
-        // 2) Narrow container (260px): trims dimmed teammates first and increases "+N" accordingly.
+        // 2) Mid-narrow container (340px): trims dimmed teammates first and increases "+N" accordingly.
         await tester.pumpWidget(
           _wrapBar(
-            width: 260,
+            width: 340,
             locale: const Locale('zh'),
             child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
           ),
         );
         await _settleDock(tester);
         expect(tester.takeException(), isNull);
-        final count260 = badgeCount();
-        expect(count260, lessThan(5));
-        expect(count260, greaterThanOrEqualTo(2));
+        final count340 = badgeCount();
+        expect(count340, lessThan(5));
+        expect(count340, greaterThanOrEqualTo(2));
         expect(
           find.byKey(const ValueKey('orchestrator-running-badge-run-1')),
           findsOneWidget,
@@ -3346,9 +3391,9 @@ void main() {
           find.byKey(const ValueKey('orchestrator-running-badge-run-2')),
           findsOneWidget,
         );
-        expect(find.text('+${12 - count260}'), findsOneWidget);
+        expect(find.text('+${12 - count340}'), findsOneWidget);
 
-        // 3) Adding a warning at 400px tightens icon count further without overflow.
+        // 3) Adding a warning at 440px tightens icon count further without overflow.
         host.setProbe(
           'wait-1',
           const OrchestratorLiveProbe(
@@ -3360,21 +3405,39 @@ void main() {
         runtime.notifyLiveChanged();
         await tester.pumpWidget(
           _wrapBar(
-            width: 400,
+            width: 440,
             locale: const Locale('zh'),
             child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
           ),
         );
         await _settleDock(tester);
         expect(tester.takeException(), isNull);
-        final count400WithWarning = badgeCount();
-        expect(count400WithWarning, lessThan(5));
-        expect(find.text('+${12 - count400WithWarning}'), findsOneWidget);
+        final count440WithWarning = badgeCount();
+        expect(count440WithWarning, lessThan(5));
+        expect(count440WithWarning, greaterThanOrEqualTo(1));
+        expect(find.text('+${12 - count440WithWarning}'), findsOneWidget);
         expect(
           find.byKey(const ValueKey('orchestrator-running-warning')),
           findsOneWidget,
         );
         expect(find.text('1 异常'), findsOneWidget);
+
+        // 4) Very narrow width (220px): hides badge stack to preserve running count & ticker.
+        await tester.pumpWidget(
+          _wrapBar(
+            width: 220,
+            locale: const Locale('zh'),
+            child: OrchestratorRunningBar(runtime: runtime, onTap: () {}),
+          ),
+        );
+        await _settleDock(tester);
+        expect(tester.takeException(), isNull);
+        expect(badgeCount(), 0);
+        expect(
+          find.byKey(const ValueKey('orchestrator-running-overflow')),
+          findsNothing,
+        );
+        expect(find.text('正在运行 2'), findsOneWidget);
       },
     );
   });
