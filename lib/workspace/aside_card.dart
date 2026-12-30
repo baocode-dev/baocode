@@ -28,9 +28,9 @@ class AsideCard extends StatelessWidget {
       item: AgentItem(
         description: aside.localizedTitle(context.l10n),
         agentType: '/btw',
-        status: switch (aside.shownStatus) {
-          ThreadStatus.running ||
-          ThreadStatus.needsInput => CommandStatus.running,
+        status: switch (aside.indicator) {
+          ThreadIndicator.running ||
+          ThreadIndicator.needsInput => CommandStatus.running,
           _ => CommandStatus.succeeded,
         },
       ),

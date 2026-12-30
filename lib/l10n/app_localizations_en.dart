@@ -1944,6 +1944,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarRunning => 'Running';
 
   @override
+  String get sidebarBackgroundCommand => 'Background command running';
+
+  @override
   String get sidebarUnread => 'Unread';
 
   @override

@@ -3502,6 +3502,12 @@ abstract class AppLocalizations {
   /// **'Running'**
   String get sidebarRunning;
 
+  /// No description provided for @sidebarBackgroundCommand.
+  ///
+  /// In en, this message translates to:
+  /// **'Background command running'**
+  String get sidebarBackgroundCommand;
+
   /// No description provided for @sidebarUnread.
   ///
   /// In en, this message translates to:

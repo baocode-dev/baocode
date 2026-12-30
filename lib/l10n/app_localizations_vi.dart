@@ -1977,6 +1977,9 @@ class AppLocalizationsVi extends AppLocalizations {
   String get sidebarRunning => 'Đang chạy';
 
   @override
+  String get sidebarBackgroundCommand => 'Lệnh đang chạy ngầm';
+
+  @override
   String get sidebarUnread => 'Chưa đọc';
 
   @override

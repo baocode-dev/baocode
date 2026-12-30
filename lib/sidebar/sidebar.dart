@@ -721,27 +721,37 @@ class _SidebarState extends State<Sidebar>
   bool _collapsed(_Group group) =>
       _collapsible(group) && _workspace.isCollapsed(group.id);
 
-  /// What [thread] needs, its asides' too where they are folded under it:
-  /// the most pressing (see [ThreadStatus]'s order).
-  ThreadStatus _statusOf(AgentThread thread) {
-    var status = thread.shownStatus;
+  /// Folded asides share their parent's slot, with the most urgent mark first.
+  ThreadIndicator _indicatorOf(AgentThread thread) {
+    var indicator = thread.indicator;
     if (_workspace.asidesFolded(thread)) {
       for (final aside in _asides[thread] ?? const <AgentThread>[]) {
-        if (aside.shownStatus.index < status.index) status = aside.shownStatus;
+        final next = aside.indicator;
+        if (next.index < indicator.index) indicator = next;
       }
     }
-    return status;
+    return indicator;
+  }
+
+  /// Keep all active threads visible, even when an unread dot takes the
+  /// place of a background command's icon.
+  bool _activeRow(AgentThread thread) {
+    bool active(AgentThread one) =>
+        one.shownStatus.index <= ThreadStatus.running.index;
+    return active(thread) ||
+        (_workspace.asidesFolded(thread) &&
+            (_asides[thread]?.any(active) ?? false));
   }
 
   /// How many of [group]'s agents (and their asides) are at work, waiting
   /// on the user, or finished unseen: told on its header while it is
   /// folded, where its rows are not.
-  Map<ThreadStatus, int> _groupStatuses(_Group group) {
-    final counts = <ThreadStatus, int>{};
+  Map<ThreadIndicator, int> _groupStatuses(_Group group) {
+    final counts = <ThreadIndicator, int>{};
     for (final thread in group.summaryThreads) {
       for (final one in [thread, ...?_asides[thread]]) {
-        final status = one.shownStatus;
-        if (status != ThreadStatus.idle) {
+        final status = one.indicator;
+        if (status != ThreadIndicator.idle) {
           counts[status] = (counts[status] ?? 0) + 1;
         }
       }
@@ -764,9 +774,7 @@ class _SidebarState extends State<Sidebar>
     final current = _current;
     final shown = [
       for (final (i, thread) in all.indexed)
-        if (i < _recent ||
-            identical(thread, current) ||
-            _statusOf(thread).index <= ThreadStatus.running.index)
+        if (i < _recent || identical(thread, current) || _activeRow(thread))
           thread,
     ];
     return (threads: shown, more: all.length - shown.length, less: false);
@@ -1395,7 +1403,7 @@ class _SidebarState extends State<Sidebar>
           final unread = <AgentThread>[];
           final idle = <AgentThread>[];
           for (final thread in rest) {
-            switch (thread.shownStatus) {
+            switch (thread.indicator.status) {
               case ThreadStatus.needsInput:
                 needsInput.add(thread);
               case ThreadStatus.running:
@@ -3133,7 +3141,7 @@ class _SidebarState extends State<Sidebar>
       listenable: isSlideTarget ? _selectionSlideDone : _neverNotify,
       builder: (context, _) => _ThreadRow(
         thread: thread,
-        status: _statusOf(thread),
+        indicator: _indicatorOf(thread),
         model: () => _modelOf(thread),
         height: _rowHeight,
         tags: _workspace.tagsOf(thread),
@@ -4183,7 +4191,7 @@ class _GroupHeader extends StatelessWidget {
 
   /// Folded, how many of its agents are at work, waiting on the user, or
   /// finished unseen (see [_SidebarState._groupStatuses]).
-  final Map<ThreadStatus, int> statuses;
+  final Map<ThreadIndicator, int> statuses;
 
   /// The characters of its name the speed search matches.
   final List<int>? speedMatch;
@@ -4380,26 +4388,29 @@ class _GroupHeader extends StatelessWidget {
     return header;
   }
 
-  /// Folded, what its agents are doing, as their rows would say: a spinner
-  /// while any is at work, and the dot of the one that most needs
-  /// attention (waiting on a question, else finished unseen). How many of
-  /// each over them.
+  /// One activity mark and the most urgent attention dot. The hover
+  /// includes separate counts for agents and background commands.
   Widget? _hiddenStatus(BuildContext context) {
     if (!collapsed || statuses.isEmpty) return null;
     final l10n = context.l10n;
     final told = [
-      for (final (status, label) in [
-        (ThreadStatus.running, l10n.sidebarRunning),
-        (ThreadStatus.needsInput, l10n.sidebarNeedsInput),
-        (ThreadStatus.unread, l10n.sidebarUnread),
+      for (final indicator in [
+        ThreadIndicator.running,
+        ThreadIndicator.command,
+        ThreadIndicator.needsInput,
+        ThreadIndicator.unread,
       ])
-        if (statuses[status] case final count?) '$label $count',
+        if (statuses[indicator] case final count?)
+          '${indicator.label(l10n)} $count',
     ].join(' · ');
-    final dot = statuses.containsKey(ThreadStatus.needsInput)
-        ? ThreadStatus.needsInput
-        : statuses.containsKey(ThreadStatus.unread)
-        ? ThreadStatus.unread
-        : null;
+    final activity = const [
+      ThreadIndicator.running,
+      ThreadIndicator.command,
+    ].where(statuses.containsKey).firstOrNull;
+    final dot = const [
+      ThreadIndicator.needsInput,
+      ThreadIndicator.unread,
+    ].where(statuses.containsKey).firstOrNull;
     return _RowHover(
       content: (context) => Text(told),
       child: Semantics(
@@ -4407,13 +4418,9 @@ class _GroupHeader extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (statuses.containsKey(ThreadStatus.running))
-              const StatusIndicator(ThreadStatus.running),
-            if (dot != null) ...[
-              if (statuses.containsKey(ThreadStatus.running))
-                const SizedBox(width: 5),
-              StatusIndicator(dot),
-            ],
+            if (activity != null) StatusIndicator.from(activity),
+            if (activity != null && dot != null) const SizedBox(width: 5),
+            if (dot != null) StatusIndicator.from(dot),
           ],
         ),
       ),
@@ -4919,7 +4926,7 @@ class _MoreRow extends StatelessWidget {
 class _ThreadRow extends StatelessWidget {
   const _ThreadRow({
     required this.thread,
-    required this.status,
+    required this.indicator,
     required this.model,
     required this.height,
     this.tags = const [],
@@ -4969,8 +4976,8 @@ class _ThreadRow extends StatelessWidget {
 
   final AgentThread thread;
 
-  /// What it needs, its folded asides' too (see [_SidebarState._statusOf]).
-  final ThreadStatus status;
+  /// The most urgent mark among this thread and its folded asides.
+  final ThreadIndicator indicator;
 
   /// The model it runs on, as its hover shows it; none when unknown.
   final String? Function() model;
@@ -5253,7 +5260,7 @@ class _ThreadRow extends StatelessWidget {
                 selected &&
                 !themeColors.dark &&
                 foreground.computeLuminance() > 0.5;
-            final showLeading = !isAside || status != ThreadStatus.idle;
+            final showLeading = !isAside || indicator != ThreadIndicator.idle;
             return Stack(
               fit: StackFit.expand,
               children: [
@@ -5289,7 +5296,7 @@ class _ThreadRow extends StatelessWidget {
                                             : context.l10n.sidebarFoldAsides,
                                         onTap: asides.onToggle,
                                       ),
-                                      _ => StatusIndicator(status),
+                                      _ => StatusIndicator.from(indicator),
                                     },
                                   ),
                                 ),
@@ -5373,12 +5380,7 @@ class _ThreadRow extends StatelessWidget {
   /// what it is doing and when it last did.
   Widget _buildHover(AppLocalizations l10n) {
     final diff = thread.diff;
-    final status = switch (thread.shownStatus) {
-      ThreadStatus.needsInput => l10n.sidebarNeedsInput,
-      ThreadStatus.running => l10n.sidebarRunning,
-      ThreadStatus.unread => l10n.sidebarUnread,
-      ThreadStatus.idle => null,
-    };
+    final status = indicator.label(l10n);
     final faint = TextStyle(color: AppColors.textMuted, fontSize: 12);
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 360),
@@ -5950,10 +5952,16 @@ class _TagPill extends StatelessWidget {
   );
 }
 
-/// What an agent needs: a spinner while it runs, an amber dot when it
-/// waits on a question, a blue dot when it finished unseen.
+/// The leading mark in a conversation row or a folded project header.
 class StatusIndicator extends StatelessWidget {
   const StatusIndicator(this.status, {super.key});
+
+  static Widget from(ThreadIndicator indicator) {
+    if (indicator == ThreadIndicator.command) {
+      return Icon(Codicons.terminal, size: 12, color: AppColors.textMuted);
+    }
+    return StatusIndicator(indicator.status);
+  }
 
   /// As the agent sessions list shows an agent waiting on the user.
   static Color get needsInputColor => themeColors['list.warningForeground'];

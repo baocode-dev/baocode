@@ -407,7 +407,7 @@ class _SearchPaletteState extends State<SearchPalette> {
                   shape: BoxShape.circle,
                 ),
               )
-            : StatusIndicator(thread.shownStatus),
+            : StatusIndicator.from(thread.indicator),
       ),
     ),
     snippet: snippet,
