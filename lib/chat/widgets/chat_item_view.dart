@@ -4,6 +4,7 @@ import '../../browser/browser_steps.dart';
 import '../../images/image_steps.dart';
 import '../../l10n/l10n.dart';
 import '../chat_models.dart';
+import '../composer/message_recall_drag.dart';
 import '../session_links.dart';
 import '../edit_detail.dart';
 import 'activity_row.dart';
@@ -35,6 +36,7 @@ class ChatItemView extends StatelessWidget {
     this.onToggle,
     this.onEdit,
     this.onRewind,
+    this.recallDragData,
     this.onMoveToBackground,
     this.onStop,
     this.onOpen,
@@ -58,6 +60,10 @@ class ChatItemView extends StatelessWidget {
 
   /// Rewinds the conversation to before a user message without sending it.
   final VoidCallback? onRewind;
+
+  /// Drag payload allowing a user message to be dragged into the composer to
+  /// recall and edit it.
+  final MessageRecallDragData? recallDragData;
 
   /// Moves a running command or subagent to the background.
   final VoidCallback? onMoveToBackground;
@@ -102,6 +108,7 @@ class ChatItemView extends StatelessWidget {
         images: images,
         onEdit: onEdit,
         onRewind: onRewind,
+        recallDragData: recallDragData,
       ),
       AssistantTextItem(:final text) => AssistantText(
         text,

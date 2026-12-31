@@ -11029,5 +11029,9 @@
         "type": "int"
       }
     }
+  },
+  "composerDropToRecall": "Release to recall and edit",
+  "@composerDropToRecall": {
+    "description": "Hint shown over the chat composer when dragging a sent or queued message onto it to recall and edit"
   }
 }

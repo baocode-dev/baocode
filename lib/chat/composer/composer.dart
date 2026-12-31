@@ -44,6 +44,7 @@ import 'composer_files.dart';
 import 'composer_images.dart';
 import 'composer_mock_data.dart';
 import 'composer_picker.dart';
+import 'message_recall_drag.dart';
 import 'composer_polish.dart';
 import 'paste_store.dart';
 import 'pickers_row.dart';
@@ -2346,21 +2347,35 @@ class ChatComposerState extends State<ChatComposer>
         delegate: this,
         child: SessionDropRegion(
           delegate: this,
-          child: DragTarget<StashDragData>(
+          child: DragTarget<MessageRecallDragData>(
             onWillAcceptWithDetails: (details) =>
-                details.data.references.isNotEmpty,
-            onAcceptWithDetails: (details) =>
-                _dropStashes(details.offset, details.data.references),
-            builder: (context, stashes, _) => DragTarget<FileDragData>(
+                widget.onSubmit == null &&
+                identical(details.data.session, widget.session),
+            onAcceptWithDetails: (details) {
+              details.data.onRecall();
+              _focusNode.requestFocus();
+            },
+            builder: (context, recalls, _) => DragTarget<StashDragData>(
               onWillAcceptWithDetails: (details) =>
-                  details.data.files.isNotEmpty,
-              onMove: (details) =>
-                  _showGhost(details.offset, details.data.files),
-              onLeave: (_) => _hideGhost(),
+                  details.data.references.isNotEmpty,
               onAcceptWithDetails: (details) =>
-                  _dropFiles(details.offset, details.data.files, here: false),
-              builder: (context, candidates, rejected) => _buildBox(
-                focused: focused || _ghostAt != null || stashes.isNotEmpty,
+                  _dropStashes(details.offset, details.data.references),
+              builder: (context, stashes, _) => DragTarget<FileDragData>(
+                onWillAcceptWithDetails: (details) =>
+                    details.data.files.isNotEmpty,
+                onMove: (details) =>
+                    _showGhost(details.offset, details.data.files),
+                onLeave: (_) => _hideGhost(),
+                onAcceptWithDetails: (details) =>
+                    _dropFiles(details.offset, details.data.files, here: false),
+                builder: (context, candidates, rejected) => _buildBox(
+                  focused:
+                      focused ||
+                      _ghostAt != null ||
+                      stashes.isNotEmpty ||
+                      recalls.isNotEmpty,
+                  recallHovering: recalls.isNotEmpty,
+                ),
               ),
             ),
           ),
@@ -2451,7 +2466,7 @@ class ChatComposerState extends State<ChatComposer>
     ];
   }
 
-  Widget _buildBox({required bool focused}) {
+  Widget _buildBox({required bool focused, bool recallHovering = false}) {
     final style = ThemeSurfaceStyle.current;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final box = GestureDetector(
@@ -2525,6 +2540,14 @@ class ChatComposerState extends State<ChatComposer>
             child: box,
           ),
         ),
+      );
+    }
+    if (recallHovering) {
+      wrapped = Stack(
+        children: [
+          wrapped,
+          const Positioned.fill(child: MessageRecallDropOverlay()),
+        ],
       );
     }
     if (!_voiceSessionOwned || _attachedVoice == null) return wrapped;

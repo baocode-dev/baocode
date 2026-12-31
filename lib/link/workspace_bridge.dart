@@ -1436,6 +1436,19 @@ class WorkspaceBridge {
           ],
           'setting': RewindFilesSetting.current().name,
         };
+      case LinkMethods.rewind:
+        final thread = _thread(params['session']);
+        final requireIndex = _editTarget(thread, params);
+        final revertFiles = params['revertFiles'] == true;
+        if (revertFiles) {
+          await thread.session.ensureReview();
+        }
+        final index = requireIndex();
+        final message = await thread.session.rewindToMessage(
+          index,
+          rewindFiles: revertFiles,
+        );
+        return {'rewound': message != null};
       case LinkMethods.stop:
         final session = _thread(params['session']).session;
         if (session.runningOrchestratorMemberCount > 0 &&

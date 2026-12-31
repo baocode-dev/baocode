@@ -16503,4 +16503,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String orchestratorGraphArchiveSection(int count) {
     return '历史归档 · $count';
   }
+
+  @override
+  String get composerDropToRecall => '松手撤回并编辑';
 }

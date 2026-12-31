@@ -58,6 +58,7 @@ import 'chat_models.dart';
 import 'chat_session.dart';
 import 'chat_word_wrap.dart';
 import 'composer/composer.dart';
+import 'composer/message_recall_drag.dart';
 import 'composer/composer_draft.dart';
 import 'composer/composer_embeds.dart';
 import 'message_times.dart';
@@ -924,6 +925,42 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     return () => unawaited(_rewindToMessage(index));
   }
 
+  /// Drag payload that lets a sent user message be dragged directly back into
+  /// the composer to recall and edit it.
+  MessageRecallDragData? _recallDragDataAt(int index) {
+    final feed = _feed;
+    if (feed is! ChatSession ||
+        !feed.canEditMessages ||
+        index < 0 ||
+        index >= feed.itemCount) {
+      return null;
+    }
+    final item = feed.itemAt(index);
+    if (item is! UserMessageItem || item.queued || item.fromAgent != null) {
+      return null;
+    }
+    return MessageRecallDragData(
+      session: feed,
+      preview: item.text,
+      imageCount: item.images.length,
+      onRecall: () => unawaited(_rewindToMessage(index, direct: true)),
+    );
+  }
+
+  /// Whether [index] is the most recently sent user message in [feed] (no
+  /// later sent user turns exist after it).
+  bool _isLatestSentUserMessage(ChatSession feed, int index) {
+    for (var i = index + 1; i < feed.itemCount; i++) {
+      if (feed.itemAt(i) case UserMessageItem(
+        queued: false,
+        fromAgent: null,
+      )) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// Resolves a previously snapshotted rewind target after an async dialog,
   /// returning null if the message disappeared, changed, or became queued.
   int? _resolveRewindTarget(
@@ -962,7 +999,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Rewinds the conversation to before the user message at [index]
   /// without sending it: asks about the files and whether to go ahead,
   /// drops it and everything after, and puts it back in the composer.
-  Future<void> _rewindToMessage(int index) async {
+  ///
+  /// When [direct] is true (e.g. dragged directly into the composer), recalls
+  /// immediately without a confirmation dialog if this is the latest sent user
+  /// message and no files were modified since it was sent.
+  Future<void> _rewindToMessage(int index, {bool direct = false}) async {
     final feed = _feed;
     if (feed is! ChatSession || _askingRewind || !feed.canEditMessages) return;
     if (index < 0 || index >= feed.itemCount) return;
@@ -981,7 +1022,22 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
     _askingRewind = true;
     try {
-      final revertFiles = await askRewindFiles(
+      bool? revertFiles;
+      if (direct && _isLatestSentUserMessage(feed, index)) {
+        final at = _resolveRewindTarget(
+          feed,
+          originalIndex: index,
+          targetId: targetId,
+          snapshot: initial,
+          userOrdinal: userOrdinal,
+        );
+        final files = at == null ? const [] : await feed.rewindPlanAt(at);
+        if (!mounted || !identical(_feed, feed)) return;
+        if (files.isEmpty) {
+          revertFiles = false;
+        }
+      }
+      revertFiles ??= await askRewindFiles(
         context,
         () {
           final at = _resolveRewindTarget(
@@ -4709,6 +4765,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                           onRewind: !item.queued && item.fromAgent == null
                               ? _rewindAt(index)
                               : null,
+                          recallDragData:
+                              !item.queued && item.fromAgent == null
+                              ? _recallDragDataAt(index)
+                              : null,
                         ),
                       ),
                     ),
@@ -5219,6 +5279,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         onRewind:
             item is UserMessageItem && !item.queued && item.fromAgent == null
             ? _rewindAt(index)
+            : null,
+        recallDragData:
+            item is UserMessageItem && !item.queued && item.fromAgent == null
+            ? _recallDragDataAt(index)
             : null,
         onMoveToBackground: _feed.moveToBackgroundAt(index),
         onStop: _feed.stopAt(index),

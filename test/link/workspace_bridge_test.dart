@@ -687,6 +687,18 @@ void main() {
         throwsA(isA<LinkRemoteException>()),
       );
     });
+
+    test('rewind truncates without resending and rejects non-user rows', () async {
+      await open(3);
+      expect(
+        await bridge.handle(LinkMethods.rewind, {'session': id, 'index': 1}),
+        {'rewound': true},
+      );
+      expect(
+        bridge.handle(LinkMethods.rewind, {'session': id, 'index': 0}),
+        throwsA(isA<LinkRemoteException>()),
+      );
+    });
   });
 
   group('image', () {
