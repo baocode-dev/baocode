@@ -636,56 +636,67 @@ class _CommentRow extends StatelessWidget {
         children: [
           Row(
             children: [
-              _CommentAvatar(url: comment.avatarUrl),
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  '@$author',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: SettingsText.label.copyWith(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
+              Expanded(
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _CommentAvatar(url: comment.avatarUrl),
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          '@$author',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: SettingsText.label.copyWith(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (comment.isPluginAuthor) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.accent.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            l10n.pluginsCommentsAuthorBadge,
+                            style: TextStyle(
+                              color: AppColors.accent,
+                              fontSize: 10.5,
+                              height: 1.2,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      ],
+                      const SizedBox(width: 8),
+                      Text(
+                        when,
+                        style: SettingsText.description.copyWith(
+                          color: SettingsColors.textTertiary,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
-              if (comment.isPluginAuthor) ...[
-                const SizedBox(width: 6),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 1.5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.accent.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    l10n.pluginsCommentsAuthorBadge,
-                    style: TextStyle(
-                      color: AppColors.accent,
-                      fontSize: 10.5,
-                      height: 1.2,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-              ],
-              const SizedBox(width: 8),
-              Text(
-                when,
-                style: SettingsText.description.copyWith(
-                  color: SettingsColors.textTertiary,
-                  fontSize: 11.5,
-                ),
-              ),
-              const Spacer(),
-              if (onReply case final reply?)
+              if (onReply case final reply?) ...[
+                const SizedBox(width: 8),
                 _InlineLinkButton(
                   label: l10n.pluginsCommentsReply,
                   icon: Codicons.reply,
                   onTap: reply,
                 ),
+              ],
             ],
           ),
           if (comment.body.trim().isNotEmpty) ...[

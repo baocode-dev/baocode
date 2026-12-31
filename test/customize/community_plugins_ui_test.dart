@@ -483,7 +483,16 @@ void main() {
       expect(find.text('Nova Helper'), findsOneWidget);
       expect(find.byType(SliverGrid), findsNWidgets(2));
 
-      // Submit plugin link opens the community plugins directory.
+      // Submit plugin link aligns flush with the right edge of the Community
+      // section heading (no Flexible + Spacer midpoint drift) and opens the
+      // community plugins directory.
+      final communityHeading = find.ancestor(
+        of: find.text('Community'),
+        matching: find.byType(PluginSectionHeading),
+      );
+      final headingRect = tester.getRect(communityHeading);
+      final submitRect = tester.getRect(find.text('Submit plugin'));
+      expect(headingRect.right - submitRect.right, lessThan(24.0));
       await tester.tap(find.text('Submit plugin'));
       await tester.pumpAndSettle();
       expect(
@@ -713,6 +722,12 @@ void main() {
       expect(find.text('Author'), findsOneWidget);
       expect(find.text('@charlie'), findsOneWidget);
       expect(find.text('Commenting as @bob'), findsOneWidget);
+
+      // Reply action aligns flush with the right edge of the comment card
+      // (no Flexible + Spacer midpoint drift).
+      final commentsRect = tester.getRect(find.byType(PluginCommentsSection));
+      final replyRect = tester.getRect(find.text('Reply').first);
+      expect(commentsRect.right - replyRect.right, lessThan(32.0));
 
       // Tap Reply on Alice's comment -> inserts Markdown quote prefix.
       await tester.tap(find.text('Reply').first);

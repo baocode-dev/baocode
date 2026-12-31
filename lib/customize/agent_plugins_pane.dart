@@ -1400,31 +1400,42 @@ class PluginSectionHeading extends StatelessWidget {
   final Widget? trailing;
 
   @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      Flexible(
-        child: Text(
-          title,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: SettingsText.heading,
+  Widget build(BuildContext context) {
+    final titleGroup = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: SettingsText.heading,
+          ),
         ),
-      ),
-      const SizedBox(width: 6),
-      Text(
-        '$count',
-        style: SettingsText.description.copyWith(
-          color: SettingsColors.textQuaternary,
-          fontFeatures: const [FontFeature.tabularFigures()],
+        const SizedBox(width: 6),
+        Text(
+          '$count',
+          style: SettingsText.description.copyWith(
+            color: SettingsColors.textQuaternary,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
         ),
-      ),
-      if (trailing case final trailing?) ...[
-        const Spacer(),
-        const SizedBox(width: 8),
-        trailing,
       ],
-    ],
-  );
+    );
+    if (trailing == null) return titleGroup;
+    return Row(
+      children: [
+        Expanded(
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: titleGroup,
+          ),
+        ),
+        const SizedBox(width: 8),
+        trailing!,
+      ],
+    );
+  }
 }
 
 /// Bare plugin icon without any background box or border.
