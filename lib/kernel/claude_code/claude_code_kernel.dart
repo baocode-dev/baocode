@@ -971,8 +971,8 @@ class ClaudeCodeKernel
   /// Starts the process, if not yet, and waits until it is ready.
   Future<void> _ensureStarted() {
     if (_disposed) return Future.error(StateError('disposed'));
-    _cancelIdleReleaseTimer();
     if (_running) return Future.value();
+    _cancelIdleReleaseTimer();
     if (_starting case final active?) return active;
     final launchGen = _launchGeneration;
     late final Future<void> run;
@@ -1603,7 +1603,7 @@ class ClaudeCodeKernel
   @override
   void prepare() {
     _releaseWanted = false;
-    _cancelIdleReleaseTimer();
+    if (!_running) _cancelIdleReleaseTimer();
     if (_health.status == KernelHealthStatus.failed) return;
     unawaited(_ensureStarted().catchError((_) {}));
   }

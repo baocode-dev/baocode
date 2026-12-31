@@ -3160,11 +3160,73 @@ void main() {
 
       // Waking `idle-w` by @mention reuses the same resumable thread/session.
       await runtime.postMessage(from: '指挥官', text: '@idle-w continue please');
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      await Future<void>.delayed(const Duration(milliseconds: 40));
       expect(host.threadForMember('idle-w'), same(idleThread));
       expect(idleKernel.receivedTurns, isNotEmpty);
       expect(idleKernel.receivedTurns.last.text, contains('continue please'));
       expect(idleKernel.sessionId, isNotNull);
+    });
+
+    test('OrchestratorHost skips idle release while loadingHistory or already '
+        'idle and cancels timers on replace or kill', () async {
+      setupWorkspace(
+        stallDelay: const Duration(seconds: 60),
+        doneIdleReleaseDelay: const Duration(milliseconds: 60),
+        idleReleaseDelay: const Duration(milliseconds: 100),
+      );
+      final project = workspace.projectAt('/repo');
+      final loadingThread = workspace.startAgent(
+        project,
+        hideFromSidebar: true,
+      );
+      loadingThread.session;
+      final loadingKernel = spawnedKernels.last;
+      loadingKernel.setLoadingHistory(true);
+
+      final alreadyIdleThread = workspace.startAgent(
+        project,
+        hideFromSidebar: true,
+      );
+      alreadyIdleThread.session;
+      final alreadyIdleKernel = spawnedKernels.last;
+      alreadyIdleKernel.setHealth(const KernelHealth(KernelHealthStatus.idle));
+
+      final replacedThread = workspace.startAgent(
+        project,
+        hideFromSidebar: true,
+      );
+      replacedThread.session;
+      final replacedKernel = spawnedKernels.last;
+
+      for (final entry in [
+        ('loading-w', loadingThread, loadingKernel),
+        ('idle-already', alreadyIdleThread, alreadyIdleKernel),
+        ('replaced-w', replacedThread, replacedKernel),
+      ]) {
+        await runtime.recordSpawn(
+          name: entry.$1,
+          sessionId: entry.$3.sessionId!,
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: entry.$1,
+        );
+        host.attachWorkerThread(entry.$1, entry.$2);
+      }
+
+      await runtime.postMessage(from: 'loading-w', text: '[done] replay');
+      await runtime.postMessage(from: 'idle-already', text: '[done] done');
+      await runtime.postMessage(from: 'replaced-w', text: '[done] done');
+
+      // Replace `replaced-w` before its fast timer fires.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final freshThread = workspace.startAgent(project, hideFromSidebar: true);
+      freshThread.session;
+      host.attachWorkerThread('replaced-w', freshThread);
+
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(loadingKernel.releaseCalls, isEmpty);
+      expect(alreadyIdleKernel.releaseCalls, isEmpty);
+      expect(replacedKernel.releaseCalls, isEmpty);
     });
 
     test('rate-limit handover from synchronous kernel event defers stop and '

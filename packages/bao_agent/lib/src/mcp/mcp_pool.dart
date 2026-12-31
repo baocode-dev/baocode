@@ -1132,6 +1132,7 @@ class McpPool {
       throw const JsonRpcError('MCP connection superseded', code: -32000);
     }
     await _evictIdleUpstreamsIfNeeded(excluding: entry);
+    _tightenIdleTimersIfPressured();
     if (_closed || entry.connectGeneration != expectedGeneration) {
       throw const JsonRpcError('MCP connection superseded', code: -32000);
     }
@@ -1243,6 +1244,7 @@ class McpPool {
       entry.lastError = null;
       entry.lastActivity = _now().toUtc();
       await activePeer.notify('notifications/initialized').catchError((_) {});
+      _tightenIdleTimersIfPressured();
       if (entry.inFlightCalls == 0 && !_closed) {
         _armIdleTimer(entry);
       }
@@ -1405,16 +1407,64 @@ class McpPool {
     ]);
   }
 
+  int get _highWaterCount => (maxUpstreams * 3 + 3) ~/ 4;
+
+  Duration get _effectivePressuredTimeout =>
+      pressuredIdleTimeout < idleTimeout ? pressuredIdleTimeout : idleTimeout;
+
+  /// When pool occupancy reaches the high-water mark, reschedules any existing
+  /// idle timers sleeping under [idleTimeout] down to the remaining
+  /// [pressuredIdleTimeout] (disconnecting immediately if already past due).
+  void _tightenIdleTimersIfPressured() {
+    if (_closed || _liveOrConnectingCount < _highWaterCount) return;
+    final cap = _effectivePressuredTimeout;
+    final now = _now().toUtc();
+    for (final candidate in List<_PoolEntry>.of(_entries.values)) {
+      if (!candidate.isLive ||
+          candidate.inFlightCalls > 0 ||
+          candidate.connecting != null ||
+          candidate.idleTimer == null) {
+        continue;
+      }
+      final last = candidate.lastActivity ?? now;
+      final elapsed = now.difference(last);
+      final remaining = elapsed.isNegative ? cap : cap - elapsed;
+      final newDeadline = remaining <= Duration.zero ? now : now.add(remaining);
+      final existingDeadline = candidate.idleTimerDeadline;
+      if (existingDeadline != null && !newDeadline.isBefore(existingDeadline)) {
+        continue;
+      }
+      if (remaining <= Duration.zero) {
+        candidate.cancelIdleTimer();
+        unawaited(
+          _disconnectUpstream(candidate).whenComplete(() {
+            _pruneEntryIfUnused(candidate);
+          }),
+        );
+      } else {
+        _scheduleIdleTimer(candidate, remaining, deadline: newDeadline);
+      }
+    }
+  }
+
   void _armIdleTimer(_PoolEntry entry) {
     entry.cancelIdleTimer();
     if (_closed || !entry.isLive || entry.inFlightCalls > 0) return;
-    final highWater = (maxUpstreams * 3 + 3) ~/ 4;
-    final pressured = _liveOrConnectingCount >= highWater;
-    final delay = pressured && pressuredIdleTimeout < idleTimeout
-        ? pressuredIdleTimeout
-        : idleTimeout;
+    final pressured = _liveOrConnectingCount >= _highWaterCount;
+    final delay = pressured ? _effectivePressuredTimeout : idleTimeout;
+    _scheduleIdleTimer(entry, delay, deadline: _now().toUtc().add(delay));
+  }
+
+  void _scheduleIdleTimer(
+    _PoolEntry entry,
+    Duration delay, {
+    required DateTime deadline,
+  }) {
+    entry.cancelIdleTimer();
+    entry.idleTimerDeadline = deadline;
     entry.idleTimer = Timer(delay, () {
       entry.idleTimer = null;
+      entry.idleTimerDeadline = null;
       if (_closed ||
           !entry.isLive ||
           entry.inFlightCalls > 0 ||
@@ -1863,6 +1913,7 @@ class _PoolEntry {
   List<String>? secrets;
   int inFlightCalls = 0;
   DateTime? lastActivity;
+  DateTime? idleTimerDeadline;
   Timer? idleTimer;
 
   bool get isLive => peer != null && !peer!.closed && initResult != null;
@@ -1870,5 +1921,6 @@ class _PoolEntry {
   void cancelIdleTimer() {
     idleTimer?.cancel();
     idleTimer = null;
+    idleTimerDeadline = null;
   }
 }

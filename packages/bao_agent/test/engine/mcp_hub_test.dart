@@ -2262,8 +2262,8 @@ done
       final pool = McpPool(
         maxUpstreams: 2,
         idleTimeout: const Duration(seconds: 10),
-        pressuredIdleTimeout: const Duration(milliseconds: 80),
-        now: () => tick = tick.add(const Duration(seconds: 1)),
+        pressuredIdleTimeout: const Duration(milliseconds: 200),
+        now: () => tick,
         transportFactory:
             (
               server, {
@@ -2352,11 +2352,13 @@ done
         'id': 1,
         'method': 'tools/list',
       });
+      tick = tick.add(const Duration(milliseconds: 20));
       await pool.handleMessage('s1', 'srv-b', const {
         'jsonrpc': '2.0',
         'id': 2,
         'method': 'tools/list',
       });
+      tick = tick.add(const Duration(milliseconds: 20));
       expect(pool.stats().liveUpstreamCount, 2);
 
       // Start an in-flight call on srv-a (the older entry): it must NOT be
@@ -2383,11 +2385,97 @@ done
       final replyA = await inFlightA;
       expect((replyA?['result'] as Map)['content'], isNotEmpty);
 
-      // High water (2/2 >= ceil(2*3/4)) applies pressuredIdleTimeout (80ms)
+      // High water (2/2 >= ceil(2*3/4)) applies pressuredIdleTimeout (200ms)
       // instead of idleTimeout (10s).
-      await Future<void>.delayed(const Duration(milliseconds: 160));
+      await Future<void>.delayed(const Duration(milliseconds: 350));
       expect(pool.stats().liveUpstreamCount, 0);
     });
+
+    test(
+      'crossing high-water mark immediately tightens existing idle timers',
+      () async {
+        var tick = DateTime.utc(2026, 1, 1);
+        final pool = McpPool(
+          maxUpstreams: 4, // highWater = ceil(4 * 3 / 4) = 3
+          idleTimeout: const Duration(seconds: 30),
+          pressuredIdleTimeout: const Duration(milliseconds: 120),
+          now: () => tick,
+          transportFactory:
+              (
+                server, {
+                required environment,
+                required commandEnvironment,
+                required cwd,
+                oauth,
+              }) => _FakeMcpTransport((self, msg) {
+                final id = msg['id'];
+                final method = msg['method'];
+                if (method == 'initialize') {
+                  return {
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {
+                      'protocolVersion': '2025-06-18',
+                      'serverInfo': {'name': server.name, 'version': '1.0'},
+                      'capabilities': {'tools': {}},
+                    },
+                  };
+                }
+                if (method == 'tools/list') {
+                  return {
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {'tools': const <Object?>[]},
+                  };
+                }
+                return {'jsonrpc': '2.0', 'id': id, 'result': {}};
+              }),
+        );
+        addTearDown(pool.close);
+
+        McpServer srv(String name) => McpServer(
+          name: name,
+          scope: 'project',
+          config: {
+            'command': 'echo',
+            'args': [name],
+          },
+        );
+
+        pool.registerSession(
+          McpSessionRegistration(
+            sessionKey: 's-hw',
+            cwd: '/repo',
+            servers: {'s1': srv('s1'), 's2': srv('s2'), 's3': srv('s3')},
+          ),
+        );
+
+        // First two upstreams sit idle under the 30s default idleTimeout.
+        await pool.handleMessage('s-hw', 's1', const {
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'tools/list',
+        });
+        await pool.handleMessage('s-hw', 's2', const {
+          'jsonrpc': '2.0',
+          'id': 2,
+          'method': 'tools/list',
+        });
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(pool.stats().liveUpstreamCount, 2);
+
+        // Opening s3 crosses highWater (3/4), tightening s1 & s2 immediately.
+        await pool.handleMessage('s-hw', 's3', const {
+          'jsonrpc': '2.0',
+          'id': 3,
+          'method': 'tools/list',
+        });
+        expect(pool.stats().liveUpstreamCount, 3);
+
+        await Future<void>.delayed(const Duration(milliseconds: 280));
+        expect(pool.stats().liveUpstreamCount, 0);
+      },
+    );
   });
 }
 

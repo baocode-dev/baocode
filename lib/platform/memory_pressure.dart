@@ -190,6 +190,7 @@ _Win32MemApi? _win32Api() {
 }
 
 MemoryPressureSnapshot? _readWindows() {
+  assert(sizeOf<_MemoryStatusEx>() == 64);
   final api = _win32Api();
   if (api == null) return null;
   final heap = api.getProcessHeap();

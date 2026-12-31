@@ -203,6 +203,7 @@ abstract final class SessionTools {
       final state = _stateOf(thread);
       final busyOrBlocked =
           health == KernelHealthStatus.starting ||
+          session.loadingHistory ||
           session.isStreaming ||
           session.pendingInteraction != null ||
           session.queued.any((entry) => !entry.$2.held) ||
@@ -229,20 +230,33 @@ abstract final class SessionTools {
       return ta.compareTo(tb);
     });
     var evicted = 0;
+    var skipped = 0;
     for (var i = 0; i < toEvictCount; i++) {
       final target = idleCandidates[i];
-      if (target.session.isDisposed || target.session.hasView) continue;
-      target.session.release();
+      final targetSession = target.session;
+      final targetHealth = targetSession.health.status;
+      if (targetSession.isDisposed ||
+          targetSession.hasView ||
+          targetSession.isStreaming ||
+          targetSession.loadingHistory ||
+          targetSession.pendingInteraction != null ||
+          targetHealth == KernelHealthStatus.idle ||
+          targetHealth == KernelHealthStatus.failed ||
+          targetHealth == KernelHealthStatus.starting) {
+        skipped++;
+        continue;
+      }
+      targetSession.release();
       evicted++;
     }
-    if (evicted > 0) {
+    if (evicted > 0 || skipped > 0) {
       EventLog.current?.record(
         underPressure ? 'mem' : 'session',
         underPressure
-            ? 'pressure_evict evicted=$evicted live=${liveBackground.length} '
-                  'cap=$targetCap $pressure'
-            : 'lru_evict evicted=$evicted live=${liveBackground.length} '
-                  'cap=$targetCap',
+            ? 'pressure_evict evicted=$evicted skipped=$skipped '
+                  'live=${liveBackground.length} cap=$targetCap $pressure'
+            : 'lru_evict evicted=$evicted skipped=$skipped '
+                  'live=${liveBackground.length} cap=$targetCap',
       );
     }
     return evicted;
@@ -3505,11 +3519,17 @@ class _Reports {
       return;
     }
     final session = thread.session;
+    final health = session.health.status;
     final state = SessionTools._stateOf(thread);
     final busyOrViewed =
         state == _State.running ||
         state == _State.sent ||
         state == _State.waiting ||
+        health == KernelHealthStatus.idle ||
+        health == KernelHealthStatus.failed ||
+        health == KernelHealthStatus.starting ||
+        session.loadingHistory ||
+        session.isStreaming ||
         session.pendingInteraction != null ||
         session.hasView;
     if (busyOrViewed) {
@@ -3531,10 +3551,15 @@ class _Reports {
           return;
         }
         final currentSession = thread.session;
+        final currentHealth = currentSession.health.status;
         final currentState = SessionTools._stateOf(thread);
         if (currentSession.hasView ||
             currentSession.isStreaming ||
+            currentSession.loadingHistory ||
             currentSession.pendingInteraction != null ||
+            currentHealth == KernelHealthStatus.idle ||
+            currentHealth == KernelHealthStatus.failed ||
+            currentHealth == KernelHealthStatus.starting ||
             currentState == _State.running ||
             currentState == _State.sent ||
             currentState == _State.waiting) {

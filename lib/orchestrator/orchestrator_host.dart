@@ -13,6 +13,7 @@ import '../kernel/kernel_types.dart'
         ApprovalAnswer,
         ApprovalDecision,
         ApprovalRequest,
+        KernelHealthStatus,
         KernelOption,
         QuestionAnswer,
         QuestionRequest;
@@ -945,6 +946,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     String? worktreePath,
   }) {
     final prevThread = _workerThreads[memberName];
+    if (!identical(prevThread, thread)) {
+      _cancelDoneIdleTimer(memberName);
+    }
     final prevListener = _workerListeners.remove(memberName);
     if (prevThread != null && prevListener != null && prevThread.isOpen) {
       prevThread.session.removeListener(prevListener);
@@ -2160,18 +2164,26 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
     final resolved = member ?? snap.memberByNameOrSession(memberName);
     final session = thread.session;
+    final health = session.health.status;
     final hasPendingWork =
         session.isStreaming ||
         session.hasView ||
+        session.loadingHistory ||
+        health == KernelHealthStatus.starting ||
         session.pendingInteraction != null ||
         session.queued.any((entry) => !entry.$2.held) ||
+        _revivingWorkers.contains(memberName) ||
         _deferredWorkerResumes.containsKey(memberName) ||
         (_deferredWorkerWakes[memberName]?.isNotEmpty ?? false);
+    final alreadyReleased =
+        health == KernelHealthStatus.idle ||
+        health == KernelHealthStatus.failed;
     final eligible =
         resolved != null &&
         !resolved.adopted &&
         resolved.status != OrchestratorLiveStatus.killed &&
         !resolved.paused &&
+        !alreadyReleased &&
         !hasPendingWork;
     if (!eligible) {
       _cancelDoneIdleTimer(memberName);
@@ -2205,10 +2217,16 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
           return;
         }
         final currentSession = thread.session;
-        if (currentSession.isStreaming ||
+        final currentHealth = currentSession.health.status;
+        if (currentHealth == KernelHealthStatus.idle ||
+            currentHealth == KernelHealthStatus.failed ||
+            currentHealth == KernelHealthStatus.starting ||
+            currentSession.isStreaming ||
             currentSession.hasView ||
+            currentSession.loadingHistory ||
             currentSession.pendingInteraction != null ||
             currentSession.queued.any((entry) => !entry.$2.held) ||
+            _revivingWorkers.contains(memberName) ||
             _deferredWorkerResumes.containsKey(memberName) ||
             (_deferredWorkerWakes[memberName]?.isNotEmpty ?? false)) {
           return;

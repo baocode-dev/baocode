@@ -194,6 +194,69 @@ void main() {
     },
   );
 
+  test('ClaudeCodeKernel.prepare while already running keeps the idle timer '
+      'armed and skips release while permission approval is pending', () async {
+    final prevTimeout = ClaudeCodeKernel.idleReleaseTimeout;
+    ClaudeCodeKernel.idleReleaseTimeout = const Duration(milliseconds: 120);
+    addTearDown(() => ClaudeCodeKernel.idleReleaseTimeout = prevTimeout);
+
+    final transports = <_FakeTransport>[];
+    late KernelDescriptor descriptor;
+    descriptor = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.bolt,
+      description: '',
+      create: (ctx) => ClaudeCodeKernel(
+        descriptor,
+        ctx,
+        start: (_) async {
+          final t = _FakeTransport();
+          transports.add(t);
+          return t;
+        },
+      ),
+    );
+
+    final kernel = descriptor.create(
+      const KernelContext(cwd: '/repo'),
+    ) as ClaudeCodeKernel;
+    addTearDown(kernel.dispose);
+
+    kernel.prepare();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(kernel.health.status, KernelHealthStatus.ready);
+    final t1 = transports.single;
+
+    // Repeated prepare() while already running must NOT kill the idle timer.
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    kernel.prepare();
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(t1.closed, isTrue);
+    expect(kernel.health.status, KernelHealthStatus.idle);
+
+    // Pending permission approval prevents idle release until resolved.
+    kernel.prepare();
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    final t2 = transports.last;
+    t2.emit({
+      'type': 'control_request',
+      'request_id': 'perm-1',
+      'request': {
+        'subtype': 'can_use_tool',
+        'tool_name': 'Bash',
+        'input': {'command': 'ls'},
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    expect(t2.closed, isFalse);
+
+    t2.emit({'type': 'control_cancel_request', 'request_id': 'perm-1'});
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    expect(t2.closed, isTrue);
+    expect(kernel.health.status, KernelHealthStatus.idle);
+  });
+
   test('MemoryPressureSnapshot thresholds detect commit exhaustion', () {
     const healthy = MemoryPressureSnapshot(
       totalCommitBytes: 40 << 30,

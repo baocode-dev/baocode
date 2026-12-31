@@ -3694,9 +3694,11 @@ void main() {
 
     test('PluginKernel.release(force: false) falls through to session/dispose '
         'after session/release and resumes on the next send', () async {
+      late _MockChannel channel;
       final calls = <(String, String)>[];
       final createParams = <Map<String, Object?>>[];
       final proc = makeProcess((ch, msg) {
+        channel = ch;
         final id = msg['id'];
         if (id == null) return;
         final method = msg['method'] as String;
@@ -3732,12 +3734,19 @@ void main() {
       kernel.send(const KernelTurn(id: 't1', text: 'first'));
       await Future<void>.delayed(const Duration(milliseconds: 30));
       expect(kernel.sessionId, 'agy-sess-1');
+      // Finish the active turn before calling graceful idle release.
+      channel.sendNotification('session/event', {
+        'instanceId': 'inst-1',
+        'event': {'type': 'turnEnded', 'turnId': 't1', 'interrupted': false},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
       calls.clear();
 
       // Graceful idle release must invoke `session/release` followed by
       // `session/dispose` so plugins without `release()` reclaim subprocesses.
       kernel.release(force: false);
-      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(kernel.health.status, KernelHealthStatus.idle);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(calls, [
         ('session/release', 'inst-1'),
         ('session/dispose', 'inst-1'),
@@ -3746,13 +3755,199 @@ void main() {
       // Next send transparently re-creates the host session with resume id.
       calls.clear();
       kernel.send(const KernelTurn(id: 't2', text: 'second'));
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(calls.map((c) => c.$1), ['session/create', 'session/send']);
       expect((createParams.last['resume'] as Map?)?['id'], 'agy-sess-1');
       expect(
         (createParams.last['settings'] as Map?)?['historyAlreadyShown'],
         'true',
       );
+    });
+
+    test('PluginKernel.release(force: false) sets idle immediately, isolates '
+        'late events, defers during active turn/create, preserves resume.path, '
+        'and drops ACP replay history on recreate', () async {
+      late _MockChannel channel;
+      final calls = <(String, String)>[];
+      final createParams = <Map<String, Object?>>[];
+      Completer<void>? createGate;
+      Completer<void>? releaseGate;
+      final proc = makeProcess((ch, msg) {
+        channel = ch;
+        final id = msg['id'];
+        if (id == null) return;
+        final method = msg['method'] as String;
+        final params =
+            (msg['params'] as Map?)?.cast<String, Object?>() ?? const {};
+        if (params['instanceId'] case final String instId) {
+          calls.add((method, instId));
+        }
+        switch (method) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            createParams.add(params);
+            final gate = createGate;
+            if (gate != null) {
+              unawaited(
+                gate.future.then((_) {
+                  ch.sendResult(id, {'ok': true, 'sessionId': 'p-sess-1'});
+                }),
+              );
+            } else {
+              ch.sendResult(id, {'ok': true, 'sessionId': 'p-sess-1'});
+            }
+          case 'session/release':
+            final gate = releaseGate;
+            if (gate != null) {
+              unawaited(
+                gate.future.then((_) => ch.sendResult(id, {'ok': true})),
+              );
+            } else {
+              ch.sendResult(id, {'ok': true});
+            }
+          case 'session/dispose':
+          case 'session/send':
+          case 'shutdown':
+            ch.sendResult(id, {'ok': true});
+          default:
+            ch.sendResult(id, {'ok': true});
+        }
+      });
+      addTearDown(proc.stop);
+
+      final kernel = makeKernel(
+        KernelContext(
+          cwd: cwd,
+          resume: SessionRecord(
+            id: 'p-sess-1',
+            title: 'orig',
+            updatedAt: DateTime.utc(2026, 1, 1),
+            cwd: cwd,
+            path: '/store/p-sess-1.jsonl',
+          ),
+        ),
+        proc,
+      );
+      addTearDown(kernel.dispose);
+      final events = <KernelEvent>[];
+      final sub = kernel.events.listen(events.add);
+      addTearDown(sub.cancel);
+
+      // 1. Defer release while `session/create` is in flight.
+      createGate = Completer<void>();
+      kernel.prepare();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      kernel.release(force: false);
+      expect(calls.where((c) => c.$1 == 'session/release'), isEmpty);
+      expect(calls.where((c) => c.$1 == 'session/dispose'), isEmpty);
+
+      createGate.complete();
+      createGate = null;
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(
+        calls.map((c) => c.$1),
+        containsAll(['session/release', 'session/dispose']),
+      );
+      expect(kernel.health.status, KernelHealthStatus.idle);
+      expect(events.whereType<KernelInfoChanged>(), isNotEmpty);
+
+      // 2. Active turn defers release until TurnEnded, and late state events
+      //    during the release window cannot flip health back to ready.
+      calls.clear();
+      kernel.send(const KernelTurn(id: 't-active', text: 'busy'));
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(
+        (createParams.last['resume'] as Map?)?['path'],
+        '/store/p-sess-1.jsonl',
+      );
+
+      releaseGate = Completer<void>();
+      kernel.release(force: false);
+      expect(calls.where((c) => c.$1 == 'session/release'), isEmpty);
+      expect(kernel.health.status, KernelHealthStatus.ready);
+
+      channel.sendNotification('session/event', {
+        'instanceId': kernel.instanceId,
+        'event': {
+          'type': 'turnEnded',
+          'turnId': 't-active',
+          'interrupted': false,
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(kernel.health.status, KernelHealthStatus.idle);
+      expect(calls.where((c) => c.$1 == 'session/release'), hasLength(1));
+
+      // Late health=ready from detached releasing instance must be ignored.
+      final releasedInst = calls
+          .firstWhere((c) => c.$1 == 'session/release')
+          .$2;
+      channel.sendNotification('session/state', {
+        'instanceId': releasedInst,
+        'state': {
+          'health': {'status': 'ready'},
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(kernel.health.status, KernelHealthStatus.idle);
+      releaseGate.complete();
+      releaseGate = null;
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(calls.where((c) => c.$1 == 'session/dispose'), hasLength(1));
+
+      // 3. ACP replay items during recreated `session/load` are dropped while
+      //    fresh turn events still pass through.
+      events.clear();
+      kernel.prepare();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      final newInst = kernel.instanceId;
+      channel.sendNotification('session/state', {
+        'instanceId': newInst,
+        'state': {'loadingHistory': true},
+      });
+      channel.sendNotification('session/event', {
+        'instanceId': newInst,
+        'event': {
+          'type': 'itemUpserted',
+          'id': 'replay:user:1',
+          'item': {'type': 'user', 'text': 'old-msg'},
+        },
+      });
+      channel.sendNotification('session/event', {
+        'instanceId': newInst,
+        'event': {
+          'type': 'itemCompleted',
+          'id': 'old-asst-1',
+          'item': {'type': 'text', 'text': 'old-reply'},
+        },
+      });
+      channel.sendNotification('session/state', {
+        'instanceId': newInst,
+        'state': {'loadingHistory': false},
+      });
+      channel.sendNotification('session/event', {
+        'instanceId': newInst,
+        'event': {'type': 'turnStarted', 'turnId': 't-fresh'},
+      });
+      channel.sendNotification('session/event', {
+        'instanceId': newInst,
+        'event': {
+          'type': 'itemCompleted',
+          'id': 'fresh-asst-1',
+          'item': {'type': 'text', 'text': 'fresh-reply'},
+        },
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      final texts = events
+          .whereType<ItemCompleted>()
+          .map((e) => e.item)
+          .whereType<AssistantTextItem>()
+          .map((i) => i.text)
+          .toList();
+      expect(events.whereType<ItemUpserted>(), isEmpty);
+      expect(texts, ['fresh-reply']);
+      expect(kernel.loadingHistory, isFalse);
     });
   });
 }
