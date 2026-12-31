@@ -1554,6 +1554,66 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     );
   }
 
+  /// All running tasks to surface in the horizontal status chips above the
+  /// composer: background tasks (commands & subagents) plus foreground running
+  /// subagents (whether reported via [KernelTask] or live [AgentItem]s in the
+  /// transcript), deduplicated by toolUseId/id.
+  List<KernelTask> get liveStripTasks => _cached(#liveStripTasks, () {
+    final result = <KernelTask>[];
+    final seenToolIds = <String>{};
+    final seenDescriptions = <String>{};
+    for (final task in _transcript.tasks) {
+      if (task.status != CommandStatus.running) continue;
+      if (!task.background && task.kind != KernelTaskKind.agent) continue;
+      result.add(task);
+      if (task.toolUseId case final id? when id.isNotEmpty) {
+        seenToolIds.add(id);
+      } else if (task.kind == KernelTaskKind.agent) {
+        seenDescriptions.add(task.description);
+      }
+    }
+    void collectAgents(AgentItem agent, String fallbackId) {
+      if (agent.status == CommandStatus.running) {
+        final id = agent.id;
+        final already =
+            (id != null && seenToolIds.contains(id)) ||
+            (id == null && seenDescriptions.contains(agent.description));
+        if (!already) {
+          if (id != null) {
+            seenToolIds.add(id);
+          } else {
+            seenDescriptions.add(agent.description);
+          }
+          result.add(
+            KernelTask(
+              id: id ?? fallbackId,
+              toolUseId: id,
+              kind: KernelTaskKind.agent,
+              description: agent.description,
+              startedAt: agent.startedAt ?? DateTime.now(),
+              status: CommandStatus.running,
+              background: agent.background,
+              model: agent.model,
+              stoppable: false,
+            ),
+          );
+        }
+      }
+      for (var c = 0; c < agent.children.length; c++) {
+        if (agent.children[c] case final AgentItem nested) {
+          collectAgents(nested, '$fallbackId/$c');
+        }
+      }
+    }
+
+    for (var i = 0; i < _transcript.length; i++) {
+      if (_transcript.itemAt(i) case final AgentItem agent) {
+        collectAgents(agent, 'agent:$i');
+      }
+    }
+    return result;
+  });
+
   /// Background commands, including completed ones for their output tabs
   /// (until cleared, [clearTasks]).
   List<KernelTask> get terminalTasks => _cached(

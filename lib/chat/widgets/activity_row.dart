@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -8,11 +9,19 @@ import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_surface_style.dart';
 import '../chat_models.dart';
+import 'agent_step.dart' show AgentStep;
 import 'fade_curve.dart';
 import 'markdown_view.dart';
 import 'step_header.dart';
 import 'thinking_spark.dart';
 import '../selection/chat_selection.dart';
+
+/// One concrete step entry for typewriter playback in [ActivityRow].
+///
+/// When [since] is non-null (e.g. a live thinking block), [ActivityRow]
+/// appends the live elapsed duration (`"正在思考 6秒"`) and re-types only
+/// the duration suffix each second while keeping [text] steady.
+typedef ActivityStep = ({Object id, String text, DateTime? since});
 
 /// What the agent is busy with out of sight, after Claude's spark: typed
 /// out, then dots counting up behind it ("Compacting conversation..").
@@ -27,6 +36,8 @@ class ActivityRow extends StatelessWidget {
     this.visible = true,
     this.cue,
     this.random,
+    this.steps,
+    this.minDisplayDuration,
   });
 
   final String label;
@@ -40,6 +51,17 @@ class ActivityRow extends StatelessWidget {
 
   /// Picks the phrases; tests seed it.
   final math.Random? random;
+
+  /// Ordered real step lines from the current folded run. When non-null and
+  /// non-empty, newly appended steps (keyed by [ActivityStep.id]) stay visible
+  /// for at least [minDisplayDuration]; if multiple new steps arrive during
+  /// that hold, intermediate ones are skipped and only the latest plays next.
+  final List<ActivityStep>? steps;
+
+  /// Minimum time each displayed label stays on screen before advancing to the
+  /// latest incoming update (skipping intermediate bursts). Null disables
+  /// dwell throttling (original immediate behavior).
+  final Duration? minDisplayDuration;
 
   /// What it muses, in no order.
   static const musings = [
@@ -133,6 +155,9 @@ class ActivityRow extends StatelessWidget {
                 // Folding away, it goes on as it was.
                 frozen: !visible,
                 random: random,
+                steps: steps,
+                minDisplayDuration: minDisplayDuration,
+                l10n: l10n,
               ),
             ),
           ],
@@ -219,12 +244,17 @@ class _RevealState extends State<_Reveal> with SingleTickerProviderStateMixin {
 ///
 /// The phrase and its dots are laid out whole from the start, what is yet to
 /// show see-through: the line keeps its width, and the caret its places.
+typedef _QueuedPhrases = ({List<String> phrases, List<String> cued});
+
 class _Musing extends StatefulWidget {
   const _Musing(
     this.phrases, {
     this.cued = const [],
     this.frozen = false,
     this.random,
+    this.steps,
+    this.minDisplayDuration,
+    required this.l10n,
   });
 
   final List<String> phrases;
@@ -236,6 +266,16 @@ class _Musing extends StatefulWidget {
   final bool frozen;
 
   final math.Random? random;
+
+  /// Ordered concrete step entries; rapid bursts skip intermediates and play
+  /// the latest once [minDisplayDuration] elapses.
+  final List<ActivityStep>? steps;
+
+  /// Minimum time each displayed phrase stays on screen before advancing to
+  /// the latest pending update.
+  final Duration? minDisplayDuration;
+
+  final AppLocalizations l10n;
 
   /// How often it picks from [cued].
   static const cuedShare = 0.7;
@@ -267,6 +307,17 @@ class _MusingState extends State<_Musing> {
   /// The phrase fading for the next.
   static const _clear = 240;
 
+  /// Quick fade-out at the end of [ActivityRow.minDisplayDuration] before the
+  /// pending step starts typing.
+  static const _queueFade = 120;
+
+  /// Shorter cap for the initial pre-step placeholder ("Thinking") before the
+  /// first concrete step takes over.
+  static const _initialPlaceholderMaxMs = 500;
+
+  /// Maximum typing duration for long tool labels when dwell throttling is on.
+  static const _maxQueuedTypingMs = 420;
+
   static const _dots = '...';
 
   /// The agent's prose's color, at the size of the steps (e.g. Thinking).
@@ -278,7 +329,15 @@ class _MusingState extends State<_Musing> {
   late final math.Random _random = widget.random ?? math.Random();
   late List<String> _phrases = widget.phrases;
   late List<String> _cued = widget.cued;
-  late String _phrase;
+  String _phrase = '';
+  _QueuedPhrases? _pendingEntry;
+  final Set<Object> _seenStepIds = {};
+  ActivityStep? _pendingStep;
+  Object? _currentStepId;
+  String _currentBaseText = '';
+  DateTime? _currentSince;
+  Timer? _sinceTimer;
+  int _keepPrefix = 0;
 
   /// When each letter of the phrase is typed; empty once it has been, for a
   /// phrase that stays.
@@ -290,8 +349,12 @@ class _MusingState extends State<_Musing> {
   // the agent works.
   final StepClock _clock = StepClock(StepClock.frame);
 
-  /// The clock's time when the phrase began.
+  /// The clock's time when the current typing pass began.
   Duration _from = Duration.zero;
+
+  /// The clock's time when the current step entered (not reset by per-second
+  /// duration suffix re-typing, so dwell checks never starve pending steps).
+  Duration _stepSince = Duration.zero;
 
   /// Told when what shows changes: of the clock's frames, only those (a
   /// dot or the caret at rest is drawn once, not 30 times a second).
@@ -305,6 +368,68 @@ class _MusingState extends State<_Musing> {
   bool get _rolls => _phrases.length + _cued.length > 1;
   bool get _typing => _typed.isNotEmpty;
 
+  static bool _sameEntry(_QueuedPhrases a, _QueuedPhrases b) =>
+      listEquals(a.phrases, b.phrases) && listEquals(a.cued, b.cued);
+
+  String _formatStepText(String base, DateTime? since) {
+    if (since == null) return base;
+    final secs = math.max(1, DateTime.now().difference(since).inSeconds);
+    final duration = AgentStep.formatDuration(
+      Duration(seconds: secs),
+      l10n: widget.l10n,
+    );
+    return '$base $duration';
+  }
+
+  void _syncSinceTimer() {
+    _sinceTimer?.cancel();
+    _sinceTimer = null;
+    final since = _currentSince;
+    if (since == null || widget.frozen || _still) return;
+    final elapsedMs = DateTime.now().difference(since).inMilliseconds;
+    final waitMs = elapsedMs < 0 ? 1000 : 1000 - (elapsedMs % 1000);
+    _sinceTimer = Timer(Duration(milliseconds: waitMs), () {
+      if (!mounted) return;
+      _onSinceTick();
+      _syncSinceTimer();
+    });
+  }
+
+  void _onSinceTick() {
+    final since = _currentSince;
+    if (since == null || widget.frozen) return;
+    // Skip starting a suffix re-type if we're already fading into the next step.
+    if (_queueAdvanceAt case final advanceAt?
+        when _stepAge >= math.max(0, advanceAt - _queueFade)) {
+      return;
+    }
+    final nextText = _formatStepText(_currentBaseText, since);
+    if (nextText == _phrase) return;
+    final prefix = nextText.startsWith('$_currentBaseText ')
+        ? _currentBaseText.length + 1
+        : 0;
+    setState(() {
+      _phrases = [nextText];
+      _pick(nextText, keepPrefix: prefix);
+      _start();
+      _drawnAt = 0;
+    });
+  }
+
+  int? get _holdMs {
+    final minHold = widget.minDisplayDuration;
+    if (minHold == null) return null;
+    if (_pendingStep != null && _currentStepId == null) {
+      return math.min(minHold.inMilliseconds, _initialPlaceholderMaxMs);
+    }
+    return minHold.inMilliseconds;
+  }
+
+  int? get _queueAdvanceAt {
+    if (_pendingStep == null && _pendingEntry == null) return null;
+    return _holdMs;
+  }
+
   /// When the caret is gone and the dots begin.
   int get _dotsAt => _typing ? _typed.last + _glide + _rest : 0;
   int get _clearAt => _dotsAt + _round * _rounds;
@@ -314,24 +439,126 @@ class _MusingState extends State<_Musing> {
   void initState() {
     super.initState();
     _clock.addListener(_tick);
+    if (widget.steps case final steps? when steps.isNotEmpty) {
+      for (final step in steps) {
+        _seenStepIds.add(step.id);
+      }
+      _applyStep(steps.last);
+    } else {
+      _pick(_draw());
+    }
+  }
+
+  void _applyEntry(_QueuedPhrases entry) {
+    _currentStepId = null;
+    _currentBaseText = '';
+    _currentSince = null;
+    _syncSinceTimer();
+    _phrases = entry.phrases;
+    _cued = entry.cued;
     _pick(_draw());
+    _startStep();
+    _drawnAt = 0;
+  }
+
+  void _applyStep(ActivityStep step) {
+    _currentStepId = step.id;
+    _currentBaseText = step.text;
+    _currentSince = step.since;
+    final full = _formatStepText(step.text, step.since);
+    _phrases = [full];
+    _cued = const [];
+    _syncSinceTimer();
+    if (full == _phrase) return;
+    // If transitioning from bare "正在思考" to "正在思考 1秒", keep the prefix
+    // steady and type only the trailing duration suffix.
+    final keep = _phrase.isNotEmpty && full.startsWith('$_phrase ')
+        ? _phrase.length
+        : 0;
+    _pick(full, keepPrefix: keep);
+    _startStep();
+    _drawnAt = 0;
   }
 
   @override
   void didUpdateWidget(_Musing old) {
     super.didUpdateWidget(old);
-    if (widget.frozen ||
-        (listEquals(widget.phrases, _phrases) &&
-            listEquals(widget.cued, _cued))) {
+    if (widget.frozen) {
+      // Hiding (e.g. prose streaming or approval prompt): drop any pending
+      // step so nothing replays once the row collapses.
+      _pendingEntry = null;
+      _pendingStep = null;
+      _syncSinceTimer();
       return;
     }
-    _phrases = widget.phrases;
-    _cued = widget.cued;
-    // Said on to its end while it still holds.
-    if (_phrases.contains(_phrase) || _cued.contains(_phrase)) return;
-    _pick(_draw());
-    _start();
-    _drawnAt = 0;
+    if (old.frozen) _syncSinceTimer();
+    if (widget.steps case final steps? when steps.isNotEmpty) {
+      _pendingEntry = null;
+      final minHold = widget.minDisplayDuration;
+      if (minHold == null || _still) {
+        for (final step in steps) {
+          _seenStepIds.add(step.id);
+        }
+        final latest = steps.last;
+        if (_currentStepId != latest.id) {
+          _pendingStep = null;
+          _applyStep(latest);
+        }
+        return;
+      }
+      ActivityStep? latestNew;
+      for (final step in steps) {
+        if (_seenStepIds.add(step.id)) {
+          latestNew = step;
+        } else if (_pendingStep?.id == step.id) {
+          _pendingStep = step;
+        } else if (_currentStepId == step.id && _currentSince != step.since) {
+          _currentSince = step.since;
+          _syncSinceTimer();
+        }
+      }
+      if (latestNew != null) {
+        final holdMs = _currentStepId == null
+            ? math.min(minHold.inMilliseconds, _initialPlaceholderMaxMs)
+            : minHold.inMilliseconds;
+        if (_pendingStep == null && _stepAge >= holdMs) {
+          _applyStep(latestNew);
+        } else {
+          // Skip intermediate bursts: keep only the latest unseen step.
+          _pendingStep = latestNew;
+        }
+      }
+      return;
+    }
+    final incoming = (phrases: widget.phrases, cued: widget.cued);
+    if (_pendingEntry == null) {
+      if (listEquals(incoming.phrases, _phrases) &&
+          listEquals(incoming.cued, _cued)) {
+        return;
+      }
+      // Said on to its end while it still holds.
+      if (incoming.phrases.contains(_phrase) ||
+          incoming.cued.contains(_phrase)) {
+        _phrases = incoming.phrases;
+        _cued = incoming.cued;
+        return;
+      }
+    } else if (_sameEntry(_pendingEntry!, incoming)) {
+      return;
+    }
+
+    final minHold = widget.minDisplayDuration;
+    if (minHold == null || _still) {
+      _pendingEntry = null;
+      _applyEntry(incoming);
+      return;
+    }
+    if (_pendingEntry == null && _stepAge >= minHold.inMilliseconds) {
+      _applyEntry(incoming);
+      return;
+    }
+    // Keep only the latest pending entry, skipping intermediate bursts.
+    _pendingEntry = incoming;
   }
 
   /// A phrase to say: from [_Musing.cued] as often as it says, if any; not
@@ -347,37 +574,81 @@ class _MusingState extends State<_Musing> {
   }
 
   /// Shows [phrase] next, typed out: a letter every 12 to 28ms, a beat
-  /// longer after a space.
-  void _pick(String phrase) {
+  /// longer after a space. Long tool labels scale down to finish typing
+  /// within [_maxQueuedTypingMs] when dwell throttling is on. Characters
+  /// before [keepPrefix] remain immediately opaque so only the trailing
+  /// suffix (e.g. "7秒") re-types.
+  void _pick(String phrase, {int keepPrefix = 0}) {
     _phrase = phrase;
-    final typed = <int>[];
-    var at = _lead;
-    for (var i = 0; i < _phrase.length; i++) {
-      typed.add(at);
-      at += 12 + _random.nextInt(16) + (_phrase[i] == ' ' ? 25 : 0);
+    final keep = keepPrefix.clamp(0, _phrase.length);
+    _keepPrefix = keep;
+    final rawSteps = <int>[
+      for (var i = keep; i < _phrase.length; i++)
+        12 + _random.nextInt(16) + (_phrase[i] == ' ' ? 25 : 0),
+    ];
+    final totalRaw = rawSteps.fold(0, (a, b) => a + b);
+    final scale =
+        widget.minDisplayDuration != null && totalRaw > _maxQueuedTypingMs
+        ? _maxQueuedTypingMs / totalRaw
+        : 1.0;
+    final typed = <int>[for (var i = 0; i < keep; i++) -_fadeIn];
+    var acc = (keep > 0 ? 0 : _lead).toDouble();
+    for (var i = keep; i < _phrase.length; i++) {
+      typed.add(acc.round());
+      acc += rawSteps[i - keep] * scale;
     }
     _typed = typed;
   }
 
-  /// The time into the phrase, in milliseconds.
+  /// The time into the current typing pass, in milliseconds.
   double get _t => (_clock.time - _from).inMicroseconds / 1000;
+
+  /// The total time the current step has stayed on screen, in milliseconds.
+  double get _stepAge => (_clock.time - _stepSince).inMicroseconds / 1000;
 
   void _start() {
     _from = _clock.time;
     _look = null;
   }
 
+  void _startStep() {
+    _from = _clock.time;
+    _stepSince = _clock.time;
+    _look = null;
+  }
+
   void _tick() {
     final t = _t;
-    if (t >= _cycle) {
+    final age = _stepAge;
+    if (_queueAdvanceAt case final advanceAt? when age >= advanceAt) {
       setState(() {
-        if (_rolls) {
-          _pick(_draw(not: _phrase));
-        } else {
-          _typed = const [];
+        if (_pendingStep case final step?) {
+          _pendingStep = null;
+          _applyStep(step);
+        } else if (_pendingEntry case final entry?) {
+          _pendingEntry = null;
+          _applyEntry(entry);
         }
-        _start();
-        _drawnAt = 0;
+      });
+      return;
+    }
+    if (t >= _cycle && _currentSince == null) {
+      setState(() {
+        if (_pendingStep case final step?) {
+          _pendingStep = null;
+          _applyStep(step);
+        } else if (_pendingEntry case final entry?) {
+          _pendingEntry = null;
+          _applyEntry(entry);
+        } else {
+          if (_rolls) {
+            _pick(_draw(not: _phrase));
+          } else {
+            _typed = const [];
+          }
+          _start();
+          _drawnAt = 0;
+        }
       });
       return;
     }
@@ -393,11 +664,24 @@ class _MusingState extends State<_Musing> {
     super.didChangeDependencies();
     final running = _clock.isRunning;
     _still = _clock.keepTo(context);
-    if (_clock.isRunning && !running) _start();
+    if (_still) {
+      _syncSinceTimer();
+      if (_pendingStep case final step?) {
+        _pendingStep = null;
+        _applyStep(step);
+      } else if (_pendingEntry case final entry?) {
+        _pendingEntry = null;
+        _applyEntry(entry);
+      }
+    } else {
+      _syncSinceTimer();
+    }
+    if (_clock.isRunning && !running) _startStep();
   }
 
   @override
   void dispose() {
+    _sinceTimer?.cancel();
     _clock.dispose();
     _redraw.dispose();
     super.dispose();
@@ -409,16 +693,19 @@ class _MusingState extends State<_Musing> {
   List<double> _carets = const [];
   double _baseline = 0;
   double _fontSize = 0;
+  double _maxWidth = double.infinity;
 
   void _layOut(String text, TextStyle style, TextScaler scaler, double width) {
     final key = (text, style, scaler, width);
     if (key == _laidOutFor) return;
     _laidOutFor = key;
+    _maxWidth = width;
     final painter = TextPainter(
       text: TextSpan(text: text, style: style),
       textDirection: TextDirection.ltr,
       textScaler: scaler,
       maxLines: 1,
+      ellipsis: '…',
     )..layout(maxWidth: width);
     _carets = [
       for (var i = 0; i <= _phrase.length; i++)
@@ -435,16 +722,25 @@ class _MusingState extends State<_Musing> {
 
   // What shows [t] ms into the phrase.
 
-  /// The phrase's opacity: fading for the next at the end.
-  double _fadeAt(double t) => _rolls ? 1 - _unit((t - _clearAt) / _clear) : 1;
+  /// The phrase's opacity: fading for the next pending update or roll at end.
+  double _fadeAt(double t) {
+    if (_queueAdvanceAt case final advanceAt?) {
+      final fadeStart = math.max(0, advanceAt - _queueFade);
+      final age = _stepAge;
+      if (age >= fadeStart) return 1 - _unit((age - fadeStart) / _queueFade);
+      return 1;
+    }
+    return _rolls ? 1 - _unit((t - _clearAt) / _clear) : 1;
+  }
 
   /// Letter [i]'s opacity, fading in as it is typed.
   double _letterAt(int i, double t) =>
       _typing ? _unit((t - _typed[i]) / _fadeIn) : 1;
 
   /// Dot [k]'s opacity: in the round under way; none before, and gone
-  /// after.
+  /// after. Suppressed while a live duration suffix ticks every second.
   double _dotAt(int k, double t) {
+    if (_currentSince != null) return 0;
     final round = t - _dotsAt;
     if (round < 0 || round >= _round * _rounds) return 0;
     final inRound = round % _round;
@@ -452,7 +748,8 @@ class _MusingState extends State<_Musing> {
         _unit((_round - inRound) / 100);
   }
 
-  bool _caretShown(double t) => _typing && t < _dotsAt;
+  bool _caretShown(double t) =>
+      _typing && (_currentSince != null || t < _dotsAt);
 
   /// The caret after the last letter typed, gliding on from the one before.
   double _caretX(double t) {
@@ -475,7 +772,9 @@ class _MusingState extends State<_Musing> {
   double _caretOpacity(double t) {
     final resting = t - (_dotsAt - _rest);
     final blink = resting % _blink;
-    return _unit(t / 80) *
+    final leadIn = _keepPrefix > 0 ? 1.0 : _unit(t / 80);
+    return _fadeAt(t) *
+        leadIn *
         (resting < 0
             ? 1
             : blink < _blink / 2
@@ -585,9 +884,13 @@ class _MusingState extends State<_Musing> {
   /// falling back on a font for Han).
   Widget _caret(double t, ThemeSurfaceStyle? surfaceStyle) {
     final height = _fontSize;
+    final rawLeft = _caretX(t) + 3;
+    final left = _maxWidth.isFinite
+        ? math.min(rawLeft, math.max(0.0, _maxWidth - 3))
+        : rawLeft;
     return Positioned(
       key: const ValueKey('cursor'),
-      left: _caretX(t) + 3,
+      left: left,
       top: _baseline - _fontSize * 0.35 - height / 2,
       child: Opacity(
         opacity: _caretOpacity(t),

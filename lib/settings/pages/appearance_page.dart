@@ -13,6 +13,7 @@ import '../../chat/marked_message_hue.dart';
 import '../../chat/message_times.dart';
 import '../../chat/reply_scroll.dart';
 import '../../chat/user_message_style.dart';
+import '../../chat/verbose_steps.dart';
 import '../../chat/widgets/chat_minimap.dart';
 import '../../chat/widgets/pixel_loader.dart';
 import '../../chat/widgets/reply_image.dart' show ReplyImageBranding;
@@ -190,6 +191,11 @@ class AppearanceSettingsPage extends StatelessWidget {
   void _selectEditDetail(EditDetail detail) {
     EditDetail.current.value = detail;
     _keep(EditDetail.settingKey, detail.setting);
+  }
+
+  void _selectVerboseSteps(bool on) {
+    ChatVerboseSteps.enabled.value = on;
+    _keep(ChatVerboseSteps.settingKey, ChatVerboseSteps.setting(on));
   }
 
   static String _replyScrollName(BuildContext context, ReplyScroll choice) =>
@@ -428,6 +434,7 @@ class AppearanceSettingsPage extends StatelessWidget {
         MessageTimes.shown,
         ReplyImageBranding.shown,
         EditDetail.current,
+        ChatVerboseSteps.enabled,
         ReplyScroll.current,
         ChatMinimap.enabled,
         ChatMinimap.glass,
@@ -655,6 +662,12 @@ class AppearanceSettingsPage extends StatelessWidget {
                       ],
                     ]),
                   ),
+                ),
+                SettingsSwitchRow(
+                  label: l10n.appearanceSettingsVerboseSteps,
+                  description: l10n.appearanceSettingsVerboseStepsDescription,
+                  value: ChatVerboseSteps.enabled.value,
+                  onChanged: _selectVerboseSteps,
                 ),
                 SettingsRow(
                   label: l10n.appearanceSettingsReplyScroll,

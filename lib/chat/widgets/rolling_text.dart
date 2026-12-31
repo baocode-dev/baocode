@@ -47,6 +47,8 @@ class RollingText extends StatelessWidget {
       excludeSemantics: true,
       child: Row(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
         children: [
           for (final (index, run) in runs.indexed)
             KeyedSubtree(

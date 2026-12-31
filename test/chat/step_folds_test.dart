@@ -14,12 +14,19 @@ const _answer = AssistantTextItem('Done.');
 UserMessageItem _prompt([Duration? worked = const Duration(seconds: 65)]) =>
     UserMessageItem(text: 'Fix it', worked: worked);
 
-StepFolds _fold(List<ChatItem> items, {bool live = false}) =>
-    StepFolds.of(items.length, (i) => items[i], live: live);
+StepFolds _fold(
+  List<ChatItem> items, {
+  bool live = false,
+  bool verbose = false,
+}) => StepFolds.of(items.length, (i) => items[i], live: live, verbose: verbose);
 
 /// The folds as `kind start-end`, each once, in order.
-List<String> _folds(List<ChatItem> items, {bool live = false}) {
-  final folds = _fold(items, live: live);
+List<String> _folds(
+  List<ChatItem> items, {
+  bool live = false,
+  bool verbose = false,
+}) {
+  final folds = _fold(items, live: live, verbose: verbose);
   return {
     for (var i = 0; i < items.length; i++) ...[
       if (folds.workAt(i) case final fold?) 'work ${fold.start}-${fold.end}',
@@ -36,11 +43,16 @@ void main() {
       ]);
     });
 
-    test('one call, however many thoughts, stays as it is', () {
-      expect(_folds([_prompt(null), _thought, _read, _thought]), isEmpty);
+    test('one call paired with thoughts folds in compact mode and stays standalone in verbose mode', () {
+      expect(_folds([_prompt(null), _thought, _read, _thought]), ['steps 1-4']);
+      expect(_folds([_prompt(null), _read]), isEmpty);
+      expect(
+        _folds([_prompt(null), _thought, _read, _thought], verbose: true),
+        isEmpty,
+      );
     });
 
-    test('words, edits, subagents and refused calls break a run', () {
+    test('words, edits, and refused calls break a run; subagents fold in compact mode and break in verbose mode', () {
       const denied = ToolCallItem(
         kind: ToolKind.read,
         target: 'x',
@@ -52,19 +64,65 @@ void main() {
         output: '',
         background: true,
       );
-      for (final breaker in <ChatItem>[
-        _words,
-        _edit,
-        agent,
-        denied,
-        background,
-      ]) {
+      for (final breaker in <ChatItem>[_words, _edit, denied, background]) {
         expect(
           _folds([_prompt(null), _read, breaker, _grep]),
           isEmpty,
           reason: '${breaker.runtimeType}',
         );
       }
+      expect(_folds([_prompt(null), _read, agent, _grep]), ['steps 1-4']);
+      expect(
+        _folds([_prompt(null), _read, agent, _grep], verbose: true),
+        isEmpty,
+      );
+    });
+
+    test('TodoWrite and TaskList are hidden from the stream and never break runs or create empty folds', () {
+      const todoWrite = ToolCallItem(
+        kind: ToolKind.todo,
+        tool: 'TodoWrite',
+        target: 'Plan',
+        input: {
+          'todos': [
+            {'content': 'Inspect', 'status': 'in_progress'},
+          ],
+        },
+      );
+      const taskList = ToolCallItem(
+        kind: ToolKind.todo,
+        tool: 'TaskList',
+        target: '',
+        output: '#1 [in_progress] Inspect',
+      );
+      final items = <ChatItem>[
+        _prompt(null),
+        _read,
+        todoWrite,
+        taskList,
+        _grep,
+      ];
+      final folds = _fold(items);
+      expect(_folds(items), ['steps 1-5']);
+      // Even when expanded, hidden todos never render a row.
+      expect(folds.rowAt(2, todoWrite, (_) => true).item, isFalse);
+      expect(folds.rowAt(3, taskList, (_) => true).item, isFalse);
+      expect(folds.rowAt(1, _read, (_) => true).item, isTrue);
+      expect(folds.rowAt(4, _grep, (_) => true).item, isTrue);
+
+      // A turn with only a hidden todo and an answer creates no empty work fold.
+      expect(_folds([_prompt(), todoWrite, _answer]), isEmpty);
+      expect(StepTally([todoWrite, taskList, _read]).counts, {
+        StepAction.read: 1,
+      });
+    });
+
+    test('whitespace-only assistant text is transparent inside a run', () {
+      const blank = AssistantTextItem('\n\n  ');
+      final items = <ChatItem>[_prompt(null), _thought, blank, _read];
+      final folds = _fold(items);
+      expect(_folds(items), ['steps 1-4']);
+      expect(folds.rowAt(2, blank, (_) => true).item, isFalse);
     });
   });
 
@@ -235,7 +293,7 @@ void main() {
         followUp,
       ];
       final withThinkingFolds = _fold(withThinking);
-      expect(_folds(withThinking), ['work 1-3']);
+      expect(_folds(withThinking), ['work 1-3', 'steps 4-6']);
       expect(withThinkingFolds.turnEndingAt(3), 0);
       expect(withThinkingFolds.rowAt(3, summary, (_) => false).item, isTrue);
 
@@ -341,7 +399,7 @@ void main() {
       );
     });
 
-    test('a closed run under way shows the step it is on', () {
+    test('a closed run under way hides duplicate trailing rows in compact mode and shows them in verbose mode', () {
       const running = ToolCallItem(
         kind: ToolKind.grep,
         target: 'foo',
@@ -354,12 +412,26 @@ void main() {
         running,
         const LiveStatusItem('Planning next move', visible: false),
       ];
-      final folds = _fold(live, live: true);
-      bool shown(int i) => folds.rowAt(i, live[i], (_) => false).item;
-      expect([for (var i = 1; i < 4; i++) shown(i)], [false, false, true]);
+      final compactFolds = _fold(live, live: true);
+      expect(
+        [
+          for (var i = 1; i < 4; i++)
+            compactFolds.rowAt(i, live[i], (_) => false).item,
+        ],
+        [false, false, false],
+      );
+
+      final verboseFolds = _fold(live, live: true, verbose: true);
+      expect(
+        [
+          for (var i = 1; i < 4; i++)
+            verboseFolds.rowAt(i, live[i], (_) => false).item,
+        ],
+        [false, false, true],
+      );
       // Done, it folds with the rest.
       final done = [...live]..[3] = _grep;
-      final settled = _fold(done, live: true);
+      final settled = _fold(done, live: true, verbose: true);
       expect(settled.rowAt(3, done[3], (_) => false).item, isFalse);
     });
 
@@ -474,7 +546,7 @@ void main() {
       expect(merged.startedAt, now.subtract(const Duration(seconds: 24)));
     });
 
-    test('a closed run under way shows them as it goes', () {
+    test('a closed run under way hides streaming thought in compact mode and shows it in verbose mode', () {
       final live = ThinkingItem(text: '', tokens: 0, startedAt: DateTime(2026));
       final items = <ChatItem>[
         _prompt(null),
@@ -484,10 +556,21 @@ void main() {
         live,
         const LiveStatusItem('Planning next move', visible: false),
       ];
-      final folds = _fold(items, live: true);
-      bool shown(int i) => folds.rowAt(i, items[i], (_) => false).item;
+      final compactFolds = _fold(items, live: true);
       expect(
-        [for (var i = 1; i < 5; i++) shown(i)],
+        [
+          for (var i = 1; i < 5; i++)
+            compactFolds.rowAt(i, items[i], (_) => false).item,
+        ],
+        [false, false, false, false],
+      );
+
+      final verboseFolds = _fold(items, live: true, verbose: true);
+      expect(
+        [
+          for (var i = 1; i < 5; i++)
+            verboseFolds.rowAt(i, items[i], (_) => false).item,
+        ],
         [false, false, true, false],
       );
     });
@@ -745,18 +828,21 @@ void main() {
       // Live (before final answer lands): all consecutive swarm/board/message/
       // command steps fold into one run.
       expect(_folds(swarmItems.sublist(0, 9), live: true), ['steps 1-9']);
-      // Finished: entire turn collapses into one WorkFold covering [1, 9).
+      // Finished: entire turn collapses into one WorkFold covering [1, 9)
+      // without a redundant double-nested steps fold in compact mode.
       final done = _fold(swarmItems);
-      expect(_folds(swarmItems), ['work 1-9', 'steps 1-9']);
+      expect(_folds(swarmItems), ['work 1-9']);
+      expect(_folds(swarmItems, verbose: true), ['work 1-9', 'steps 1-9']);
       expect(done.workAt(3), same(done.workAt(1)));
       expect(done.workAt(1)?.worked, const Duration(minutes: 28, seconds: 15));
 
-      // Tally classifies Swarm/SwarmBoard/board_read as `use` and
+      // Tally classifies Swarm as `agent`, SwarmBoard/board_read as `use`, and
       // board_post + inbound peer messages as `message`.
       final tally = StepTally(swarmItems.sublist(1, 9));
       expect(tally.counts, {
         StepAction.run: 1,
-        StepAction.use: 4,
+        StepAction.agent: 1,
+        StepAction.use: 3,
         StepAction.message: 3,
       });
 
@@ -773,8 +859,7 @@ void main() {
       expect(workerFolds.stepsAt(0), isNull);
       expect(workerFolds.workAt(1)?.start, 1);
       expect(workerFolds.workAt(1)?.end, 3);
-      expect(workerFolds.stepsAt(1)?.start, 1);
-      expect(workerFolds.stepsAt(1)?.end, 3);
+      expect(workerFolds.stepsAt(1), isNull);
     });
   });
 }

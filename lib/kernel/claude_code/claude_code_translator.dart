@@ -1932,6 +1932,7 @@ class ClaudeTranslator {
       ),
       'Glob' => ToolCallItem(
         kind: ToolKind.search,
+        tool: name,
         label: tense('Globbed', 'Globbing'),
         target: _string(input['pattern']) ?? '',
         status: status,
@@ -1999,6 +2000,7 @@ class ClaudeTranslator {
       ),
       'Skill' => ToolCallItem(
         kind: ToolKind.other,
+        tool: name,
         label: tense('Used skill', 'Using skill'),
         target: _string(input['skill']) ?? _string(input['command']) ?? '',
         status: status,

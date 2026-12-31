@@ -7,6 +7,7 @@ import '../chat_models.dart';
 import '../step_folds.dart';
 import 'agent_step.dart';
 import 'content_image.dart';
+import 'rolling_text.dart';
 import 'step_header.dart';
 import 'web_step_icons.dart';
 
@@ -28,6 +29,8 @@ class StepsFoldLine extends StatelessWidget {
     required this.tally,
     required this.expanded,
     required this.onToggle,
+    this.compact = false,
+    this.live = false,
     this.images = const [],
     this.imageFiles = const [],
     this.webIcons = const [],
@@ -36,6 +39,14 @@ class StepsFoldLine extends StatelessWidget {
   final StepTally tally;
   final bool expanded;
   final VoidCallback onToggle;
+
+  /// Quiet single-line monochrome style used in default compact mode; also
+  /// folds search/list/command counts together under commands.
+  final bool compact;
+
+  /// Whether this fold belongs to the active live turn: rolls changing counts
+  /// smoothly via [RollingText].
+  final bool live;
 
   /// The steps' pictures (see [foldImages]), small after the line.
   final List<ChatImage> images;
@@ -46,22 +57,39 @@ class StepsFoldLine extends StatelessWidget {
   /// The steps' web icons (see [foldWebIcons]), stacked before [images].
   final List<FoldWebIcon> webIcons;
 
-  /// What the steps did, each phrase with its count in it.
-  static List<(String, int)> _actions(
+  /// What the steps did, each phrase with its action and count in it.
+  static List<(StepAction, String, int)> _actions(
     StepTally tally,
     AppLocalizations l10n, {
     bool capitalize = true,
+    bool compact = false,
   }) {
+    final Map<StepAction, int> counts;
+    if (compact) {
+      final merged = <StepAction, int>{};
+      for (final entry in tally.counts.entries) {
+        final bucket = switch (entry.key) {
+          StepAction.search || StepAction.list => StepAction.run,
+          final other => other,
+        };
+        merged[bucket] = (merged[bucket] ?? 0) + entry.value;
+      }
+      counts = merged;
+    } else {
+      counts = tally.counts;
+    }
     final actions = [
       for (final action in StepAction.values)
-        if (tally.counts[action] case final count?)
+        if (counts[action] case final count?)
           (
+            action,
             switch (action) {
               StepAction.read => l10n.stepsRead(count),
               StepAction.search => l10n.stepsSearched(count),
               StepAction.list => l10n.stepsListed(count),
               StepAction.fetch => l10n.stepsFetched(count),
               StepAction.run => l10n.stepsRan(count),
+              StepAction.agent => l10n.stepsAgents(count),
               StepAction.browse => l10n.stepsBrowsed(count),
               StepAction.use => l10n.stepsUsed(count),
               StepAction.message => l10n.stepsMessaged(count),
@@ -71,8 +99,12 @@ class StepsFoldLine extends StatelessWidget {
     ];
     // The line starts as a sentence does.
     if (capitalize) {
-      if (actions.firstOrNull case (final first, final count)) {
-        actions[0] = (first[0].toUpperCase() + first.substring(1), count);
+      if (actions.firstOrNull case (final action, final first, final count)) {
+        actions[0] = (
+          action,
+          first[0].toUpperCase() + first.substring(1),
+          count,
+        );
       }
     }
     return actions;
@@ -94,13 +126,15 @@ class StepsFoldLine extends StatelessWidget {
     StepTally tally, {
     AppLocalizations? l10n,
     bool capitalize = true,
+    bool compact = false,
   }) {
     final strings = l10n ?? englishLocalizations;
     final actions = _actions(
       tally,
       strings,
       capitalize: capitalize,
-    ).map((a) => a.$1).join(strings.stepsSeparator);
+      compact: compact,
+    ).map((a) => a.$2).join(strings.stepsSeparator);
     return [
       if (actions.isNotEmpty) actions,
       ?_thought(tally, strings),
@@ -110,40 +144,54 @@ class StepsFoldLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final verbStyle = TextStyle(color: AppColors.text);
-    final count = TextStyle(color: AppColors.text, fontWeight: FontWeight.w600);
+    final verbStyle = TextStyle(
+      color: compact ? AppColors.textMuted : AppColors.text,
+    );
+    final count = TextStyle(
+      color: compact ? AppColors.textMuted : AppColors.text,
+      fontWeight: compact ? FontWeight.w500 : FontWeight.w600,
+    );
     final faint = TextStyle(color: AppColors.textFaint);
-    final actions = _actions(tally, l10n);
+    final actions = _actions(tally, l10n, compact: compact);
     return _FoldSemantics(
       expanded: expanded,
       onToggle: onToggle,
       child: StepHeader(
-        verb: text(tally, l10n: l10n),
+        verb: text(tally, l10n: l10n, compact: compact),
         expanded: expanded,
         onToggle: onToggle,
+        quiet: compact,
         trailingGap: 0,
-        trailing: _foldTrailing(
-          context,
-          webIcons: webIcons,
-          images: images,
-          imageFiles: imageFiles,
-          expanded: expanded,
-        ),
+        trailing: compact
+            ? null
+            : _foldTrailing(
+                context,
+                webIcons: webIcons,
+                images: images,
+                imageFiles: imageFiles,
+                expanded: expanded,
+              ),
         spans: [
-          for (final (i, (phrase, n)) in actions.indexed) ...[
+          for (final (i, (action, phrase, n)) in actions.indexed) ...[
             if (i > 0) TextSpan(text: l10n.stepsSeparator),
             ..._withCount(
               phrase,
               n,
               count,
               leadingVerbStyle: i == 0 ? verbStyle : null,
+              live: live,
+              rollingKey: ValueKey(action),
             ),
           ],
-          if (_thought(tally, l10n) case final thought?)
-            if (actions.isEmpty)
-              ..._withLeadingWord(thought, verbStyle)
-            else
-              TextSpan(text: ' · $thought', style: faint),
+          if (tally.thought > 0)
+            ..._thoughtSpans(
+              tally.thought,
+              l10n,
+              solo: actions.isEmpty,
+              verbStyle: verbStyle,
+              faint: faint,
+              live: live,
+            ),
         ],
       ),
     );
@@ -151,23 +199,84 @@ class StepsFoldLine extends StatelessWidget {
 
   /// [phrase] with its [count] in [style], optionally highlighting the leading
   /// verb before [count] (matching `StepHeader`'s `AppColors.text` verb tone).
+  /// When [live], the count rolls via [RollingText] as it increments.
   static List<InlineSpan> _withCount(
     String phrase,
     int count,
     TextStyle style, {
     TextStyle? leadingVerbStyle,
+    bool live = false,
+    Key? rollingKey,
   }) {
     final digits = '$count';
     final at = phrase.indexOf(digits);
     if (at < 0) {
-      return [
-        TextSpan(text: phrase, style: leadingVerbStyle),
-      ];
+      return [TextSpan(text: phrase, style: leadingVerbStyle)];
     }
     return [
       TextSpan(text: phrase.substring(0, at), style: leadingVerbStyle),
-      TextSpan(text: digits, style: style),
+      if (live)
+        WidgetSpan(
+          alignment: PlaceholderAlignment.baseline,
+          baseline: TextBaseline.alphabetic,
+          child: RollingText(
+            digits,
+            key: rollingKey,
+            style: style.copyWith(
+              fontSize: StepHeader.fontSize,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        )
+      else
+        TextSpan(text: digits, style: style),
       TextSpan(text: phrase.substring(at + digits.length)),
+    ];
+  }
+
+  static List<InlineSpan> _thoughtSpans(
+    int seconds,
+    AppLocalizations l10n, {
+    required bool solo,
+    required TextStyle verbStyle,
+    required TextStyle faint,
+    required bool live,
+  }) {
+    final duration = AgentStep.formatDuration(
+      Duration(seconds: seconds),
+      l10n: l10n,
+    );
+    final thought = l10n.stepsThought(duration);
+    if (!live) {
+      return solo
+          ? _withLeadingWord(thought, verbStyle)
+          : [TextSpan(text: ' · $thought', style: faint)];
+    }
+    final at = thought.indexOf(duration);
+    if (at < 0) {
+      return [TextSpan(text: solo ? thought : ' · $thought', style: faint)];
+    }
+    final rollingStyle = faint.copyWith(
+      fontSize: StepHeader.fontSize,
+      fontFeatures: const [FontFeature.tabularFigures()],
+    );
+    return [
+      if (!solo) TextSpan(text: ' · ', style: faint),
+      TextSpan(text: thought.substring(0, at), style: solo ? verbStyle : faint),
+      WidgetSpan(
+        alignment: PlaceholderAlignment.baseline,
+        baseline: TextBaseline.alphabetic,
+        child: RollingText(
+          duration,
+          key: const ValueKey(#thought),
+          style: rollingStyle,
+        ),
+      ),
+      if (at + duration.length < thought.length)
+        TextSpan(
+          text: thought.substring(at + duration.length),
+          style: solo ? null : faint,
+        ),
     ];
   }
 
@@ -191,6 +300,7 @@ class WorkFoldLine extends StatelessWidget {
     required this.edits,
     required this.expanded,
     required this.onToggle,
+    this.compact = false,
     this.tally,
     this.images = const [],
     this.imageFiles = const [],
@@ -203,6 +313,10 @@ class WorkFoldLine extends StatelessWidget {
   /// The user stopped the turn: "Stopped after 4m 32s".
   final bool stopped;
   final TurnEdits edits;
+
+  /// Minimal header ("Processed 12s · 2 files +15 -3 >") without step tally or
+  /// thumbnail strips.
+  final bool compact;
 
   /// The turn's quick-step tally (reads, commands, browser actions, thinking),
   /// shown while closed so the user sees what happened without opening it.
@@ -261,7 +375,9 @@ class WorkFoldLine extends StatelessWidget {
     required TextStyle verbStyle,
   }) {
     final duration = AgentStep.formatDuration(worked, l10n: l10n);
-    final full = stopped ? l10n.turnStopped(duration) : l10n.turnWorked(duration);
+    final full = stopped
+        ? l10n.turnStopped(duration)
+        : l10n.turnWorked(duration);
     final at = full.indexOf(duration);
     if (at <= 0) return [TextSpan(text: full, style: verbStyle)];
     return [
@@ -273,7 +389,9 @@ class WorkFoldLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final verbStyle = TextStyle(color: AppColors.text);
+    final verbStyle = TextStyle(
+      color: compact ? AppColors.textMuted : AppColors.text,
+    );
     final faint = TextStyle(color: AppColors.textFaint);
     final stepCount = TextStyle(
       color: AppColors.text,
@@ -284,34 +402,39 @@ class WorkFoldLine extends StatelessWidget {
       fontFamilyFallback: AppFonts.monoFallbacks,
       fontSize: 11.5,
     );
-    final shownTally = !expanded && tally != null && !tally!.isEmpty
+    final shownTally = !compact && !expanded && tally != null && !tally!.isEmpty
         ? tally
         : null;
     final actions = shownTally == null
-        ? const <(String, int)>[]
+        ? const <(StepAction, String, int)>[]
         : StepsFoldLine._actions(shownTally, l10n, capitalize: false);
     final thought = shownTally == null
         ? null
         : StepsFoldLine._thought(shownTally, l10n);
     final header = StepHeader(
-      verb: text(worked, edits, tally: shownTally, l10n: l10n, stopped: stopped),
+      verb: text(
+        worked,
+        edits,
+        tally: shownTally,
+        l10n: l10n,
+        stopped: stopped,
+      ),
       expanded: expanded,
       onToggle: onToggle,
+      quiet: compact,
+      alwaysShowChevron: compact,
       trailingGap: 0,
-      trailing: _foldTrailing(
-        context,
-        webIcons: webIcons,
-        images: images,
-        imageFiles: imageFiles,
-        expanded: expanded,
-      ),
+      trailing: compact
+          ? null
+          : _foldTrailing(
+              context,
+              webIcons: webIcons,
+              images: images,
+              imageFiles: imageFiles,
+              expanded: expanded,
+            ),
       spans: [
-        ..._workedSpans(
-          l10n,
-          worked,
-          stopped: stopped,
-          verbStyle: verbStyle,
-        ),
+        ..._workedSpans(l10n, worked, stopped: stopped, verbStyle: verbStyle),
         if (edits.files > 0) ...[
           TextSpan(text: ' · ${l10n.turnFiles(edits.files)}', style: faint),
           if (edits.added > 0)
@@ -331,7 +454,7 @@ class WorkFoldLine extends StatelessWidget {
         ],
         if (actions.isNotEmpty) ...[
           TextSpan(text: ' · ', style: faint),
-          for (final (i, (phrase, n)) in actions.indexed) ...[
+          for (final (i, (_, phrase, n)) in actions.indexed) ...[
             if (i > 0) TextSpan(text: l10n.stepsSeparator),
             ...StepsFoldLine._withCount(phrase, n, stepCount),
           ],
@@ -342,8 +465,7 @@ class WorkFoldLine extends StatelessWidget {
     return _FoldSemantics(
       expanded: expanded,
       onToggle: onToggle,
-      // As wide as it reads.
-      child: Align(alignment: Alignment.centerLeft, child: header),
+      child: header,
     );
   }
 }
@@ -392,8 +514,11 @@ class FoldSummary {
         if (item.images.isNotEmpty) {
           images.addAll(toolImages(item));
         } else if (item.status != ToolStatus.failed) {
-          for (final file
-              in imageFilesOf(item.kind, item.path, item.imageFiles)) {
+          for (final file in imageFilesOf(
+            item.kind,
+            item.path,
+            item.imageFiles,
+          )) {
             if (isToolImagePath(file)) imageFiles.add(file);
           }
         }

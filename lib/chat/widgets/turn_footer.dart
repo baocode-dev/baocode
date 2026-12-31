@@ -157,7 +157,15 @@ class TurnFooter extends StatelessWidget {
     return ListenableBuilder(
       listenable: LiveTurnStatsSetting.changes ?? Listenable.merge(const []),
       builder: (context, _) => LiveTurnStatsSetting.current()
-          ? _padded(_LiveStats(output: live, since: since))
+          ? _padded(
+              _LiveStats(
+                output: live,
+                since: since,
+                costText: _costText(),
+                costHint: _costHint(l10n),
+                ledgerUsage: ledgerUsage,
+              ),
+            )
           : const SizedBox.shrink(),
     );
   }
@@ -274,12 +282,22 @@ class TurnFooter extends StatelessWidget {
 
 /// The turn under way's figures, changing as it goes, all as wide and
 /// rolling: the line keeps still. The speed to two decimals; the time
-/// counted on each second.
+/// counted on each second; live cost and combined tokens updated as each API
+/// call lands and as output streams.
 class _LiveStats extends StatefulWidget {
-  const _LiveStats({required this.output, this.since});
+  const _LiveStats({
+    required this.output,
+    this.since,
+    this.costText,
+    required this.costHint,
+    this.ledgerUsage,
+  });
 
   final TurnOutput output;
   final DateTime? since;
+  final String? costText;
+  final String costHint;
+  final TurnUsageSummary? ledgerUsage;
 
   @override
   State<_LiveStats> createState() => _LiveStatsState();
@@ -327,10 +345,39 @@ class _LiveStatsState extends State<_LiveStats> {
     final speed = output.tokensPerSecond;
     final estimated = speed == null ? output.estimatedTokensPerSecond : null;
     final since = widget.since;
-    final tokens = output.tokens;
+    final summary = widget.ledgerUsage;
+    final hasLedgerTokens = summary != null && summary.total > 0;
+    final liveOutputDelta = hasLedgerTokens
+        ? math.max(0, output.tokens - summary.output)
+        : 0;
+    final totalTokens = hasLedgerTokens
+        ? summary.total + liveOutputDelta
+        : output.tokens;
+    final tokensHint = hasLedgerTokens
+        ? () {
+            final base = l10n.turnTokensHint(
+              AgentStep.formatTokens(summary.prompt),
+              AgentStep.formatTokens(summary.output + liveOutputDelta),
+            );
+            final extras = <String>[
+              if (summary.unclassified > 0)
+                l10n.turnUsageUnclassified(
+                  AgentStep.formatTokens(summary.unclassified),
+                ),
+              if (summary.workerCalls > 0)
+                l10n.turnUsageBreakdownTokens(
+                  AgentStep.formatTokens(summary.coordinatorTokens),
+                  AgentStep.formatTokens(summary.workerTokens),
+                ),
+            ];
+            return extras.isEmpty ? base : '$base · ${extras.join(' · ')}';
+          }()
+        : l10n.turnOutputTokensHint;
+
     return TurnFooter._line([
       if (since != null)
         _Stat(
+          key: const ValueKey(#duration),
           text: AgentStep.formatDuration(
             _nonNegative(DateTime.now().difference(since)),
             l10n: l10n,
@@ -340,6 +387,7 @@ class _LiveStatsState extends State<_LiveStats> {
         ),
       if (speed != null)
         _Stat(
+          key: const ValueKey(#speed),
           icon: _zapIcon,
           text: l10n.turnSpeed(speed.toStringAsFixed(2)),
           hint: l10n.turnSpeedLiveHint,
@@ -347,16 +395,27 @@ class _LiveStatsState extends State<_LiveStats> {
         )
       else if (estimated != null)
         _Stat(
+          key: const ValueKey(#speed),
           icon: _zapIcon,
           text: l10n.turnSpeed('~${estimated.toStringAsFixed(1)}'),
           hint: l10n.turnSpeedEstimatedHint,
           live: true,
         ),
-      if (tokens > 0)
+      if (widget.costText case final costText?)
         _Stat(
-          icon: _arrowDownIcon,
-          text: l10n.turnTokens(AgentStep.formatTokens(tokens, decimals: 2)),
-          hint: l10n.turnOutputTokensHint,
+          key: const ValueKey(#cost),
+          text: costText,
+          hint: widget.costHint,
+          live: true,
+        ),
+      if (totalTokens > 0)
+        _Stat(
+          key: const ValueKey(#tokens),
+          icon: hasLedgerTokens ? null : _arrowDownIcon,
+          text: l10n.turnTokens(
+            AgentStep.formatTokens(totalTokens, decimals: 2),
+          ),
+          hint: tokensHint,
           live: true,
         ),
     ]);
@@ -453,6 +512,7 @@ class _RetryButton extends StatelessWidget {
 
 class _Stat extends StatelessWidget {
   const _Stat({
+    super.key,
     this.icon,
     required this.text,
     required this.hint,

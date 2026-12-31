@@ -68,6 +68,9 @@ import 'side_panel/file_open.dart';
 import 'steadiness.dart';
 import 'step_folds.dart';
 import 'user_message_style.dart';
+import 'verbose_steps.dart';
+import 'widgets/activity_row.dart'
+    show ActivityRow, ActivityStep, localizedActivityLabel;
 import 'widgets/agent_message_block.dart'
     show ChatKernelAvatar, ChatKernelScope, formatAgentModelAndEffort;
 import 'widgets/chat_item_view.dart';
@@ -79,6 +82,7 @@ import 'widgets/fold_line.dart';
 import 'widgets/hover_builder.dart';
 import 'widgets/message_time.dart';
 import 'widgets/reply_image.dart';
+import 'widgets/thinking_section.dart' show thoughtSummary;
 import 'widgets/turn_footer.dart';
 import 'widgets/user_message_bubble.dart';
 
@@ -285,6 +289,13 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Whether a turn was under way, as last seen: to tell when it ends.
   bool _wasLive = false;
 
+  /// Newly sent human prompt pinned to the top of the viewport ("clean-canvas"
+  /// tail space shrinking 1:1 as the reply streams in); null on initial history
+  /// load or in subagent views.
+  int? _pinnedUserIndex;
+
+  bool get _verboseSteps => ChatVerboseSteps.enabled.value;
+
   /// External [OrchestratorRuntime] listened to when viewing a member worker
   /// session (coordinator sessions already forward their own runtime changes).
   OrchestratorRuntime? _boundOrchestrator;
@@ -302,6 +313,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       live: _feed.isStreaming || orchLive,
       mergeAgentMessages: _isOrchestratorConversation,
       orchestrationLive: orchLive,
+      verbose: _verboseSteps,
     );
     _computeDateDividers();
     _liveFoldSummaries.clear();
@@ -398,13 +410,31 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     setState(() => _foldOpen[fold.key] = open);
   }
 
-  /// What row [index] shows. Of a run under way the user has not opened
-  /// or closed: its step under way once it has run a moment, and a step
-  /// that showed kept a moment before it folds away (see [_steady]).
+  /// What row [index] shows. In compact mode (default), skips [Steadiness]
+  /// lingering rows and routes standalone live thoughts into the unified
+  /// bottom [ActivityRow] (preventing bare "Thinking 6s" rows with a second
+  /// conflicting timer). In verbose mode, keeps the step under way steady
+  /// with [_steady].
   StepRow _rowAt(int index) {
     final item = _shownAt(index);
     final row = _folds.rowAt(index, item, _isFoldOpen);
-    if (!_isLive(index) || !isQuickStep(item) || row.work != null) return row;
+    final verbose = _verboseSteps;
+    if (!verbose) {
+      if (_isLive(index) &&
+          item is ThinkingItem &&
+          item.seconds == null &&
+          row.steps == null &&
+          row.work == null &&
+          !_isExpanded(index)) {
+        return (work: null, steps: null, item: false);
+      }
+      return row;
+    }
+    if (!_isLive(index) ||
+        !isQuickStep(item, verbose: verbose) ||
+        row.work != null) {
+      return row;
+    }
     final steps = _folds.stepsAt(index);
     if (steps != null && _foldOpen.containsKey(steps.key)) return row;
     final key = (#row, index);
@@ -581,6 +611,19 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           break;
       }
     }
+    var liveIndex = _feed.isStreaming && _liveStart != null
+        ? _liveStart! - 1
+        : null;
+    if (_feed.isStreaming && liveIndex == null && count > 0) {
+      if (_feed.itemAt(count - 1) case LiveStatusItem(
+        startedAt: final since?,
+      )) {
+        liveIndex = count - 1;
+        indices.add(liveIndex);
+        spans.add((sentAt: since, worked: null));
+        ends.add(null);
+      }
+    }
     final totals = turnUsageOf(
       visibleCalls,
       spans,
@@ -589,7 +632,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     );
     return {
       for (var i = 0; i < indices.length; i++)
-        if (totals[i] != null && (isOrchestrator || spans[i].worked != null))
+        if (totals[i] != null &&
+            (isOrchestrator ||
+                spans[i].worked != null ||
+                indices[i] == liveIndex))
           indices[i]: totals[i]!,
     };
   }
@@ -1042,6 +1088,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           _expanded.removeWhere((i, _) => i >= resolved);
           _foldOpen.removeWhere((key, _) => key.$2 >= resolved);
           _unfoldedTurns.clear();
+          if (_pinnedUserIndex case final p? when p >= resolved) {
+            _pinnedUserIndex = null;
+          }
           if (_editingIndex case final editing? when editing >= resolved) {
             feed.editing = null;
             _editingIndex = _editingBaseline = _closingIndex = null;
@@ -1058,16 +1107,24 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   }
 
   /// Under the status row of the turn under way, the last of all, whether
-  /// the row shows or not: how fast the model writes, how long the turn
-  /// has taken, and the tokens so far.
+  /// the row shows or not: how long the turn has taken, how fast the model
+  /// writes, live cost, and the tokens so far.
   Widget? _liveFooter(int index) {
     if (!_feed.isStreaming || index != _feed.itemCount - 1) return null;
+    final liveUsage = _liveStart != null
+        ? _turnUsage[_liveStart! - 1]
+        : _turnUsage[index];
     return switch (_feed.itemAt(index)) {
       LiveStatusItem(:final output, :final startedAt)
-          when startedAt != null || (output?.tokens ?? 0) > 0 =>
+          when startedAt != null ||
+              (output?.tokens ?? 0) > 0 ||
+              (liveUsage?.total ?? 0) > 0 =>
         TurnFooter(
+          key: _liveFooterKey,
           live: output ?? const TurnOutput(tokens: 0),
           since: startedAt,
+          cost: liveUsage?.cost,
+          ledgerUsage: liveUsage,
         ),
       _ => null,
     };
@@ -1134,13 +1191,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           return WorkFoldLine.text(
             worked,
             summary.edits,
-            tally: _isFoldOpen(fold) ? null : summary.tally,
+            tally: !_verboseSteps || _isFoldOpen(fold) ? null : summary.tally,
             l10n: l10n,
             stopped: fold.stopped,
           );
         }(),
       if (row.steps case final fold?)
-        StepsFoldLine.text(_summaryOf(fold).tally, l10n: l10n),
+        StepsFoldLine.text(
+          _summaryOf(fold).tally,
+          l10n: l10n,
+          compact: !_verboseSteps,
+        ),
       body,
     ].where((text) => text.isNotEmpty).join('\n');
   }
@@ -1158,13 +1219,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           return WorkFoldLine.text(
             worked,
             summary.edits,
-            tally: _isFoldOpen(fold) ? null : summary.tally,
+            tally: !_verboseSteps || _isFoldOpen(fold) ? null : summary.tally,
             l10n: l10n,
             stopped: fold.stopped,
           );
         }(),
       if (row.steps case final fold?)
-        StepsFoldLine.text(_summaryOf(fold).tally, l10n: l10n),
+        StepsFoldLine.text(
+          _summaryOf(fold).tally,
+          l10n: l10n,
+          compact: !_verboseSteps,
+        ),
       if (row.item)
         chatItemCopyText(item, expanded: _isExpanded(index), l10n: l10n),
     ].where((text) => text.isNotEmpty).join('\n');
@@ -1312,6 +1377,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// The status row's, kept as the items before it grow in number: it
   /// goes on where it was rather than start over.
   final GlobalKey _statusKey = GlobalKey();
+
+  /// The live turn footer's, kept as steps are appended above [LiveStatusItem]
+  /// so [RollingText] digits roll smoothly rather than remounting every step.
+  final GlobalKey _liveFooterKey = GlobalKey();
 
   // --- Items coming in -----------------------------------------------------
   //
@@ -1632,7 +1701,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     super.initState();
     _scrollController
       ..laidOut = _keepLaidOut
-      ..stopAt = _replyStart;
+      ..stopAt = _replyStart
+      ..pinTo = _pinnedTurnTop;
     _find
       ..feed = _feed
       ..addListener(_findChanged);
@@ -1642,6 +1712,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _statusIndex = _lastStatusIndex();
     UserMessageStyle.current.addListener(_handleStyleChanged);
     MessageTimes.shown.addListener(_handleStyleChanged);
+    ChatVerboseSteps.enabled.addListener(_handleVerboseChanged);
     ChatMinimap.side.addListener(_handleStyleChanged);
     ChatWordWrap.on.addListener(_handleWordWrapChanged);
     UsageLedger.current.addListener(_handleUsageLedgerChanged);
@@ -1797,6 +1868,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _leaving.clear();
       _entering.clear();
       _wasLive = widget.feed.isStreaming;
+      _pinnedUserIndex = null;
       _usageSessionId = null;
       _usageSessionVersion = -1;
       _usageCalls = const [];
@@ -1897,6 +1969,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       ..dispose();
     UserMessageStyle.current.removeListener(_handleStyleChanged);
     MessageTimes.shown.removeListener(_handleStyleChanged);
+    ChatVerboseSteps.enabled.removeListener(_handleVerboseChanged);
     ChatMinimap.side.removeListener(_handleStyleChanged);
     ChatWordWrap.on.removeListener(_handleWordWrapChanged);
     UsageLedger.current.removeListener(_handleUsageLedgerChanged);
@@ -2116,6 +2189,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _stickyIndices = const {};
     if (_shownFirst case (:final index, :final above)) {
       _shownFirst = (index: index + count, above: above);
+    }
+    if (_pinnedUserIndex case final pinned?) {
+      _pinnedUserIndex = pinned + count;
     }
     if (_keepWrap case final keep?) keep.index += count;
     if (_editingIndex case final index?) _editingIndex = index + count;
@@ -3858,12 +3934,72 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       if (_indexOf(item) != index) continue;
       final offset =
           (item.parentData! as SliverMultiBoxAdaptorParentData).layoutOffset;
-      final sliver = item.parent;
-      if (offset == null || sliver is! RenderSliver) return null;
+      final sliver = _findSliver();
+      if (offset == null || sliver == null) return null;
       return sliver.constraints.precedingScrollExtent +
           offset +
           _gapBefore(index) -
           _stickyInset;
+    }
+    return null;
+  }
+
+  int? _latestHumanPromptIndex() {
+    for (var i = _feed.itemCount - 1; i >= 0; i--) {
+      if (_feed.itemAt(i) case UserMessageItem(
+        queued: false,
+        fromAgent: null,
+      )) {
+        return i;
+      }
+    }
+    return null;
+  }
+
+  /// Scroll offset that pins the newly sent human prompt to the top of the
+  /// viewport ("clean-canvas" tail space shrinking 1:1 as the reply grows).
+  /// Returns null when no turn is pinned or the pinned prompt has already
+  /// scrolled above the viewport.
+  double? _pinnedTurnTop() {
+    final pinned = _pinnedUserIndex;
+    if (pinned == null ||
+        widget.underTitle ||
+        pinned <= 0 ||
+        pinned >= _feed.itemCount ||
+        !_isHumanPrompt(_feed.itemAt(pinned))) {
+      return null;
+    }
+    final sliver = _findSliver();
+    if (sliver == null || !sliver.attached) return null;
+    int? firstLaidOut;
+    for (final item in _laidOutItems()) {
+      final idx = _indexOf(item);
+      firstLaidOut ??= idx;
+      if (idx != pinned) continue;
+      final offset =
+          (item.parentData! as SliverMultiBoxAdaptorParentData).layoutOffset;
+      if (offset == null) break;
+      final top =
+          sliver.constraints.precedingScrollExtent +
+          offset +
+          _gapBefore(pinned) -
+          _chatTopPadding;
+      return math.max(0.0, top);
+    }
+    if (firstLaidOut != null && firstLaidOut > pinned) return null;
+    if (_listController.isAttached &&
+        _listController.numberOfItems == _rows.length) {
+      final rowIdx = _rowOf(pinned);
+      var sum = 0.0;
+      for (var r = 0; r < rowIdx; r++) {
+        sum += _listController.extentForIndex(r).$1;
+      }
+      final top =
+          sliver.constraints.precedingScrollExtent +
+          sum +
+          _gapBefore(pinned) -
+          _chatTopPadding;
+      return math.max(0.0, top);
     }
     return null;
   }
@@ -3989,10 +4125,19 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _feed.editing = null;
     }
     _syncEditNotifiers();
-    // Sending a message always brings the live turn into view.
-    if (startedStreaming && sent) {
+    if (_pinnedUserIndex case final p?
+        when p >= _feed.itemCount || !_isHumanPrompt(_feed.itemAt(p))) {
+      _pinnedUserIndex = null;
+    }
+    // Sending a message always brings the live turn into view and pins the
+    // newly sent prompt to the top of a clean canvas.
+    if ((startedStreaming && sent) || sentHumanMessage) {
+      if (!widget.underTitle) {
+        final prompt = _latestHumanPromptIndex();
+        _pinnedUserIndex = prompt != null && prompt > 0 ? prompt : null;
+      }
       _jumpToBottom();
-      _toReplyStart = true;
+      if (startedStreaming && sent) _toReplyStart = true;
     }
     if (ended) _toReplyStart = false;
     if (!wordsOnly) {
@@ -4531,6 +4676,15 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _scheduleStickyUpdate();
   }
 
+  void _handleVerboseChanged() {
+    _steady.clear();
+    _foldSummaries.clear();
+    _liveFoldSummaries.clear();
+    _refold();
+    _syncRows();
+    setState(() {});
+  }
+
   void _scheduleStickyUpdate() {
     if (_stickyUpdateScheduled) return;
     _stickyUpdateScheduled = true;
@@ -5047,8 +5201,13 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Items a fold opening shows: their rows, new, grow from nothing.
   final Set<int> _entering = {};
 
+  bool _hasFooter(int index) =>
+      _folds.turnEndingAt(index) != null &&
+      !(_isOrchestrationActive && _isInTrailingTurn(index));
+
   bool _hasRow(int index) =>
       !_isHidden(index) ||
+      _hasFooter(index) ||
       index == _editingIndex ||
       _leaving.contains(index) ||
       widget.after?.call(index) != null;
@@ -5161,6 +5320,140 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     return null;
   }
 
+  /// Resolves the live [ActivityRow] state in compact mode:
+  /// hides while prose streams, approval is pending, or the currently running
+  /// step is already shown directly above (lone first step or expanded fold);
+  /// otherwise collects the real lines of every folded step in the active
+  /// trailing batch so [ActivityRow] types them out FIFO with a minimum
+  /// display duration instead of showing canned whimsical musings.
+  ({String label, bool visible, List<ActivityStep> steps}) _compactLiveActivity(
+    LiveStatusItem status,
+    AppLocalizations l10n,
+  ) {
+    if (_session?.pendingInteraction != null) {
+      return (label: status.label, visible: false, steps: const []);
+    }
+    final start = _liveStart ?? 0;
+    final lastIdx = _feed.itemCount - 2;
+    for (var i = lastIdx; i >= start; i--) {
+      final it = _feed.itemAt(i);
+      if (isHiddenTodo(it) || isEmptyAssistantText(it)) continue;
+      if (it is AssistantTextItem && !status.visible) {
+        return (label: status.label, visible: false, steps: const []);
+      }
+      break;
+    }
+
+    // If a running action or live thought is already rendered directly above
+    // (lone first step or user expanded the fold), hide to avoid duplication.
+    for (var i = lastIdx; i >= start; i--) {
+      final it = _feed.itemAt(i);
+      if (it is AssistantTextItem && !isEmptyAssistantText(it)) break;
+      final isLiveStep =
+          (it is ToolCallItem &&
+              it.status == ToolStatus.running &&
+              !isHiddenTodo(it)) ||
+          (it is TerminalItem &&
+              it.status == CommandStatus.running &&
+              !it.background) ||
+          (it is AgentItem &&
+              it.status == CommandStatus.running &&
+              !it.background) ||
+          (it is ThinkingItem && it.seconds == null);
+      if (isLiveStep && _rowAt(i).item) {
+        return (label: status.label, visible: false, steps: const []);
+      }
+    }
+
+    // Collect the real text of every folded step in the trailing run since the
+    // last visible non-folded item (e.g. an edit or intermediate text block).
+    var runFrom = start;
+    for (var i = lastIdx; i >= start; i--) {
+      final it = _feed.itemAt(i);
+      if (isHiddenTodo(it) || isEmptyAssistantText(it)) continue;
+      if (_folds.stepsAt(i) == null && _rowAt(i).item) {
+        runFrom = i + 1;
+        break;
+      }
+    }
+
+    final steps = <ActivityStep>[];
+    for (var i = runFrom; i <= lastIdx; i++) {
+      final it = _feed.itemAt(i);
+      if (isHiddenTodo(it) || isEmptyAssistantText(it)) continue;
+      if (_rowAt(i).item) continue;
+      switch (it) {
+        case ToolCallItem(:final target, :final status, :final kind):
+          // Wait for a streaming tool call's target to arrive before typing so
+          // we don't spend a full slot on a bare verb like "Reading".
+          if (status == ToolStatus.running &&
+              target.isEmpty &&
+              kind != ToolKind.browser &&
+              kind != ToolKind.image &&
+              kind != ToolKind.goal) {
+            continue;
+          }
+          final text = chatItemPlainText(it, l10n: l10n).trim();
+          if (text.isNotEmpty) {
+            steps.add((id: (start, i), text: text, since: null));
+          }
+        case TerminalItem(:final command, :final description, :final status):
+          if (status == CommandStatus.running &&
+              command.trim().isEmpty &&
+              (description?.trim().isEmpty ?? true)) {
+            continue;
+          }
+          final text = chatItemPlainText(it, l10n: l10n).trim();
+          if (text.isNotEmpty) {
+            steps.add((id: (start, i), text: text, since: null));
+          }
+        case AgentItem():
+          final text = chatItemPlainText(it, l10n: l10n).trim();
+          if (text.isNotEmpty) {
+            steps.add((id: (start, i), text: text, since: null));
+          }
+        case ThinkingItem(:final text, :final seconds, :final startedAt):
+          final title = _completedThoughtTitle(
+            text,
+            streaming: seconds == null,
+          );
+          final liveSince = seconds == null ? startedAt : null;
+          if (title != null && title.isNotEmpty) {
+            steps.add((
+              id: (#thoughtTitle, start, i, title),
+              text: title,
+              since: liveSince,
+            ));
+          } else if (seconds == null) {
+            steps.add((
+              id: (#thought, start, i),
+              text: l10n.stepThinking,
+              since: liveSince,
+            ));
+          }
+        default:
+          break;
+      }
+    }
+
+    if (status.label == 'Compacting conversation' ||
+        status.label == 'Retrying request' ||
+        status.label == 'Waiting for subagent') {
+      final text = localizedActivityLabel(status.label, l10n);
+      steps.add((id: (#kernel, start, status.label), text: text, since: null));
+      return (label: text, visible: true, steps: steps);
+    }
+
+    if (steps.isNotEmpty) {
+      return (label: steps.last.text, visible: true, steps: steps);
+    }
+
+    if (!status.visible) {
+      return (label: status.label, visible: false, steps: const []);
+    }
+    return (label: l10n.stepThinking, visible: true, steps: const []);
+  }
+
   Widget _buildItem(int index) {
     final item = _shownAt(index);
     final dateDivider = switch (_dateDividerAt(index)) {
@@ -5204,39 +5497,44 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           ? const SizedBox(width: double.infinity)
           : SizedBox(width: double.infinity, child: footer);
     }
+    final compact = !_verboseSteps;
     Widget? shown;
     if (row.item) {
-      final view = ChatItemView(
-        key: item is LiveStatusItem ? _statusKey : ValueKey(index),
-        item: item,
-        expanded: _isExpanded(index),
-        historicalTodo: _folds.isSupersededTodo(index),
-        liveTodo: _folds.isLiveTodo(index),
-        onToggle: () => _toggle(index),
-        onEdit: item is UserMessageItem && item.fromAgent == null
-            ? () => _startEditing(index)
-            : null,
-        onRewind:
-            item is UserMessageItem && !item.queued && item.fromAgent == null
-            ? _rewindAt(index)
-            : null,
-        onMoveToBackground: _feed.moveToBackgroundAt(index),
-        onStop: _feed.stopAt(index),
-        onOpen: switch ((item, widget.onOpenAgent)) {
-          (final AgentItem agent, final open?) when agent.id != null =>
-            () => open(agent),
-          (
-            UserMessageItem(fromAgent: final sender?, fromSession: null),
-            final open?,
-          ) =>
-            switch (_agentByName(sender)) {
-              final agent? => () => open(agent),
-              null => null,
-            },
-          _ => null,
-        },
-        onSetGoal: widget.onSetGoal,
-      );
+      final Widget view = item is LiveStatusItem
+          ? _buildLiveStatus(item)
+          : ChatItemView(
+              key: ValueKey(index),
+              item: item,
+              expanded: _isExpanded(index),
+              historicalTodo: _folds.isSupersededTodo(index),
+              liveTodo: _folds.isLiveTodo(index),
+              onToggle: () => _toggle(index),
+              onEdit: item is UserMessageItem && item.fromAgent == null
+                  ? () => _startEditing(index)
+                  : null,
+              onRewind:
+                  item is UserMessageItem &&
+                      !item.queued &&
+                      item.fromAgent == null
+                  ? _rewindAt(index)
+                  : null,
+              onMoveToBackground: _feed.moveToBackgroundAt(index),
+              onStop: _feed.stopAt(index),
+              onOpen: switch ((item, widget.onOpenAgent)) {
+                (final AgentItem agent, final open?) when agent.id != null =>
+                  () => open(agent),
+                (
+                  UserMessageItem(fromAgent: final sender?, fromSession: null),
+                  final open?,
+                ) =>
+                  switch (_agentByName(sender)) {
+                    final agent? => () => open(agent),
+                    null => null,
+                  },
+                _ => null,
+              },
+              onSetGoal: widget.onSetGoal,
+            );
       shown = ChatSelectionBlock(
         tag: ChatSelectionPart.itemBody,
         child: switch (item) {
@@ -5274,6 +5572,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                         return WorkFoldLine(
                           worked: worked,
                           stopped: fold.stopped,
+                          compact: compact,
                           tally: summary.tally,
                           edits: summary.edits,
                           images: summary.images,
@@ -5295,6 +5594,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                         final summary = _summaryOf(fold);
                         return StepsFoldLine(
                           tally: summary.tally,
+                          compact: compact,
+                          live: _isLive(fold.start),
                           images: summary.images,
                           imageFiles: summary.imageFiles,
                           webIcons: summary.webIcons,
@@ -5311,6 +5612,38 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     );
   }
 
+  /// Returns the latest complete bold heading (`**...**`) of a thinking block,
+  /// avoiding partial mid-stream heading fragments while still advancing across
+  /// multi-part summaries (`**Part 1**` → `**Part 2**`).
+  static String? _completedThoughtTitle(
+    String text, {
+    required bool streaming,
+  }) {
+    final summary = thoughtSummary(text);
+    if (summary == null) return null;
+    if (!streaming || summary.body.isNotEmpty) return summary.title;
+    final trimmed = text.trim();
+    if (trimmed.length >= 5 &&
+        trimmed.startsWith('**') &&
+        trimmed.endsWith('**')) {
+      return summary.title;
+    }
+    return null;
+  }
+
+  Widget _buildLiveStatus(LiveStatusItem status) {
+    if (_verboseSteps) return ChatItemView(key: _statusKey, item: status);
+    final live = _compactLiveActivity(status, context.l10n);
+    return ActivityRow(
+      key: _statusKey,
+      label: live.label,
+      whimsical: false,
+      visible: live.visible,
+      steps: live.steps,
+      minDisplayDuration: const Duration(milliseconds: 1600),
+    );
+  }
+
   /// The status row, fading out over [index], where it was: as much above
   /// the item's top as its gap was less than the item's.
   ({Widget row, double top})? _statusGhost(int index) {
@@ -5318,7 +5651,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (status is! LiveStatusItem) return null;
     final previous = index == 0 ? null : _feed.itemAt(index - 1);
     return (
-      row: ChatItemView(key: _statusKey, item: status),
+      row: _buildLiveStatus(status),
       top: _gapBetween(previous, status) - _gapBefore(index),
     );
   }
@@ -5329,7 +5662,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// unless none: 0.)
   double _estimateExtent(int? row, double crossAxisExtent) => switch (row) {
     null => 0,
-    _ when row < _rows.length && _isHidden(_rows[row]) => 0,
+    _
+        when row < _rows.length &&
+            _isHidden(_rows[row]) &&
+            !_hasFooter(_rows[row]) =>
+      0,
     _ => 100,
   };
 
@@ -5868,6 +6205,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                                               key: ValueKey(index),
                                               child:
                                                   _isHidden(index) &&
+                                                      !_hasFooter(index) &&
                                                       index != _editingIndex &&
                                                       widget.after?.call(
                                                             index,
@@ -5876,7 +6214,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                                                   ? _hiddenRow(index)
                                                   : _row(
                                                       index,
-                                                      gap: _gapBefore(index),
+                                                      gap: _isHidden(index)
+                                                          ? 0
+                                                          : _gapBefore(index),
                                                       editTarget:
                                                           _isHumanPrompt(
                                                             _feed.itemAt(index),
@@ -6272,6 +6612,11 @@ class _BottomAnchoredScrollController extends SmoothScrollController {
   /// lets go (see [ReplyScroll.start]).
   double? Function()? stopAt;
 
+  /// Clean-canvas tail extension: minimum [maxScrollExtent] so a newly sent
+  /// user message stays pinned at the top of the viewport while its reply
+  /// streams in beneath it.
+  double? Function()? pinTo;
+
   /// Once the list is laid out: how far to move it, laid out again then.
   double Function()? laidOut;
 
@@ -6354,19 +6699,23 @@ class _BottomAnchoredScrollPosition extends ScrollPositionWithSingleContext
 
   @override
   bool applyContentDimensions(double minScrollExtent, double maxScrollExtent) {
+    final pin = controller.pinTo?.call();
+    final effectiveMax = pin != null && pin > maxScrollExtent
+        ? pin
+        : maxScrollExtent;
     final accepted = super.applyContentDimensions(
       minScrollExtent,
-      maxScrollExtent,
+      effectiveMax,
     );
-    final bottom = _snapBottom(minScrollExtent, maxScrollExtent);
+    final bottom = _snapBottom(minScrollExtent, effectiveMax);
     if (controller.anchored && hasPixels && activity is! DragScrollActivity) {
-      if (controller.stopAt?.call() case final stop? when stop < bottom) {
+      if (controller.stopAt?.call() case final stop? when stop < bottom - 1) {
         // As far as it follows: let go there (or here, past it already).
         controller.anchored = false;
         final target = _snapOffset(
-          math.max(stop, pixels).clamp(minScrollExtent, maxScrollExtent),
+          math.max(stop, pixels).clamp(minScrollExtent, effectiveMax),
           minScrollExtent,
-          maxScrollExtent,
+          effectiveMax,
         );
         if (target != pixels) {
           correctPixels(target);
@@ -6386,9 +6735,9 @@ class _BottomAnchoredScrollPosition extends ScrollPositionWithSingleContext
     final move = hasPixels ? controller.laidOut?.call() ?? 0.0 : 0.0;
     if (move.abs() >= 0.5) {
       final target = _snapOffset(
-        (pixels + move).clamp(minScrollExtent, maxScrollExtent),
+        (pixels + move).clamp(minScrollExtent, effectiveMax),
         minScrollExtent,
-        maxScrollExtent,
+        effectiveMax,
       );
       if (target != pixels) {
         correctPixels(target);

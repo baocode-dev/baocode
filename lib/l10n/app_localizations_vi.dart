@@ -2544,6 +2544,30 @@ class AppLocalizationsVi extends AppLocalizations {
   String get toolFetched => 'Đã tìm nạp';
 
   @override
+  String get toolSearchingWeb => 'Đang tìm trên web';
+
+  @override
+  String get toolSearchedWeb => 'Đã tìm trên web';
+
+  @override
+  String get toolLookingUpTools => 'Đang tra cứu công cụ';
+
+  @override
+  String get toolLookedUpTools => 'Đã tra cứu công cụ';
+
+  @override
+  String get toolGlobbing => 'Đang khớp tệp';
+
+  @override
+  String get toolGlobbed => 'Đã khớp tệp';
+
+  @override
+  String get toolUsingSkill => 'Đang dùng kỹ năng';
+
+  @override
+  String get toolUsedSkill => 'Đã dùng kỹ năng';
+
+  @override
   String get toolAgent => 'Agent';
 
   @override
@@ -3042,6 +3066,17 @@ class AppLocalizationsVi extends AppLocalizations {
       locale: localeName,
       other: 'đã trao đổi $count tin nhắn',
       one: 'đã trao đổi 1 tin nhắn',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stepsAgents(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'đã chạy $count tác nhân con',
+      one: 'đã chạy 1 tác nhân con',
     );
     return '$_temp0';
   }
@@ -8624,6 +8659,13 @@ class AppLocalizationsVi extends AppLocalizations {
   String appearanceSettingsEditDetailLabel(String detail) {
     return 'Chỉnh sửa tệp: $detail';
   }
+
+  @override
+  String get appearanceSettingsVerboseSteps => 'Chế độ chi tiết quá trình';
+
+  @override
+  String get appearanceSettingsVerboseStepsDescription =>
+      'Hiển thị từng bước xử lý chi tiết, dòng tác vụ đang chạy và đầy đủ thống kê thu gọn trong cuộc trò chuyện. Tắt để giữ giao diện tối giản.';
 
   @override
   String get appearanceSettingsReplyScroll => 'Khi nhận phản hồi';

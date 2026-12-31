@@ -1425,6 +1425,14 @@
   "toolRan": "Ran",
   "toolFetching": "Fetching",
   "toolFetched": "Fetched",
+  "toolSearchingWeb": "Searching the web",
+  "toolSearchedWeb": "Searched the web",
+  "toolLookingUpTools": "Looking up tools",
+  "toolLookedUpTools": "Looked up tools",
+  "toolGlobbing": "Globbing",
+  "toolGlobbed": "Globbed",
+  "toolUsingSkill": "Using skill",
+  "toolUsedSkill": "Used skill",
   "toolAgent": "Agent",
   "toolUpdatingTodos": "Updating todos",
   "toolUpdatedTodos": "Updated todos",
@@ -1715,6 +1723,14 @@
   },
   "stepsMessaged": "{count, plural, =1{exchanged 1 message} other{exchanged {count} messages}}",
   "@stepsMessaged": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "stepsAgents": "{count, plural, =1{ran 1 subagent} other{ran {count} subagents}}",
+  "@stepsAgents": {
     "placeholders": {
       "count": {
         "type": "int"
@@ -6051,6 +6067,8 @@
       }
     }
   },
+  "appearanceSettingsVerboseSteps": "Verbose Process Steps",
+  "appearanceSettingsVerboseStepsDescription": "Show detailed step-by-step progress, live running step rows, full summary counts and thumbnails in the conversation. Off: compact quiet folding.",
   "appearanceSettingsReplyScroll": "As a Reply Comes",
   "appearanceSettingsReplyScrollDescription": "Where the conversation stays as the reply to your message is written: at its end, following it; or at its start, your message at the top, for you to read on from there. Scrolled to the end, it follows again.",
   "appearanceSettingsReplyScrollFollow": "Automatic",

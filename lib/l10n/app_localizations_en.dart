@@ -2509,6 +2509,30 @@ class AppLocalizationsEn extends AppLocalizations {
   String get toolFetched => 'Fetched';
 
   @override
+  String get toolSearchingWeb => 'Searching the web';
+
+  @override
+  String get toolSearchedWeb => 'Searched the web';
+
+  @override
+  String get toolLookingUpTools => 'Looking up tools';
+
+  @override
+  String get toolLookedUpTools => 'Looked up tools';
+
+  @override
+  String get toolGlobbing => 'Globbing';
+
+  @override
+  String get toolGlobbed => 'Globbed';
+
+  @override
+  String get toolUsingSkill => 'Using skill';
+
+  @override
+  String get toolUsedSkill => 'Used skill';
+
+  @override
   String get toolAgent => 'Agent';
 
   @override
@@ -3006,6 +3030,17 @@ class AppLocalizationsEn extends AppLocalizations {
       locale: localeName,
       other: 'exchanged $count messages',
       one: 'exchanged 1 message',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stepsAgents(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'ran $count subagents',
+      one: 'ran 1 subagent',
     );
     return '$_temp0';
   }
@@ -8599,6 +8634,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String appearanceSettingsEditDetailLabel(String detail) {
     return 'File edits: $detail';
   }
+
+  @override
+  String get appearanceSettingsVerboseSteps => 'Verbose Process Steps';
+
+  @override
+  String get appearanceSettingsVerboseStepsDescription =>
+      'Show detailed step-by-step progress, live running step rows, full summary counts and thumbnails in the conversation. Off: compact quiet folding.';
 
   @override
   String get appearanceSettingsReplyScroll => 'As a Reply Comes';

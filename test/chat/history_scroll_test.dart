@@ -539,6 +539,21 @@ void main() {
       expect(message.hitTestable(), findsNothing);
     });
 
+    testWidgets(
+      'clean canvas pins newly sent message to top and shrinks tail space as reply grows',
+      (tester) async {
+        final feed = await reply(tester, 0);
+        final topOnSend = messageTop(tester);
+        expect(topOnSend, inInclusiveRange(0, 48));
+        expect(_position(tester).pixels, _position(tester).maxScrollExtent);
+
+        // Short streaming lines grow downward without shifting the sent message.
+        await write(tester, feed, 3);
+        expect(messageTop(tester), closeTo(topOnSend, 1.0));
+        expect(_position(tester).pixels, _position(tester).maxScrollExtent);
+      },
+    );
+
     testWidgets('at its start, the list stops with the message at the top; '
         'taken to the end, it follows again', (tester) async {
       ReplyScroll.current.value = ReplyScroll.start;

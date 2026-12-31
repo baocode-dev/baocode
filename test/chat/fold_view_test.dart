@@ -9,8 +9,12 @@ import 'package:baocode/chat/chat_history_view.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/composer/composer_draft.dart';
+import 'package:baocode/chat/verbose_steps.dart';
 import 'package:baocode/chat/widgets/fold_line.dart';
 import 'package:baocode/chat/widgets/live_selectable_text.dart';
+import 'package:baocode/chat/widgets/rolling_text.dart';
+import 'package:baocode/chat/widgets/thinking_section.dart';
+import 'package:baocode/chat/widgets/turn_footer.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 
@@ -101,43 +105,53 @@ Future<void> _toggle(WidgetTester tester, Finder line) async {
 Finder _text(String text) => find.textContaining(text, findRichText: true);
 
 void main() {
-  testWidgets('a finished turn folds its work before its answer', (
-    tester,
-  ) async {
-    await _pump(tester, _Feed(_turn(worked: const Duration(seconds: 65))));
+  tearDown(() => ChatVerboseSteps.enabled.value = false);
 
-    expect(
-      _text(
-        'Worked for 1m 5s · 1 file +1 -1 · read 2 files, searched 1 pattern · thought 3s',
-      ),
-      findsOneWidget,
-    );
-    expect(_text('Done, fixed.'), findsOneWidget);
-    expect(_text('Found it.'), findsNothing);
-    expect(_text('main.dart'), findsNothing);
+  testWidgets(
+    'a finished turn folds its work before its answer (compact default and verbose)',
+    (tester) async {
+      await _pump(tester, _Feed(_turn(worked: const Duration(seconds: 65))));
 
-    // Open: its words and edit, its run folded on its own; work line drops
-    // the step tally so it does not repeat the child fold below.
-    await _toggle(tester, find.byType(WorkFoldLine));
-    expect(_text('read 2 files'), findsNothing);
-    expect(_text('Found it.'), findsOneWidget);
-    expect(_text('main.dart'), findsOneWidget);
-    expect(_text('b.dart'), findsOneWidget);
-    expect(
-      _text('Read 1 file, searched 1 pattern · thought 3s'),
-      findsOneWidget,
-    );
-    expect(_text('a.dart'), findsNothing);
+      // Compact default shows concise "Worked for 1m 5s · 1 file +1 -1" without step tally noise.
+      expect(_text('Worked for 1m 5s · 1 file +1 -1'), findsOneWidget);
+      expect(_text('read 2 files'), findsNothing);
+      expect(_text('Done, fixed.'), findsOneWidget);
+      expect(_text('Found it.'), findsNothing);
+      expect(_text('main.dart'), findsNothing);
 
-    await _toggle(tester, find.byType(StepsFoldLine));
-    expect(_text('a.dart'), findsOneWidget);
-    expect(_text('grep -rn foo lib'), findsOneWidget);
+      // Verbose mode restores the full tally on the collapsed work line.
+      ChatVerboseSteps.enabled.value = true;
+      await tester.pump();
+      expect(
+        _text(
+          'Worked for 1m 5s · 1 file +1 -1 · read 2 files, searched 1 pattern · thought 3s',
+        ),
+        findsOneWidget,
+      );
 
-    await _toggle(tester, find.byType(WorkFoldLine));
-    expect(_text('Found it.'), findsNothing);
-    expect(_text('a.dart'), findsNothing);
-    expect(_text('Done, fixed.'), findsOneWidget);
-  });
+      // Open: its words and edit, its run folded on its own; work line drops
+      // the step tally so it does not repeat the child fold below.
+      await _toggle(tester, find.byType(WorkFoldLine));
+      expect(_text('read 2 files'), findsNothing);
+      expect(_text('Found it.'), findsOneWidget);
+      expect(_text('main.dart'), findsOneWidget);
+      expect(_text('b.dart'), findsOneWidget);
+      expect(
+        _text('Read 1 file, searched 1 pattern · thought 3s'),
+        findsOneWidget,
+      );
+      expect(_text('a.dart'), findsNothing);
+
+      await _toggle(tester, find.byType(StepsFoldLine));
+      expect(_text('a.dart'), findsOneWidget);
+      expect(_text('grep -rn foo lib'), findsOneWidget);
+
+      await _toggle(tester, find.byType(WorkFoldLine));
+      expect(_text('Found it.'), findsNothing);
+      expect(_text('a.dart'), findsNothing);
+      expect(_text('Done, fixed.'), findsOneWidget);
+    },
+  );
 
   testWidgets('what a fold opening shows grows from nothing; closed, it '
       'shrinks away and the list lets its rows go', (tester) async {
@@ -169,89 +183,126 @@ void main() {
     expect(rows.evaluate().length, closed);
   });
 
-  testWidgets('a run under way shows the step it is on once it has run a '
-      'moment, then folds', (tester) async {
-    final feed = _Feed([
-      const UserMessageItem(text: 'Fix the bug'),
-      const ToolCallItem(kind: ToolKind.read, target: 'a.dart'),
-      const ThinkingItem(text: 'Hm.', tokens: 2, seconds: 2),
-      const ToolCallItem(
-        kind: ToolKind.grep,
-        target: 'needle',
-        status: ToolStatus.running,
-      ),
-      const LiveStatusItem('Planning next move', visible: false),
-    ], streaming: true);
-    await _pump(tester, feed);
-    expect(_text('Read 1 file, searched 1 pattern'), findsOneWidget);
-    expect(_text('a.dart'), findsNothing);
-    // Not in a blink: it might be done before it is seen.
-    expect(_text('needle'), findsNothing);
-    await tester.pump(const Duration(milliseconds: 301));
-    await tester.pump();
-    expect(_text('needle'), findsOneWidget);
+  testWidgets(
+    'a run under way shows the active step in the single live slot in compact mode, and steadied below the fold in verbose mode',
+    (tester) async {
+      final feed = _Feed([
+        const UserMessageItem(text: 'Fix the bug'),
+        const ToolCallItem(kind: ToolKind.read, target: 'a.dart'),
+        const ThinkingItem(text: 'Hm.', tokens: 2, seconds: 2),
+        const ToolCallItem(
+          kind: ToolKind.grep,
+          target: 'needle',
+          status: ToolStatus.running,
+        ),
+        const LiveStatusItem('Planning next move', visible: false),
+      ], streaming: true);
+      await _pump(tester, feed);
+      // Compact mode: 1 fold line (search merged into run, rolling counts) +
+      // single live status slot showing the running grep.
+      final fold = tester.widget<StepsFoldLine>(find.byType(StepsFoldLine));
+      expect(
+        StepsFoldLine.text(fold.tally, compact: true),
+        'Read 1 file, ran 1 command · thought 2s',
+      );
+      expect(
+        tester
+            .widgetList<RollingText>(
+              find.descendant(
+                of: find.byType(StepsFoldLine),
+                matching: find.byType(RollingText),
+              ),
+            )
+            .map((r) => r.text),
+        ['1', '1', '2s'],
+      );
+      expect(_text('a.dart'), findsNothing);
+      expect(_text('Grepping needle'), findsOneWidget);
 
-    // Done: the turn's work folds before its answer.
-    feed.update([
-      const UserMessageItem(text: 'Fix the bug', worked: Duration(seconds: 9)),
-      const ToolCallItem(kind: ToolKind.read, target: 'a.dart'),
-      const ThinkingItem(text: 'Hm.', tokens: 2, seconds: 2),
-      const ToolCallItem(kind: ToolKind.grep, target: 'needle'),
-      const AssistantTextItem('It was the needle.'),
-    ], streaming: false);
-    await tester.pump();
-    expect(
-      _text('Worked for 9s · read 1 file, searched 1 pattern · thought 2s'),
-      findsOneWidget,
-    );
-    expect(_text('needle'), findsOneWidget, reason: 'in the answer only');
-    expect(_text('It was the needle.'), findsOneWidget);
-    expect(_text('Read 1 file'), findsNothing);
-  });
+      // Done: the turn's work folds cleanly before its answer with no double-nested steps fold.
+      feed.update([
+        const UserMessageItem(
+          text: 'Fix the bug',
+          worked: Duration(seconds: 9),
+        ),
+        const ToolCallItem(kind: ToolKind.read, target: 'a.dart'),
+        const ThinkingItem(text: 'Hm.', tokens: 2, seconds: 2),
+        const ToolCallItem(kind: ToolKind.grep, target: 'needle'),
+        const AssistantTextItem('It was the needle.'),
+      ], streaming: false);
+      await tester.pump();
+      expect(_text('Worked for 9s'), findsOneWidget);
+      expect(_text('needle'), findsOneWidget, reason: 'in the answer only');
+      expect(_text('It was the needle.'), findsOneWidget);
+      expect(_text('Read 1 file'), findsNothing);
 
-  testWidgets('a step under way done in a blink never shows; one that '
-      'showed stays a moment once done', (tester) async {
-    List<ChatItem> turn(ToolStatus last) => [
-      const UserMessageItem(text: 'Fix the bug'),
-      const ToolCallItem(kind: ToolKind.read, target: 'a.dart'),
-      ToolCallItem(kind: ToolKind.grep, target: 'needle', status: last),
-      const LiveStatusItem('Planning next move', visible: false),
-    ];
-    final feed = _Feed(turn(ToolStatus.running), streaming: true);
-    await _pump(tester, feed);
-    await tester.pump(const Duration(milliseconds: 100));
-    feed.update(turn(ToolStatus.succeeded), streaming: true);
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 1));
-    expect(_text('needle'), findsNothing);
+      // Opening the work fold reveals the steps directly without an extra nested fold.
+      await _toggle(tester, find.byType(WorkFoldLine));
+      expect(find.byType(StepsFoldLine), findsNothing);
+      expect(_text('a.dart'), findsOneWidget);
+    },
+  );
 
-    // Run again, long enough to show; done, kept, then folded.
-    feed.update(turn(ToolStatus.running), streaming: true);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 301));
-    await tester.pump();
-    expect(_text('needle'), findsOneWidget);
-    feed.update(turn(ToolStatus.succeeded), streaming: true);
-    await tester.pump();
-    expect(_text('needle'), findsOneWidget);
-    await tester.pump(const Duration(milliseconds: 701));
-    await tester.pump();
-    expect(_text('needle'), findsNothing);
-  });
+  testWidgets(
+    'in verbose mode, a step under way done in a blink never shows; one that '
+    'showed stays a moment once done',
+    (tester) async {
+      ChatVerboseSteps.enabled.value = true;
+      List<ChatItem> turn(ToolStatus last) => [
+        const UserMessageItem(text: 'Fix the bug'),
+        const ToolCallItem(kind: ToolKind.read, target: 'a.dart'),
+        ToolCallItem(kind: ToolKind.grep, target: 'needle', status: last),
+        const LiveStatusItem('Planning next move', visible: false),
+      ];
+      final feed = _Feed(turn(ToolStatus.running), streaming: true);
+      await _pump(tester, feed);
+      await tester.pump(const Duration(milliseconds: 100));
+      feed.update(turn(ToolStatus.succeeded), streaming: true);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(_text('needle'), findsNothing);
 
-  testWidgets('a thought stays closed while it streams until tapped', (
-    tester,
-  ) async {
+      // Run again, long enough to show; done, kept, then folded.
+      feed.update(turn(ToolStatus.running), streaming: true);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 301));
+      await tester.pump();
+      expect(_text('needle'), findsOneWidget);
+      feed.update(turn(ToolStatus.succeeded), streaming: true);
+      await tester.pump();
+      expect(_text('needle'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 701));
+      await tester.pump();
+      expect(_text('needle'), findsNothing);
+    },
+  );
+
+  testWidgets('a standalone live thought routes into ActivityRow in compact mode and '
+      'stays closed until tapped in verbose mode', (tester) async {
     List<ChatItem> turn({int? seconds}) => [
       const UserMessageItem(text: 'Fix the bug'),
-      ThinkingItem(text: 'Where is the needle', tokens: 4, seconds: seconds),
+      ThinkingItem(
+        text: 'Where is the needle',
+        tokens: 4,
+        seconds: seconds,
+        startedAt: DateTime.now().subtract(const Duration(seconds: 6)),
+      ),
       const LiveStatusItem('Planning next move', visible: false),
     ];
     final feed = _Feed(turn(), streaming: true);
-    // Its words stay hidden while streaming unless opened by the user.
     final words = find.byType(LiveSelectableText);
     await _pump(tester, feed);
     await tester.pump(const Duration(seconds: 1));
+    // Compact mode: unified ActivityRow shows "Thinking 6s" (or "Thinking 7s")
+    // with typewriter suffix re-typing, without a bare ThinkingSection row.
+    expect(find.byType(ThinkingSection), findsNothing);
+    expect(_text('Thinking '), findsOneWidget);
+    expect(words, findsNothing);
+
+    // Verbose mode: standalone ThinkingSection stays closed until tapped.
+    ChatVerboseSteps.enabled.value = true;
+    await tester.pump();
+    expect(find.byType(ThinkingSection), findsOneWidget);
     expect(words, findsNothing);
     expect(_text('Where is the needle'), findsNothing);
 
@@ -260,29 +311,80 @@ void main() {
     expect(words, findsOneWidget);
   });
 
-  testWidgets('a step shown on its own stays a moment as a run takes it', (
-    tester,
-  ) async {
-    final feed = _Feed([
-      const UserMessageItem(text: 'Fix the bug'),
-      const ToolCallItem(kind: ToolKind.read, target: 'a.dart'),
-      const LiveStatusItem('Planning next move', visible: false),
-    ], streaming: true);
-    await _pump(tester, feed);
-    expect(_text('a.dart'), findsOneWidget);
-    feed.update([
-      const UserMessageItem(text: 'Fix the bug'),
-      const ToolCallItem(kind: ToolKind.read, target: 'a.dart'),
-      const ToolCallItem(kind: ToolKind.read, target: 'b.dart'),
-      const LiveStatusItem('Planning next move', visible: false),
-    ], streaming: true);
-    await tester.pump();
-    expect(_text('Read 2 files'), findsOneWidget);
-    expect(_text('a.dart'), findsOneWidget, reason: 'not gone in a blink');
-    await tester.pump(const Duration(milliseconds: 701));
-    await tester.pump();
-    expect(_text('a.dart'), findsNothing);
-  });
+  testWidgets(
+    'a stopped turn with folded steps still renders TurnFooter while collapsed',
+    (tester) async {
+      await _pump(
+        tester,
+        _Feed([
+          const UserMessageItem(
+            text: 'Investigate permission modal',
+            worked: Duration(seconds: 27),
+            stopped: true,
+          ),
+          const ThinkingItem(text: 'Checking...', tokens: 4, seconds: 1),
+          const AgentItem(
+            description: 'Search report permission modal',
+            status: CommandStatus.succeeded,
+          ),
+          const AgentItem(
+            description: 'Search value mapping files',
+            status: CommandStatus.succeeded,
+          ),
+        ]),
+      );
+
+      // Work fold is collapsed ("Stopped after 27s"), steps are hidden,
+      // yet TurnFooter remains visible right beneath the collapsed fold.
+      expect(_text('Stopped after 27s'), findsOneWidget);
+      expect(_text('Search value mapping files'), findsNothing);
+      expect(find.byType(TurnFooter), findsOneWidget);
+      expect(_text('27s'), findsWidgets);
+
+      // Expanding reveals the steps above the same TurnFooter.
+      await _toggle(tester, find.byType(WorkFoldLine));
+      expect(_text('Search value mapping files'), findsOneWidget);
+      expect(find.byType(TurnFooter), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'in verbose mode, a step shown on its own stays a moment as a run takes it',
+    (tester) async {
+      ChatVerboseSteps.enabled.value = true;
+      final feed = _Feed([
+        const UserMessageItem(text: 'Fix the bug'),
+        const ToolCallItem(kind: ToolKind.read, target: 'a.dart'),
+        const LiveStatusItem('Planning next move', visible: false),
+      ], streaming: true);
+      await _pump(tester, feed);
+      expect(_text('a.dart'), findsOneWidget);
+      feed.update([
+        const UserMessageItem(text: 'Fix the bug'),
+        const ToolCallItem(kind: ToolKind.read, target: 'a.dart'),
+        const ToolCallItem(kind: ToolKind.read, target: 'b.dart'),
+        const LiveStatusItem('Planning next move', visible: false),
+      ], streaming: true);
+      await tester.pump();
+      final fold = tester.widget<StepsFoldLine>(find.byType(StepsFoldLine));
+      expect(StepsFoldLine.text(fold.tally, compact: false), 'Read 2 files');
+      expect(
+        tester
+            .widgetList<RollingText>(
+              find.descendant(
+                of: find.byType(StepsFoldLine),
+                matching: find.byType(RollingText),
+              ),
+            )
+            .map((r) => r.text),
+        ['2'],
+      );
+      expect(_text('a.dart'), findsOneWidget, reason: 'not gone in a blink');
+      await tester.pump(const Duration(milliseconds: 701));
+      await tester.pump();
+      expect(_text('a.dart'), findsNothing);
+    },
+  );
 
   testWidgets('a turn ending while the user reads above folds once they '
       'are back at the bottom', (tester) async {
@@ -345,7 +447,7 @@ void main() {
     await tester.pump();
     expect(
       copied,
-      'Fix the bug\nWorked for 1m 5s · 1 file +1 -1 · read 2 files, searched 1 pattern · thought 3s\nDone, fixed.',
+      'Fix the bug\nWorked for 1m 5s · 1 file +1 -1\nDone, fixed.',
     );
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
@@ -455,17 +557,9 @@ void main() {
         reason: 'no trailing blank gap between last child and scrollExtent',
       );
       expect(_text('Started iOS release build'), findsOneWidget);
-      final listBox = tester.renderObject<RenderBox>(
-        find.byType(SuperListView),
-      );
-      final bottom = tester
-          .getBottomLeft(_text('Started iOS release build'))
-          .dy;
-      expect(
-        bottom,
-        greaterThan(listBox.size.height / 2),
-        reason: 'tail items sit near the bottom, not stranded at the top',
-      );
+      // Newly sent Turn 3 pins cleanly near the top of the viewport canvas.
+      final top = tester.getTopLeft(_text('Started iOS release build')).dy;
+      expect(top, inInclusiveRange(0.0, 200.0));
     },
   );
 

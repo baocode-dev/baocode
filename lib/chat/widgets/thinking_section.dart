@@ -8,6 +8,7 @@ import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/pixel_snapped_text_scaler.dart';
 import '../selection/chat_selection.dart' show ChatSelectionHold;
+import '../verbose_steps.dart';
 import 'agent_step.dart' show AgentStep;
 import 'edge_fade_mask.dart';
 import 'live_selectable_text.dart';
@@ -226,7 +227,13 @@ class _ThinkingSectionState extends State<ThinkingSection> {
             child: widget.expanded && _text.isNotEmpty
                 ? Container(
                     width: double.infinity,
-                    margin: const EdgeInsets.only(top: 6, bottom: 2),
+                    margin: const EdgeInsets.only(top: 6, bottom: 4),
+                    padding: const EdgeInsets.only(left: 12),
+                    decoration: BoxDecoration(
+                      border: Border(
+                        left: BorderSide(color: AppColors.partBorder, width: 3),
+                      ),
+                    ),
                     child: _streaming
                         ? _buildLiveText(textStyle)
                         : Text(_text, style: textStyle),
@@ -239,14 +246,16 @@ class _ThinkingSectionState extends State<ThinkingSection> {
   }
 
   Widget _buildHeader() {
+    final quiet = !ChatVerboseSteps.enabled.value;
     // A summarized thought is headed by its title alone, as a command by its
     // description.
     if (_summary case (:final title, body: _)) {
       return StepHeader(
         verb: '',
         object: title,
-        bold: true,
+        bold: !quiet,
         running: _streaming,
+        quiet: quiet,
         expanded: widget.expanded,
         onToggle: _text.isEmpty ? null : widget.onToggle,
       );
@@ -263,6 +272,7 @@ class _ThinkingSectionState extends State<ThinkingSection> {
       verb: verb,
       object: object,
       running: _streaming,
+      quiet: quiet,
       expanded: widget.expanded,
       // Nothing to open until its first words.
       onToggle: _text.isEmpty ? null : widget.onToggle,

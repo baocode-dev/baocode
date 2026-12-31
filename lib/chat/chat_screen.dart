@@ -68,9 +68,9 @@ import 'panels/context_usage_panel.dart';
 import 'panels/mcp_servers_panel.dart';
 import 'panels/goal_panel.dart';
 import 'panels/queue_panel.dart';
-import 'panels/todo_panel.dart';
 import 'panels/reply_suggestion_bar.dart';
 import 'panels/reset_credits_hint.dart';
+import 'panels/status_chips_dock.dart';
 import 'panels/swarm_stall_banner.dart';
 import 'side_panel/file_link.dart';
 import 'side_panel/file_open.dart';
@@ -1037,7 +1037,9 @@ class _ChatScreenState extends State<ChatScreen>
   }
 
   Widget? _buildActivityStrip([List<HandedConversation> handed = const []]) {
-    final tasks = _session.tasks ?? const [];
+    // Running tasks (foreground & background subagents and background commands)
+    // live in the horizontal [StatusChipsDock] right above the composer.
+    const tasks = <KernelTask>[];
     final changes = _session.fileChanges;
     if (!ActivityStrip.hasContent(tasks, changes, handed: handed)) return null;
     final links = widget.fileLinks;
@@ -2115,14 +2117,40 @@ class _ChatScreenState extends State<ChatScreen>
           runtime: _session.orchestratorOrNull,
           onTap: widget.onOpenOrchestrator,
         ),
-        TodoDock(
+        StatusChipsDock(
           key: ObjectKey(_session),
           stateKey: _session,
-          board: todoBoardOf(
+          todoBoard: todoBoardOf(
             _session.itemCount,
             _session.itemAt,
             running: _session.isStreaming,
           ),
+          tasks: _session.liveStripTasks,
+          onStopTask: _session.stopTask,
+          canStopTask: _session.canStopTask,
+          moveToBackgroundOf: (task) => task.background
+              ? null
+              : _session.moveToBackgroundOf(task.toolUseId),
+          canOpenTask: (task) => task.kind == KernelTaskKind.command
+              ? widget.onOpenTerminalTask != null
+              : _session.agentOf(task) != null,
+          onOpenTask: (task) {
+            if (task.kind == KernelTaskKind.command) {
+              widget.onOpenTerminalTask?.call(task);
+            } else if (_session.agentOf(task) case (
+              :final agent,
+              :final path,
+            )) {
+              _openAgent(agent, path: path);
+            }
+          },
+          detailOf: (task) => switch (_session.agentOf(task)) {
+            (:final agent, path: _) => AgentStep.latest(
+              agent,
+              l10n: context.l10n,
+            ),
+            null => null,
+          },
         ),
         // Then: the agent stopped, till the usage limit resets.
         ListenableBuilder(

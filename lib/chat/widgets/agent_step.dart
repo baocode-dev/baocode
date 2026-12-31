@@ -1,8 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../l10n/l10n.dart';
@@ -10,15 +8,16 @@ import '../../models/model_display_name.dart' show resolvedProviderModelLabel;
 import '../../models/model_provider.dart' show parseModelRef;
 import '../../models/model_providers.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/codicons.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_models.dart';
+import '../verbose_steps.dart';
 import 'chat_item_view.dart' show chatItemPlainText;
-import 'flip_switcher.dart';
 import 'hover_builder.dart';
 import 'pixel_loader.dart';
-import 'shimmer_text.dart';
+import 'step_header.dart';
 import '../../ide/ide_hover.dart';
 import '../selection/chat_selection.dart';
 
@@ -185,17 +184,42 @@ class AgentStep extends StatefulWidget {
     return (label: id, upstream: null);
   }
 
-  /// The card as text, for copying: as it reads.
-  static String plainText(AgentItem item, {AppLocalizations? l10n}) => [
-    item.description,
-    if (trailing(item, l10n: l10n) case final trailing?) '· $trailing',
-  ].join(' ');
+  /// Header verb matching the single-line [StepHeader] rendering:
+  /// "Agent · Explore" (localized) or "Agent" when untyped.
+  static String verbOf(AgentItem item, {AppLocalizations? l10n}) {
+    final strings = l10n ?? englishLocalizations;
+    final type = item.agentType?.trim();
+    return type != null && type.isNotEmpty
+        ? '${strings.toolAgent} · $type'
+        : strings.toolAgent;
+  }
+
+  /// Trailing meta with the redundant leading [AgentItem.agentType] removed
+  /// since [verbOf] already carries it.
+  static String? cleanDetail(AgentItem item, {AppLocalizations? l10n}) {
+    final raw = trailing(item, l10n: l10n);
+    if (raw == null || raw.isEmpty) return null;
+    final type = item.agentType?.trim();
+    if (type != null && type.isNotEmpty) {
+      if (raw == type) return null;
+      if (raw.startsWith('$type · ')) return raw.substring(type.length + 3);
+    }
+    return raw;
+  }
+
+  /// The step as text, for copying: matches [StepHeader.text] as rendered.
+  static String plainText(AgentItem item, {AppLocalizations? l10n}) {
+    final detail = cleanDetail(item, l10n: l10n);
+    return StepHeader.text(
+      verbOf(item, l10n: l10n),
+      item.description,
+      detail == null ? null : '· $detail',
+    );
+  }
 
   @override
   State<AgentStep> createState() => _AgentStepState();
 }
-
-const _titleStyle = TextStyle(fontSize: 13, fontWeight: FontWeight.w500);
 
 /// Its line's height, whatever fonts its text falls back on (CJK's run
 /// taller than Latin's): it keeps its height as what follows changes.
@@ -206,15 +230,6 @@ const _lineStrut = StrutStyle(
 );
 
 class _AgentStepState extends State<AgentStep> {
-  bool _focused = false;
-
-  /// A press that may open it: plain, and not on one of its buttons.
-  Offset? _down;
-
-  /// The press under way began on one of its buttons (which hear it
-  /// first, being deeper).
-  bool _onButton = false;
-
   void _open() => widget.onOpen?.call();
 
   @override
@@ -222,89 +237,14 @@ class _AgentStepState extends State<AgentStep> {
     final item = widget.item;
     final running = item.status == CommandStatus.running;
     final l10n = context.l10n;
-    final trailing = AgentStep.trailing(item, l10n: l10n);
+    final verb = AgentStep.verbOf(item, l10n: l10n);
+    final detail = AgentStep.cleanDetail(item, l10n: l10n);
     final open = widget.onOpen;
-    final content = Padding(
-      padding: const EdgeInsets.fromLTRB(12, 9, 10, 9),
-      child: Row(
-        children: [
-          AgentStatusIcon(item.status, background: item.background),
-          const SizedBox(width: 8),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) => Row(
-                children: [
-                  // Shimmers while it works.
-                  Flexible(
-                    child: running
-                        ? ShimmerText(
-                            item.description,
-                            ellipsis: false,
-                            padding: EdgeInsets.zero,
-                            style: _titleStyle,
-                            strutStyle: _lineStrut,
-                          )
-                        : Text(
-                            item.description,
-                            strutStyle: _lineStrut,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: _titleStyle.copyWith(
-                              color: AppColors.textPrimary,
-                            ),
-                          ),
-                  ),
-                  if (trailing != null)
-                    // At most half the line, the description having the
-                    // rest.
-                    ConstrainedBox(
-                      constraints: BoxConstraints(
-                        maxWidth: constraints.maxWidth / 2,
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.only(left: 6),
-                        child: FlipSwitcher(
-                          child: Text(
-                            '· $trailing',
-                            key: ValueKey(trailing),
-                            strutStyle: _lineStrut,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: AppColors.textFaint,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          // How long it has run, as it goes; once done, its line says.
-          if (running && item.startedAt != null) _Elapsed(item),
-          if (item.model case final model?) _Model(model),
-          // Its buttons take their own presses (see _down).
-          Listener(
-            onPointerDown: (_) => _onButton = true,
-            child: _Actions(
-              onMoveToBackground: running ? widget.onMoveToBackground : null,
-              onStop: running ? widget.onStop : null,
-            ),
-          ),
-          if (open != null)
-            Padding(
-              padding: EdgeInsets.only(left: 4),
-              child: Icon(
-                Icons.chevron_right_rounded,
-                size: 18,
-                color: AppColors.textMuted,
-              ),
-            ),
-        ],
-      ),
-    );
+    final hasActions =
+        (running && item.startedAt != null) ||
+        item.model != null ||
+        (running &&
+            (widget.onMoveToBackground != null || widget.onStop != null));
     final status = switch (item.status) {
       CommandStatus.running when item.background =>
         l10n.agentStateRunningInBackground,
@@ -312,76 +252,48 @@ class _AgentStepState extends State<AgentStep> {
       CommandStatus.succeeded => l10n.agentStateDone,
       CommandStatus.failed => l10n.agentStateFailed,
     };
-    return Padding(
-      padding: const EdgeInsets.only(top: 2, bottom: 6),
-      child: Semantics(
+
+    return ValueListenableBuilder<bool>(
+      valueListenable: ChatVerboseSteps.enabled,
+      builder: (context, verbose, _) => Semantics(
         container: true,
         button: open != null,
         label: l10n.chatSubagentSemantics(item.description, status),
         hint: open == null ? null : l10n.chatOpensItsConversation,
         child: FocusableActionDetector(
           enabled: open != null,
-          onShowFocusHighlight: (value) => setState(() => _focused = value),
           actions: {
             ActivateIntent: CallbackAction<ActivateIntent>(
               onInvoke: (_) => _open(),
             ),
           },
-          child: Listener(
-            // Listens rather than joins the gesture arena, so selecting its
-            // text still works: a plain click opens it, a drag does not.
-            onPointerDown: (event) {
-              _down =
-                  open != null &&
-                      !_onButton &&
-                      event.buttons == kPrimaryButton &&
-                      !HardwareKeyboard.instance.isShiftPressed
-                  ? event.position
-                  : null;
-              _onButton = false;
-            },
-            onPointerMove: (event) {
-              final down = _down;
-              if (down != null && (event.position - down).distance > 4) {
-                _down = null;
-              }
-            },
-            onPointerUp: (_) {
-              if (_down == null) return;
-              _down = null;
-              _open();
-            },
-            onPointerCancel: (_) => _down = null,
-            child: HoverBuilder(
-              cursor: open == null
-                  ? MouseCursor.defer
-                  : SystemMouseCursors.click,
-              // The content is built once: hovering must not rebuild its
-              // text, or a selection in it would be lost.
-              builder: (context, hovered) {
-                final active = hovered && open != null;
-                return OpticalHoverRim.card(
-                  scale: SpecularScale.compact,
-                  borderRadius: BorderRadius.circular(8),
-                  enabled: open != null,
-                  hovered: active,
-                  showInnerTopHighlight: true,
-                  accentColor: _focused ? themeColors['focusBorder'] : null,
-                  fallbackDecoration: BoxDecoration(
-                    color: active ? AppColors.surfaceRaised : AppColors.surface,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: _focused
-                          ? themeColors['focusBorder']
-                          : active
-                          ? AppColors.borderStrong
-                          : AppColors.partBorder,
+          child: StepHeader(
+            icon: AgentStatusIcon(item.status, background: item.background),
+            verb: verb,
+            object: item.description,
+            detail: detail == null ? null : '· $detail',
+            running: running,
+            quiet: !verbose,
+            alwaysShowChevron: open != null,
+            onOpen: open,
+            openTooltip: open == null ? null : l10n.chatOpensItsConversation,
+            action: hasActions
+                ? ChatUnselectable(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (running && item.startedAt != null) _Elapsed(item),
+                        if (item.model case final model?) _Model(model),
+                        _Actions(
+                          onMoveToBackground: running
+                              ? widget.onMoveToBackground
+                              : null,
+                          onStop: running ? widget.onStop : null,
+                        ),
+                      ],
                     ),
-                  ),
-                  child: content,
-                );
-              },
-            ),
+                  )
+                : null,
           ),
         ),
       ),
@@ -485,11 +397,11 @@ class AgentStatusIcon extends StatelessWidget {
           child: const PixelLoader.subagent(),
         ),
         CommandStatus.running => const PixelLoader.subagent(),
-        // As upstream's session status.
+        // Quiet monochrome icon when done so process rows stay visually calm.
         CommandStatus.succeeded => Icon(
-          Icons.check_circle_outline_rounded,
+          Codicons.hubot,
           size: 14,
-          color: themeColors['testing.iconPassed'],
+          color: AppColors.textMuted,
         ),
         CommandStatus.failed => Icon(
           Icons.error_outline_rounded,

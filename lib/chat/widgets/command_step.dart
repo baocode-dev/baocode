@@ -8,6 +8,7 @@ import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
 import '../chat_models.dart';
 import '../floating/floating_placement.dart';
+import '../verbose_steps.dart';
 import 'code_citation.dart' show MarkdownSnapshotScope;
 import 'hover_builder.dart';
 import 'shell_highlight.dart';
@@ -81,6 +82,7 @@ class CommandStep extends StatelessWidget {
           object: title(command, description),
           detail: background ? context.l10n.commandInBackground : null,
           running: _running,
+          quiet: !ChatVerboseSteps.enabled.value,
           expanded: expanded,
           onToggle: _opens ? onToggle : null,
         ),

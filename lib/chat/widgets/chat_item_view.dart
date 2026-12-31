@@ -269,18 +269,15 @@ String chatItemPlainText(
         switch (kind == ToolKind.todo
             ? todoStep(tool, input, target, output: output, l10n: strings)
             : null) {
-          (:final verb, :final object, detail: final todoDetail)
-              when label == null =>
+          (:final verb, :final object, detail: final todoDetail) =>
             StepHeader.text(verb, object, todoDetail ?? detail),
-          _ => switch (label == null
-              ? localizedToolStep(
-                  tool,
-                  input,
-                  target,
-                  status: status,
-                  l10n: strings,
-                )
-              : null) {
+          null => switch (localizedToolStep(
+            tool,
+            input,
+            target,
+            status: status,
+            l10n: strings,
+          )) {
             (:final verb, :final object) => StepHeader.text(
               verb,
               object,

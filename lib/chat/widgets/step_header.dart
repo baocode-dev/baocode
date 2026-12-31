@@ -36,6 +36,8 @@ class StepHeader extends StatelessWidget {
     this.action,
     this.spans,
     this.bold = false,
+    this.alwaysShowChevron = false,
+    this.quiet = false,
   });
 
   final String verb;
@@ -74,6 +76,13 @@ class StepHeader extends StatelessWidget {
   /// The line in bold, as a title (a summarized thought's, say).
   final bool bold;
 
+  /// Keeps the chevron subtly visible even when collapsed and not hovered
+  /// (e.g. finished turn work fold "Processed 12s >").
+  final bool alwaysShowChevron;
+
+  /// Softer monochrome tone so assistant prose stays visually dominant.
+  final bool quiet;
+
   /// Its text's size, as steps read.
   static const fontSize = 13.0;
 
@@ -88,12 +97,14 @@ class StepHeader extends StatelessWidget {
     final weight = bold ? FontWeight.w600 : null;
     // Built once: hovering must not rebuild the text, or a selection in it
     // would be lost.
+    final verbColor = quiet ? AppColors.textMuted : AppColors.text;
+    final objectColor = quiet ? AppColors.textFaint : AppColors.textMuted;
     final line = spans != null
         ? Text.rich(
             TextSpan(children: spans),
             maxLines: snapshot ? null : 1,
             overflow: snapshot ? TextOverflow.visible : TextOverflow.ellipsis,
-            style: TextStyle(color: AppColors.textMuted, fontSize: fontSize),
+            style: TextStyle(color: objectColor, fontSize: fontSize),
           )
         : running
         ? ShimmerText(
@@ -105,10 +116,11 @@ class StepHeader extends StatelessWidget {
         : Text.rich(
             TextSpan(
               children: [
-                TextSpan(
-                  text: verb,
-                  style: TextStyle(color: AppColors.text),
-                ),
+                if (verb.isNotEmpty)
+                  TextSpan(
+                    text: verb,
+                    style: TextStyle(color: verbColor),
+                  ),
                 if (object.isNotEmpty)
                   TextSpan(text: verb.isEmpty ? object : ' $object'),
                 if (detail case final detail? when detail.isNotEmpty)
@@ -121,7 +133,7 @@ class StepHeader extends StatelessWidget {
             maxLines: snapshot ? null : 1,
             overflow: snapshot ? TextOverflow.visible : TextOverflow.ellipsis,
             style: TextStyle(
-              color: AppColors.textMuted,
+              color: objectColor,
               fontSize: fontSize,
               fontWeight: weight,
             ),
@@ -155,11 +167,15 @@ class StepHeader extends StatelessWidget {
               // or re-ellipsizes the line horizontally.
               ChatUnselectable(
                 child: Opacity(
-                  opacity: hovered ? 1 : 0,
+                  opacity: hovered
+                      ? 1
+                      : alwaysShowChevron
+                      ? 0.65
+                      : 0,
                   child: Icon(
                     Icons.chevron_right_rounded,
                     size: 16,
-                    color: AppColors.text,
+                    color: hovered ? AppColors.text : AppColors.textMuted,
                   ),
                 ),
               ),
@@ -171,7 +187,11 @@ class StepHeader extends StatelessWidget {
               // would otherwise re-resolve its edges each time.
               ChatUnselectable(
                 child: Opacity(
-                  opacity: hovered || expanded ? 1 : 0,
+                  opacity: hovered || expanded
+                      ? 1
+                      : alwaysShowChevron
+                      ? 0.65
+                      : 0,
                   child: _chevron(hovered),
                 ),
               ),

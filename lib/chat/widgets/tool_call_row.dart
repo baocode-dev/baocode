@@ -16,6 +16,7 @@ import '../side_panel/file_link.dart';
 import '../side_panel/file_link_menu.dart';
 import '../side_panel/file_open.dart';
 import '../todo_board.dart' show isTodoResolved;
+import '../verbose_steps.dart';
 import 'agent_message_block.dart';
 import 'code_citation.dart' show MarkdownSnapshotScope;
 import 'content_image.dart';
@@ -256,6 +257,7 @@ class ToolCallRow extends StatelessWidget {
       object: localized?.object ?? todo?.object ?? target,
       detail: stepDetail,
       running: _running,
+      quiet: !ChatVerboseSteps.enabled.value,
       expanded: expanded,
       onToggle: opens ? onToggle : null,
       onOpen: file == null ? null : () => files!.onOpen(file),
@@ -837,6 +839,23 @@ final _taskLine = RegExp(r'^#\S+ \[(\w+)\] (.+)$');
       );
     case 'KillShell' || 'KillBash' || 'TaskStop':
       return (verb: running ? s.toolStopping : s.toolStopped, object: target);
+    case 'WebSearch':
+      return (
+        verb: running ? s.toolSearchingWeb : s.toolSearchedWeb,
+        object: target,
+      );
+    case 'ToolSearch':
+      return (
+        verb: running ? s.toolLookingUpTools : s.toolLookedUpTools,
+        object: target,
+      );
+    case 'Glob':
+      return (verb: running ? s.toolGlobbing : s.toolGlobbed, object: target);
+    case 'Skill':
+      return (
+        verb: running ? s.toolUsingSkill : s.toolUsedSkill,
+        object: target,
+      );
     case 'ManageTask':
       final action = input['action'] as String? ?? '';
       return (

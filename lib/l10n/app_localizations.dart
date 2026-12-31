@@ -4474,6 +4474,54 @@ abstract class AppLocalizations {
   /// **'Fetched'**
   String get toolFetched;
 
+  /// No description provided for @toolSearchingWeb.
+  ///
+  /// In en, this message translates to:
+  /// **'Searching the web'**
+  String get toolSearchingWeb;
+
+  /// No description provided for @toolSearchedWeb.
+  ///
+  /// In en, this message translates to:
+  /// **'Searched the web'**
+  String get toolSearchedWeb;
+
+  /// No description provided for @toolLookingUpTools.
+  ///
+  /// In en, this message translates to:
+  /// **'Looking up tools'**
+  String get toolLookingUpTools;
+
+  /// No description provided for @toolLookedUpTools.
+  ///
+  /// In en, this message translates to:
+  /// **'Looked up tools'**
+  String get toolLookedUpTools;
+
+  /// No description provided for @toolGlobbing.
+  ///
+  /// In en, this message translates to:
+  /// **'Globbing'**
+  String get toolGlobbing;
+
+  /// No description provided for @toolGlobbed.
+  ///
+  /// In en, this message translates to:
+  /// **'Globbed'**
+  String get toolGlobbed;
+
+  /// No description provided for @toolUsingSkill.
+  ///
+  /// In en, this message translates to:
+  /// **'Using skill'**
+  String get toolUsingSkill;
+
+  /// No description provided for @toolUsedSkill.
+  ///
+  /// In en, this message translates to:
+  /// **'Used skill'**
+  String get toolUsedSkill;
+
   /// No description provided for @toolAgent.
   ///
   /// In en, this message translates to:
@@ -5289,6 +5337,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{count, plural, =1{exchanged 1 message} other{exchanged {count} messages}}'**
   String stepsMessaged(int count);
+
+  /// No description provided for @stepsAgents.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{ran 1 subagent} other{ran {count} subagents}}'**
+  String stepsAgents(int count);
 
   /// Between the parts of a folded run of steps' line.
   ///
@@ -13897,6 +13951,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'File edits: {detail}'**
   String appearanceSettingsEditDetailLabel(String detail);
+
+  /// No description provided for @appearanceSettingsVerboseSteps.
+  ///
+  /// In en, this message translates to:
+  /// **'Verbose Process Steps'**
+  String get appearanceSettingsVerboseSteps;
+
+  /// No description provided for @appearanceSettingsVerboseStepsDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Show detailed step-by-step progress, live running step rows, full summary counts and thumbnails in the conversation. Off: compact quiet folding.'**
+  String get appearanceSettingsVerboseStepsDescription;
 
   /// No description provided for @appearanceSettingsReplyScroll.
   ///

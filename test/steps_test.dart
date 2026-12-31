@@ -395,8 +395,7 @@ void main() {
                 width: 240,
                 child: StepHeader(
                   verb: 'Ran',
-                  object:
-                      'a very long command description that truncates inside the narrow column',
+                  object: 'a very long command description that truncates inside the narrow column',
                   trailing: const Text('tail'),
                   onToggle: () {},
                 ),
@@ -515,16 +514,21 @@ void main() {
           ),
         ),
       );
-      expect(find.text('Find the kernel files'), findsOneWidget);
       expect(
-        find.text('· Explore · 1m 14s · 2 tools · 8.2k tokens'),
+        header(
+          'Agent · Explore Find the kernel files · 1m 14s · 2 tools · 8.2k tokens',
+        ),
         findsOneWidget,
       );
       // The rest is in its own conversation.
       expect(find.textContaining('Found'), findsNothing);
       expect(find.textContaining('Read kernel.dart'), findsNothing);
 
-      await tester.tap(find.text('Find the kernel files'));
+      await tester.tap(
+        header(
+          'Agent · Explore Find the kernel files · 1m 14s · 2 tools · 8.2k tokens',
+        ),
+      );
       expect(opened, 1);
 
       await tester.sendKeyEvent(LogicalKeyboardKey.tab);
@@ -556,10 +560,11 @@ void main() {
         ),
       );
       expect(find.byType(ShimmerText), findsOneWidget);
-      // What it is doing, before any step of its shows; how it went only
-      // once done.
-      expect(find.text('· Reading game.js'), findsOneWidget);
-      expect(find.textContaining('Explore'), findsNothing);
+      // Single-line StepHeader shows agent verb, description, and active step.
+      expect(
+        header('Agent · Explore Compare the games · Reading game.js'),
+        findsOneWidget,
+      );
       await tester.tap(find.byIcon(Icons.stop_rounded));
       expect((stopped, opened), (1, 0));
       await tester.pumpWidget(const SizedBox());
@@ -600,79 +605,68 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('a subagent\'s last step flips up to the next, each staying '
-        'a while', (tester) async {
-      Future<void> show(List<String> commands) => tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: ChatItemView(
-              item: AgentItem(
-                id: 'toolu_1',
-                description: 'Look around',
-                children: [
-                  for (final command in commands)
-                    TerminalItem(
-                      command: command,
-                      output: '',
-                      status: CommandStatus.succeeded,
-                    ),
-                ],
+    testWidgets(
+      'a subagent\'s single-line row updates its latest step in place',
+      (tester) async {
+        Future<void> show(List<String> commands) => tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ChatItemView(
+                item: AgentItem(
+                  id: 'toolu_1',
+                  description: 'Look around',
+                  children: [
+                    for (final command in commands)
+                      TerminalItem(
+                        command: command,
+                        output: '',
+                        status: CommandStatus.succeeded,
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
-        ),
-      );
-      Finder line(String command) => find.text('· Ran $command');
+        );
 
-      await show(['ls']);
-      expect(line('ls'), findsOneWidget);
+        await show(['ls']);
+        expect(header('Agent Look around · Ran ls'), findsOneWidget);
 
-      // The next comes up as the last goes: both, for the flip.
-      await show(['ls', 'pwd']);
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(line('ls'), findsOneWidget);
-      expect(line('pwd'), findsOneWidget);
-      expect(find.byType(Transform), findsWidgets);
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(line('ls'), findsNothing);
+        await show(['ls', 'pwd']);
+        expect(header('Agent Look around · Ran pwd'), findsOneWidget);
+        expect(header('Agent Look around · Ran ls'), findsNothing);
 
-      // Two more while it stays: the last of them only, once it has.
-      await show(['ls', 'pwd', 'cd a']);
-      await show(['ls', 'pwd', 'cd a', 'cd b']);
-      await tester.pump();
-      expect(line('pwd'), findsOneWidget);
-      expect(line('cd b'), findsNothing);
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(line('cd a'), findsNothing);
-      expect(line('cd b'), findsOneWidget);
-      await tester.pumpWidget(const SizedBox());
-    });
+        await show(['ls', 'pwd', 'cd a', 'cd b']);
+        expect(header('Agent Look around · Ran cd b'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
 
-    testWidgets('a message to an agent: SessionStep-style plain-text row with '
-        'leading icon, verb, muted kernel icon, peer name, and expandable body', (
-      tester,
-    ) async {
-      await pumpStep(
-        tester,
-        const ToolCallItem(
-          kind: ToolKind.message,
-          tool: 'SendMessage',
-          input: {'to': 'worker-1', 'message': 'Report back\nwith details'},
-          target: 'Report back with details',
-          output: 'Report back\nwith details',
-        ),
-      );
-      expect(find.byType(AgentMessageBlock), findsOneWidget);
-      expect(find.byIcon(Icons.north_east_rounded), findsOneWidget);
-      expect(find.byType(ChatKernelAvatar), findsOneWidget);
-      expect(find.text('worker-1'), findsOneWidget);
-      expect(find.text('Report back\nwith details'), findsNothing);
+    testWidgets(
+      'a message to an agent: SessionStep-style plain-text row with '
+      'leading icon, verb, muted kernel icon, peer name, and expandable body',
+      (tester) async {
+        await pumpStep(
+          tester,
+          const ToolCallItem(
+            kind: ToolKind.message,
+            tool: 'SendMessage',
+            input: {'to': 'worker-1', 'message': 'Report back\nwith details'},
+            target: 'Report back with details',
+            output: 'Report back\nwith details',
+          ),
+        );
+        expect(find.byType(AgentMessageBlock), findsOneWidget);
+        expect(find.byIcon(Icons.north_east_rounded), findsOneWidget);
+        expect(find.byType(ChatKernelAvatar), findsOneWidget);
+        expect(find.text('worker-1'), findsOneWidget);
+        expect(find.text('Report back\nwith details'), findsNothing);
 
-      await tester.tap(find.text('worker-1'));
-      await tester.pump();
-      expect(find.text('Report back\nwith details'), findsOneWidget);
-    });
+        await tester.tap(find.text('worker-1'));
+        await tester.pump();
+        expect(find.text('Report back\nwith details'), findsOneWidget);
+      },
+    );
 
     testWidgets('todos written: their count and the one in progress, opening '
         'to the list, each item marked', (tester) async {

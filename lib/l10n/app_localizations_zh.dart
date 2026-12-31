@@ -2435,6 +2435,30 @@ class AppLocalizationsZh extends AppLocalizations {
   String get toolFetched => '已获取';
 
   @override
+  String get toolSearchingWeb => '正在搜索网页';
+
+  @override
+  String get toolSearchedWeb => '已搜索网页';
+
+  @override
+  String get toolLookingUpTools => '正在查找工具';
+
+  @override
+  String get toolLookedUpTools => '已查找工具';
+
+  @override
+  String get toolGlobbing => '正在匹配文件';
+
+  @override
+  String get toolGlobbed => '已匹配文件';
+
+  @override
+  String get toolUsingSkill => '正在使用技能';
+
+  @override
+  String get toolUsedSkill => '已使用技能';
+
+  @override
   String get toolAgent => '智能体';
 
   @override
@@ -2922,6 +2946,16 @@ class AppLocalizationsZh extends AppLocalizations {
       count,
       locale: localeName,
       other: '收发 $count 条信息',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stepsAgents(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '委派 $count 个子代理',
     );
     return '$_temp0';
   }
@@ -8086,6 +8120,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String appearanceSettingsEditDetailLabel(String detail) {
     return '文件编辑：$detail';
   }
+
+  @override
+  String get appearanceSettingsVerboseSteps => '详细过程模式';
+
+  @override
+  String get appearanceSettingsVerboseStepsDescription =>
+      '开启后在对话流中展示详细过程：运行中显示当前步与动效、保留完整步数统计与缩略图。关闭时保持极简静默折叠。';
 
   @override
   String get appearanceSettingsReplyScroll => '回复时滚动';

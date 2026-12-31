@@ -39,11 +39,11 @@ class StepFold {
 /// and its own item unless a closed fold hides it.
 typedef StepRow = ({StepFold? work, StepFold? steps, bool item});
 
-/// How a history folds: each run of at least two quick steps into one line
-/// ("Read 3 files, ran 2 commands"), and each finished turn's work into
-/// one line before its answer ("Worked for 4m 32s"). Edits, subagents and
-/// the agent's words stand apart: they break a run. A plan's card is never
-/// folded.
+/// How a history folds: each run of quick steps into one line ("Read 3 files,
+/// ran 2 commands"), and each finished turn's work into one line before its
+/// answer ("Worked for 4m 32s"). Edits and the agent's words stand apart:
+/// they break a run. A plan's card is never folded. Todo snapshots are hidden
+/// from the stream (carried by the composer's top status bar).
 ///
 /// Thoughts one after another, nothing between them, show as one (see
 /// [mergeThoughts]): its row is the first's, the others show nothing.
@@ -58,6 +58,7 @@ class StepFolds {
     this._thoughtOf,
     this._supersededTodos,
     this._liveTodo,
+    this._verbose,
   );
 
   /// Nothing folded.
@@ -71,10 +72,17 @@ class StepFolds {
     const [],
     const {},
     null,
+    false,
   );
 
   /// Folds the [count] items given by [itemAt]. While [live], the last turn
   /// is under way: it does not fold yet.
+  ///
+  /// When [verbose] is false (the default compact mode), runs fold from 1
+  /// non-thinking action (`actions >= 1`), subagents fold into the run,
+  /// collapsed live batches do not spawn a duplicate trailing row beneath them,
+  /// and an outer `work` fold covering the exact same range as an inner `steps`
+  /// fold suppresses the double-nested wrapper.
   ///
   /// When [mergeAgentMessages] is true (a conversation participating in an
   /// active/archived orchestration), peer `UserMessageItem(fromAgent: ...)`
@@ -88,6 +96,7 @@ class StepFolds {
     required bool live,
     bool mergeAgentMessages = false,
     bool orchestrationLive = false,
+    bool verbose = false,
   }) {
     final items = [for (var i = 0; i < count; i++) itemAt(i)];
     final steps = List<StepFold?>.filled(count, null);
@@ -111,12 +120,11 @@ class StepFolds {
     ];
     final promptSet = prompts.toSet();
     bool isFoldableStep(int i) =>
-        !promptSet.contains(i) && isQuickStep(items[i]);
+        !promptSet.contains(i) && isQuickStep(items[i], verbose: verbose);
 
-    // Within each turn (and before the first prompt, if any), the todo-list
-    // calls but the latest are superseded: shown as a light milestone, so
-    // repeated TodoWrite calls never clutter the conversation. The plan itself
-    // is docked over the composer (see `TodoDock`).
+    // Within each turn (and before the first prompt, if any), track todo-list
+    // calls for backwards compatibility (todos themselves are hidden from the
+    // feed and carried by the composer's top status bar).
     int? liveTodo;
     int? partitionTodos(int start, int end) {
       int? latest;
@@ -164,11 +172,20 @@ class StepFolds {
       }
       var end = start;
       var actions = 0;
+      var hasThinking = false;
       while (end < count && isFoldableStep(end)) {
-        if (items[end] is! ThinkingItem) actions++;
+        final cur = items[end];
+        if (cur is ThinkingItem) {
+          hasThinking = true;
+        } else if (!isEmptyAssistantText(cur) && !isHiddenTodo(cur)) {
+          actions++;
+        }
         end++;
       }
-      if (actions >= 2) {
+      // In compact mode, collapse whenever at least 2 actions occur OR 1 action
+      // is paired with thinking (eliminating Thinking + Tool + Thinking stacks
+      // without wrapping a lone standalone step in a redundant 1-item fold).
+      if (actions >= 2 || (!verbose && actions == 1 && hasThinking)) {
         final fold = StepFold(StepFoldKind.steps, start, end);
         steps.fillRange(start, end, fold);
       }
@@ -184,7 +201,10 @@ class StepFolds {
             LiveStatusItem() ||
             UserMessageItem(queued: true) ||
             UserMessageItem(fromAgent: null) => true,
-            final item => _isDivider(item),
+            final item =>
+              _isDivider(item) ||
+                  isHiddenTodo(item) ||
+                  isEmptyAssistantText(item),
           }) {
         last--;
       }
@@ -229,16 +249,20 @@ class StepFolds {
       if (items[last] case final AssistantTextItem tail) {
         for (var i = last; i > prompt; i--) {
           if (items[i] case final AssistantTextItem text) {
+            if (isEmptyAssistantText(text)) continue;
             // An earlier intermediate message whose finalReply was cleared
             // (e.g. before a background task_notification) stays folded.
             if (tail.finalReply && !text.finalReply) break;
             answer = i;
-          } else if (items[i] is! ThinkingItem) {
+          } else if (items[i] is! ThinkingItem && !isHiddenTodo(items[i])) {
             break;
           }
         }
       } else if (message.stopped) {
-        while (answer - 1 > prompt && items[answer - 1] is NoticeItem) {
+        while (answer - 1 > prompt &&
+            (items[answer - 1] is NoticeItem ||
+                isHiddenTodo(items[answer - 1]) ||
+                isEmptyAssistantText(items[answer - 1]))) {
           answer--;
         }
       } else {
@@ -256,7 +280,12 @@ class StepFolds {
       }
       final hasWork = items
           .sublist(start, answer)
-          .any((item) => !standsOutOfWork(item));
+          .any(
+            (item) =>
+                !standsOutOfWork(item) &&
+                !isHiddenTodo(item) &&
+                !isEmptyAssistantText(item),
+          );
       if (!hasWork) continue;
       final fold = StepFold(
         StepFoldKind.work,
@@ -266,6 +295,14 @@ class StepFolds {
         stopped: message.stopped,
       );
       work.fillRange(start, answer, fold);
+      // Avoid double-nested fold when the outer work fold covers the exact same
+      // range as an inner steps fold in compact mode.
+      if (!verbose) {
+        final inner = steps[start];
+        if (inner != null && inner.start == start && inner.end == answer) {
+          steps.fillRange(start, answer, null);
+        }
+      }
     }
 
     var liveEnd = count;
@@ -280,12 +317,14 @@ class StepFolds {
       thoughtOf,
       supersededTodos,
       liveTodo,
+      verbose,
     );
   }
 
   final List<StepFold?> _steps;
   final List<StepFold?> _work;
   final List<ChatItem> _items;
+  final bool _verbose;
 
   /// Where each run of thoughts shown as one ends, by where it starts.
   final Map<int, int> _thoughtRuns;
@@ -356,20 +395,48 @@ class StepFolds {
       // Pictures made stand out of it, as the answer would show them.
       return (work: workLine, steps: null, item: standsOutOfWork(item));
     }
-    final own = !_mergedAway(index);
+    final own =
+        !_mergedAway(index) &&
+        !isEmptyAssistantText(item) &&
+        !isHiddenTodo(item);
     final steps = stepsAt(index);
-    if (steps == null) return (work: workLine, steps: null, item: own);
+    // Avoid double-nested fold when the outer work fold covers the exact same
+    // range: opening the finished turn fold directly reveals its steps.
+    if (steps == null ||
+        (!_verbose &&
+            work != null &&
+            work.start == steps.start &&
+            work.end == steps.end)) {
+      return (work: workLine, steps: null, item: own);
+    }
     final stepsLine = steps.start == index ? steps : null;
-    // Closed, a run still under way shows its last step as it goes.
+    // In compact mode (default), a collapsed batch never renders a duplicate
+    // trailing step underneath it (the fixed live slot carries the active step).
+    // In verbose mode, keep showing the running trailing step under way.
     final shown =
         own &&
         (isOpen(steps) ||
-            (_rowEnd(index) == steps.end - 1 &&
+            (_verbose &&
+                _rowEnd(index) == steps.end - 1 &&
                 steps.end == _liveEnd &&
                 isUnderWay(shownAt(index, item))));
     return (work: workLine, steps: stepsLine, item: shown);
   }
 }
+
+/// Whether [item] is a non-failed todo tool call (`TodoWrite`, `TaskList`,
+/// `TaskCreate`, `TaskUpdate`), hidden from the chat feed because the
+/// composer's top status bar displays live task progress instead.
+bool isHiddenTodo(ChatItem item) =>
+    item is ToolCallItem &&
+    item.kind == ToolKind.todo &&
+    item.status != ToolStatus.failed &&
+    item.status != ToolStatus.denied;
+
+/// Whether [item] is a whitespace-only assistant text block, transparent inside
+/// process runs and omitted from rendering.
+bool isEmptyAssistantText(ChatItem item) =>
+    item is AssistantTextItem && item.text.trim().isEmpty;
 
 /// Whether [item] is a non-failed todo call that carries a full todo list
 /// (`TodoWrite` or `TaskList` with parsed items).
@@ -393,23 +460,26 @@ final _taskLinePattern = RegExp(r'^#\S+ \[\w+\] .+', multiLine: true);
 
 /// Whether [item] is a quick step, folded with others like it: a thought,
 /// a tool call that looks around, runs something, or coordinates teammates/
-/// swarm boards, or an intra-turn peer agent message. Not an edit (shown on
-/// its own), a subagent card ([AgentItem]), a question to the user, a goal
-/// proposed, pictures made, a todo list snapshot (shown as a card or
-/// milestone), a refused call, nor a command left running in the background.
-bool isQuickStep(ChatItem item) => switch (item) {
+/// swarm boards, an intra-turn peer agent message, a transparent hidden todo
+/// or blank text, or (in compact mode) a subagent call. Not a file edit
+/// (shown per `EditDetail` so code changes stay visible), a question to the
+/// user, a goal proposed, pictures made, a refused call, nor a command left
+/// running in the background.
+bool isQuickStep(ChatItem item, {bool verbose = false}) => switch (item) {
   ThinkingItem() => true,
+  AssistantTextItem() => isEmptyAssistantText(item),
   ToolCallItem(:final kind, :final status) =>
-    status != ToolStatus.denied &&
-        !hasTodoList(item) &&
-        switch (kind) {
-          ToolKind.edit ||
-          ToolKind.question ||
-          ToolKind.goal ||
-          ToolKind.image => false,
-          _ => true,
-        },
+    isHiddenTodo(item) ||
+        (status != ToolStatus.denied &&
+            switch (kind) {
+              ToolKind.edit ||
+              ToolKind.question ||
+              ToolKind.goal ||
+              ToolKind.image => false,
+              _ => true,
+            }),
   TerminalItem(:final background) => !background,
+  AgentItem() => !verbose,
   UserMessageItem(queued: false, fromAgent: != null) => true,
   _ => false,
 };
@@ -519,7 +589,7 @@ ThinkingItem mergeThoughts(List<ThinkingItem> thoughts) {
 }
 
 /// What a quick step did, as a run's line counts it.
-enum StepAction { read, search, list, fetch, run, browse, use, message }
+enum StepAction { read, search, list, fetch, run, agent, browse, use, message }
 
 /// The steps of a run, counted by what they did.
 class StepTally {
@@ -531,7 +601,11 @@ class StepTally {
 
   /// Counts [item] when it is a quick step.
   void add(ChatItem item) {
-    if (!isQuickStep(item)) return;
+    if (!isQuickStep(item) ||
+        isHiddenTodo(item) ||
+        isEmptyAssistantText(item)) {
+      return;
+    }
     final action = switch (item) {
       ToolCallItem(:final kind, :final tool) => switch (kind) {
         ToolKind.read when tool == 'board_read' => StepAction.use,
@@ -540,11 +614,13 @@ class StepTally {
         ToolKind.listDir => StepAction.list,
         ToolKind.web => StepAction.fetch,
         ToolKind.command => StepAction.run,
+        ToolKind.agent => StepAction.agent,
         ToolKind.browser => StepAction.browse,
         ToolKind.message when tool != 'SwarmBoard' => StepAction.message,
         _ => StepAction.use,
       },
       TerminalItem(:final command) => commandAction(command),
+      AgentItem() => StepAction.agent,
       UserMessageItem(queued: false, fromAgent: != null) => StepAction.message,
       _ => null,
     };
