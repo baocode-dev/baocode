@@ -5,7 +5,11 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart'
     show ValueListenable, listEquals, setEquals, visibleForTesting;
 import 'package:flutter/gestures.dart'
-    show PointerDeviceKind, PointerHoverEvent, PointerScrollEvent;
+    show
+        PointerDeviceKind,
+        PointerHoverEvent,
+        PointerScrollEvent,
+        PointerSignalEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -24,6 +28,7 @@ import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
 import '../../theme/thickness_border.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
+import '../../workspace/islands.dart' show IslandSurface;
 import '../orchestrator_board.dart';
 
 bool _isCoordinatorName(String name) {
@@ -140,10 +145,15 @@ class OrchestratorGraphView extends StatefulWidget {
   @visibleForTesting
   static int debugLayoutComputeCount = 0;
 
-  /// Incremented when a cached static world `ui.Picture` (edges or LOD nodes)
-  /// is recorded; exposed to assert zero CPU repaints during pan/zoom.
+  /// Incremented when a cached static world raster texture (edges or LOD nodes)
+  /// is baked; exposed to assert zero CPU repaints/rebakes during pan/zoom.
   @visibleForTesting
   static int debugStaticPictureBuildCount = 0;
+
+  /// Incremented whenever `_CanvasZoomControls` rebuilds; exposed to assert
+  /// zero HUD rebuilds during pure camera panning.
+  @visibleForTesting
+  static int debugZoomControlsBuildCount = 0;
 
   /// Current hovered node canonical id; exposed for stale-hover cleanup tests.
   @visibleForTesting
@@ -187,10 +197,52 @@ class OrchestratorGraphView extends StatefulWidget {
     return box.localToGlobal(local);
   }
 
-  /// Number of live (non-disposed) cached `ui.Picture` objects owned by state.
+  /// Number of live (non-disposed) cached static layers (`ui.Image` or fallback
+  /// `ui.Picture`) owned by state.
   @visibleForTesting
   static int debugActivePictureCountFor(State state) =>
       (state as _OrchestratorGraphViewState)._activePictureCount;
+
+  /// Number of live GPU-rasterized `ui.Image` textures owned by state.
+  @visibleForTesting
+  static int debugRasterImageCountFor(State state) =>
+      (state as _OrchestratorGraphViewState)._activeRasterImageCount;
+
+  /// Pixel dimensions of live GPU-rasterized `ui.Image` textures owned by state.
+  @visibleForTesting
+  static ({Size? edges, Size? lodMicro, Size? lodDetail})
+  debugRasterImageSizesFor(State state) {
+    final s = state as _OrchestratorGraphViewState;
+    return (
+      edges: s._staticEdgesCache.rasterImageSize,
+      lodMicro: s._lodNodesCache.microImageSize,
+      lodDetail: s._lodNodesCache.detailImageSize,
+    );
+  }
+
+  /// Edge count drawn in the most recent `widgets`-tier viewport-culled pass.
+  @visibleForTesting
+  static int debugLastWidgetsDrawnEdgeCountFor(State state) =>
+      (state as _OrchestratorGraphViewState)
+          ._staticEdgesCache
+          .lastWidgetsDrawnEdgeCount;
+
+  /// Batched `drawPath` count in the most recent `widgets`-tier edge pass.
+  @visibleForTesting
+  static int debugLastWidgetsEdgeDrawCallCountFor(State state) =>
+      (state as _OrchestratorGraphViewState)
+          ._staticEdgesCache
+          .lastWidgetsEdgeDrawCallCount;
+
+  /// Whether an active pan/zoom interaction is suppressing hover highlights.
+  @visibleForTesting
+  static bool debugIsInteractingFor(State state) =>
+      (state as _OrchestratorGraphViewState)._isInteracting;
+
+  /// Active camera controller; exposed for atomic wheel notification tests.
+  @visibleForTesting
+  static TransformationController debugCameraControllerFor(State state) =>
+      (state as _OrchestratorGraphViewState)._camera;
 
   /// Whether the coordinator <-> working active edge flow loop is ticking.
   @visibleForTesting
@@ -278,7 +330,90 @@ class OrchestratorGraphView extends StatefulWidget {
 
 enum _GraphLodTier { widgets, canvasDetail, canvasMicro }
 
-class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
+typedef _ZoomHudState = ({
+  int percent,
+  bool showOverviewFit,
+  bool inOverview,
+  bool showReset,
+});
+
+/// `TransformationController` subclass that coalesces synchronous multi-write
+/// pointer signal updates (e.g. `InteractiveViewer`'s `_matrixScale` +
+/// `_matrixTranslate` on mouse wheel) into a single atomic listener broadcast.
+final class _GraphTransformationController extends TransformationController {
+  bool _batching = false;
+  bool _pendingNotify = false;
+  Matrix4? _batchStartValue;
+
+  bool get isBatching => _batching;
+
+  void beginBatch() {
+    if (_batching) return;
+    _batching = true;
+    _pendingNotify = false;
+    _batchStartValue = value.clone();
+  }
+
+  void endBatch({Matrix4? overrideValue}) {
+    if (!_batching) {
+      if (overrideValue != null) {
+        value = overrideValue;
+      }
+      return;
+    }
+    _batching = false;
+    final start = _batchStartValue;
+    _batchStartValue = null;
+    if (overrideValue != null) {
+      _pendingNotify = false;
+      if (value != overrideValue) {
+        value = overrideValue;
+      } else if (start != null && value != start) {
+        super.notifyListeners();
+      }
+      return;
+    }
+    final changed = _pendingNotify && (start == null || value != start);
+    _pendingNotify = false;
+    if (changed) {
+      super.notifyListeners();
+    }
+  }
+
+  @override
+  void notifyListeners() {
+    if (_batching) {
+      _pendingNotify = true;
+      return;
+    }
+    super.notifyListeners();
+  }
+}
+
+/// Deduplicating `ValueListenable` that supports silent in-build sync so HUD
+/// listeners never fire mid-build and rebuild only when visible fields change.
+final class _SilentSyncValueNotifier<T> extends ChangeNotifier
+    implements ValueListenable<T> {
+  _SilentSyncValueNotifier(this._value);
+
+  T _value;
+
+  @override
+  T get value => _value;
+
+  set value(T next) {
+    if (_value == next) return;
+    _value = next;
+    notifyListeners();
+  }
+
+  void syncDuringBuild(T next) {
+    _value = next;
+  }
+}
+
+class _OrchestratorGraphViewState extends State<OrchestratorGraphView>
+    with WidgetsBindingObserver {
   static const double _preferredCanvasHeight = 208.0;
   static const double _nodeWidth = 168.0;
   static const double _nodeHeight = 52.0;
@@ -326,7 +461,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     PointerDeviceKind.invertedStylus,
   };
 
-  TransformationController _camera = TransformationController();
+  _GraphTransformationController _camera = _GraphTransformationController();
   final GlobalKey _viewportKey = GlobalKey();
   ValueNotifier<String?> _hoveredNodeNotifier = ValueNotifier<String?>(null);
   ValueNotifier<_GraphLodTier> _lodTierNotifier = ValueNotifier<_GraphLodTier>(
@@ -334,6 +469,16 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   );
   final ValueNotifier<int> _visibleNodesVersion = ValueNotifier<int>(0);
   final ValueNotifier<int> _dragOverlayVersion = ValueNotifier<int>(0);
+  final ValueNotifier<int> _widgetsEdgesRepaintVersion = ValueNotifier<int>(0);
+  final _SilentSyncValueNotifier<_ZoomHudState> _zoomHudNotifier =
+      _SilentSyncValueNotifier<_ZoomHudState>(const (
+        percent: 100,
+        showOverviewFit: false,
+        inOverview: false,
+        showReset: false,
+      ));
+  bool _isInteracting = false;
+  Matrix4? _signalBatchPreCamera;
   late Listenable _hoverOverlayRepaint = Listenable.merge([
     _hoveredNodeNotifier,
     _dragOverlayVersion,
@@ -361,15 +506,23 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   String? _cachedFlowDraggingNode;
   List<String> _cachedFlowWorkingIds = const <String>[];
 
-  // Cached GPU display-list pictures and safe post-frame retirement queue.
-  final List<ui.Picture> _retiredPictures = <ui.Picture>[];
-  bool _pictureDrainScheduled = false;
-  ui.Picture? _staticEdgesPicture;
-  _StaticEdgesPictureSpec? _staticEdgesSpec;
-  int _staticEdgesPictureVersion = 0;
-  late final _LodNodesPictureCache _lodNodesCache = _LodNodesPictureCache(
-    onRetirePicture: _retirePicture,
-    onPictureBuilt: () {
+  // Cached GPU raster textures (`ui.Image` with `ui.Picture` fallback) and
+  // safe post-frame retirement queue.
+  final List<_CachedRasterLayer> _retiredLayers = <_CachedRasterLayer>[];
+  bool _layerDrainScheduled = false;
+  late final _StaticEdgesRasterCache _staticEdgesCache =
+      _StaticEdgesRasterCache(
+        textCache: _edgeCountTextCache,
+        cameraProvider: () => _camera.value,
+        viewportProvider: () => _lastViewportSize,
+        onRetireLayer: _retireLayer,
+        onRasterBuilt: () {
+          OrchestratorGraphView.debugStaticPictureBuildCount += 1;
+        },
+      );
+  late final _LodNodesRasterCache _lodNodesCache = _LodNodesRasterCache(
+    onRetireLayer: _retireLayer,
+    onRasterBuilt: () {
       OrchestratorGraphView.debugStaticPictureBuildCount += 1;
     },
   );
@@ -418,7 +571,11 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   List<String> _visibleNodeCanonicals = const <String>[];
 
   int get _activePictureCount =>
-      (_staticEdgesPicture != null ? 1 : 0) + _lodNodesCache.activePictureCount;
+      (_staticEdgesCache.hasRaster ? 1 : 0) + _lodNodesCache.activeRasterCount;
+
+  int get _activeRasterImageCount =>
+      (_staticEdgesCache.hasRasterImage ? 1 : 0) +
+      _lodNodesCache.rasterImageCount;
 
   void _rebuildDerivedListenables() {
     _hoverOverlayRepaint = Listenable.merge([
@@ -435,32 +592,30 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     ]);
   }
 
-  void _retirePicture(ui.Picture? picture) {
-    if (picture == null) return;
-    _retiredPictures.add(picture);
-    if (_pictureDrainScheduled) return;
-    _pictureDrainScheduled = true;
+  void _retireLayer(_CachedRasterLayer? layer) {
+    if (layer == null) return;
+    _retiredLayers.add(layer);
+    if (_layerDrainScheduled) return;
+    _layerDrainScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _pictureDrainScheduled = false;
-      if (_retiredPictures.isEmpty) return;
-      final toDispose = List<ui.Picture>.of(_retiredPictures);
-      _retiredPictures.clear();
-      for (final p in toDispose) {
-        p.dispose();
+      _layerDrainScheduled = false;
+      if (_retiredLayers.isEmpty) return;
+      final toDispose = List<_CachedRasterLayer>.of(_retiredLayers);
+      _retiredLayers.clear();
+      for (final l in toDispose) {
+        l.dispose();
       }
     });
   }
 
-  void _disposeAllPictures() {
-    _staticEdgesPicture?.dispose();
-    _staticEdgesPicture = null;
-    _staticEdgesSpec = null;
+  void _disposeAllRasterLayers() {
+    _staticEdgesCache.disposeImmediate();
     _lodNodesCache.disposeImmediate();
-    for (final p in _retiredPictures) {
-      p.dispose();
+    for (final l in _retiredLayers) {
+      l.dispose();
     }
-    _retiredPictures.clear();
-    _pictureDrainScheduled = false;
+    _retiredLayers.clear();
+    _layerDrainScheduled = false;
   }
 
   void _scheduleDispose(ChangeNotifier old) {
@@ -489,8 +644,10 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   void _replaceCameraController({bool clearHover = false}) {
     final oldCamera = _camera;
     oldCamera.removeListener(_onCameraChanged);
-    _camera = TransformationController();
+    _camera = _GraphTransformationController();
     _camera.addListener(_onCameraChanged);
+    _isInteracting = false;
+    _signalBatchPreCamera = null;
     _scheduleDispose(oldCamera);
 
     if (clearHover && _hoveredNodeNotifier.value != null) {
@@ -726,7 +883,24 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _camera.addListener(_onCameraChanged);
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    super.didHaveMemoryPressure();
+    final activeTier = _lodTierNotifier.value;
+    if (activeTier == _GraphLodTier.widgets) {
+      // No retained PictureLayer references LOD textures in widgets mode;
+      // retire all cached GPU textures cleanly post-frame.
+      _staticEdgesCache.releaseRaster();
+      _lodNodesCache.releaseAllRasters();
+    } else {
+      // Keep the active LOD texture alive for the currently displayed frame
+      // and immediately release the inactive LOD tier texture.
+      _lodNodesCache.releaseInactiveTier(activeTier);
+    }
   }
 
   @override
@@ -755,18 +929,21 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _camera.removeListener(_onCameraChanged);
     _camera.dispose();
     _activeFlowLoop.dispose();
     _hoveredNodeNotifier.dispose();
     _lodTierNotifier.dispose();
     _dragOverlayVersion.dispose();
+    _widgetsEdgesRepaintVersion.dispose();
+    _zoomHudNotifier.dispose();
     for (final old in _pendingDisposals) {
       old.dispose();
     }
     _pendingDisposals.clear();
     _visibleNodesVersion.dispose();
-    _disposeAllPictures();
+    _disposeAllRasterLayers();
     _edgeCountTextCache.dispose();
     super.dispose();
   }
@@ -884,6 +1061,16 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       }
     }
 
+    // Repaint `_StaticGraphEdgesPainter` on camera moves ONLY while in
+    // viewport-culled `widgets` mode or when crossing the `widgets <-> LOD`
+    // boundary. Inside LOD, the pre-baked GPU `ui.Image` transforms with zero
+    // Dart paint calls.
+    final wasWidgets = prevTier == _GraphLodTier.widgets;
+    final isWidgets = resolved.tier == _GraphLodTier.widgets;
+    if (isWidgets || wasWidgets != isWidgets) {
+      _widgetsEdgesRepaintVersion.value += 1;
+    }
+
     final hovered = _hoveredNodeNotifier.value;
     if (hovered != null) {
       if (resolved.tier == _GraphLodTier.widgets) {
@@ -905,6 +1092,8 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       _visibleNodeCanonicals = resolved.visibleWidgets;
       _visibleNodesVersion.value += 1;
     }
+
+    _zoomHudNotifier.value = _computeZoomHudState(_camera.value, layout);
   }
 
   /// Returns visible node canonical IDs in [visRect], or `null` immediately
@@ -995,7 +1184,9 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   }
 
   void _onLodCanvasHover(PointerHoverEvent event) {
-    if (_lodTierNotifier.value == _GraphLodTier.widgets) return;
+    if (_isInteracting || _lodTierNotifier.value == _GraphLodTier.widgets) {
+      return;
+    }
     final layout = _cachedLayout;
     if (layout == null) return;
     final scenePos = _globalToScene(event.position);
@@ -1027,33 +1218,127 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     onTapNode(node.id);
   }
 
+  static bool _isZoomModifierPressed() {
+    final keys = HardwareKeyboard.instance.logicalKeysPressed;
+    return keys.contains(LogicalKeyboardKey.controlLeft) ||
+        keys.contains(LogicalKeyboardKey.controlRight) ||
+        keys.contains(LogicalKeyboardKey.metaLeft) ||
+        keys.contains(LogicalKeyboardKey.metaRight);
+  }
+
+  void _onInteractionStart(ScaleStartDetails details) {
+    _isInteracting = true;
+    if (_hoveredNodeNotifier.value != null) {
+      _hoveredNodeNotifier.value = null;
+    }
+    // Pointer-signal invocations inside `InteractiveViewer._receivedPointerSignal`
+    // construct `ScaleStartDetails` with `pointerCount == 0` and immediately
+    // perform two synchronous writes (`_matrixScale` + `_matrixTranslate`).
+    // Coalesce them into one atomic `_camera` broadcast flushed in
+    // `_onViewportPointerSignal`.
+    if (details.pointerCount == 0) {
+      _signalBatchPreCamera = _camera.value.clone();
+      _camera.beginBatch();
+    }
+  }
+
+  void _onInteractionEnd(ScaleEndDetails details) {
+    _isInteracting = false;
+  }
+
+  void _onViewportPointerSignal(PointerSignalEvent event) {
+    final preCamera = _signalBatchPreCamera;
+    _signalBatchPreCamera = null;
+    final layout = _cachedLayout;
+
+    // For trackpad `PointerScrollEvent` with Cmd/Ctrl held, `InteractiveViewer`
+    // panned instead of zooming; replace the buffered pan with a single atomic
+    // cursor-centered zoom from `preCamera`. Mouse wheel events (with or
+    // without Cmd/Ctrl) were already zoomed around the cursor by
+    // `InteractiveViewer` and simply flush once here with zero center fight.
+    if (layout != null &&
+        event is PointerScrollEvent &&
+        event.kind == PointerDeviceKind.trackpad &&
+        event.scrollDelta.dy != 0 &&
+        event.buttons == 0 &&
+        _isZoomModifierPressed()) {
+      final base = preCamera ?? _camera.value;
+      final factor = math.exp(-event.scrollDelta.dy / 200.0).clamp(0.80, 1.25);
+      final zoomed = _zoomMatrixAround(
+        base,
+        factor,
+        event.localPosition,
+        layout,
+      );
+      _camera.endBatch(overrideValue: zoomed);
+      return;
+    }
+
+    if (_camera.isBatching) {
+      _camera.endBatch();
+    }
+  }
+
   double _minUserScaleFor(_GraphLayout layout) {
     if (layout.fitScale <= 0) return _baseMinUserScale;
     final overviewRatio = layout.overviewFitScale / layout.fitScale;
     return math.min(_baseMinUserScale, overviewRatio * 0.92).clamp(0.12, 0.6);
   }
 
-  void _zoomBy(double factor) {
-    final layout = _cachedLayout;
-    if (_lastViewportSize == Size.zero || layout == null) return;
+  Matrix4 _zoomMatrixAround(
+    Matrix4 current,
+    double factor,
+    Offset focalPoint,
+    _GraphLayout layout,
+  ) {
     final minScale = _minUserScaleFor(layout);
-    final current = _camera.value;
     final oldScale = current.getMaxScaleOnAxis().clamp(minScale, _maxUserScale);
     final nextScale = (oldScale * factor).clamp(minScale, _maxUserScale);
-    if ((nextScale - oldScale).abs() < 0.001) return;
-    final cx = _lastViewportSize.width / 2;
-    final cy = _lastViewportSize.height / 2;
+    if ((nextScale - oldScale).abs() < 0.001) return current;
     final oldTx = current.storage[12];
     final oldTy = current.storage[13];
-    final worldX = (cx - oldTx) / oldScale;
-    final worldY = (cy - oldTy) / oldScale;
-    _camera.value =
-        Matrix4.translationValues(
-          cx - worldX * nextScale,
-          cy - worldY * nextScale,
+    final worldX = (focalPoint.dx - oldTx) / oldScale;
+    final worldY = (focalPoint.dy - oldTy) / oldScale;
+    return Matrix4.translationValues(
+          focalPoint.dx - worldX * nextScale,
+          focalPoint.dy - worldY * nextScale,
           0,
         ) *
         Matrix4.diagonal3Values(nextScale, nextScale, nextScale);
+  }
+
+  _ZoomHudState _computeZoomHudState(Matrix4 cam, _GraphLayout layout) {
+    final userScale = cam.getMaxScaleOnAxis();
+    final effectiveScale = (layout.fitScale * userScale).clamp(0.12, 3.0);
+    final percent = (effectiveScale * 100).round();
+    final canToggleOverview = layout.overviewFitScale < layout.fitScale - 0.03;
+    final isDefaultCamera =
+        _dragOffsets.isEmpty &&
+        (userScale - 1.0).abs() < 0.01 &&
+        cam.storage[12].abs() < 0.5 &&
+        cam.storage[13].abs() < 0.5;
+    final inOverview = canToggleOverview && _isNearOverviewCamera(cam, layout);
+    return (
+      percent: percent,
+      showOverviewFit: canToggleOverview,
+      inOverview: inOverview,
+      showReset: !isDefaultCamera,
+    );
+  }
+
+  ({bool top, bool bottom}) _computeEdgeFade(double fadeLen) {
+    final layout = _cachedLayout;
+    if (layout == null || layout.rects.isEmpty || fadeLen < 4.0) {
+      return const (top: false, bottom: false);
+    }
+    final cam = _camera.value;
+    final fit = layout.fitMatrix;
+    final camSy = cam.storage[5];
+    final camTy = cam.storage[13];
+    final fitSy = fit.storage[5];
+    final fitTy = fit.storage[13];
+    final transformedMinY = camTy + camSy * (fitTy + layout.visualMinY * fitSy);
+    return (top: transformedMinY < fadeLen, bottom: false);
   }
 
   bool _isNearOverviewCamera(Matrix4 cam, _GraphLayout layout) {
@@ -2295,6 +2580,8 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         visibleEdges: const [],
         visibleEdgeIndicesByNode: const {},
         sceneSize: viewport,
+        visualMinY: double.infinity,
+        edgesWorldBounds: Offset.zero & viewport,
         fitMatrix: Matrix4.identity(),
         fitScale: 1.0,
         overviewFitMatrix: Matrix4.identity(),
@@ -2393,6 +2680,16 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         Matrix4.translationValues(ovTx, ovTy, 0) *
         Matrix4.diagonal3Values(sRatio, sRatio, sRatio);
 
+    final (:visualMinY, :edgesWorldBounds) = _computeContentExtents(
+      rectMinX: rectMinX,
+      rectMinY: rectMinY,
+      rectMaxX: rectMaxX,
+      rectMaxY: rectMaxY,
+      preparedEdges: preparedEdges,
+      sectionDivider: base.sectionDivider,
+      fallbackSize: Size(sceneW, sceneH),
+    );
+
     return _GraphLayout(
       rects: rects,
       sortedNodesByX: sortedNodesByX,
@@ -2401,6 +2698,8 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       visibleEdges: visibleEdges,
       visibleEdgeIndicesByNode: visibleEdgeIndicesByNode,
       sceneSize: Size(sceneW, sceneH),
+      visualMinY: visualMinY,
+      edgesWorldBounds: edgesWorldBounds,
       fitMatrix: base.fitMatrix,
       fitScale: base.fitScale,
       overviewFitMatrix: base.overviewFitMatrix,
@@ -2412,6 +2711,49 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
           !activeOnly &&
           model.activeWorkerCount > 0 &&
           model.historicalWorkerCount > 0,
+    );
+  }
+
+  static ({double visualMinY, Rect edgesWorldBounds}) _computeContentExtents({
+    required double rectMinX,
+    required double rectMinY,
+    required double rectMaxX,
+    required double rectMaxY,
+    required List<_PreparedEdge> preparedEdges,
+    required _SectionDivider? sectionDivider,
+    required Size fallbackSize,
+  }) {
+    if (!rectMinX.isFinite || !rectMinY.isFinite) {
+      return (
+        visualMinY: double.infinity,
+        edgesWorldBounds: Offset.zero & fallbackSize,
+      );
+    }
+    var visualMinY = rectMinY - 2.0;
+    var minX = rectMinX - 24.0;
+    var minY = rectMinY - 24.0;
+    var maxX = rectMaxX + 24.0;
+    var maxY = rectMaxY + 24.0;
+    for (final pe in preparedEdges) {
+      final b = pe.bounds;
+      if (b.left < minX) minX = b.left;
+      if (b.top < minY) minY = b.top;
+      if (b.right > maxX) maxX = b.right;
+      if (b.bottom > maxY) maxY = b.bottom;
+      // `pe.bounds.top` includes 18px culling padding; strip to ~4px visual rim.
+      final edgeVisualTop = b.top + 14.0;
+      if (edgeVisualTop < visualMinY) visualMinY = edgeVisualTop;
+    }
+    if (sectionDivider case final div?) {
+      if (div.left - 8.0 < minX) minX = div.left - 8.0;
+      if (div.right + 8.0 > maxX) maxX = div.right + 8.0;
+      if (div.y - 16.0 < minY) minY = div.y - 16.0;
+      if (div.y + 16.0 > maxY) maxY = div.y + 16.0;
+      if (div.y - 10.0 < visualMinY) visualMinY = div.y - 10.0;
+    }
+    return (
+      visualMinY: visualMinY,
+      edgesWorldBounds: Rect.fromLTRB(minX, minY, maxX, maxY),
     );
   }
 
@@ -2507,6 +2849,8 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         visibleEdges: prev.visibleEdges,
         visibleEdgeIndicesByNode: prev.visibleEdgeIndicesByNode,
         sceneSize: Size(sceneW, sceneH),
+        visualMinY: math.min(prev.visualMinY, rectMinY - 2.0),
+        edgesWorldBounds: prev.edgesWorldBounds,
         fitMatrix: prev.fitMatrix,
         fitScale: prev.fitScale,
         overviewFitMatrix: prev.overviewFitMatrix,
@@ -2571,6 +2915,12 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       }
     }
 
+    var updatedVisualMinY = math.min(prev.visualMinY, rectMinY - 2.0);
+    for (final pe in reroutedIncident) {
+      final top = pe.bounds.top + 14.0;
+      if (top < updatedVisualMinY) updatedVisualMinY = top;
+    }
+
     return _GraphLayout(
       rects: rects,
       sortedNodesByX: sortedNodesByX,
@@ -2579,6 +2929,8 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       visibleEdges: prev.visibleEdges,
       visibleEdgeIndicesByNode: prev.visibleEdgeIndicesByNode,
       sceneSize: Size(sceneW, sceneH),
+      visualMinY: updatedVisualMinY,
+      edgesWorldBounds: prev.edgesWorldBounds,
       fitMatrix: prev.fitMatrix,
       fitScale: prev.fitScale,
       overviewFitMatrix: prev.overviewFitMatrix,
@@ -2914,69 +3266,6 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     return prepared;
   }
 
-  ui.Picture _ensureStaticEdgesPicture({
-    required _GraphLayout layout,
-    required String? archiveDividerLabel,
-    required bool isDark,
-    required Color accentColor,
-    required Color edgeColor,
-    required Color portFillColor,
-    required Color dividerColor,
-    required Color dividerTextColor,
-    required Color labelBgColor,
-    required Color labelBorderColor,
-    required Color labelTextColor,
-    required double countFontSize,
-  }) {
-    final spec = _StaticEdgesPictureSpec(
-      layoutToken: _layoutStaticEdgesToken,
-      excludedDragNode: _draggingNodeCanonical,
-      sectionDivider: layout.sectionDivider,
-      sectionDividerLabel: archiveDividerLabel,
-      isDark: isDark,
-      accentColor: accentColor,
-      edgeColor: edgeColor,
-      portFillColor: portFillColor,
-      dividerColor: dividerColor,
-      dividerTextColor: dividerTextColor,
-      labelBgColor: labelBgColor,
-      labelBorderColor: labelBorderColor,
-      labelTextColor: labelTextColor,
-      countFontSize: countFontSize,
-    );
-    final existing = _staticEdgesPicture;
-    if (existing != null && _staticEdgesSpec == spec) {
-      return existing;
-    }
-    _retirePicture(existing);
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
-    _paintStaticEdgesLayer(
-      canvas: canvas,
-      preparedEdges: layout.preparedEdges,
-      excludedDragNode: _draggingNodeCanonical,
-      sectionDivider: layout.sectionDivider,
-      sectionDividerLabel: archiveDividerLabel,
-      isDark: isDark,
-      accentColor: accentColor,
-      edgeColor: edgeColor,
-      portFillColor: portFillColor,
-      dividerColor: dividerColor,
-      dividerTextColor: dividerTextColor,
-      labelBgColor: labelBgColor,
-      labelBorderColor: labelBorderColor,
-      labelTextColor: labelTextColor,
-      textCache: _edgeCountTextCache,
-      countFontSize: countFontSize,
-    );
-    final built = recorder.endRecording();
-    _staticEdgesPicture = built;
-    _staticEdgesSpec = spec;
-    _staticEdgesPictureVersion += 1;
-    OrchestratorGraphView.debugStaticPictureBuildCount += 1;
-    return built;
-  }
-
   @override
   Widget build(BuildContext context) {
     final model = _getModel();
@@ -3013,17 +3302,19 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
     final l10n = context.l10n;
     final animationsDisabled = MediaQuery.disableAnimationsOf(context);
     final tickerEnabled = TickerMode.valuesOf(context).enabled;
+    final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 3.0);
     final surfaceStyle = ThemeSurfaceStyle.current;
+    final islandColor = IslandSurface.colorOf(context);
+    final opaqueBackdropColor =
+        surfaceStyle == null && islandColor != null && islandColor.a >= 0.999
+        ? islandColor
+        : null;
     if (model.nodes.isEmpty) {
       _lastArchiveDividerLabel = null;
       _dragOffsets.clear();
       _clearActiveDragState();
       _clearActiveFlowTracks();
-      if (_staticEdgesPicture != null) {
-        _retirePicture(_staticEdgesPicture);
-        _staticEdgesPicture = null;
-        _staticEdgesSpec = null;
-      }
+      _staticEdgesCache.clearSpec();
       _lodNodesCache.clearSpec();
       _syncLodTierSilently(_GraphLodTier.widgets);
     }
@@ -3068,35 +3359,75 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         final effectiveOuterHeight = expandCanvas
             ? outerConstraints.maxHeight
             : boundedCanvasHeight;
+        final fadeLen = math.min(24.0, effectiveOuterHeight * 0.45);
 
-        final Widget canvasChild = model.nodes.isEmpty
-            ? Stack(
-                fit: StackFit.expand,
-                children: [
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: RepaintBoundary(
-                        child: CustomPaint(
-                          painter: _DotGridPainter(
-                            camera: _identityMatrix,
-                            fitMatrix: Matrix4.identity(),
-                            dotColor: dotColor,
-                            buffer: _dotGridBuffer,
-                          ),
+        final Widget body = model.nodes.isEmpty
+            ? RepaintBoundary(
+                key: const ValueKey('orchestrator-graph-viewport-boundary'),
+                child: fadeLen >= 4.0
+                    ? EdgeFadeMask(
+                        top: false,
+                        bottom: false,
+                        fadeLength: fadeLen,
+                        fadeOffset: 0,
+                        opaqueBackdropColor: opaqueBackdropColor,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Positioned.fill(
+                              child: IgnorePointer(
+                                child: RepaintBoundary(
+                                  child: CustomPaint(
+                                    painter: _DotGridPainter(
+                                      camera: _identityMatrix,
+                                      fitMatrix: Matrix4.identity(),
+                                      dotColor: dotColor,
+                                      buffer: _dotGridBuffer,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Center(
+                              child: Text(
+                                '暂无协作成员',
+                                style: TextStyle(
+                                  color: AppColors.textFaint,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
+                      )
+                    : Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: RepaintBoundary(
+                                child: CustomPaint(
+                                  painter: _DotGridPainter(
+                                    camera: _identityMatrix,
+                                    fitMatrix: Matrix4.identity(),
+                                    dotColor: dotColor,
+                                    buffer: _dotGridBuffer,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          Center(
+                            child: Text(
+                              '暂无协作成员',
+                              style: TextStyle(
+                                color: AppColors.textFaint,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                  ),
-                  Center(
-                    child: Text(
-                      '暂无协作成员',
-                      style: TextStyle(
-                        color: AppColors.textFaint,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                ],
               )
             : LayoutBuilder(
                 builder: (context, constraints) {
@@ -3120,7 +3451,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                       !layout.rects.containsKey(_draggingNodeCanonical)) {
                     // Dragged card was hidden (e.g. demoted out of activeOnly
                     // scope) without Flutter firing onPanEnd: clear drag state
-                    // before LOD resolution and static edges Picture lookup.
+                    // before LOD resolution and static edges spec lookup.
                     _clearActiveDragState();
                   }
                   _lastViewportSize = viewport;
@@ -3152,9 +3483,12 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                       : null;
                   _lastArchiveDividerLabel = archiveDividerLabel;
 
-                  final staticEdgesPicture = _ensureStaticEdgesPicture(
+                  final staticEdgesSpecVersion = _staticEdgesCache.updateSpec(
+                    layoutToken: _layoutStaticEdgesToken,
                     layout: layout,
-                    archiveDividerLabel: archiveDividerLabel,
+                    excludedDragNode: _draggingNodeCanonical,
+                    sectionDivider: layout.sectionDivider,
+                    sectionDividerLabel: archiveDividerLabel,
                     isDark: isDark,
                     accentColor: accent,
                     edgeColor: edgeBase,
@@ -3165,6 +3499,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                     labelBorderColor: labelBorderColor,
                     labelTextColor: labelTextColor,
                     countFontSize: countFontSize,
+                    dpr: dpr,
                   );
 
                   // Defer LOD visual spec refresh while actively dragging a
@@ -3185,6 +3520,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                           passColor: passColor,
                           warnColor: warnColor,
                           rejectColor: rejectColor,
+                          dpr: dpr,
                         );
 
                   if (hovered != null && !layout.rects.containsKey(hovered)) {
@@ -3196,13 +3532,14 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                   }
 
                   final minUserScale = _minUserScaleFor(layout);
-                  final canToggleOverview =
-                      layout.overviewFitScale < layout.fitScale - 0.03;
                   final showFloatingControls = viewport.width >= 96.0;
                   final showTopScopeToggle =
                       showScopeToggle &&
                       showFloatingControls &&
                       viewport.height >= 64.0;
+                  _zoomHudNotifier.syncDuringBuild(
+                    _computeZoomHudState(_camera.value, layout),
+                  );
 
                   final interactiveViewer = InteractiveViewer(
                     key: _viewportKey,
@@ -3213,6 +3550,8 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                     maxScale: _maxUserScale,
                     panEnabled: true,
                     scaleEnabled: true,
+                    onInteractionStart: _onInteractionStart,
+                    onInteractionEnd: _onInteractionEnd,
                     child: Transform(
                       alignment: Alignment.topLeft,
                       transform: layout.fitMatrix,
@@ -3222,8 +3561,11 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                         child: Stack(
                           clipBehavior: Clip.none,
                           children: [
-                            // 1. Static cached edges + section divider Picture
-                            //    (GPU-transformed on pan/zoom; 0 CPU repaints).
+                            // 1. Static edges & section divider:
+                            //    - In Canvas LOD: pre-baked bounded `ui.Image`
+                            //      GPU texture (1 drawImageRect, 0 repaints).
+                            //    - In Widgets tier: viewport-culled batched
+                            //      Paths (~3-4 drawPath calls, 0 66MB cache).
                             Positioned.fill(
                               child: IgnorePointer(
                                 child: RepaintBoundary(
@@ -3231,12 +3573,14 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                     key: const ValueKey(
                                       'orchestrator-graph-painter',
                                     ),
-                                    isComplex: true,
+                                    isComplex: false,
                                     willChange: false,
                                     painter: _StaticGraphEdgesPainter(
-                                      picture: staticEdgesPicture,
-                                      pictureVersion:
-                                          _staticEdgesPictureVersion,
+                                      repaintListenable:
+                                          _widgetsEdgesRepaintVersion,
+                                      lodTier: _lodTierNotifier,
+                                      cache: _staticEdgesCache,
+                                      specVersion: staticEdgesSpecVersion,
                                     ),
                                   ),
                                 ),
@@ -3246,7 +3590,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                             // 1b. Pure luminous flow pulses along coordinator
                             //     <-> `working` agent curves (isolated
                             //     RepaintBoundary driven only by 30 FPS
-                            //     StepLoop; 0 widget/Picture/layout rebuilds).
+                            //     StepLoop; 0 widget/texture/layout rebuilds).
                             Positioned.fill(
                               child: IgnorePointer(
                                 child: RepaintBoundary(
@@ -3300,8 +3644,8 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                               ),
                             ),
 
-                            // 3. Static cached LOD node cards Picture (0 heavy
-                            //    Flutter widgets mounted in Canvas LOD mode).
+                            // 3. Static cached LOD node cards GPU `ui.Image`
+                            //    (0 heavy Flutter widgets mounted in LOD).
                             Positioned.fill(
                               child: IgnorePointer(
                                 child: RepaintBoundary(
@@ -3309,7 +3653,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                     key: const ValueKey(
                                       'orchestrator-graph-lod-nodes-painter',
                                     ),
-                                    isComplex: true,
+                                    isComplex: false,
                                     willChange: false,
                                     painter: _StaticLodNodesPainter(
                                       lodTier: _lodTierNotifier,
@@ -3438,6 +3782,9 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                                       widget.onTapNode != null,
                                                   onHoverChanged: (hovered) {
                                                     if (hovered) {
+                                                      if (_isInteracting) {
+                                                        return;
+                                                      }
                                                       if (_hoveredNodeNotifier
                                                               .value !=
                                                           node.canonicalId) {
@@ -3467,157 +3814,140 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                     ),
                   );
 
-                  return ClipRect(
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        // Dot-grid backdrop (batched drawRawPoints, auto-fades
-                        // out in low-zoom overview for zero overhead).
-                        Positioned.fill(
-                          child: IgnorePointer(
-                            child: RepaintBoundary(
-                              child: CustomPaint(
-                                painter: _DotGridPainter(
-                                  camera: _camera,
-                                  fitMatrix: layout.fitMatrix,
-                                  dotColor: dotColor,
-                                  buffer: _dotGridBuffer,
-                                ),
+                  final viewportCanvas = Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      // Dot-grid backdrop (batched drawRawPoints, skips below
+                      // 0.40 scale for zero overview overhead).
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: RepaintBoundary(
+                            child: CustomPaint(
+                              painter: _DotGridPainter(
+                                camera: _camera,
+                                fitMatrix: layout.fitMatrix,
+                                dotColor: dotColor,
+                                buffer: _dotGridBuffer,
                               ),
                             ),
                           ),
                         ),
+                      ),
 
-                        // Interactive pan/zoom canvas with LOD spatial hit-test
-                        // wrapper (child InteractiveViewer never rebuilds on
-                        // hover or LOD tier flips).
-                        Listener(
-                          onPointerSignal: (event) {
-                            if (event is PointerScrollEvent &&
-                                (event.kind == PointerDeviceKind.mouse ||
-                                    event.kind == PointerDeviceKind.trackpad) &&
-                                event.scrollDelta.dy != 0 &&
-                                event.buttons == 0) {
-                              final keys =
-                                  HardwareKeyboard.instance.logicalKeysPressed;
-                              final modHeld =
-                                  keys.contains(
-                                    LogicalKeyboardKey.controlLeft,
-                                  ) ||
-                                  keys.contains(
-                                    LogicalKeyboardKey.controlRight,
-                                  ) ||
-                                  keys.contains(LogicalKeyboardKey.metaLeft) ||
-                                  keys.contains(LogicalKeyboardKey.metaRight);
-                              if (modHeld) {
-                                _zoomBy(event.scrollDelta.dy > 0 ? 0.92 : 1.08);
-                              }
-                            }
+                      // Interactive pan/zoom canvas with LOD spatial hit-test
+                      // wrapper (child InteractiveViewer already clips with
+                      // Clip.hardEdge and never rebuilds on hover or LOD flip).
+                      Listener(
+                        onPointerSignal: _onViewportPointerSignal,
+                        child: ListenableBuilder(
+                          listenable: _canvasHitTestRepaint,
+                          builder: (context, child) {
+                            final inLod =
+                                _lodTierNotifier.value != _GraphLodTier.widgets;
+                            final hoveredId = _hoveredNodeNotifier.value;
+                            final clickableHit =
+                                inLod &&
+                                hoveredId != null &&
+                                hoveredId != 'coordinator' &&
+                                widget.onTapNode != null;
+                            return MouseRegion(
+                              cursor: clickableHit
+                                  ? SystemMouseCursors.click
+                                  : MouseCursor.defer,
+                              onHover: inLod ? _onLodCanvasHover : null,
+                              onExit: inLod ? (_) => _onLodCanvasExit() : null,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.translucent,
+                                onTapUp: inLod ? _onLodCanvasTapUp : null,
+                                child: child,
+                              ),
+                            );
                           },
-                          child: ListenableBuilder(
-                            listenable: _canvasHitTestRepaint,
-                            builder: (context, child) {
-                              final inLod =
-                                  _lodTierNotifier.value !=
-                                  _GraphLodTier.widgets;
-                              final hoveredId = _hoveredNodeNotifier.value;
-                              final clickableHit =
-                                  inLod &&
-                                  hoveredId != null &&
-                                  hoveredId != 'coordinator' &&
-                                  widget.onTapNode != null;
-                              return MouseRegion(
-                                cursor: clickableHit
-                                    ? SystemMouseCursors.click
-                                    : MouseCursor.defer,
-                                onHover: inLod ? _onLodCanvasHover : null,
-                                onExit: inLod
-                                    ? (_) => _onLodCanvasExit()
-                                    : null,
-                                child: GestureDetector(
-                                  behavior: HitTestBehavior.translucent,
-                                  onTapUp: inLod ? _onLodCanvasTapUp : null,
-                                  child: child,
-                                ),
-                              );
-                            },
-                            child: interactiveViewer,
+                          child: interactiveViewer,
+                        ),
+                      ),
+                    ],
+                  );
+
+                  final innerFadeLen = math.min(24.0, vh * 0.45);
+                  final maskedCanvas = innerFadeLen >= 4.0
+                      ? EdgeFadeMask(
+                          top: false,
+                          bottom: false,
+                          edges: () => _computeEdgeFade(innerFadeLen),
+                          repaint: _camera,
+                          fadeLength: innerFadeLen,
+                          fadeOffset: 0,
+                          opaqueBackdropColor: opaqueBackdropColor,
+                          child: viewportCanvas,
+                        )
+                      : viewportCanvas;
+
+                  return Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      // Viewport-sized RepaintBoundary traps 120Hz scroll/zoom
+                      // and EdgeFadeMask repaints from propagating to the side
+                      // panel, Island, or root window shell.
+                      Positioned.fill(
+                        child: RepaintBoundary(
+                          key: const ValueKey(
+                            'orchestrator-graph-viewport-boundary',
+                          ),
+                          child: maskedCanvas,
+                        ),
+                      ),
+
+                      // Compact glass top-left scope pill (`Active N` / `All M`)
+                      // hosted OUTSIDE EdgeFadeMask so top fade never dims it.
+                      if (showTopScopeToggle)
+                        Positioned(
+                          left: 12,
+                          top: 14,
+                          child: _CanvasScopeToggle(
+                            activeOnly: activeOnly,
+                            activeLabel: l10n.orchestratorGraphScopeActive,
+                            allLabel: l10n.orchestratorGraphScopeAll,
+                            activeCount: model.activeWorkerCount,
+                            totalCount: totalWorkerCount,
+                            onSelect: _setActiveOnly,
                           ),
                         ),
 
-                        // Compact glass top-right scope pill (`Active N` / `All M`)
-                        // shown only when both active and historical agents exist.
-                        if (showTopScopeToggle)
-                          Positioned(
-                            top: 8,
-                            right: 10,
-                            child: _CanvasScopeToggle(
-                              activeOnly: activeOnly,
-                              activeLabel: l10n.orchestratorGraphScopeActive,
-                              allLabel: l10n.orchestratorGraphScopeAll,
-                              activeCount: model.activeWorkerCount,
-                              totalCount: totalWorkerCount,
-                              onSelect: _setActiveOnly,
-                            ),
+                      // Bottom-right zoom, overview fit & reset HUD hosted
+                      // OUTSIDE EdgeFadeMask with deduplicated ValueNotifier
+                      // (0 rebuilds during pure panning).
+                      if (showFloatingControls)
+                        Positioned(
+                          right: 10,
+                          bottom: 6,
+                          child: ListenableBuilder(
+                            listenable: _zoomHudNotifier,
+                            builder: (context, _) {
+                              final hud = _zoomHudNotifier.value;
+                              return _CanvasZoomControls(
+                                percent: hud.percent,
+                                showOverviewFit: hud.showOverviewFit,
+                                inOverview: hud.inOverview,
+                                overviewLabel: l10n.orchestratorGraphOverview,
+                                focusLabel: l10n.orchestratorGraphFocus,
+                                resetLabel: l10n.orchestratorGraphReset,
+                                showReset: hud.showReset,
+                                onToggleOverview: () =>
+                                    _toggleOverviewFit(layout),
+                                onReset: _resetView,
+                              );
+                            },
                           ),
-
-                        // Bottom-right unobtrusive zoom, overview fit & reset controls.
-                        if (showFloatingControls)
-                          Positioned(
-                            right: 10,
-                            bottom: 6,
-                            child: ValueListenableBuilder<Matrix4>(
-                              valueListenable: _camera,
-                              builder: (context, cam, _) {
-                                final userScale = cam.getMaxScaleOnAxis();
-                                final effectiveScale =
-                                    (layout.fitScale * userScale).clamp(
-                                      0.12,
-                                      3.0,
-                                    );
-                                final isDefaultCamera =
-                                    _dragOffsets.isEmpty &&
-                                    (userScale - 1.0).abs() < 0.01 &&
-                                    cam.storage[12].abs() < 0.5 &&
-                                    cam.storage[13].abs() < 0.5;
-                                final inOverview =
-                                    canToggleOverview &&
-                                    _isNearOverviewCamera(cam, layout);
-                                return _CanvasZoomControls(
-                                  scale: effectiveScale,
-                                  showOverviewFit: canToggleOverview,
-                                  inOverview: inOverview,
-                                  overviewLabel: l10n.orchestratorGraphOverview,
-                                  focusLabel: l10n.orchestratorGraphFocus,
-                                  resetLabel: l10n.orchestratorGraphReset,
-                                  showReset: !isDefaultCamera,
-                                  onToggleOverview: () =>
-                                      _toggleOverviewFit(layout),
-                                  onReset: _resetView,
-                                );
-                              },
-                            ),
-                          ),
-                      ],
-                    ),
+                        ),
+                    ],
                   );
                 },
               );
 
-        final fadeLen = math.min(24.0, effectiveOuterHeight * 0.45);
-        final maskedCanvas = fadeLen >= 4.0
-            ? EdgeFadeMask(
-                top: true,
-                bottom: false,
-                fadeLength: fadeLen,
-                fadeOffset: 0,
-                child: canvasChild,
-              )
-            : canvasChild;
-
         return expandCanvas
-            ? SizedBox.expand(child: maskedCanvas)
-            : SizedBox(height: boundedCanvasHeight, child: maskedCanvas);
+            ? SizedBox.expand(child: body)
+            : SizedBox(height: boundedCanvasHeight, child: body);
       },
     );
   }
@@ -3951,6 +4281,8 @@ class _GraphLayout {
     required this.visibleEdges,
     required this.visibleEdgeIndicesByNode,
     required this.sceneSize,
+    required this.visualMinY,
+    required this.edgesWorldBounds,
     required this.fitMatrix,
     required this.fitScale,
     required this.overviewFitMatrix,
@@ -3968,6 +4300,8 @@ class _GraphLayout {
   final List<_GraphEdgeData> visibleEdges;
   final Map<String, List<int>> visibleEdgeIndicesByNode;
   final Size sceneSize;
+  final double visualMinY;
+  final Rect edgesWorldBounds;
   final Matrix4 fitMatrix;
   final double fitScale;
   final Matrix4 overviewFitMatrix;
@@ -4407,8 +4741,8 @@ class _DotGridPainter extends CustomPainter {
     required this.buffer,
   }) : super(repaint: camera);
 
-  static const double _fadeOutMinScale = 0.25;
-  static const double _fadeInFullScale = 0.45;
+  static const double _fadeOutMinScale = 0.40;
+  static const double _fadeInFullScale = 0.60;
   static const int _maxDotsPerFrame = 900;
 
   final ValueListenable<Matrix4> camera;
@@ -4421,8 +4755,8 @@ class _DotGridPainter extends CustomPainter {
     if (size.width <= 0 || size.height <= 0) return;
     final matrix = camera.value * fitMatrix;
     final scale = matrix.getMaxScaleOnAxis().clamp(0.10, 4.0);
-    // Fade out and skip dot grid in far overview mode where hundreds of nodes
-    // already supply spatial rhythm and tiny dots only waste GPU work.
+    // Fade out and skip dot grid in low-zoom overview mode where hundreds of
+    // nodes already supply spatial rhythm and dots waste GPU work.
     if (scale <= _fadeOutMinScale) return;
 
     final fade =
@@ -4439,6 +4773,7 @@ class _DotGridPainter extends CustomPainter {
       step *= 2;
     }
 
+    final r = (1.05 * math.sqrt(scale)).clamp(0.85, 1.45);
     final tx = matrix.storage[12];
     final ty = matrix.storage[13];
     final startX = ((tx % step) + step) % step;
@@ -4449,10 +4784,14 @@ class _DotGridPainter extends CustomPainter {
     final maxPoints = cols * rows;
     if (maxPoints <= 0) return;
 
+    final maxX = size.width - r;
+    final maxY = size.height - r;
     final coords = buffer.ensureCapacity(maxPoints * 2);
     var offset = 0;
-    for (var x = startX; x < size.width; x += step) {
-      for (var y = startY; y < size.height; y += step) {
+    for (var x = startX; x <= maxX; x += step) {
+      if (x < r) continue;
+      for (var y = startY; y <= maxY; y += step) {
+        if (y < r) continue;
         if (offset + 2 > coords.length) break;
         coords[offset++] = x;
         coords[offset++] = y;
@@ -4460,7 +4799,6 @@ class _DotGridPainter extends CustomPainter {
     }
     if (offset == 0) return;
 
-    final r = (1.05 * math.sqrt(scale)).clamp(0.85, 1.45);
     buffer.paint
       ..color = dotColor.withValues(alpha: dotColor.a * fade)
       ..strokeWidth = r * 2.0;
@@ -4476,6 +4814,111 @@ class _DotGridPainter extends CustomPainter {
       !identical(old.camera, camera) ||
       old.fitMatrix != fitMatrix ||
       old.dotColor != dotColor;
+}
+
+/// Bounded offscreen GPU texture (`ui.Image`) with safe `ui.Picture` fallback
+/// mapped to exact scene coordinates [worldBounds].
+final class _CachedRasterLayer {
+  const _CachedRasterLayer.image({
+    required ui.Image this.image,
+    required this.worldBounds,
+  }) : picture = null;
+
+  const _CachedRasterLayer.picture({
+    required ui.Picture this.picture,
+    required this.worldBounds,
+  }) : image = null;
+
+  final ui.Image? image;
+  final ui.Picture? picture;
+  final Rect worldBounds;
+
+  bool get isRasterImage => image != null;
+
+  Size? get imageSize => image != null
+      ? Size(image!.width.toDouble(), image!.height.toDouble())
+      : null;
+
+  void paint(Canvas canvas, Paint imagePaint) {
+    final img = image;
+    if (img != null) {
+      canvas.drawImageRect(
+        img,
+        Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
+        worldBounds,
+        imagePaint,
+      );
+      return;
+    }
+    final pic = picture;
+    if (pic != null) {
+      canvas.drawPicture(pic);
+    }
+  }
+
+  void dispose() {
+    image?.dispose();
+    picture?.dispose();
+  }
+}
+
+({int width, int height}) _computeRasterSize({
+  required Size worldSize,
+  required double targetScale,
+  required int maxLongEdge,
+}) {
+  final w = math.max(1.0, worldSize.width);
+  final h = math.max(1.0, worldSize.height);
+  var scale = targetScale.clamp(0.1, 4.0);
+  final longEdge = math.max(w, h);
+  if (longEdge * scale > maxLongEdge) {
+    scale = maxLongEdge / longEdge;
+  }
+  final texW = (w * scale).ceil().clamp(1, maxLongEdge);
+  final texH = (h * scale).ceil().clamp(1, maxLongEdge);
+  return (width: texW, height: texH);
+}
+
+_CachedRasterLayer _bakeRasterLayer({
+  required Rect worldBounds,
+  required double targetScale,
+  required int maxLongEdge,
+  required void Function(Canvas canvas) paintInScene,
+}) {
+  final safeBounds = Rect.fromLTWH(
+    worldBounds.left,
+    worldBounds.top,
+    math.max(1.0, worldBounds.width),
+    math.max(1.0, worldBounds.height),
+  );
+  final (:width, :height) = _computeRasterSize(
+    worldSize: safeBounds.size,
+    targetScale: targetScale,
+    maxLongEdge: maxLongEdge,
+  );
+  try {
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.scale(width / safeBounds.width, height / safeBounds.height);
+    canvas.translate(-safeBounds.left, -safeBounds.top);
+    paintInScene(canvas);
+    final pic = recorder.endRecording();
+    final ui.Image img;
+    try {
+      img = pic.toImageSync(width, height);
+    } finally {
+      pic.dispose();
+    }
+    return _CachedRasterLayer.image(image: img, worldBounds: safeBounds);
+  } catch (_) {
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    paintInScene(canvas);
+    return _CachedRasterLayer.picture(
+      picture: recorder.endRecording(),
+      worldBounds: safeBounds,
+    );
+  }
 }
 
 @immutable
@@ -4495,6 +4938,7 @@ class _StaticEdgesPictureSpec {
     required this.labelBorderColor,
     required this.labelTextColor,
     required this.countFontSize,
+    required this.dprBucket,
   });
 
   final int layoutToken;
@@ -4511,6 +4955,7 @@ class _StaticEdgesPictureSpec {
   final Color labelBorderColor;
   final Color labelTextColor;
   final double countFontSize;
+  final int dprBucket;
 
   @override
   bool operator ==(Object other) =>
@@ -4529,7 +4974,8 @@ class _StaticEdgesPictureSpec {
           other.labelBgColor == labelBgColor &&
           other.labelBorderColor == labelBorderColor &&
           other.labelTextColor == labelTextColor &&
-          other.countFontSize == countFontSize;
+          other.countFontSize == countFontSize &&
+          other.dprBucket == dprBucket;
 
   @override
   int get hashCode => Object.hash(
@@ -4547,6 +4993,7 @@ class _StaticEdgesPictureSpec {
     labelBorderColor,
     labelTextColor,
     countFontSize,
+    dprBucket,
   );
 }
 
@@ -4729,7 +5176,11 @@ void _paintSinglePreparedEdge({
   }
 }
 
-void _paintStaticEdgesLayer({
+/// Paints static edges & section divider, batching curves + arrowheads that
+/// share `(color, quantizedStrokeWidth)` into ~3–4 aggregate `Path` calls
+/// instead of 600+ individual `drawPath` calls. When [visibleRect] is given
+/// (`widgets` tier), culls edges outside the viewport via `pe.bounds`.
+({int drawnEdges, int drawCalls}) _paintStaticEdgesLayer({
   required Canvas canvas,
   required List<_PreparedEdge> preparedEdges,
   required String? excludedDragNode,
@@ -4746,10 +5197,17 @@ void _paintStaticEdgesLayer({
   required Color labelTextColor,
   required _EdgeCountTextCache textCache,
   required double countFontSize,
+  Rect? visibleRect,
 }) {
   if (sectionDivider case final div?) {
     final label = sectionDividerLabel;
-    if (label != null && label.isNotEmpty) {
+    final divVisible =
+        visibleRect == null ||
+        (div.y + 16.0 >= visibleRect.top &&
+            div.y - 16.0 <= visibleRect.bottom &&
+            div.right >= visibleRect.left &&
+            div.left <= visibleRect.right);
+    if (divVisible && label != null && label.isNotEmpty) {
       _paintSectionDividerOnCanvas(
         canvas,
         div,
@@ -4762,7 +5220,7 @@ void _paintStaticEdgesLayer({
     }
   }
 
-  if (preparedEdges.isEmpty) return;
+  if (preparedEdges.isEmpty) return (drawnEdges: 0, drawCalls: 0);
 
   final totalEdges = preparedEdges.length;
   final denseGraph = totalEdges > 48;
@@ -4786,10 +5244,6 @@ void _paintStaticEdgesLayer({
     ..strokeCap = StrokeCap.round
     ..strokeJoin = StrokeJoin.round
     ..isAntiAlias = true;
-  final glowPaint = Paint()
-    ..style = PaintingStyle.stroke
-    ..strokeCap = StrokeCap.round
-    ..isAntiAlias = true;
   final portFillPaint = Paint()..color = portFillColor;
   final portStrokePaint = Paint()
     ..style = PaintingStyle.stroke
@@ -4800,6 +5254,106 @@ void _paintStaticEdgesLayer({
     ..style = PaintingStyle.stroke
     ..strokeWidth = 0.85;
 
+  var drawnEdges = 0;
+  var drawCalls = 0;
+
+  void paintPass(List<_PreparedEdge> passEdges, {required bool activeBoost}) {
+    if (passEdges.isEmpty) return;
+    final buckets = <(int, int), ({Path path, Color color, double width})>{};
+    final ports = <({_PreparedEdge pe, Color color, double alpha})>[];
+    final pills = <_PreparedEdge>[];
+
+    for (final pe in passEdges) {
+      final edge = pe.edge;
+      if (!activeBoost &&
+          veryDenseGraph &&
+          !pe.isPeerEdge &&
+          pe.distance > 1100.0 &&
+          edge.directCount <= 1) {
+        continue;
+      }
+
+      final double strokeWidth;
+      final Color baseHue;
+      final double alpha;
+      if (activeBoost) {
+        strokeWidth = denseGraph ? pe.baseWeight + 0.15 : pe.baseWeight;
+        baseHue = denseGraph ? accentColor : edgeColor;
+        alpha = pe.dashedOnly
+            ? (denseGraph ? 0.36 : (isDark ? 0.34 : 0.36))
+            : (denseGraph ? (isDark ? 0.58 : 0.56) : (isDark ? 0.48 : 0.50));
+      } else {
+        strokeWidth = math.max(0.75, pe.baseWeight * bgStrokeScale);
+        baseHue = edgeColor;
+        alpha = pe.dashedOnly ? bgAlpha * 0.72 : bgAlpha;
+      }
+
+      final color = baseHue.withValues(alpha: alpha);
+      final quantizedWidth = (strokeWidth * 4.0).round();
+      final bucketWidth = quantizedWidth / 4.0;
+      final key = (color.toARGB32(), quantizedWidth);
+      final bucket = buckets.putIfAbsent(
+        key,
+        () => (path: Path(), color: color, width: bucketWidth),
+      );
+      final drawPath = pe.dashedOnly ? pe.dashedPath : pe.solidPath;
+      bucket.path.addPath(drawPath, Offset.zero);
+
+      final drawArrow = activeBoost || !veryDenseGraph || pe.isPeerEdge;
+      if (drawArrow) {
+        final headLen = veryDenseGraph && !activeBoost ? 4.2 : 5.4;
+        bucket.path.addPath(pe.arrowPathFor(headLen), Offset.zero);
+      }
+
+      drawnEdges += 1;
+
+      if (activeBoost || !denseGraph) {
+        ports.add((pe: pe, color: color, alpha: alpha));
+      }
+      if (edge.totalCount > 1 && (!denseGraph || activeBoost)) {
+        pills.add(pe);
+      }
+    }
+
+    for (final bucket in buckets.values) {
+      edgePaint
+        ..color = bucket.color
+        ..strokeWidth = bucket.width;
+      canvas.drawPath(bucket.path, edgePaint);
+      drawCalls += 1;
+    }
+
+    for (final port in ports) {
+      const portRadius = 2.8;
+      final portColor = port.color.withValues(
+        alpha: math.min(0.75, port.alpha + 0.14),
+      );
+      canvas.drawCircle(port.pe.sourceAnchor, portRadius, portFillPaint);
+      portStrokePaint.color = portColor;
+      canvas.drawCircle(port.pe.sourceAnchor, portRadius, portStrokePaint);
+      canvas.drawCircle(port.pe.targetAnchor, portRadius, portFillPaint);
+      canvas.drawCircle(port.pe.targetAnchor, portRadius, portStrokePaint);
+    }
+
+    for (final pe in pills) {
+      _drawEdgeCountLabelOnCanvas(
+        canvas,
+        pe.mid,
+        '${pe.edge.totalCount}',
+        highlightColor: activeBoost && denseGraph ? accentColor : null,
+        dimmed: false,
+        labelBgColor: labelBgColor,
+        labelBorderColor: labelBorderColor,
+        labelTextColor: labelTextColor,
+        countFontSize: countFontSize,
+        textCache: textCache,
+        fillPaint: pillFillPaint,
+        borderPaint: pillBorderPaint,
+      );
+    }
+  }
+
+  final bgEdges = <_PreparedEdge>[];
   final activeEdges = <_PreparedEdge>[];
   for (final pe in preparedEdges) {
     if (excludedDragNode != null &&
@@ -4807,90 +5361,239 @@ void _paintStaticEdgesLayer({
             pe.edge.toCanonical == excludedDragNode)) {
       continue;
     }
+    if (visibleRect != null && !pe.bounds.overlaps(visibleRect)) {
+      continue;
+    }
     if (denseGraph && pe.dashedOnly && !pe.touchesActive) {
       continue;
     }
     if (pe.touchesActive) {
       activeEdges.add(pe);
-      continue;
+    } else {
+      bgEdges.add(pe);
     }
-    _paintSinglePreparedEdge(
-      canvas: canvas,
-      pe: pe,
-      highlighted: false,
-      activeBoost: false,
-      denseGraph: denseGraph,
-      veryDenseGraph: veryDenseGraph,
-      bgAlpha: bgAlpha,
-      bgStrokeScale: bgStrokeScale,
-      isDark: isDark,
-      accentColor: accentColor,
-      edgeColor: edgeColor,
-      labelBgColor: labelBgColor,
-      labelBorderColor: labelBorderColor,
-      labelTextColor: labelTextColor,
-      countFontSize: countFontSize,
-      textCache: textCache,
-      edgePaint: edgePaint,
-      glowPaint: glowPaint,
-      portFillPaint: portFillPaint,
-      portStrokePaint: portStrokePaint,
-      pillFillPaint: pillFillPaint,
-      pillBorderPaint: pillBorderPaint,
-    );
   }
 
-  for (final pe in activeEdges) {
-    _paintSinglePreparedEdge(
-      canvas: canvas,
-      pe: pe,
-      highlighted: false,
-      activeBoost: true,
-      denseGraph: denseGraph,
-      veryDenseGraph: veryDenseGraph,
-      bgAlpha: bgAlpha,
-      bgStrokeScale: bgStrokeScale,
+  paintPass(bgEdges, activeBoost: false);
+  paintPass(activeEdges, activeBoost: true);
+  return (drawnEdges: drawnEdges, drawCalls: drawCalls);
+}
+
+/// Manages the lazily-baked bounded GPU `ui.Image` for static edges in Canvas
+/// LOD mode and viewport-culled batched `Path` painting in near-view `widgets`
+/// mode (eliminating 66 MB full-world Skia RasterCache thrash at 85% scale).
+final class _StaticEdgesRasterCache {
+  _StaticEdgesRasterCache({
+    required this.textCache,
+    required this.cameraProvider,
+    required this.viewportProvider,
+    required this.onRetireLayer,
+    required this.onRasterBuilt,
+  });
+
+  static const int _maxLongEdgePx = 2048;
+
+  final _EdgeCountTextCache textCache;
+  final Matrix4 Function() cameraProvider;
+  final Size Function() viewportProvider;
+  final void Function(_CachedRasterLayer?) onRetireLayer;
+  final VoidCallback onRasterBuilt;
+
+  _StaticEdgesPictureSpec? _spec;
+  _GraphLayout? _layout;
+  double _dpr = 1.0;
+  _CachedRasterLayer? _rasterLayer;
+  int _specVersion = 0;
+  int _lastWidgetsDrawnEdgeCount = 0;
+  int _lastWidgetsEdgeDrawCallCount = 0;
+
+  bool get hasRaster => _rasterLayer != null;
+  bool get hasRasterImage => _rasterLayer?.isRasterImage ?? false;
+  Size? get rasterImageSize => _rasterLayer?.imageSize;
+  int get lastWidgetsDrawnEdgeCount => _lastWidgetsDrawnEdgeCount;
+  int get lastWidgetsEdgeDrawCallCount => _lastWidgetsEdgeDrawCallCount;
+
+  void clearSpec() {
+    if (_spec == null && _rasterLayer == null) return;
+    _spec = null;
+    _layout = null;
+    releaseRaster();
+    _specVersion += 1;
+  }
+
+  void releaseRaster() {
+    if (_rasterLayer != null) {
+      onRetireLayer(_rasterLayer);
+      _rasterLayer = null;
+    }
+  }
+
+  void disposeImmediate() {
+    _rasterLayer?.dispose();
+    _rasterLayer = null;
+    _spec = null;
+    _layout = null;
+  }
+
+  int updateSpec({
+    required int layoutToken,
+    required _GraphLayout layout,
+    required String? excludedDragNode,
+    required _SectionDivider? sectionDivider,
+    required String? sectionDividerLabel,
+    required bool isDark,
+    required Color accentColor,
+    required Color edgeColor,
+    required Color portFillColor,
+    required Color dividerColor,
+    required Color dividerTextColor,
+    required Color labelBgColor,
+    required Color labelBorderColor,
+    required Color labelTextColor,
+    required double countFontSize,
+    required double dpr,
+  }) {
+    final nextSpec = _StaticEdgesPictureSpec(
+      layoutToken: layoutToken,
+      excludedDragNode: excludedDragNode,
+      sectionDivider: sectionDivider,
+      sectionDividerLabel: sectionDividerLabel,
       isDark: isDark,
       accentColor: accentColor,
       edgeColor: edgeColor,
+      portFillColor: portFillColor,
+      dividerColor: dividerColor,
+      dividerTextColor: dividerTextColor,
       labelBgColor: labelBgColor,
       labelBorderColor: labelBorderColor,
       labelTextColor: labelTextColor,
       countFontSize: countFontSize,
-      textCache: textCache,
-      edgePaint: edgePaint,
-      glowPaint: glowPaint,
-      portFillPaint: portFillPaint,
-      portStrokePaint: portStrokePaint,
-      pillFillPaint: pillFillPaint,
-      pillBorderPaint: pillBorderPaint,
+      dprBucket: (dpr * 100).round(),
     );
+    _layout = layout;
+    _dpr = dpr;
+    if (_spec == nextSpec) {
+      return _specVersion;
+    }
+    releaseRaster();
+    _spec = nextSpec;
+    _specVersion += 1;
+    return _specVersion;
+  }
+
+  _CachedRasterLayer? ensureBuilt() {
+    final existing = _rasterLayer;
+    if (existing != null) return existing;
+    final spec = _spec;
+    final layout = _layout;
+    if (spec == null || layout == null) return null;
+    final built = _bakeRasterLayer(
+      worldBounds: layout.edgesWorldBounds,
+      targetScale: 0.56 * _dpr,
+      maxLongEdge: _maxLongEdgePx,
+      paintInScene: (canvas) {
+        _paintStaticEdgesLayer(
+          canvas: canvas,
+          preparedEdges: layout.preparedEdges,
+          excludedDragNode: spec.excludedDragNode,
+          sectionDivider: spec.sectionDivider,
+          sectionDividerLabel: spec.sectionDividerLabel,
+          isDark: spec.isDark,
+          accentColor: spec.accentColor,
+          edgeColor: spec.edgeColor,
+          portFillColor: spec.portFillColor,
+          dividerColor: spec.dividerColor,
+          dividerTextColor: spec.dividerTextColor,
+          labelBgColor: spec.labelBgColor,
+          labelBorderColor: spec.labelBorderColor,
+          labelTextColor: spec.labelTextColor,
+          textCache: textCache,
+          countFontSize: spec.countFontSize,
+        );
+      },
+    );
+    _rasterLayer = built;
+    onRasterBuilt();
+    return built;
+  }
+
+  void paintWidgetsViewportEdges(Canvas canvas) {
+    final spec = _spec;
+    final layout = _layout;
+    if (spec == null || layout == null) {
+      _lastWidgetsDrawnEdgeCount = 0;
+      _lastWidgetsEdgeDrawCallCount = 0;
+      return;
+    }
+    final viewport = viewportProvider();
+    final visRect = viewport != Size.zero
+        ? _computeVisibleSceneRect(
+            cameraProvider(),
+            layout.fitMatrix,
+            viewport,
+          )?.inflate(32.0)
+        : null;
+    final stats = _paintStaticEdgesLayer(
+      canvas: canvas,
+      preparedEdges: layout.preparedEdges,
+      excludedDragNode: spec.excludedDragNode,
+      sectionDivider: spec.sectionDivider,
+      sectionDividerLabel: spec.sectionDividerLabel,
+      isDark: spec.isDark,
+      accentColor: spec.accentColor,
+      edgeColor: spec.edgeColor,
+      portFillColor: spec.portFillColor,
+      dividerColor: spec.dividerColor,
+      dividerTextColor: spec.dividerTextColor,
+      labelBgColor: spec.labelBgColor,
+      labelBorderColor: spec.labelBorderColor,
+      labelTextColor: spec.labelTextColor,
+      textCache: textCache,
+      countFontSize: spec.countFontSize,
+      visibleRect: visRect,
+    );
+    _lastWidgetsDrawnEdgeCount = stats.drawnEdges;
+    _lastWidgetsEdgeDrawCallCount = stats.drawCalls;
   }
 }
 
-/// Replays the cached static edges & section divider `ui.Picture` inside the
-/// `InteractiveViewer` scene. Never listens to camera transforms or hover so
-/// panning and zooming execute purely via GPU matrix transforms.
+/// Paints static edges & section divider:
+/// - Canvas LOD: replays a single pre-baked GPU `ui.Image` quad (0 Dart paint
+///   calls during 120Hz pan/zoom).
+/// - Widgets tier: draws only viewport-visible edges via batched aggregate
+///   `Path`s (~3–4 `drawPath` calls).
 class _StaticGraphEdgesPainter extends CustomPainter {
   const _StaticGraphEdgesPainter({
-    required this.picture,
-    required this.pictureVersion,
-  });
+    required this.repaintListenable,
+    required this.lodTier,
+    required this.cache,
+    required this.specVersion,
+  }) : super(repaint: repaintListenable);
 
-  final ui.Picture picture;
-  final int pictureVersion;
+  final Listenable repaintListenable;
+  final ValueListenable<_GraphLodTier> lodTier;
+  final _StaticEdgesRasterCache cache;
+  final int specVersion;
+
+  static final Paint _imagePaint = Paint()..filterQuality = FilterQuality.low;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.width <= 0 || size.height <= 0) return;
-    canvas.drawPicture(picture);
+    if (lodTier.value != _GraphLodTier.widgets) {
+      cache.ensureBuilt()?.paint(canvas, _imagePaint);
+      return;
+    }
+    cache.paintWidgetsViewportEdges(canvas);
   }
 
   @override
   bool shouldRepaint(covariant _StaticGraphEdgesPainter oldDelegate) {
     if (identical(oldDelegate, this)) return false;
-    return !identical(oldDelegate.picture, picture) ||
-        oldDelegate.pictureVersion != pictureVersion;
+    return !identical(oldDelegate.repaintListenable, repaintListenable) ||
+        !identical(oldDelegate.lodTier, lodTier) ||
+        !identical(oldDelegate.cache, cache) ||
+        oldDelegate.specVersion != specVersion;
   }
 }
 
@@ -5327,6 +6030,8 @@ class _LodNodeVisualEntry {
     required this.hasFailure,
     required this.failureIsQuota,
     required this.dimAsArchived,
+    required this.agent,
+    required this.model,
     required this.kernelDotColor,
   });
 
@@ -5340,12 +6045,16 @@ class _LodNodeVisualEntry {
   final bool hasFailure;
   final bool failureIsQuota;
   final bool dimAsArchived;
+  final String? agent;
+  final String? model;
   final Color kernelDotColor;
 }
 
 class _LodNodesVisualSpec {
   const _LodNodesVisualSpec({
+    required this.sourceModel,
     required this.geometryToken,
+    required this.coordinatorStreaming,
     required this.isDark,
     required this.fillColor,
     required this.textColor,
@@ -5355,11 +6064,18 @@ class _LodNodesVisualSpec {
     required this.warnColor,
     required this.rejectColor,
     required this.hasActiveAndHistorical,
+    required this.dpr,
+    required this.dprBucket,
+    required this.overviewFitScale,
+    required this.overviewFitScaleBucket,
+    required this.worldBounds,
     required this.entries,
     required this.entryByCanonical,
   });
 
+  final _GraphModel sourceModel;
   final int geometryToken;
+  final bool coordinatorStreaming;
   final bool isDark;
   final Color fillColor;
   final Color textColor;
@@ -5369,11 +6085,17 @@ class _LodNodesVisualSpec {
   final Color warnColor;
   final Color rejectColor;
   final bool hasActiveAndHistorical;
+  final double dpr;
+  final int dprBucket;
+  final double overviewFitScale;
+  final int overviewFitScaleBucket;
+  final Rect worldBounds;
   final List<_LodNodeVisualEntry> entries;
   final Map<String, _LodNodeVisualEntry> entryByCanonical;
 
-  /// Zero-allocation structural & visual equality check so live streaming
-  /// activity/step ticks never invalidate cached LOD `ui.Picture`s.
+  /// O(1) `identical(sourceModel, model)` fast path + zero-`.toLowerCase()`
+  /// structural/visual equality check so coordinator token streaming and live
+  /// worker ticks never invalidate cached LOD GPU textures or scan strings.
   bool matches({
     required int geometryToken,
     required _GraphLayout layout,
@@ -5387,6 +6109,8 @@ class _LodNodesVisualSpec {
     required Color passColor,
     required Color warnColor,
     required Color rejectColor,
+    required int dprBucket,
+    required int overviewFitScaleBucket,
   }) {
     if (this.geometryToken != geometryToken ||
         this.isDark != isDark ||
@@ -5398,8 +6122,16 @@ class _LodNodesVisualSpec {
         this.warnColor != warnColor ||
         this.rejectColor != rejectColor ||
         hasActiveAndHistorical != layout.hasActiveAndHistorical ||
+        this.dprBucket != dprBucket ||
+        this.overviewFitScaleBucket != overviewFitScaleBucket ||
         entries.length != layout.rects.length) {
       return false;
+    }
+    // O(1) fast path when the model reference & coordinator streaming flag
+    // did not change (e.g. coordinator token streaming rebuilds).
+    if (identical(sourceModel, model) &&
+        this.coordinatorStreaming == coordinatorStreaming) {
+      return true;
     }
     for (var i = 0; i < entries.length; i++) {
       final e = entries[i];
@@ -5431,13 +6163,6 @@ class _LodNodesVisualSpec {
           layout.hasActiveAndHistorical &&
           !node.isCoordinator &&
           !node.isActiveTier;
-      final kernelDotColor = _lodKernelDotColor(
-        isCoordinator: node.isCoordinator,
-        agent: member?.agent,
-        model: member?.model,
-        accentColor: accentColor,
-        mutedColor: mutedColor,
-      );
       if (e.displayName != node.displayName ||
           e.isCoordinator != node.isCoordinator ||
           e.killed != killed ||
@@ -5445,65 +6170,102 @@ class _LodNodesVisualSpec {
           e.isDone != isDone ||
           e.hasFailure != hasFailure ||
           e.failureIsQuota != failureIsQuota ||
-          e.dimAsArchived != dimAsArchived ||
-          e.kernelDotColor != kernelDotColor) {
+          e.dimAsArchived != dimAsArchived) {
         return false;
+      }
+      final nextAgent = member?.agent;
+      final nextModel = member?.model;
+      if (nextAgent != e.agent || nextModel != e.model) {
+        final kernelDotColor = _lodKernelDotColor(
+          isCoordinator: node.isCoordinator,
+          agent: nextAgent,
+          model: nextModel,
+          accentColor: accentColor,
+          mutedColor: mutedColor,
+        );
+        if (e.kernelDotColor != kernelDotColor) return false;
       }
     }
     return true;
   }
 }
 
-/// Manages lazily built, dual-tier cached `ui.Picture`s (`micro` for <16px
-/// on-screen card height and `detail` for >=16px) for Canvas LOD node rendering.
-/// Both tiers are recorded once per visual spec and retired safely post-frame.
-final class _LodNodesPictureCache {
-  _LodNodesPictureCache({
-    required this.onRetirePicture,
-    required this.onPictureBuilt,
+/// Manages lazily built, dual-tier bounded offscreen GPU `ui.Image` textures
+/// (`micro` <= 2048px for <16px card height, `detail` <= 2560px for >=16px)
+/// for Canvas LOD node rendering, with `ui.Picture` fallback and safe
+/// post-frame retirement.
+final class _LodNodesRasterCache {
+  _LodNodesRasterCache({
+    required this.onRetireLayer,
+    required this.onRasterBuilt,
   });
 
-  final void Function(ui.Picture?) onRetirePicture;
-  final VoidCallback onPictureBuilt;
+  static const int _microMaxLongEdgePx = 2048;
+  static const int _detailMaxLongEdgePx = 2560;
+
+  final void Function(_CachedRasterLayer?) onRetireLayer;
+  final VoidCallback onRasterBuilt;
 
   _LodNodesVisualSpec? _spec;
-  ui.Picture? _microPicture;
-  ui.Picture? _detailPicture;
+  _CachedRasterLayer? _microLayer;
+  _CachedRasterLayer? _detailLayer;
   int _specVersion = 0;
 
   _LodNodesVisualSpec? get spec => _spec;
   int get specVersion => _specVersion;
-  ui.Picture? get microPicture => _microPicture;
-  ui.Picture? get detailPicture => _detailPicture;
+  _CachedRasterLayer? get microLayer => _microLayer;
+  _CachedRasterLayer? get detailLayer => _detailLayer;
+  Size? get microImageSize => _microLayer?.imageSize;
+  Size? get detailImageSize => _detailLayer?.imageSize;
 
-  int get activePictureCount =>
-      (_microPicture != null ? 1 : 0) + (_detailPicture != null ? 1 : 0);
+  int get activeRasterCount =>
+      (_microLayer != null ? 1 : 0) + (_detailLayer != null ? 1 : 0);
+
+  int get rasterImageCount =>
+      (_microLayer?.isRasterImage == true ? 1 : 0) +
+      (_detailLayer?.isRasterImage == true ? 1 : 0);
 
   void clearSpec() {
-    if (_spec == null && _microPicture == null && _detailPicture == null) {
+    if (_spec == null && _microLayer == null && _detailLayer == null) {
       return;
     }
     _spec = null;
-    _retireCurrent();
+    releaseAllRasters();
     _specVersion += 1;
   }
 
-  void _retireCurrent() {
-    if (_microPicture != null) {
-      onRetirePicture(_microPicture);
-      _microPicture = null;
+  void releaseAllRasters() {
+    if (_microLayer != null) {
+      onRetireLayer(_microLayer);
+      _microLayer = null;
     }
-    if (_detailPicture != null) {
-      onRetirePicture(_detailPicture);
-      _detailPicture = null;
+    if (_detailLayer != null) {
+      onRetireLayer(_detailLayer);
+      _detailLayer = null;
+    }
+  }
+
+  void releaseInactiveTier(_GraphLodTier activeTier) {
+    if (activeTier == _GraphLodTier.widgets) {
+      releaseAllRasters();
+    } else if (activeTier == _GraphLodTier.canvasMicro) {
+      if (_detailLayer != null) {
+        onRetireLayer(_detailLayer);
+        _detailLayer = null;
+      }
+    } else if (activeTier == _GraphLodTier.canvasDetail) {
+      if (_microLayer != null) {
+        onRetireLayer(_microLayer);
+        _microLayer = null;
+      }
     }
   }
 
   void disposeImmediate() {
-    _microPicture?.dispose();
-    _microPicture = null;
-    _detailPicture?.dispose();
-    _detailPicture = null;
+    _microLayer?.dispose();
+    _microLayer = null;
+    _detailLayer?.dispose();
+    _detailLayer = null;
     _spec = null;
   }
 
@@ -5520,7 +6282,10 @@ final class _LodNodesPictureCache {
     required Color passColor,
     required Color warnColor,
     required Color rejectColor,
+    required double dpr,
   }) {
+    final dprBucket = (dpr * 100).round();
+    final overviewBucket = (layout.overviewFitScale * 1000).round();
     final current = _spec;
     if (current != null &&
         current.matches(
@@ -5536,15 +6301,26 @@ final class _LodNodesPictureCache {
           passColor: passColor,
           warnColor: warnColor,
           rejectColor: rejectColor,
+          dprBucket: dprBucket,
+          overviewFitScaleBucket: overviewBucket,
         )) {
       return _specVersion;
     }
 
     final entries = <_LodNodeVisualEntry>[];
     final byCanonical = <String, _LodNodeVisualEntry>{};
+    var minX = double.infinity;
+    var minY = double.infinity;
+    var maxX = double.negativeInfinity;
+    var maxY = double.negativeInfinity;
     for (final entry in layout.rects.entries) {
       final node = model.nodeByCanonical[entry.key];
       if (node == null) continue;
+      final r = entry.value;
+      if (r.left < minX) minX = r.left;
+      if (r.top < minY) minY = r.top;
+      if (r.right > maxX) maxX = r.right;
+      if (r.bottom > maxY) maxY = r.bottom;
       final member = node.member;
       final killed =
           !node.isCoordinator &&
@@ -5573,7 +6349,7 @@ final class _LodNodesPictureCache {
       final visual = _LodNodeVisualEntry(
         canonicalId: node.canonicalId,
         displayName: node.displayName,
-        rect: entry.value,
+        rect: r,
         isCoordinator: node.isCoordinator,
         killed: killed,
         isWorking: isWorking,
@@ -5581,6 +6357,8 @@ final class _LodNodesPictureCache {
         hasFailure: hasFailure,
         failureIsQuota: failureIsQuota,
         dimAsArchived: dimAsArchived,
+        agent: member?.agent,
+        model: member?.model,
         kernelDotColor: _lodKernelDotColor(
           isCoordinator: node.isCoordinator,
           agent: member?.agent,
@@ -5593,9 +6371,15 @@ final class _LodNodesPictureCache {
       byCanonical[node.canonicalId] = visual;
     }
 
-    _retireCurrent();
+    final worldBounds = minX.isFinite
+        ? Rect.fromLTRB(minX - 6.0, minY - 6.0, maxX + 6.0, maxY + 6.0)
+        : Offset.zero & layout.sceneSize;
+
+    releaseAllRasters();
     _spec = _LodNodesVisualSpec(
+      sourceModel: model,
       geometryToken: geometryToken,
+      coordinatorStreaming: coordinatorStreaming,
       isDark: isDark,
       fillColor: fillColor,
       textColor: textColor,
@@ -5605,6 +6389,11 @@ final class _LodNodesPictureCache {
       warnColor: warnColor,
       rejectColor: rejectColor,
       hasActiveAndHistorical: layout.hasActiveAndHistorical,
+      dpr: dpr,
+      dprBucket: dprBucket,
+      overviewFitScale: layout.overviewFitScale,
+      overviewFitScaleBucket: overviewBucket,
+      worldBounds: worldBounds,
       entries: entries,
       entryByCanonical: byCanonical,
     );
@@ -5612,23 +6401,49 @@ final class _LodNodesPictureCache {
     return _specVersion;
   }
 
-  /// Lazily records both micro and detail LOD pictures ONCE per visual spec
-  /// (never called for small graphs that stay in widget mode).
-  void ensureBuilt() {
-    if (_microPicture != null && _detailPicture != null) return;
+  /// Lazily bakes both `micro` and `detail` GPU textures ONCE on initial LOD
+  /// entry (so zooming `micro <-> detail <-> widgets` triggers 0 rebakes), or
+  /// recovers a single tier if `didHaveMemoryPressure` released it.
+  void ensureBuiltFor(_GraphLodTier tier) {
     final spec = _spec;
     if (spec == null || spec.entries.isEmpty) return;
-    _microPicture = _recordLodNodesPicture(spec, detailed: false);
-    _detailPicture = _recordLodNodesPicture(spec, detailed: true);
-    onPictureBuilt();
+    if (_microLayer == null && _detailLayer == null) {
+      _microLayer = _bakeLodNodesLayer(spec, detailed: false);
+      _detailLayer = _bakeLodNodesLayer(spec, detailed: true);
+      onRasterBuilt();
+      return;
+    }
+    if (tier == _GraphLodTier.canvasMicro && _microLayer == null) {
+      _microLayer = _bakeLodNodesLayer(spec, detailed: false);
+      onRasterBuilt();
+    } else if (tier == _GraphLodTier.canvasDetail && _detailLayer == null) {
+      _detailLayer = _bakeLodNodesLayer(spec, detailed: true);
+      onRasterBuilt();
+    }
   }
 
-  static ui.Picture _recordLodNodesPicture(
+  static _CachedRasterLayer _bakeLodNodesLayer(
     _LodNodesVisualSpec spec, {
     required bool detailed,
   }) {
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder);
+    final targetScale = detailed
+        ? 0.56 * spec.dpr
+        : math.max(spec.overviewFitScale, 0.31) * spec.dpr;
+    final maxLongEdge = detailed ? _detailMaxLongEdgePx : _microMaxLongEdgePx;
+    return _bakeRasterLayer(
+      worldBounds: spec.worldBounds,
+      targetScale: targetScale,
+      maxLongEdge: maxLongEdge,
+      paintInScene: (canvas) =>
+          _paintLodNodesOnCanvas(canvas, spec, detailed: detailed),
+    );
+  }
+
+  static void _paintLodNodesOnCanvas(
+    Canvas canvas,
+    _LodNodesVisualSpec spec, {
+    required bool detailed,
+  }) {
     final fillPaint = Paint()..style = PaintingStyle.fill;
     final borderPaint = Paint()
       ..style = PaintingStyle.stroke
@@ -5802,12 +6617,10 @@ final class _LodNodesPictureCache {
         }
       }
     }
-
-    return recorder.endRecording();
   }
 }
 
-/// Replays the cached Canvas LOD node cards `ui.Picture` inside
+/// Replays the cached Canvas LOD node cards GPU `ui.Image` inside
 /// `InteractiveViewer`. Listens ONLY to `_lodTierNotifier` (never camera pan/
 /// zoom), swapping cleanly between `micro` and `detail` with zero rebuilds.
 class _StaticLodNodesPainter extends CustomPainter {
@@ -5818,20 +6631,20 @@ class _StaticLodNodesPainter extends CustomPainter {
   }) : super(repaint: lodTier);
 
   final ValueListenable<_GraphLodTier> lodTier;
-  final _LodNodesPictureCache cache;
+  final _LodNodesRasterCache cache;
   final int specVersion;
+
+  static final Paint _imagePaint = Paint()..filterQuality = FilterQuality.low;
 
   @override
   void paint(Canvas canvas, Size size) {
     final tier = lodTier.value;
     if (tier == _GraphLodTier.widgets) return;
-    cache.ensureBuilt();
-    final picture = tier == _GraphLodTier.canvasMicro
-        ? cache.microPicture
-        : cache.detailPicture;
-    if (picture != null) {
-      canvas.drawPicture(picture);
-    }
+    cache.ensureBuiltFor(tier);
+    final layer = tier == _GraphLodTier.canvasMicro
+        ? cache.microLayer
+        : cache.detailLayer;
+    layer?.paint(canvas, _imagePaint);
   }
 
   @override
@@ -5864,7 +6677,7 @@ class _GraphLodHoverCardPainter extends CustomPainter {
 
   final ValueListenable<String?> hoveredNode;
   final ValueListenable<_GraphLodTier> lodTier;
-  final _LodNodesPictureCache cache;
+  final _LodNodesRasterCache cache;
   final int specVersion;
   final bool isDark;
   final Color hoveredFillColor;
@@ -6029,7 +6842,7 @@ class _GraphLodHoverCardPainter extends CustomPainter {
   }
 }
 
-/// Compact optical-glass segmented pill in the top-right corner for switching
+/// Compact optical-glass segmented pill in the top-left corner for switching
 /// between focused Active agents and the full historical topology.
 class _CanvasScopeToggle extends StatelessWidget {
   const _CanvasScopeToggle({
@@ -6165,7 +6978,7 @@ class _ScopeOption extends StatelessWidget {
 /// Compact bottom-right zoom indicator, overview fit toggle, and reset control.
 class _CanvasZoomControls extends StatelessWidget {
   const _CanvasZoomControls({
-    required this.scale,
+    required this.percent,
     required this.showOverviewFit,
     required this.inOverview,
     required this.overviewLabel,
@@ -6176,7 +6989,7 @@ class _CanvasZoomControls extends StatelessWidget {
     required this.onReset,
   });
 
-  final double scale;
+  final int percent;
   final bool showOverviewFit;
   final bool inOverview;
   final String overviewLabel;
@@ -6188,13 +7001,14 @@ class _CanvasZoomControls extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final percent = '${(scale * 100).round()}%';
+    OrchestratorGraphView.debugZoomControlsBuildCount += 1;
+    final percentLabel = '$percent%';
     return Row(
       key: const ValueKey('canvas-zoom-controls'),
       mainAxisSize: MainAxisSize.min,
       children: [
         Text(
-          percent,
+          percentLabel,
           key: const ValueKey('canvas-zoom-percent'),
           style: TextStyle(
             color: AppColors.textFaint,

@@ -30,6 +30,10 @@ import 'fade_curve.dart';
 /// With [edges], which of them fade is read at paint instead (a scroll
 /// view's position, as it is laid out), [top] and [bottom] as they were
 /// last known.
+///
+/// With [opaqueBackdropColor], when the surface behind [child] is a known
+/// solid color, paints only narrow edge gradient strips directly over [child]
+/// instead of a full-viewport [ShaderMaskLayer] (`saveLayer` + `dstIn`).
 class EdgeFadeMask extends SingleChildRenderObjectWidget {
   const EdgeFadeMask({
     super.key,
@@ -44,6 +48,7 @@ class EdgeFadeMask extends SingleChildRenderObjectWidget {
     this.coverFade = 16,
     this.topFadeAmount,
     this.repaint,
+    this.opaqueBackdropColor,
     required super.child,
   });
 
@@ -64,6 +69,10 @@ class EdgeFadeMask extends SingleChildRenderObjectWidget {
   final ValueGetter<double>? topFadeAmount;
   final Listenable? repaint;
 
+  /// Optional solid backdrop color behind [child]. When non-null, edge fades
+  /// are painted as narrow gradient strips over [child] with zero `saveLayer`.
+  final Color? opaqueBackdropColor;
+
   @override
   RenderEdgeFadeMask createRenderObject(BuildContext context) =>
       RenderEdgeFadeMask(top, bottom, fadeLength, fadeOffset)
@@ -73,7 +82,8 @@ class EdgeFadeMask extends SingleChildRenderObjectWidget {
         ..topCover = topCover
         ..coverFade = coverFade
         ..topFadeAmount = topFadeAmount
-        ..repaint = repaint;
+        ..repaint = repaint
+        ..opaqueBackdropColor = opaqueBackdropColor;
 
   @override
   void updateRenderObject(
@@ -91,7 +101,8 @@ class EdgeFadeMask extends SingleChildRenderObjectWidget {
       ..topCover = topCover
       ..coverFade = coverFade
       ..topFadeAmount = topFadeAmount
-      ..repaint = repaint;
+      ..repaint = repaint
+      ..opaqueBackdropColor = opaqueBackdropColor;
   }
 }
 
@@ -191,13 +202,45 @@ class RenderEdgeFadeMask extends RenderProxyBox {
     if (attached) _repaint?.addListener(markNeedsPaint);
   }
 
+  Color? _opaqueBackdropColor;
+  set opaqueBackdropColor(Color? value) {
+    if (value == _opaqueBackdropColor) return;
+    final wasComposited = alwaysNeedsCompositing;
+    _opaqueBackdropColor = value;
+    if (wasComposited != alwaysNeedsCompositing) {
+      markNeedsCompositingBitsUpdate();
+    }
+    _releaseOverlayShaders();
+    markNeedsPaint();
+  }
+
   ui.Shader? _cachedShader;
   Object? _shaderKey;
+  ui.Shader? _cachedTopOverlayShader;
+  Object? _topOverlayKey;
+  ui.Shader? _cachedBottomOverlayShader;
+  Object? _bottomOverlayKey;
+  final Paint _overlayPaint = Paint()..style = PaintingStyle.fill;
+  bool _debugPaintedOpaqueOverlay = false;
+
+  /// Whether the most recent [paint] used the zero-`saveLayer` solid backdrop
+  /// gradient strip path instead of a [ShaderMaskLayer].
+  @visibleForTesting
+  bool get debugPaintedOpaqueOverlay => _debugPaintedOpaqueOverlay;
 
   void _releaseShader() {
     retireShader(_cachedShader);
     _cachedShader = null;
     _shaderKey = null;
+  }
+
+  void _releaseOverlayShaders() {
+    retireShader(_cachedTopOverlayShader);
+    _cachedTopOverlayShader = null;
+    _topOverlayKey = null;
+    retireShader(_cachedBottomOverlayShader);
+    _cachedBottomOverlayShader = null;
+    _bottomOverlayKey = null;
   }
 
   @override
@@ -211,6 +254,7 @@ class RenderEdgeFadeMask extends RenderProxyBox {
     _repaint?.removeListener(markNeedsPaint);
     layer = null;
     _releaseShader();
+    _releaseOverlayShaders();
     super.detach();
   }
 
@@ -218,16 +262,18 @@ class RenderEdgeFadeMask extends RenderProxyBox {
   void dispose() {
     layer = null;
     _releaseShader();
+    _releaseOverlayShaders();
     super.dispose();
   }
 
   // Covered or not is only known at paint: with a cover, masked throughout;
-  // so with the edges read then.
+  // so with the edges read then. Solid-backdrop overlay strips avoid
+  // compositing entirely.
   bool get _masked =>
       child != null && (_top || _bottom || _topCover != null || _edges != null);
 
   @override
-  bool get alwaysNeedsCompositing => _masked;
+  bool get alwaysNeedsCompositing => _masked && _opaqueBackdropColor == null;
 
   /// Over the child's [size] plus [_overshoot] before and after along [_axis];
   /// hidden down to [cover] when there is one, the fade at the top eased
@@ -394,6 +440,250 @@ class RenderEdgeFadeMask extends RenderProxyBox {
         );
   }
 
+  ui.Shader _topOverlayShader(
+    Size size,
+    Color backdrop,
+    double? cover,
+    double amount, {
+    required bool top,
+    required double stripEnd,
+    required double offsetInset,
+    required double topLength,
+  }) {
+    final hasCover = cover != null && cover > 0;
+    final key = (
+      size,
+      _axis,
+      backdrop.toARGB32(),
+      hasCover ? cover : null,
+      amount,
+      top,
+      stripEnd,
+      offsetInset,
+      topLength,
+      _coverFade,
+    );
+    if (_cachedTopOverlayShader != null && _topOverlayKey == key) {
+      return _cachedTopOverlayShader!;
+    }
+
+    final vertical = _axis == Axis.vertical;
+    final colors = <Color>[];
+    final stops = <double>[];
+    void stop(double pos, double contentOpacity) {
+      final coverAlpha = (1.0 - contentOpacity).clamp(0.0, 1.0);
+      colors.add(backdrop.withValues(alpha: backdrop.a * coverAlpha));
+      stops.add(
+        math.max((pos / stripEnd).clamp(0.0, 1.0), stops.lastOrNull ?? 0.0),
+      );
+    }
+
+    double atTop(double opacity) => 1 - amount * (1 - opacity);
+    final coverY = hasCover ? cover : 0.0;
+    final topEnd = offsetInset + topLength;
+    final coverInTopFade = hasCover && top && topLength > 0 && coverY < topEnd;
+    double combinedTopOpacity(double y) {
+      final topT = topLength > 0
+          ? ((y - offsetInset) / topLength).clamp(0.0, 1.0)
+          : 1.0;
+      final topOp = Curves.easeInOut.transform(topT);
+      final coverT = _coverFade > 0
+          ? ((y - coverY) / _coverFade).clamp(0.0, 1.0)
+          : 1.0;
+      return topOp * atTop(Curves.easeInOut.transform(coverT));
+    }
+
+    if (coverInTopFade) {
+      final yStart = math.max(coverY, offsetInset);
+      final yEnd = amount > 0 ? math.max(topEnd, coverY + _coverFade) : topEnd;
+      final startOp = combinedTopOpacity(yStart);
+      if (coverY > offsetInset && startOp > 0) {
+        stop(yStart, 0);
+        for (final (t, _) in easedFade(samples: 5)) {
+          final y = yStart + t * (yEnd - yStart);
+          stop(y, combinedTopOpacity(y));
+        }
+      } else {
+        for (final (t, _) in easedFade(samples: 6)) {
+          final y = yStart + t * (yEnd - yStart);
+          stop(y, combinedTopOpacity(y));
+        }
+      }
+    } else {
+      final y0 = hasCover ? coverY : offsetInset;
+      final span = hasCover ? _coverFade : topLength;
+      if (hasCover && amount < 1.0) {
+        stop(y0, 0);
+        for (final (t, opacity) in easedFade(samples: 5)) {
+          stop(y0 + t * span, atTop(opacity));
+        }
+      } else {
+        for (final (t, opacity) in easedFade(samples: 6)) {
+          stop(y0 + t * span, atTop(opacity));
+        }
+      }
+    }
+
+    assert(stops.length <= 8);
+    retireShader(_cachedTopOverlayShader);
+    _topOverlayKey = key;
+    return _cachedTopOverlayShader =
+        LinearGradient(
+          begin: vertical ? Alignment.topCenter : Alignment.centerLeft,
+          end: vertical ? Alignment.bottomCenter : Alignment.centerRight,
+          colors: colors,
+          stops: stops,
+        ).createShader(
+          Offset.zero &
+              (vertical
+                  ? Size(size.width, stripEnd)
+                  : Size(stripEnd, size.height)),
+        );
+  }
+
+  ui.Shader _bottomOverlayShader(
+    Size size,
+    Color backdrop, {
+    required double stripStart,
+    required double stripLen,
+    required double offsetInset,
+    required double bottomLength,
+  }) {
+    final key = (
+      size,
+      _axis,
+      backdrop.toARGB32(),
+      stripStart,
+      stripLen,
+      offsetInset,
+      bottomLength,
+    );
+    if (_cachedBottomOverlayShader != null && _bottomOverlayKey == key) {
+      return _cachedBottomOverlayShader!;
+    }
+
+    final vertical = _axis == Axis.vertical;
+    final colors = <Color>[];
+    final stops = <double>[];
+    final pts = easedFade(samples: 6).toList(growable: false);
+    for (var i = pts.length - 1; i >= 0; i--) {
+      final (t, opacity) = pts[i];
+      final localPos = stripLen - offsetInset - t * bottomLength;
+      final coverAlpha = (1.0 - opacity).clamp(0.0, 1.0);
+      colors.add(backdrop.withValues(alpha: backdrop.a * coverAlpha));
+      stops.add(
+        math.max(
+          (localPos / stripLen).clamp(0.0, 1.0),
+          stops.lastOrNull ?? 0.0,
+        ),
+      );
+    }
+
+    assert(stops.length <= 8);
+    retireShader(_cachedBottomOverlayShader);
+    _bottomOverlayKey = key;
+    final rect = vertical
+        ? Rect.fromLTWH(0, stripStart, size.width, stripLen)
+        : Rect.fromLTWH(stripStart, 0, stripLen, size.height);
+    return _cachedBottomOverlayShader = LinearGradient(
+      begin: vertical ? Alignment.topCenter : Alignment.centerLeft,
+      end: vertical ? Alignment.bottomCenter : Alignment.centerRight,
+      colors: colors,
+      stops: stops,
+    ).createShader(rect);
+  }
+
+  bool _paintOpaqueBackdropFade(
+    Canvas canvas,
+    Offset offset,
+    Color backdrop, {
+    required double? cover,
+    required double amount,
+    required bool top,
+    required bool bottom,
+  }) {
+    if (size.isEmpty) return false;
+    final vertical = _axis == Axis.vertical;
+    final extent = vertical ? size.height : size.width;
+    if (extent <= 0) return false;
+
+    final offsetInset = math.min(_fadeOffset, extent / 2);
+    final bottomLength = math.min(_fadeLength, extent / 2 - offsetInset);
+    final topLength = math.min(
+      _topFadeLength ?? _fadeLength,
+      extent / 2 - offsetInset,
+    );
+    final hasCover = cover != null && cover > 0;
+    final hasTop = hasCover || (top && amount > 0);
+    var painted = false;
+
+    canvas.save();
+    canvas.translate(offset.dx, offset.dy);
+
+    if (hasTop) {
+      final rawTopEnd = hasCover
+          ? math.max(
+              cover + (amount > 0 ? _coverFade : 0.0),
+              top ? offsetInset + topLength : 0.0,
+            )
+          : offsetInset + topLength;
+      final stripEnd = rawTopEnd.clamp(0.0, extent);
+      if (stripEnd > 0) {
+        _overlayPaint.shader = _topOverlayShader(
+          size,
+          backdrop,
+          cover,
+          amount,
+          top: top,
+          stripEnd: stripEnd,
+          offsetInset: offsetInset,
+          topLength: topLength,
+        );
+        canvas.drawRect(
+          vertical
+              ? Rect.fromLTWH(0, 0, size.width, stripEnd)
+              : Rect.fromLTWH(0, 0, stripEnd, size.height),
+          _overlayPaint,
+        );
+        painted = true;
+      }
+    } else if (_cachedTopOverlayShader != null) {
+      retireShader(_cachedTopOverlayShader);
+      _cachedTopOverlayShader = null;
+      _topOverlayKey = null;
+    }
+
+    if (bottom) {
+      final stripLen = (offsetInset + bottomLength).clamp(0.0, extent);
+      final stripStart = extent - stripLen;
+      if (stripLen > 0) {
+        _overlayPaint.shader = _bottomOverlayShader(
+          size,
+          backdrop,
+          stripStart: stripStart,
+          stripLen: stripLen,
+          offsetInset: offsetInset,
+          bottomLength: bottomLength,
+        );
+        canvas.drawRect(
+          vertical
+              ? Rect.fromLTWH(0, stripStart, size.width, stripLen)
+              : Rect.fromLTWH(stripStart, 0, stripLen, size.height),
+          _overlayPaint,
+        );
+        painted = true;
+      }
+    } else if (_cachedBottomOverlayShader != null) {
+      retireShader(_cachedBottomOverlayShader);
+      _cachedBottomOverlayShader = null;
+      _bottomOverlayKey = null;
+    }
+
+    _overlayPaint.shader = null;
+    canvas.restore();
+    return painted;
+  }
+
   @override
   void paint(PaintingContext context, Offset offset) {
     final cover = _topCover?.call();
@@ -404,9 +694,28 @@ class RenderEdgeFadeMask extends RenderProxyBox {
         ((cover == null || cover <= 0) && (!top || amount == 0) && !bottom)) {
       layer = null;
       _releaseShader();
+      _releaseOverlayShaders();
+      _debugPaintedOpaqueOverlay = false;
       super.paint(context, offset);
       return;
     }
+    if (_opaqueBackdropColor case final backdrop?) {
+      layer = null;
+      _releaseShader();
+      super.paint(context, offset);
+      _debugPaintedOpaqueOverlay = _paintOpaqueBackdropFade(
+        context.canvas,
+        offset,
+        backdrop,
+        cover: cover,
+        amount: amount,
+        top: top,
+        bottom: bottom,
+      );
+      return;
+    }
+    _releaseOverlayShaders();
+    _debugPaintedOpaqueOverlay = false;
     final mask = (layer as ShaderMaskLayer?) ?? ShaderMaskLayer();
     mask
       ..shader = _shader(size, cover, amount, top: top, bottom: bottom)

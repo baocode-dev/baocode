@@ -1856,6 +1856,14 @@ void main() {
           find.byKey(const ValueKey('orchestrator-header-mask-shadow')),
           findsNothing,
         );
+        // Floating zoom HUD sits outside EdgeFadeMask so edge fade never clips it.
+        expect(
+          find.ancestor(
+            of: find.byKey(const ValueKey('canvas-zoom-controls')),
+            matching: find.byType(EdgeFadeMask),
+          ),
+          findsNothing,
+        );
 
         // Agents and Activity tabs wrap scroll views in ScrollEdgeFade.
         await tester.tap(find.byKey(const ValueKey('orchestrator-tab-agents')));

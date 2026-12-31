@@ -1,12 +1,19 @@
 import 'dart:math' as math;
+import 'dart:ui' show ImageByteFormat;
 
+import 'package:baocode/chat/widgets/edge_fade_mask.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/orchestrator/orchestrator_board.dart';
 import 'package:baocode/orchestrator/ui/orchestrator_graph_view.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/theme_surface_style.dart';
+import 'package:baocode/theme/workbench_theme.dart'
+    show ThemeSettingDefaults, WorkbenchThemeService;
+import 'package:baocode/workspace/islands.dart' show IslandSurface;
 import 'package:flutter/gestures.dart'
     show PointerDeviceKind, PointerScrollEvent;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show OffsetLayer, ShaderMaskLayer;
 import 'package:flutter_test/flutter_test.dart';
 
 Rect _unionRects(Iterable<Rect> rects) {
@@ -2208,6 +2215,296 @@ void main() {
         );
         expect(OrchestratorGraphView.debugActiveFlowTrackCountFor(state), 0);
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'P0-1 regression: LOD uses bounded GPU ui.Image rasters (<=2048/2560px) with memory-pressure & dispose cleanup, while widgets tier uses viewport-culled batched edge paths',
+      (tester) async {
+        final snap = _buildScreenshotScaleSnapshot();
+        OrchestratorGraphView.debugLayoutComputeCount = 0;
+        OrchestratorGraphView.debugStaticPictureBuildCount = 0;
+
+        await tester.pumpWidget(_wrapGraph(snap, width: 580, height: 520));
+        await _pumpFrames(tester);
+
+        // Switch to All (303 nodes, 625 edges) at 85% near-view `widgets` tier.
+        await tester.tap(find.byKey(const ValueKey('graph-scope-all')));
+        await _pumpFrames(tester);
+        expect(tester.takeException(), isNull);
+
+        final state = tester.state(find.byType(OrchestratorGraphView));
+        expect(OrchestratorGraphView.debugIsLodModeFor(state), isFalse);
+        expect(OrchestratorGraphView.debugPreparedEdgeCountFor(state), 625);
+
+        // Widgets tier MUST NOT bake full-world LOD textures and MUST cull
+        // off-screen edges into a small number of batched `drawPath` calls.
+        expect(OrchestratorGraphView.debugActivePictureCountFor(state), 0);
+        expect(OrchestratorGraphView.debugRasterImageCountFor(state), 0);
+        final drawnInWidgets =
+            OrchestratorGraphView.debugLastWidgetsDrawnEdgeCountFor(state);
+        final drawCallsInWidgets =
+            OrchestratorGraphView.debugLastWidgetsEdgeDrawCallCountFor(state);
+        expect(drawnInWidgets, greaterThan(0));
+        expect(drawnInWidgets, lessThan(625));
+        expect(drawCallsInWidgets, greaterThan(0));
+        expect(drawCallsInWidgets, lessThanOrEqualTo(10));
+
+        // Default 85% focus has top margin > 24px -> EdgeFadeMask bypasses
+        // both ShaderMaskLayer and opaque overlay cleanly.
+        final mask = tester.renderObject<RenderEdgeFadeMask>(
+          find.byType(EdgeFadeMask),
+        );
+        expect(mask.debugLayer, isNull);
+        expect(mask.debugPaintedOpaqueOverlay, isFalse);
+
+        // Enter Overview (`canvasMicro` LOD): bakes 3 bounded GPU `ui.Image`
+        // textures (static edges <= 2048px, micro <= 2048px, detail <= 2560px).
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugIsLodModeFor(state), isTrue);
+        expect(OrchestratorGraphView.debugLodTierNameFor(state), 'canvasMicro');
+        expect(OrchestratorGraphView.debugActivePictureCountFor(state), 3);
+        expect(OrchestratorGraphView.debugRasterImageCountFor(state), 3);
+
+        final sizes = OrchestratorGraphView.debugRasterImageSizesFor(state);
+        expect(sizes.edges, isNotNull);
+        expect(sizes.lodMicro, isNotNull);
+        expect(sizes.lodDetail, isNotNull);
+        expect(
+          math.max(sizes.edges!.width, sizes.edges!.height),
+          lessThanOrEqualTo(2048.0),
+        );
+        expect(
+          math.max(sizes.lodMicro!.width, sizes.lodMicro!.height),
+          lessThanOrEqualTo(2048.0),
+        );
+        expect(
+          math.max(sizes.lodDetail!.width, sizes.lodDetail!.height),
+          lessThanOrEqualTo(2560.0),
+        );
+
+        // Panning and zooming micro <-> detail <-> micro triggers 0 texture
+        // rebuilds and keeps active count strictly <= 3.
+        final buildsSteady = OrchestratorGraphView.debugStaticPictureBuildCount;
+        final viewport = tester.getRect(find.byType(InteractiveViewer));
+        await tester.dragFrom(viewport.center, const Offset(50, 30));
+        await tester.pump();
+        for (var i = 0; i < 3; i++) {
+          tester.binding.handlePointerEvent(
+            PointerScrollEvent(
+              position: viewport.center,
+              scrollDelta: const Offset(0, -40),
+            ),
+          );
+          await tester.pump();
+        }
+        expect(
+          OrchestratorGraphView.debugLodTierNameFor(state),
+          'canvasDetail',
+        );
+        for (var i = 0; i < 3; i++) {
+          tester.binding.handlePointerEvent(
+            PointerScrollEvent(
+              position: viewport.center,
+              scrollDelta: const Offset(0, 40),
+            ),
+          );
+          await tester.pump();
+        }
+        expect(OrchestratorGraphView.debugLodTierNameFor(state), 'canvasMicro');
+        expect(
+          OrchestratorGraphView.debugStaticPictureBuildCount,
+          buildsSteady,
+        );
+        expect(
+          OrchestratorGraphView.debugActivePictureCountFor(state),
+          lessThanOrEqualTo(3),
+        );
+
+        // Memory pressure while in `canvasMicro` releases the inactive
+        // `detail` texture immediately while keeping visible textures alive.
+        tester.binding.handleMemoryPressure();
+        await _pumpFrames(tester, 2);
+        expect(OrchestratorGraphView.debugActivePictureCountFor(state), 2);
+        expect(
+          OrchestratorGraphView.debugRasterImageSizesFor(state).lodDetail,
+          isNull,
+        );
+
+        // Returning to `widgets` mode and receiving memory pressure drops all
+        // LOD textures to 0.
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugIsLodModeFor(state), isFalse);
+        tester.binding.handleMemoryPressure();
+        await _pumpFrames(tester, 2);
+        expect(OrchestratorGraphView.debugActivePictureCountFor(state), 0);
+        expect(OrchestratorGraphView.debugRasterImageCountFor(state), 0);
+
+        // Re-enter Overview then unmount -> `dispose` zeroes all active layers.
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await _pumpFrames(tester);
+        expect(OrchestratorGraphView.debugRasterImageCountFor(state), 3);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _pumpFrames(tester, 2);
+        expect(OrchestratorGraphView.debugActivePictureCountFor(state), 0);
+        expect(OrchestratorGraphView.debugRasterImageCountFor(state), 0);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Task B & P0-2 regression: scope toggle sits top-left (>=14px) outside EdgeFadeMask, solid IslandSurface uses zero-saveLayer opaque top fade strip when scrolled into top 24px, and glass theme uses gated ShaderMaskLayer',
+      (tester) async {
+        final previous = WorkbenchThemeService.instance;
+        final themes = WorkbenchThemeService();
+        WorkbenchThemeService.instance = themes;
+        addTearDown(() {
+          WorkbenchThemeService.instance = previous;
+          themes.dispose();
+        });
+
+        final snap = _buildScreenshotScaleSnapshot();
+
+        Future<void> pumpInIsland({required String themeName}) async {
+          themes.restore(setting: themeName);
+          await tester.runAsync(themes.initialize);
+          await tester.pumpWidget(
+            MaterialApp(
+              key: ValueKey('island-$themeName'),
+              theme: buildAppTheme(),
+              home: Scaffold(
+                body: SizedBox(
+                  width: 580,
+                  height: 520,
+                  child: IslandSurface(
+                    color: AppColors.code,
+                    child: OrchestratorGraphView(
+                      snapshot: snap,
+                      fillHeight: true,
+                      coordinatorAgent: 'antigravity',
+                      coordinatorModel: '@plugin:antigravity/gemini-4-neon',
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await _pumpFrames(tester);
+        }
+
+        // 1. Solid theme (Bao Dark) inside IslandSurface.
+        await pumpInIsland(themeName: ThemeSettingDefaults.colorThemeDark);
+        expect(ThemeSurfaceStyle.current, isNull);
+        expect(tester.takeException(), isNull);
+
+        final canvasRect = tester.getRect(find.byType(OrchestratorGraphView));
+        final toggleFinder = find.byKey(const ValueKey('graph-scope-toggle'));
+        expect(toggleFinder, findsOneWidget);
+        final toggleRect = tester.getRect(toggleFinder);
+
+        // Task B geometry: left side (`left < width / 2`) & `top >= 14`, and
+        // strictly outside `EdgeFadeMask` (as is `_CanvasZoomControls`).
+        expect(
+          toggleRect.left - canvasRect.left,
+          lessThan(canvasRect.width / 2),
+        );
+        expect(toggleRect.left - canvasRect.left, closeTo(12.0, 0.5));
+        expect(toggleRect.top - canvasRect.top, greaterThanOrEqualTo(14.0));
+        expect(
+          find.ancestor(of: toggleFinder, matching: find.byType(EdgeFadeMask)),
+          findsNothing,
+        );
+        expect(
+          find.ancestor(
+            of: find.byKey(const ValueKey('canvas-zoom-controls')),
+            matching: find.byType(EdgeFadeMask),
+          ),
+          findsNothing,
+        );
+
+        // Switch to All (85% focus, top margin 34px > 24px): EdgeFadeMask is
+        // bypassed with 0 ShaderMaskLayer and 0 opaque overlay.
+        await tester.tap(find.byKey(const ValueKey('graph-scope-all')));
+        await _pumpFrames(tester);
+        final solidMask = tester.renderObject<RenderEdgeFadeMask>(
+          find.byType(EdgeFadeMask),
+        );
+        expect(solidMask.debugLayer, isNull);
+        expect(solidMask.debugPaintedOpaqueOverlay, isFalse);
+
+        // Pan canvas UP so nodes scroll into the top 24px fade band:
+        // Solid theme paints ONLY the 24px opaque backdrop strip (0 saveLayer!).
+        final viewport = tester.getRect(find.byType(InteractiveViewer));
+        await tester.dragFrom(viewport.center, const Offset(0, -120));
+        await _pumpFrames(tester);
+        expect(solidMask.debugLayer, isNull);
+        expect(solidMask.debugPaintedOpaqueOverlay, isTrue);
+
+        // 2. Optical glass theme (Obsidian Indigo) uses gated ShaderMaskLayer
+        //    when content enters top 24px and bypasses when clear.
+        await pumpInIsland(
+          themeName: ThemeSettingDefaults.colorThemeObsidianIndigo,
+        );
+        expect(ThemeSurfaceStyle.current, isNotNull);
+        await tester.tap(find.byKey(const ValueKey('graph-scope-all')));
+        await _pumpFrames(tester);
+        final glassMask = tester.renderObject<RenderEdgeFadeMask>(
+          find.byType(EdgeFadeMask),
+        );
+        expect(glassMask.debugLayer, isNull);
+        expect(glassMask.debugPaintedOpaqueOverlay, isFalse);
+
+        await tester.dragFrom(viewport.center, const Offset(0, -120));
+        await _pumpFrames(tester);
+        expect(glassMask.debugLayer, isA<ShaderMaskLayer>());
+        expect(glassMask.debugPaintedOpaqueOverlay, isFalse);
+
+        // 3. Pixel-level verification of `EdgeFadeMask(opaqueBackdropColor: ...)`:
+        //    blends smoothly from backdrop at y=0 to untouched child below fadeLen
+        //    with zero ShaderMaskLayer (`debugLayer == null`).
+        tester.view
+          ..devicePixelRatio = 1
+          ..physicalSize = const Size(200, 120);
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          const ColoredBox(
+            color: Color(0xFF000000),
+            child: EdgeFadeMask(
+              top: true,
+              bottom: false,
+              fadeLength: 24,
+              fadeOffset: 0,
+              opaqueBackdropColor: Color(0xFF000000),
+              child: SizedBox.expand(
+                child: ColoredBox(color: Color(0xFFFFFFFF)),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final pixelMask = tester.renderObject<RenderEdgeFadeMask>(
+          find.byType(EdgeFadeMask),
+        );
+        expect(pixelMask.debugLayer, isNull);
+        expect(pixelMask.debugPaintedOpaqueOverlay, isTrue);
+
+        final layer =
+            tester.binding.renderViews.first.debugLayer! as OffsetLayer;
+        final image = (await tester.runAsync(
+          () => layer.toImage(const Rect.fromLTWH(0, 0, 200, 60)),
+        ))!;
+        addTearDown(image.dispose);
+        final bytes = (await tester.runAsync(
+          () => image.toByteData(format: ImageByteFormat.rawRgba),
+        ))!;
+        int greenAt(int y) => bytes.getUint8((y * image.width + 100) * 4 + 1);
+        expect(greenAt(0), lessThan(20));
+        expect(greenAt(12), inInclusiveRange(95, 165));
+        expect(greenAt(30), 255);
       },
     );
   });

@@ -10,6 +10,7 @@ import 'package:flutter/gestures.dart'
     show PointerDeviceKind, PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ContainerBoxParentData;
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
 
 class _PerfHostDelegate extends NoopOrchestratorHostDelegate {
@@ -1690,6 +1691,166 @@ void main() {
           OrchestratorGraphView.debugActiveFlowTrackCountFor(graphState),
           0,
         );
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'P0-3 & P1-1 regression: viewport RepaintBoundary isolates scroll, interaction clears hover, pure pan causes 0 _CanvasZoomControls rebuilds, and mouse/Cmd+scroll fires 1 atomic camera update',
+      (tester) async {
+        final fixture = await _buildLargeBoardFixture(
+          sessionId: 'perf-scroll-hud-304',
+          memberCount: 303,
+          workingCount: 0,
+          killedCount: 40,
+          totalEvents: 900,
+        );
+        final runtime = fixture.runtime;
+        addTearDown(runtime.dispose);
+
+        await tester.pumpWidget(_wrapLargePanel(runtime));
+        await _pumpFrames(tester);
+
+        // Enter 304-node Overview LOD.
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-fit-btn')));
+        await _pumpFrames(tester);
+        final graphState = tester.state(find.byType(OrchestratorGraphView));
+        expect(OrchestratorGraphView.debugIsLodModeFor(graphState), isTrue);
+
+        // 1. Viewport-level RepaintBoundary matches viewport size (never
+        //    inflated to the 2818x2044 world scene).
+        final boundaryFinder = find.byKey(
+          const ValueKey('orchestrator-graph-viewport-boundary'),
+        );
+        expect(boundaryFinder, findsOneWidget);
+        final boundarySize = tester.getSize(boundaryFinder);
+        final viewerRect = tester.getRect(find.byType(InteractiveViewer));
+        expect(boundarySize.width, closeTo(viewerRect.width, 0.5));
+        expect(boundarySize.height, closeTo(viewerRect.height, 0.5));
+
+        // 2. Starting an interaction immediately clears hover and suppresses
+        //    LOD hover while dragging.
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        addTearDown(mouse.removePointer);
+        await mouse.addPointer(location: Offset.zero);
+        final coordPos = OrchestratorGraphView.debugNodeGlobalCenterFor(
+          graphState,
+          'coordinator',
+        )!;
+        await mouse.moveTo(coordPos);
+        await tester.pump();
+        expect(
+          OrchestratorGraphView.debugHoveredNodeFor(graphState),
+          'coordinator',
+        );
+
+        final pan = await tester.startGesture(
+          viewerRect.center,
+          kind: PointerDeviceKind.touch,
+        );
+        await pan.moveBy(const Offset(24, 18));
+        await tester.pump();
+        expect(OrchestratorGraphView.debugHoveredNodeFor(graphState), isNull);
+        expect(OrchestratorGraphView.debugIsInteractingFor(graphState), isTrue);
+        // Hover over coordinator while still panning stays suppressed.
+        await mouse.moveTo(coordPos);
+        await tester.pump();
+        expect(OrchestratorGraphView.debugHoveredNodeFor(graphState), isNull);
+        await pan.up();
+        await pan.removePointer();
+        await tester.pump();
+        expect(
+          OrchestratorGraphView.debugIsInteractingFor(graphState),
+          isFalse,
+        );
+
+        // 3. Pure panning (off overview so `inOverview == false` and
+        //    `showReset == true` remain constant) triggers ZERO rebuilds of
+        //    `_CanvasZoomControls`.
+        await tester.dragFrom(viewerRect.center, const Offset(30, 20));
+        await tester.pump();
+        final zoomHudBuildsBeforePan =
+            OrchestratorGraphView.debugZoomControlsBuildCount;
+        for (final delta in const [
+          Offset(45, 25),
+          Offset(-60, -30),
+          Offset(35, -15),
+          Offset(-25, 40),
+          Offset(15, -20),
+        ]) {
+          await tester.dragFrom(viewerRect.center, delta);
+          await tester.pump();
+        }
+        expect(
+          OrchestratorGraphView.debugZoomControlsBuildCount,
+          zoomHudBuildsBeforePan,
+        );
+
+        // 4. Single mouse wheel, Cmd+mouse wheel, and Cmd+trackpad scroll each
+        //    emit EXACTLY 1 atomic camera notification and clear active hover.
+        final cam = OrchestratorGraphView.debugCameraControllerFor(graphState);
+        var camNotifications = 0;
+        void onCam() => camNotifications += 1;
+        cam.addListener(onCam);
+        addTearDown(() => cam.removeListener(onCam));
+
+        // Plain mouse wheel clears hover + notifies exactly once.
+        final coordAfterPan = OrchestratorGraphView.debugNodeGlobalCenterFor(
+          graphState,
+          'coordinator',
+        )!;
+        await mouse.moveTo(coordAfterPan);
+        await tester.pump();
+        expect(
+          OrchestratorGraphView.debugHoveredNodeFor(graphState),
+          'coordinator',
+        );
+
+        camNotifications = 0;
+        final scaleBeforeMouse = cam.value.getMaxScaleOnAxis();
+        tester.binding.handlePointerEvent(
+          PointerScrollEvent(
+            position: viewerRect.center,
+            scrollDelta: const Offset(0, -40),
+          ),
+        );
+        await tester.pump();
+        expect(camNotifications, 1);
+        expect(cam.value.getMaxScaleOnAxis(), greaterThan(scaleBeforeMouse));
+        expect(OrchestratorGraphView.debugHoveredNodeFor(graphState), isNull);
+
+        // Cmd + mouse wheel notifies exactly once (no outer double-zoom).
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+        addTearDown(() => tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft));
+        camNotifications = 0;
+        final scaleBeforeCmdMouse = cam.value.getMaxScaleOnAxis();
+        tester.binding.handlePointerEvent(
+          PointerScrollEvent(
+            position: viewerRect.center,
+            scrollDelta: const Offset(0, -40),
+          ),
+        );
+        await tester.pump();
+        expect(camNotifications, 1);
+        expect(cam.value.getMaxScaleOnAxis(), greaterThan(scaleBeforeCmdMouse));
+
+        // Cmd + trackpad PointerScrollEvent zooms atomically in 1 notification.
+        camNotifications = 0;
+        final scaleBeforeCmdTrackpad = cam.value.getMaxScaleOnAxis();
+        tester.binding.handlePointerEvent(
+          PointerScrollEvent(
+            kind: PointerDeviceKind.trackpad,
+            position: viewerRect.center,
+            scrollDelta: const Offset(0, -40),
+          ),
+        );
+        await tester.pump();
+        expect(camNotifications, 1);
+        expect(
+          cam.value.getMaxScaleOnAxis(),
+          greaterThan(scaleBeforeCmdTrackpad),
+        );
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
         expect(tester.takeException(), isNull);
       },
     );
