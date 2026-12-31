@@ -102,9 +102,11 @@ abstract final class SessionTools {
       'with the orchestrator bridge wired (unless Orchestrator Mode was '
       'explicitly exited), it activates a shared board (board_post / '
       'board_read / orchestrator_control / files_owned; end your turn after '
-      'spawning and wait for @指挥官 wakeups). Only split work with '
+      'spawning and wait for @指挥官 wakeups). In regular mode, use '
       'session_new when the user asks for delegation or parallel work '
-      'genuinely helps. session_list, session_read, session_send, '
+      'genuinely helps; in Orchestrator/Swarm Mode, use it proactively by '
+      'default for substantive tasks (even a single task) unless the user '
+      'asks you to handle it directly. session_list, session_read, '
       'session_stop, session_rename, and session_changes also inspect and '
       'coordinate existing sidebar conversations directly (those report back '
       'automatically once done, failed, or waiting on the user). Only the '
@@ -132,8 +134,11 @@ abstract final class SessionTools {
       'picks them.';
 
   static const _orchestratorInstructions =
-      'BaoCode Orchestrator Mode is active for this workspace: use '
-      'session_new (coordinator-only) to spawn parallel workers, '
+      'BaoCode Orchestrator Mode (Swarm) is active for this workspace: act as '
+      'coordinator and proactively delegate substantive tasks (even a single '
+      'task) to workers via session_new (coordinator-only) so the main chat '
+      'stays unblocked — handle directly only for quick Q&A, tiny edits, or '
+      'when the user explicitly asks you to do it yourself. Use '
       'session_models to inspect available agents/models/efforts, '
       'session_merge (coordinator-only) to merge finished worktree branches, '
       'and session_read/session_changes to inspect workers passively. '
@@ -1234,8 +1239,11 @@ abstract final class SessionTools {
             'explicitly exited), this activates a shared board (board_post / '
             'board_read / orchestrator_control / files_owned) so updates '
             'arrive via @mentions rather than auto-reports; bots retain '
-            'automatic completion reports. Use only when the user asks for '
-            'delegation or parallel work genuinely helps.',
+            'automatic completion reports. In Orchestrator/Swarm Mode, use '
+            'proactively by default to delegate substantive work (even a '
+            'single task) unless the user asks you to handle it yourself; in '
+            'regular mode, use when the user asks for delegation or parallel '
+            'work genuinely helps.',
         {
           'text': {'type': 'string', 'description': 'The task, in full.'},
           'project': {

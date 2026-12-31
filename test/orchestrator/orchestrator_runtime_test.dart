@@ -133,6 +133,8 @@ void main() {
       expect(rt.isEnabled, isTrue);
       final reminder = rt.buildCoordinatorReminder()!;
       expect(reminder, contains('no plan/confirm gate'));
+      expect(reminder, contains('Delegate substantive tasks'));
+      expect(reminder, contains('asks you to do it yourself'));
       expect(reminder, contains('session_new'));
       expect(reminder, contains('board_post'));
       expect(reminder, contains('board_read'));

@@ -26,11 +26,14 @@ abstract final class OrchestratorSkill {
   static const String serverInstructions =
       'BaoCode Orchestrator v3 (stateless event-sourced board — NO plan/confirm '
       'gate): '
-      '(1) Handle simple or sequential tasks directly; spawn parallel workers '
-      'with `session_new(name, text, files_owned?, worktree?, agent?, model?, '
-      'effort?, fork?)` when independent slices genuinely benefit from parallel '
-      'execution; after spawning workers, END your turn and wait for automatic '
-      '`@指挥官` board wakeups — do NOT poll `board_read` in a loop; '
+      '(1) Act as Swarm coordinator: by default, delegate substantive '
+      'investigation, coding, debugging, refactoring, or review (even a single '
+      'task) to workers via `session_new(name, text, files_owned?, worktree?, '
+      'agent?, model?, effort?, fork?)` so the main chat stays responsive; '
+      'handle directly only for quick Q&A, tiny edits, or when the user '
+      'explicitly asks you to do it yourself; after spawning workers, END your '
+      'turn and wait for automatic `@指挥官` board wakeups — do NOT poll '
+      '`board_read` in a loop; '
       '(2) Omit `agent`/`model`/`effort` to automatically inherit the main '
       'conversation\'s current model and effort; if the user specifies another '
       'model/effort/adapter in chat, call `session_models` for exact multi-agent '
@@ -77,7 +80,7 @@ BaoCode Orchestrator uses a lightweight, stateless-machine append-only event boa
 
 ## 1. Spawning Workers (`session_new`)
 
-- **Do not over-orchestrate**: Answer straightforward or strictly sequential tasks directly. Spawn workers only when independent parallel slices help.
+- **Delegate by default (Swarm coordinator)**: Proactively dispatch substantive investigation, coding, debugging, refactoring, or review (even a single task) to workers via `session_new` so the main chat stays unblocked and context stays clean. Handle directly only for quick Q&A, tiny edits, or when the user explicitly asks you to do it yourself.
 - **Zero confirmation gate**: Spawn immediately with `session_new(name, text, files_owned?, worktree?, agent?, model?, effort?, fork?)`.
 - **End your turn after spawning**: Once workers are spawned via `session_new`, END your turn and wait for automatic `@指挥官` board wakeups — do **NOT** poll `board_read` or `session_wait` in a loop.
 - **Model & effort inheritance**: Omit `agent`, `model`, and `effort` to automatically inherit the coordinator's current main conversation model and effort. When the user explicitly asks for another model, effort, or adapter (`codex`, `antigravity`, custom provider), call `session_models` first to look up exact ids.
