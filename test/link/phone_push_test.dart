@@ -172,27 +172,29 @@ void main() {
     expect(pushed.last.body, 'Mac done');
   });
 
-  test('PushWatcher pushes nothing for a delegated child done with its turn',
-      () async {
-    final fixture = _Fixture();
-    final (child, childKernel) = fixture.start('Child');
-    final (parent, parentKernel) = fixture.start('Parent');
-    fixture.workspace.attachChild(child, parent);
-    fixture.watch();
+  test(
+    'PushWatcher pushes nothing for a delegated child done with its turn',
+    () async {
+      final fixture = _Fixture();
+      final (child, childKernel) = fixture.start('Child');
+      final (parent, parentKernel) = fixture.start('Parent');
+      fixture.workspace.attachChild(child, parent);
+      fixture.watch();
 
-    child.session.send(const ComposerMessage(text: 'child work'));
-    await fixture.settle();
-    childKernel.finishLastTurn();
-    await fixture.settle();
-    expect(fixture.pushed, isEmpty);
+      child.session.send(const ComposerMessage(text: 'child work'));
+      await fixture.settle();
+      childKernel.finishLastTurn();
+      await fixture.settle();
+      expect(fixture.pushed, isEmpty);
 
-    // The watcher is telling: of the parent's turn.
-    parent.session.send(const ComposerMessage(text: 'parent work'));
-    await fixture.settle();
-    parentKernel.finishLastTurn();
-    await fixture.settle();
-    expect(fixture.pushed.map((m) => m.title), ['Parent']);
-  });
+      // The watcher is telling: of the parent's turn.
+      parent.session.send(const ComposerMessage(text: 'parent work'));
+      await fixture.settle();
+      parentKernel.finishLastTurn();
+      await fixture.settle();
+      expect(fixture.pushed.map((m) => m.title), ['Parent']);
+    },
+  );
 
   test('PushWatcher pushes a delegated child\'s wait once', () async {
     final fixture = _Fixture();
@@ -291,8 +293,7 @@ class _Fixture {
       desktopName: () => 'Mac',
       away: () => const [
         PhonePush(
-          token:
-              '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+          token: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
           needsInput: '{device} needs input',
           done: '{device} done',
         ),
