@@ -61,8 +61,15 @@ void LogsFolderNamed(const std::wstring& logs);
 // Captures an off-thread stack snapshot of every thread (including Flutter's
 // rasterizer) into hangs\present-<time>-<pid>.txt (and .dmp) when Flutter
 // detects submitted scenes receiving no FrameTiming callbacks. Safe to call
-// from the UI thread; capped per run. Returns whether a capture started.
+// from the UI thread; rate-limited by cooldown and pruned on disk to the
+// newest reports. Returns whether a capture started.
 bool ReportPresentStall(const char* reason);
+
+// Captures an off-thread stack snapshot into hangs\gpu-<time>-<pid>.txt (and
+// .dmp) when the D3D11/DXGI sentinel confirms a GPU device lost / TDR event.
+// Safe to call from any thread; rate-limited by cooldown and pruned on disk.
+// Returns whether a capture started.
+bool ReportGpuLost(const char* reason);
 
 // From another copy of the app, started while this one runs (Explorer's
 // Open with BaoCode, the `code` command): the copy running did not take

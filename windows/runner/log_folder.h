@@ -18,8 +18,12 @@
 //
 //   setFolder (path)       the logs folder, absolute
 //   presentStall ({...})   Flutter submitted scenes with no FrameTiming back:
-//                          captures thread stacks (hangs\present-…) and
-//                          requests a SwapChain resync on visible windows
+//                          probes the GPU sentinel, captures thread stacks
+//                          (hangs\present-…) and requests a SwapChain resync
+//                          on visible windows unless the GPU device is lost
+//   cancelResync (reason)  FrameTiming resumed: cancels pending stall resyncs
+//   probeGpu ({reason})    explicitly probes the D3D11/DXGI sentinel (e.g.
+//                          after a slow raster frame near the 2 s TDR limit)
 //
 // and the folder is kept (HKCU\Software\BaoCode, LogsFolder) for what is
 // written before that, in a later run or by another copy of the app (see
@@ -33,6 +37,9 @@ std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> Listen(
 
 // The folder, made if need be; empty if there is none. From any thread.
 std::wstring Path();
+
+// Writes a timestamped line to events.log: "<time> [|tag|] |text|".
+void AppendEvent(const char* tag, const char* text);
 
 // Writes how the app is ending to the event log (lib/platform/
 // event_log.dart's events.log), as Flutter's lines: "<time> [exit] |how|".

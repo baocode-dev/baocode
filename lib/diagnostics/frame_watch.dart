@@ -28,7 +28,34 @@ import 'jank_sample.dart';
 /// desktops, with a sample of the app's stacks then ([JankSampler]), which
 /// names the code they were in.
 class FrameWatch with WidgetsBindingObserver {
-  FrameWatch._(this.slow);
+  /// Creates a standalone watcher instance for unit testing without attaching
+  /// global binding listeners.
+  @visibleForTesting
+  factory FrameWatch.forTesting({
+    Duration slow = const Duration(milliseconds: 250),
+    int Function()? clockMicros,
+  }) => FrameWatch._(slow.inMicroseconds, clockMicros);
+
+  FrameWatch._(this.slow, [this._clockMicros]);
+
+  final int Function()? _clockMicros;
+
+  int get _nowMicros => _clockMicros?.call() ?? _clock.elapsedMicroseconds;
+
+  @visibleForTesting
+  void debugSceneSubmitted(int viewId) => _sceneSubmitted(viewId);
+
+  @visibleForTesting
+  void debugCheckPresentStall() => _checkPresentStall();
+
+  @visibleForTesting
+  void debugTimings(List<FrameTiming> timings) => _timings(timings);
+
+  @visibleForTesting
+  void debugDispose() {
+    _presentTimer?.cancel();
+    _presentTimer = null;
+  }
 
   /// Notes on what the app shows, each by what shows it (a conversation's
   /// view: its size): read only for a slow frame's line. Never what the
@@ -98,8 +125,10 @@ class FrameWatch with WidgetsBindingObserver {
 
   final JankWindow _jank = JankWindow();
   final PresentStallTracker _present = PresentStallTracker();
+  final SlowRasterProbe _rasterProbe = SlowRasterProbe();
   final Set<int> _presentViews = {};
   Timer? _presentTimer;
+  bool _resyncRequested = false;
   int _jankWritten = 0;
   int _lastJankWritten = -1 << 62;
 
@@ -137,7 +166,7 @@ class FrameWatch with WidgetsBindingObserver {
   void _sceneSubmitted(int viewId) {
     _syncPresentActive();
     if (!_present.isActive) return;
-    final now = _clock.elapsedMicroseconds;
+    final now = _nowMicros;
     _presentViews.add(viewId);
     _present.onSceneSubmitted(now);
     if (_presentTimer != null) return;
@@ -152,10 +181,11 @@ class FrameWatch with WidgetsBindingObserver {
   }
 
   void _checkPresentStall() {
+    _presentTimer?.cancel();
     _presentTimer = null;
     _syncPresentActive();
     if (!_present.isActive) return;
-    final now = _clock.elapsedMicroseconds;
+    final now = _nowMicros;
     if (_present.check(now) case final stall?) {
       _reportPresentStall(stall);
       return;
@@ -175,6 +205,7 @@ class FrameWatch with WidgetsBindingObserver {
       'no frame timings for $seconds s after ${stall.submitted} submitted '
           'frames (views $views); $state',
     );
+    _resyncRequested = true;
     unawaited(
       reportPresentStall(
         stalled: stall.stalled,
@@ -210,11 +241,16 @@ class FrameWatch with WidgetsBindingObserver {
   }
 
   void _timings(List<FrameTiming> timings) {
+    final now = _nowMicros;
     if (timings.isNotEmpty) {
       _presentTimer?.cancel();
       _presentTimer = null;
-      final recovered = _present.onFrameTiming(_clock.elapsedMicroseconds);
+      final recovered = _present.onFrameTiming(now);
       _presentViews.clear();
+      if (_resyncRequested) {
+        _resyncRequested = false;
+        unawaited(cancelPresentResync());
+      }
       if (recovered != null) {
         final seconds = (recovered.inMilliseconds / 1000).toStringAsFixed(1);
         appEvent(
@@ -234,6 +270,11 @@ class FrameWatch with WidgetsBindingObserver {
       );
       if (summary != null) _writeJank(summary);
       final raster = timing.rasterDuration.inMicroseconds;
+      if (_rasterProbe.shouldProbe(raster, now)) {
+        unawaited(
+          probeGpu(reason: 'raster ${timing.rasterDuration.inMilliseconds} ms'),
+        );
+      }
       if (raster < slow) continue;
       _write(
         raster,
@@ -244,7 +285,7 @@ class FrameWatch with WidgetsBindingObserver {
   }
 
   void _write(int took, String what) {
-    final now = _clock.elapsedMicroseconds;
+    final now = _nowMicros;
     if (_written >= _most) return;
     if (took < Duration.microsecondsPerSecond &&
         now - _lastWritten < _gap.inMicroseconds) {
@@ -256,7 +297,7 @@ class FrameWatch with WidgetsBindingObserver {
   }
 
   void _writeJank(String summary) {
-    final now = _clock.elapsedMicroseconds;
+    final now = _nowMicros;
     if (_jankWritten >= _jankMost ||
         now - _lastJankWritten < _jankGap.inMicroseconds) {
       return;
@@ -501,18 +542,47 @@ class JankWindow {
   }
 }
 
+/// Rate-limits proactive GPU sentinel probes triggered by slow raster frames
+/// approaching Windows' 2 s TDR timeout.
+class SlowRasterProbe {
+  SlowRasterProbe({
+    this.threshold = const Duration(milliseconds: 1800),
+    this.cooldown = const Duration(seconds: 10),
+  });
+
+  final Duration threshold;
+  final Duration cooldown;
+
+  int _lastProbeMicros = -1 << 62;
+
+  bool shouldProbe(int rasterMicros, int nowMicros) {
+    if (rasterMicros < threshold.inMicroseconds) return false;
+    if (nowMicros - _lastProbeMicros < cooldown.inMicroseconds) return false;
+    _lastProbeMicros = nowMicros;
+    return true;
+  }
+}
+
 /// Detects when Dart keeps submitting composited scenes while active
 /// (`resumed` / pre-lifecycle) but the engine stops returning [FrameTiming]
 /// callbacks (for example, a wedged Windows SwapChain or rasterizer thread).
+///
+/// The first time [threshold] elapses without a [FrameTiming], the tracker
+/// enters a short [confirmWindow] instead of reporting immediately. When the UI
+/// thread wakes up from a long block, an expired 4 s timer often fires a few
+/// milliseconds before already-queued [FrameTiming] messages arrive; confirming
+/// relative to wake time lets those timings cancel the false alarm cleanly.
 class PresentStallTracker {
   PresentStallTracker({
     this.threshold = const Duration(seconds: 4),
+    this.confirmWindow = const Duration(milliseconds: 300),
     this.minSubmitted = 2,
     this.cooldown = const Duration(seconds: 30),
     this.maxReports = 20,
   }) : assert(minSubmitted >= 1);
 
   final Duration threshold;
+  final Duration confirmWindow;
   final int minSubmitted;
   final Duration cooldown;
   final int maxReports;
@@ -520,12 +590,15 @@ class PresentStallTracker {
   bool _active = false;
   int _armedAtMicros = -1;
   int _submittedSinceAck = 0;
+  bool _confirming = false;
+  int _confirmDeadlineMicros = -1;
   bool _stalled = false;
   int _stalledAtMicros = -1;
   int _lastReportedMicros = -1 << 62;
   int _reports = 0;
 
   bool get isActive => _active;
+  bool get isConfirming => _confirming;
   bool get isStalled => _stalled;
   bool get isArmed => _armedAtMicros >= 0;
   int get pendingSubmitted => _submittedSinceAck;
@@ -540,6 +613,8 @@ class PresentStallTracker {
     if (!active) {
       _armedAtMicros = -1;
       _submittedSinceAck = 0;
+      _confirming = false;
+      _confirmDeadlineMicros = -1;
       _stalled = false;
       _stalledAtMicros = -1;
     }
@@ -561,6 +636,10 @@ class PresentStallTracker {
   /// not yet armed or the report cap has been reached.
   Duration? remainingUntilCheck(int nowMicros) {
     if (!_active || _armedAtMicros < 0 || !canReportMore) return null;
+    if (_confirming) {
+      final left = _confirmDeadlineMicros - nowMicros;
+      return Duration(microseconds: left > 0 ? left : 0);
+    }
     final untilThreshold =
         _armedAtMicros + threshold.inMicroseconds - nowMicros;
     final untilCooldown = _reports > 0
@@ -573,20 +652,32 @@ class PresentStallTracker {
   }
 
   /// Checks at [nowMicros] whether submitted scenes have gone unacknowledged
-  /// past [threshold] since arming. Returns details when a stall should be
-  /// reported, else null.
+  /// past [threshold] since arming (and past [confirmWindow] for the initial
+  /// detection). Returns details when a stall should be reported, else null.
   ({Duration stalled, int submitted})? check(int nowMicros) {
     if (!_active || _armedAtMicros < 0) return null;
     final waited = nowMicros - _armedAtMicros;
     if (waited < threshold.inMicroseconds) return null;
-    if (!_stalled) {
-      _stalled = true;
-      _stalledAtMicros = _armedAtMicros;
-    }
     if (!canReportMore) return null;
     if (_reports > 0 &&
         nowMicros - _lastReportedMicros < cooldown.inMicroseconds) {
       return null;
+    }
+    if (confirmWindow > Duration.zero && !_stalled) {
+      if (!_confirming) {
+        _confirming = true;
+        _confirmDeadlineMicros = nowMicros + confirmWindow.inMicroseconds;
+        return null;
+      }
+      if (nowMicros < _confirmDeadlineMicros) {
+        return null;
+      }
+      _confirming = false;
+      _confirmDeadlineMicros = -1;
+    }
+    if (!_stalled) {
+      _stalled = true;
+      _stalledAtMicros = _armedAtMicros;
     }
     _reports++;
     _lastReportedMicros = nowMicros;
@@ -604,6 +695,8 @@ class PresentStallTracker {
         : null;
     _armedAtMicros = -1;
     _submittedSinceAck = 0;
+    _confirming = false;
+    _confirmDeadlineMicros = -1;
     _stalled = false;
     _stalledAtMicros = -1;
     return recovered;

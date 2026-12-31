@@ -89,12 +89,23 @@ class Win32Window {
 
   // Marks the hosted content for SwapChain resync and schedules ResyncContent()
   // if the window is currently visible and not minimized (otherwise it runs as
-  // soon as the window is shown or activated).
-  void RequestResync(const char* reason);
+  // soon as the window is shown or activated). Set |from_stall| when triggered
+  // by Dart's present-stall detector so a later FrameTiming can cancel it
+  // without cancelling a genuine resize or display-change resync.
+  void RequestResync(const char* reason, bool from_stall = false);
 
   // Requests a SwapChain resync on every visible, non-minimized Win32Window
   // owned by the calling thread.
-  static void RequestResyncAllVisible(const char* reason);
+  static void RequestResyncAllVisible(const char* reason,
+                                      bool from_stall = false);
+
+  // Cancels a pending present-stall resync (and its retry timer). Genuine
+  // resize or display-change resyncs are left intact.
+  void CancelResync(const char* reason);
+
+  // Cancels pending present-stall resyncs on every Win32Window owned by the
+  // calling thread.
+  static void CancelResyncAll(const char* reason);
 
   // Retrieves a class instance pointer for |window|, of a window it made (a
   // subclass handling a child window's messages this way finds the window
@@ -229,10 +240,13 @@ class Win32Window {
   HWND child_content_ = nullptr;
 
   // Whether the content may be out of step with the engine (see
-  // SizeContent), how many times ResyncContent tried in vain since, and a
-  // monotonic generation bumped on every new resync request so an in-flight
-  // ResyncContent cannot clear a request that arrived re-entrantly.
+  // SizeContent), whether the pending request originated solely from Dart's
+  // present-stall detector (eligible for CancelResync and tighter retry cap),
+  // how many times ResyncContent tried in vain since, and a monotonic
+  // generation bumped on every new request or cancellation so an in-flight
+  // ResyncContent cannot overwrite a newer state.
   bool resync_pending_ = false;
+  bool resync_from_stall_ = false;
   int resync_attempts_ = 0;
   uint64_t resync_gen_ = 0;
 

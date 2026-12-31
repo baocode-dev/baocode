@@ -16,6 +16,7 @@ add_executable(${BINARY_NAME} WIN32
   "drag_source.cpp"
   "drop_target.cpp"
   "flutter_window.cpp"
+  "gpu_sentinel.cpp"
   "hang_watchdog.cpp"
   "log_folder.cpp"
   "login_window.cpp"

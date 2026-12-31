@@ -25,9 +25,11 @@ constexpr ULONGLONG kExitMilliseconds = 10000;
 // The longest a crash's report is waited for before the app goes.
 constexpr DWORD kCrashMilliseconds = 15000;
 
-// The most reports a run writes: a hang that comes and goes is written a
-// few times, not on and on.
-constexpr int kMaxReports = 3;
+// Minimum gap between consecutive watchdog reports of the same kind so a
+// flapping hang does not flood disk, while keeping the watch alive for the
+// whole session. Disk retention is bounded per kind by crash_report::Write
+// (pruning oldest beyond 10 reports).
+constexpr ULONGLONG kReportCooldownMilliseconds = 60000;
 
 // Longer than this between two of the watch's 1 s rounds, the watch itself
 // was not running (the computer asleep, the process suspended): the windows'
@@ -99,8 +101,18 @@ void RegisterFastFailModule() {
 // ReportPresentStall() without std::mutex (see log_folder.cpp). OnCrash does
 // not take this lock so an exception while writing a report cannot deadlock.
 SRWLOCK g_report_lock = SRWLOCK_INIT;
-std::atomic<int> g_present_reports{0};
 std::atomic<bool> g_present_writing{false};
+std::atomic<ULONGLONG> g_last_present_report{0};
+std::atomic<bool> g_has_present_report{false};
+std::atomic<bool> g_gpu_writing{false};
+std::atomic<ULONGLONG> g_last_gpu_report{0};
+std::atomic<bool> g_has_gpu_report{false};
+
+struct SnapshotRequest {
+  std::string reason;
+  const wchar_t* kind;
+  std::atomic<bool>* writing;
+};
 
 void WriteOwnReport(const char* reason) {
   ::AcquireSRWLockExclusive(&g_report_lock);
@@ -109,32 +121,80 @@ void WriteOwnReport(const char* reason) {
   ::ReleaseSRWLockExclusive(&g_report_lock);
 }
 
-DWORD WINAPI WritePresentStall(LPVOID param) {
-  std::unique_ptr<std::string> reason(static_cast<std::string*>(param));
+DWORD WINAPI WriteSnapshot(LPVOID param) {
+  std::unique_ptr<SnapshotRequest> request(
+      static_cast<SnapshotRequest*>(param));
   if (g_loop_ended.load() == 0) {
-    const char* text =
-        (reason != nullptr && !reason->empty())
-            ? reason->c_str()
-            : "Presentation stalled: no frame timings while active.";
+    const char* text = !request->reason.empty()
+                           ? request->reason.c_str()
+                           : "Diagnostic snapshot requested.";
     ::AcquireSRWLockExclusive(&g_report_lock);
     if (g_loop_ended.load() == 0) {
       crash_report::Write(ReportFolder(), ::GetCurrentProcess(),
                           ::GetCurrentProcessId(), g_windows_thread, text,
-                          L"present");
+                          request->kind);
     }
     ::ReleaseSRWLockExclusive(&g_report_lock);
   }
-  g_present_writing.store(false);
+  request->writing->store(false);
   return 0;
 }
 
+bool StartSnapshot(const char* reason, const wchar_t* kind,
+                   std::atomic<bool>* writing,
+                   std::atomic<bool>* has_reported,
+                   std::atomic<ULONGLONG>* last_report,
+                   const char* fallback_reason) {
+  if (g_loop_ended.load() != 0) {
+    return false;
+  }
+  const ULONGLONG now = Now();
+  if (has_reported->load()) {
+    const ULONGLONG last = last_report->load();
+    if (now >= last && now - last < kReportCooldownMilliseconds) {
+      return false;
+    }
+  }
+  if (writing->exchange(true)) {
+    return false;
+  }
+  if (has_reported->load()) {
+    const ULONGLONG last = last_report->load();
+    if (now >= last && now - last < kReportCooldownMilliseconds) {
+      writing->store(false);
+      return false;
+    }
+  }
+  const bool prev_has = has_reported->load();
+  const ULONGLONG prev_last = last_report->load();
+  last_report->store(now);
+  has_reported->store(true);
+  auto request = std::make_unique<SnapshotRequest>(SnapshotRequest{
+      (reason != nullptr && reason[0] != '\0') ? reason : fallback_reason,
+      kind,
+      writing,
+  });
+  const HANDLE thread =
+      ::CreateThread(nullptr, 0, WriteSnapshot, request.get(), 0, nullptr);
+  if (thread == nullptr) {
+    last_report->store(prev_last);
+    has_reported->store(prev_has);
+    writing->store(false);
+    return false;
+  }
+  request.release();
+  ::CloseHandle(thread);
+  return true;
+}
+
 DWORD WINAPI Watch(LPVOID) {
-  int reports = 0;
   // Whether the hang under way was written: once until the thread answers
   // again.
   bool written = false;
+  bool has_reported = false;
+  ULONGLONG last_report = 0;
   ULONGLONG last_round = Now();
-  while (reports < kMaxReports) {
+  for (;;) {
     ::Sleep(1000);
     const ULONGLONG now = Now();
     const bool resumed = now - last_round > kWatchGapMilliseconds;
@@ -171,11 +231,15 @@ DWORD WINAPI Watch(LPVOID) {
     if (written) {
       continue;
     }
+    if (has_reported && now >= last_report &&
+        now - last_report < kReportCooldownMilliseconds) {
+      continue;
+    }
     written = true;
-    ++reports;
+    has_reported = true;
+    last_report = now;
     WriteOwnReport("The windows' thread took no message for 6 s.");
   }
-  return 0;
 }
 
 // The filter the app's crash handler came after (Flutter's, if any).
@@ -258,29 +322,16 @@ void LogsFolderNamed(const std::wstring& logs) {
 }
 
 bool ReportPresentStall(const char* reason) {
-  if (g_loop_ended.load() != 0 || g_present_reports.load() >= kMaxReports) {
-    return false;
-  }
-  if (g_present_writing.exchange(true)) {
-    return false;
-  }
-  const int count = g_present_reports.fetch_add(1) + 1;
-  if (count > kMaxReports) {
-    g_present_reports.fetch_sub(1);
-    g_present_writing.store(false);
-    return false;
-  }
-  auto copy = std::make_unique<std::string>(reason != nullptr ? reason : "");
-  const HANDLE thread = ::CreateThread(nullptr, 0, WritePresentStall,
-                                       copy.get(), 0, nullptr);
-  if (thread == nullptr) {
-    g_present_reports.fetch_sub(1);
-    g_present_writing.store(false);
-    return false;
-  }
-  copy.release();
-  ::CloseHandle(thread);
-  return true;
+  return StartSnapshot(
+      reason, L"present", &g_present_writing, &g_has_present_report,
+      &g_last_present_report,
+      "Presentation stalled: no frame timings while active.");
+}
+
+bool ReportGpuLost(const char* reason) {
+  return StartSnapshot(reason, L"gpu", &g_gpu_writing, &g_has_gpu_report,
+                       &g_last_gpu_report,
+                       "GPU device lost (D3D11/DXGI sentinel).");
 }
 
 void ReportRunningCopy() {

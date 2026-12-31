@@ -255,8 +255,8 @@ std::string Where(HANDLE process, DWORD64 address) {
   return where;
 }
 
-void AppendExit(const std::wstring& logs, const char* how) {
-  if (logs.empty()) {
+void AppendEvent(const std::wstring& logs, const char* tag, const char* text) {
+  if (logs.empty() || tag == nullptr || text == nullptr) {
     return;
   }
   FILE* out = nullptr;
@@ -267,10 +267,14 @@ void AppendExit(const std::wstring& logs, const char* how) {
   }
   SYSTEMTIME now = {};
   ::GetLocalTime(&now);
-  std::fprintf(out, "%04u-%02u-%02uT%02u:%02u:%02u.%03u [exit] %s\n",
+  std::fprintf(out, "%04u-%02u-%02uT%02u:%02u:%02u.%03u [%s] %s\n",
                now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute,
-               now.wSecond, now.wMilliseconds, how);
+               now.wSecond, now.wMilliseconds, tag, text);
   std::fclose(out);
+}
+
+void AppendExit(const std::wstring& logs, const char* how) {
+  AppendEvent(logs, "exit", how);
 }
 
 void Write(const std::wstring& folder, HANDLE process, DWORD process_id,

@@ -10,6 +10,7 @@ void main() {
   late Directory folder;
   setUp(() => folder = Directory.systemTemp.createTempSync('hang_watch'));
   tearDown(() {
+    resetHostCallStateForTesting();
     EventLog.current?.close();
     EventLog.current = null;
     folder.deleteSync(recursive: true);
@@ -120,5 +121,87 @@ void main() {
       'frames': 12,
       'views': [0],
     });
+  });
+
+  testWidgets('gpuDeviceLost logs once per hresult/adapter and flushes', (
+    tester,
+  ) async {
+    EventLog.current = EventLog(
+      folder.path,
+      clock: () => DateTime(2026, 12, 31, 15, 0),
+    );
+    await handleHostCall(
+      const MethodCall('gpuDeviceLost', {
+        'code': 'DXGI_ERROR_DEVICE_RESET',
+        'hresult': 0x887A0007,
+        'adapter': 'Intel(R) UHD Graphics 770',
+        'reason': 'raster 4186 ms',
+      }),
+    );
+    // Duplicate notification for the same device loss is deduplicated.
+    await handleHostCall(
+      const MethodCall('gpuDeviceLost', {
+        'code': 'DXGI_ERROR_DEVICE_RESET',
+        'hresult': 0x887A0007,
+        'adapter': 'Intel(R) UHD Graphics 770',
+        'reason': 'periodic',
+      }),
+    );
+    await handleHostCall(
+      const MethodCall('gpuTopologyChanged', {
+        'adapter': 'Intel(R) UHD Graphics 770',
+        'reason': 'display change',
+      }),
+    );
+    final lines = File(EventLog.current!.path)
+        .readAsLinesSync()
+        .where((line) => line.contains(' [gpu] '))
+        .toList();
+    expect(lines, hasLength(2));
+    expect(
+      lines.first,
+      contains(
+        '[gpu] device lost (DXGI_ERROR_DEVICE_RESET 0x887A0007); '
+        'adapter Intel(R) UHD Graphics 770; trigger raster 4186 ms',
+      ),
+    );
+    expect(
+      lines.last,
+      contains(
+        '[gpu] topology changed; adapter Intel(R) UHD Graphics 770; '
+        'trigger display change',
+      ),
+    );
+  });
+
+  testWidgets('cancelPresentResync and probeGpu invoke only on Windows', (
+    tester,
+  ) async {
+    final calls = <MethodCall>[];
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(logsChannel, (call) async {
+      calls.add(call);
+      return call.method == 'probeGpu' ? 'ok' : null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(logsChannel, null);
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    try {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      await cancelPresentResync();
+      expect(await probeGpu(reason: 'test'), isNull);
+      expect(calls, isEmpty);
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      await cancelPresentResync(reason: 'recovered');
+      expect(await probeGpu(reason: 'raster 2100 ms'), 'ok');
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+    expect(calls.map((c) => c.method).toList(), ['cancelResync', 'probeGpu']);
+    expect(calls.first.arguments, 'recovered');
+    expect(calls.last.arguments, {'reason': 'raster 2100 ms'});
   });
 }

@@ -37,6 +37,10 @@ std::wstring ReportFolder(const std::wstring& logs);
 // code), "?" outside them. No symbols.
 std::string Where(HANDLE process, DWORD64 address);
 
+// Writes a timestamped event line to |logs|' event log (lib/platform/
+// event_log.dart's events.log), as Flutter's lines: "<time> [|tag|] |text|".
+void AppendEvent(const std::wstring& logs, const char* tag, const char* text);
+
 // Writes how the app is ending to |logs|' event log (lib/platform/
 // event_log.dart's events.log), as Flutter's lines: "<time> [exit] |how|".
 void AppendExit(const std::wstring& logs, const char* how);

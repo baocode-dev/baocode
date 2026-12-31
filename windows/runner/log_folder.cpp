@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "crash_report.h"
+#include "gpu_sentinel.h"
 #include "hang_watchdog.h"
 #include "utils.h"
 #include "win32_window.h"
@@ -140,9 +141,49 @@ std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> Listen(
               "Presentation stalled: no frame timings for %.1f s after %lld "
               "submitted frames.",
               seconds, static_cast<long long>(frames));
+          const gpu_sentinel::Status gpu_status =
+              gpu_sentinel::Probe("present stall", /*force=*/true);
           const bool started = hang_watchdog::ReportPresentStall(reason);
-          Win32Window::RequestResyncAllVisible("present stall");
+          // A MoveWindow resync cannot revive a permanently removed D3D11
+          // device; gpu_sentinel handles confirmed device loss separately.
+          if (gpu_status != gpu_sentinel::Status::kDeviceLost) {
+            Win32Window::RequestResyncAllVisible("present stall",
+                                                 /*from_stall=*/true);
+          }
           result->Success(flutter::EncodableValue(started));
+          return;
+        }
+        if (call.method_name() == "cancelResync") {
+          const auto* reason = call.arguments() == nullptr
+                                   ? nullptr
+                                   : std::get_if<std::string>(call.arguments());
+          Win32Window::CancelResyncAll(
+              (reason != nullptr && !reason->empty())
+                  ? reason->c_str()
+                  : "frame timings resumed");
+          result->Success();
+          return;
+        }
+        if (call.method_name() == "probeGpu") {
+          std::string reason = "dart probe";
+          if (const auto* map =
+                  call.arguments() == nullptr
+                      ? nullptr
+                      : std::get_if<flutter::EncodableMap>(call.arguments())) {
+            if (const auto it = map->find(flutter::EncodableValue("reason"));
+                it != map->end()) {
+              if (const auto* s = std::get_if<std::string>(&it->second)) {
+                if (!s->empty()) {
+                  reason = *s;
+                }
+              }
+            }
+          }
+          const gpu_sentinel::Status status =
+              gpu_sentinel::Probe(reason.c_str(), /*force=*/true);
+          result->Success(
+              flutter::EncodableValue(std::string(gpu_sentinel::StatusName(
+                  status))));
           return;
         }
         result->NotImplemented();
@@ -168,6 +209,10 @@ std::wstring Path() {
     return fallback;
   }
   return std::wstring();
+}
+
+void AppendEvent(const char* tag, const char* text) {
+  crash_report::AppendEvent(Path(), tag, text);
 }
 
 void AppendExit(const char* how) {
