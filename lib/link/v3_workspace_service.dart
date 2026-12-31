@@ -310,7 +310,6 @@ class V3WorkspaceService {
   final Set<String> _knownSessions = {};
   final Set<String> _knownBoards = {};
   final Map<String, _WatchedBoard> _watchedBoards = {};
-  final Set<String> _projectedBoardKeys = {};
   CatalogScreenCapability? _lastScreenCapability;
   Future<int>? _activeProjection;
   bool _reprojectPending = false;
@@ -346,7 +345,6 @@ class V3WorkspaceService {
       watched.dispose();
     }
     _watchedBoards.clear();
-    _projectedBoardKeys.clear();
     if (_started) {
       workspace.removeListener(_scheduleCatalogProjection);
       bots?.removeListener(_scheduleCatalogProjection);
@@ -678,69 +676,34 @@ class V3WorkspaceService {
     return emitted;
   }
 
-  /// Projects live [OrchestratorRuntime] boards on open workspace threads into
-  /// [SyncHub.catalog], [SyncHub.boardStream], and `sync.board_snapshot`
-  /// pushes, attaching listeners so board events and live worker activity
-  /// stream in real time.
+  /// Retires Orchestrator boards from [SyncHub.catalog] and disposes board
+  /// watchers that have no subscribed peers left.
+  ///
+  /// Boards are deliberately no longer automatically projected into
+  /// [SyncHub.catalog], [SyncHub.boardStream], or `sync.board_snapshot`
+  /// pushes: remote peers render an empty board bar for every catalog board,
+  /// so nothing is pushed and anything an older build already upserted is
+  /// removed via `boardRemove`. Peers that explicitly open a board still
+  /// receive live events through the subscription RPCs, which attach watchers
+  /// on demand.
   int _projectOrchestratorBoards(int now) {
     var emitted = 0;
     final catalog = syncHub.catalog;
-    final liveBoardKeys = <String>{};
-
-    for (final thread in workspace.threads) {
-      if (thread.archived || !thread.isOpen) continue;
-      final runtime = thread.session.orchestratorOrNull;
-      if (runtime == null) continue;
-      if (!runtime.isEnabled && !runtime.hasActivity) continue;
-      final sessionId = WorkspaceBridge.idOf(thread);
-      final boardKey = runtime.boardKey;
-      liveBoardKeys.add(boardKey);
-      _knownBoards.add(boardKey);
-      final watched = _ensureWatchedBoard(sessionId, runtime);
-      _syncWatchedBoard(watched, emitSnapshot: true);
-
-      final snap = runtime.snapshot;
-      final active = runtime.isEnabled || !snap.closed;
-      final lastMsgMs = snap.messages.isEmpty
-          ? 0
-          : snap.messages.last.ts.millisecondsSinceEpoch;
-      final updatedAtMs = lastMsgMs > 0
-          ? lastMsgMs
-          : thread.updatedAt.millisecondsSinceEpoch;
-      final existing = catalog.boards[boardKey];
-      if (existing == null ||
-          existing.title != snap.title ||
-          existing.headSeq != snap.head ||
-          existing.active != active) {
-        final op = catalog.upsertBoard(
-          CatalogBoardSummary(
-            boardKey: boardKey,
-            title: snap.title,
-            headSeq: snap.head,
-            updatedAtMs: updatedAtMs,
-            active: active,
-          ),
-          tsMs: now,
-        );
-        syncHub.publishCatalogOp(op);
-        _projectedBoardKeys.add(boardKey);
-        emitted++;
-      }
-    }
 
     for (final staleKey in _watchedBoards.keys.toList()) {
-      if (!liveBoardKeys.contains(staleKey)) {
+      final watched = _watchedBoards[staleKey];
+      if (watched == null) continue;
+      if (watched.disposed ||
+          !syncHub.hasSubscribers(SyncStreamKind.board, staleKey)) {
         _watchedBoards.remove(staleKey)?.dispose();
       }
     }
-    for (final staleKey in _projectedBoardKeys.toList()) {
-      if (!liveBoardKeys.contains(staleKey)) {
-        _projectedBoardKeys.remove(staleKey);
-        final op = catalog.removeBoard(staleKey, tsMs: now);
-        if (op != null) {
-          syncHub.publishCatalogOp(op);
-          emitted++;
-        }
+
+    for (final staleKey in catalog.boards.keys.toList()) {
+      final op = catalog.removeBoard(staleKey, tsMs: now);
+      if (op != null) {
+        syncHub.publishCatalogOp(op);
+        emitted++;
       }
     }
 
@@ -2738,7 +2701,6 @@ class V3WorkspaceService {
 
   bool _hasKnownBoard(String boardKey) =>
       _knownBoards.contains(boardKey) ||
-      syncHub.catalog.boards.containsKey(boardKey) ||
       WorkspaceBridge.resolveOrchestratorBoard(
             workspace,
             sessionId: boardKey,

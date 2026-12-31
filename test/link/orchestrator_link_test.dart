@@ -29,6 +29,19 @@ Map<String, Object?> _decodeJson(Uint8List bytes) =>
 Uint8List _encodeJson(Map<String, Object?> map) =>
     Uint8List.fromList(utf8.encode(jsonEncode(map)));
 
+List<CatalogOp> _catalogOpsSince(SyncHub hub, int seq) {
+  final result = hub.catalog.syncSince(
+    clientEpoch: hub.catalog.epoch,
+    clientSeq: seq,
+  );
+  return [if (result is CatalogDeltaResult) ...result.delta.ops];
+}
+
+bool _hasBoardUpsertSince(SyncHub hub, int seq) => _catalogOpsSince(
+  hub,
+  seq,
+).any((op) => op.kind == CatalogOpKind.boardUpsert);
+
 Future<Map<String, Object?>> _rpcJson(
   V3Peer client,
   String method,
@@ -953,7 +966,7 @@ void main() {
       }
     });
 
-    test('projects activeModeId, catalog boards, board_delta, sync.board_snapshot & enforces scoped auth', () async {
+    test('projects activeModeId, retires catalog boards, board_delta, sync.board_snapshot & enforces scoped auth', () async {
       final peerId = devId('a');
       final scopedPeerId = devId('b');
       policyStore.grant(peerId, CapabilityGrant(scope: MeshScope.sessionRead));
@@ -1020,12 +1033,32 @@ void main() {
         // Catalog projects normalized `'orchestrator'` mode & excludes hidden worker.
         expect(syncHub.catalog.sessions[coordId]?.modeId, 'orchestrator');
         expect(syncHub.catalog.sessions.containsKey('v3-worker-1'), isFalse);
+        // Boards are never projected to remote catalogs: a live orchestrator
+        // session must not surface one to peers.
+        expect(syncHub.catalog.boards, isEmpty);
+
+        // A board left behind by an older build is retired via boardRemove.
+        final beforeSeq = syncHub.catalog.catalogSeq;
+        syncHub.catalog.upsertBoard(
+          const CatalogBoardSummary(boardKey: 'legacy-board', title: 'Legacy'),
+        );
+        await service.projectCatalog();
+        expect(syncHub.catalog.boards.containsKey('legacy-board'), isFalse);
+        final result = syncHub.catalog.syncSince(
+          clientEpoch: syncHub.catalog.epoch,
+          clientSeq: beforeSeq,
+        );
         expect(
-          syncHub.catalog.boards[runtime.boardKey]?.title,
-          'V3 Live Board',
+          [if (result is CatalogDeltaResult) ...result.delta.ops].where(
+            (op) =>
+                op.kind == CatalogOpKind.boardRemove &&
+                op.removeId == 'legacy-board',
+          ),
+          isNotEmpty,
         );
 
         // Subscribe via orchestrator.subscribe returns BoardDelta + full snapshot.
+        final catalogSeqBeforeSubscribe = syncHub.catalog.catalogSeq;
         final subResp = await _rpcJson(clientPeer, 'orchestrator.subscribe', {
           'boardKey': coordId,
           'sinceSeq': 0,
@@ -1040,6 +1073,13 @@ void main() {
         expect(subMembers.single['name'], 'worker-v3');
         expect(subMembers.single['effort'], 'high');
         expect(subMembers.single['currentActivity'], 'Analyzing protocol');
+        // Replaying watched history on subscribe must not write board events
+        // back into the catalog or emit boardUpsert catalog ops.
+        expect(syncHub.catalog.boards, isEmpty);
+        expect(
+          _hasBoardUpsertSince(syncHub, catalogSeqBeforeSubscribe),
+          isFalse,
+        );
 
         // Live activity tick fans out sync.board_snapshot push to active peer.
         pushes.clear();
@@ -1060,6 +1100,29 @@ void main() {
                 list.isNotEmpty &&
                 list.first['currentActivity'] == 'Writing tests';
           }),
+        );
+
+        // A live board event after subscribing keeps board state off the
+        // catalog and produces no boardUpsert op or push.
+        final catalogSeqBeforeLiveEvent = syncHub.catalog.catalogSeq;
+        pushes.clear();
+        await runtime.postMessage(from: 'worker-v3', text: 'Live board event');
+        await _waitUntil(
+          () => pushes.any((p) {
+            if (p.method != 'sync.board') return false;
+            final text = utf8.decode(p.payload);
+            return text.contains('board_delta') &&
+                text.contains('Live board event');
+          }),
+        );
+        expect(syncHub.catalog.boards, isEmpty);
+        expect(
+          _hasBoardUpsertSince(syncHub, catalogSeqBeforeLiveEvent),
+          isFalse,
+        );
+        expect(
+          pushes.where((p) => utf8.decode(p.payload).contains('boardUpsert')),
+          isEmpty,
         );
 
         // Stop member + retry coordinator RPCs work over v3.
@@ -1213,6 +1276,62 @@ void main() {
         await serverPeer.close();
         await scopedClientPeer.close();
         await scopedServerPeer.close();
+      }
+    });
+
+    test('explicitly subscribed disabled historical board watcher survives catalog projection', () async {
+      final peerId = devId('d');
+      policyStore.grant(peerId, CapabilityGrant(scope: MeshScope.sessionRead));
+
+      coordThread.session.enterOrchestratorMode();
+      final runtime = coordThread.session.orchestrator;
+      coordThread.session.exitOrchestratorMode();
+      expect(runtime.isEnabled, isFalse);
+      expect(runtime.hasActivity, isFalse);
+
+      final (serverConn, clientConn) = MemoryV3Connection.pair();
+      final serverPeer = service.createPeer(
+        peerId,
+        serverConn,
+        authGuard: authGuard,
+      );
+      final pushes = <V3PushMessage>[];
+      final clientPeer = V3Peer(connection: clientConn, onPush: pushes.add);
+      try {
+        final subResp = await _rpcJson(clientPeer, 'orchestrator.subscribe', {
+          'boardKey': coordId,
+          'sinceSeq': 0,
+        });
+        expect(subResp['kind'], 'board_delta');
+        expect((subResp['snapshot'] as Map)['isEnabled'], isFalse);
+
+        // Catalog projection must not dispose the watcher of an explicitly
+        // subscribed runtime just because it is disabled and inactive.
+        await service.projectCatalog();
+
+        pushes.clear();
+        await runtime.setTitle('Historical Exited Board');
+        await _waitUntil(
+          () => pushes.any((p) {
+            if (p.method != 'sync.board_snapshot') return false;
+            return _decodeJson(p.payload)['title'] == 'Historical Exited Board';
+          }),
+        );
+
+        // A second event after another projection still reaches the peer.
+        await service.projectCatalog();
+        pushes.clear();
+        await runtime.postMessage(from: 'worker-hist', text: 'Still watched');
+        await _waitUntil(
+          () => pushes.any((p) {
+            if (p.method != 'sync.board_snapshot') return false;
+            final text = utf8.decode(p.payload);
+            return text.contains('Still watched');
+          }),
+        );
+      } finally {
+        await clientPeer.close();
+        await serverPeer.close();
       }
     });
   });

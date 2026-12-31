@@ -698,6 +698,10 @@ class SyncHub {
     }
   }
 
+  /// Whether any peer is currently subscribed to `(streamKind, streamId)`.
+  bool hasSubscribers(SyncStreamKind streamKind, String streamId) =>
+      _subsByStream[(streamKind, streamId)]?.isNotEmpty ?? false;
+
   /// Looks up the current subscription state for `(peerId, streamId)`.
   PeerSubscription? subscriptionOf(
     String peerId,
@@ -863,8 +867,11 @@ class SyncHub {
     );
   }
 
-  /// Appends an Orchestrator board event (`#1785`), updates catalog summary,
-  /// and fans out once to all active subscribers.
+  /// Appends an Orchestrator board event (`#1785`) and fans out once to all
+  /// active subscribers.
+  ///
+  /// Board state lives only on the board stream and is deliberately never
+  /// projected into [SyncHub.catalog].
   OrchestratorEvent appendAndPublishBoardEvent({
     required String boardKey,
     required OrchestratorEventType type,
@@ -879,19 +886,6 @@ class SyncHub {
       clientOpId: clientOpId,
       tsMs: tsMs,
     );
-    final catalogOp = catalog.upsertBoard(
-      CatalogBoardSummary(
-        boardKey: boardKey,
-        title: type == OrchestratorEventType.title
-            ? (payload['title'] as String? ?? '')
-            : (catalog.boards[boardKey]?.title ?? ''),
-        headSeq: event.seq,
-        updatedAtMs: event.tsMs,
-        active: type != OrchestratorEventType.close,
-      ),
-      tsMs: event.tsMs,
-    );
-    publishCatalogOp(catalogOp);
     _fanOut(
       targetKeys: [(SyncStreamKind.board, boardKey)],
       streamId: boardKey,
