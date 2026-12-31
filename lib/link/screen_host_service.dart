@@ -10,6 +10,29 @@ import 'package:flutter/foundation.dart';
 
 import 'virtual_display_manager.dart';
 
+/// Localized default strings displayed on native privacy screen overlays.
+@immutable
+class PrivacyScreenOverlayStrings {
+  const PrivacyScreenOverlayStrings({
+    required this.defaultTitle,
+    required this.defaultSubtitle,
+    required this.escapeHint,
+    required this.previewEscapeHint,
+  });
+
+  static const english = PrivacyScreenOverlayStrings(
+    defaultTitle: 'Privacy Screen Active',
+    defaultSubtitle: 'Remote session in progress — local screen is hidden',
+    escapeHint: 'Press Esc 3× or Ctrl+Option+P to exit privacy screen',
+    previewEscapeHint: 'Click anywhere or press Esc to close preview',
+  );
+
+  final String defaultTitle;
+  final String defaultSubtitle;
+  final String escapeHint;
+  final String previewEscapeHint;
+}
+
 /// Visible desktop status indicator while a paired phone is viewing or
 /// controlling this computer's screen.
 @immutable
@@ -19,23 +42,32 @@ class RemoteScreenSessionBanner {
     required this.deviceName,
     required this.controlling,
     required this.displayName,
+    this.privacyScreenActive = false,
+    this.privacyScreenSupported = false,
   });
 
   final String deviceId;
   final String deviceName;
   final bool controlling;
   final String displayName;
+  final bool privacyScreenActive;
+  final bool privacyScreenSupported;
 
   RemoteScreenSessionBanner copyWith({
     String? deviceId,
     String? deviceName,
     bool? controlling,
     String? displayName,
+    bool? privacyScreenActive,
+    bool? privacyScreenSupported,
   }) => RemoteScreenSessionBanner(
     deviceId: deviceId ?? this.deviceId,
     deviceName: deviceName ?? this.deviceName,
     controlling: controlling ?? this.controlling,
     displayName: displayName ?? this.displayName,
+    privacyScreenActive: privacyScreenActive ?? this.privacyScreenActive,
+    privacyScreenSupported:
+        privacyScreenSupported ?? this.privacyScreenSupported,
   );
 
   @override
@@ -44,16 +76,25 @@ class RemoteScreenSessionBanner {
       other.deviceId == deviceId &&
       other.deviceName == deviceName &&
       other.controlling == controlling &&
-      other.displayName == displayName;
+      other.displayName == displayName &&
+      other.privacyScreenActive == privacyScreenActive &&
+      other.privacyScreenSupported == privacyScreenSupported;
 
   @override
-  int get hashCode =>
-      Object.hash(deviceId, deviceName, controlling, displayName);
+  int get hashCode => Object.hash(
+    deviceId,
+    deviceName,
+    controlling,
+    displayName,
+    privacyScreenActive,
+    privacyScreenSupported,
+  );
 
   @override
   String toString() =>
       'RemoteScreenSessionBanner(deviceId: $deviceId, deviceName: $deviceName, '
-      'controlling: $controlling, displayName: $displayName)';
+      'controlling: $controlling, displayName: $displayName, '
+      'privacyScreenActive: $privacyScreenActive)';
 }
 
 /// QUIC send-stream priority levels aligned with `IrohStreamPriority` so video
@@ -114,6 +155,7 @@ class ScreenHostService extends ChangeNotifier {
   BaoScreenHost? _host;
   BaoScreenHost? _subscribedHost;
   StreamSubscription<ScreenPermissions>? _permissionsSub;
+  StreamSubscription<void>? _privacyDismissedSub;
   final bool _ownsHost;
   final VirtualDisplayDriverFetcher _driverFetcher;
   final Duration virtualDisplayPollInterval;
@@ -152,9 +194,17 @@ class ScreenHostService extends ChangeNotifier {
   /// tests.
   final int Function()? rateClockMs;
 
+  /// Optional provider of localized strings for native privacy screen overlays.
+  PrivacyScreenOverlayStrings Function()? privacyScreenStrings;
+
   bool _allowView = false;
   bool _allowControl = false;
   bool _autoVirtualDisplay = true;
+  bool _privacyScreenEnabled = true;
+  PrivacyScreenConfig _privacyScreenConfig = PrivacyScreenConfig.defaults;
+  bool? _privacyScreenSupported;
+  bool _privacyScreenActive = false;
+  bool _privacyScreenPreviewing = false;
   bool _autoPromptedScreen = false;
   bool _autoPromptedInput = false;
   ScreenPermissions? _permissions;
@@ -185,6 +235,23 @@ class ScreenHostService extends ChangeNotifier {
   /// display when a remote screen request finds 0 displays and disable it once
   /// the session ends.
   bool get autoVirtualDisplay => _autoVirtualDisplay;
+
+  /// Whether the desktop physical monitor privacy screen is enabled by default
+  /// whenever a remote screen session starts.
+  bool get privacyScreenEnabled => _privacyScreenEnabled;
+
+  /// Custom appearance configuration for the privacy screen.
+  PrivacyScreenConfig get privacyScreenConfig => _privacyScreenConfig;
+
+  /// Whether this host platform supports hiding local privacy overlays from
+  /// remote screen capture (defaults to false until queried).
+  bool get privacyScreenSupported => _privacyScreenSupported ?? false;
+
+  /// Whether the local privacy screen overlay is currently displayed on screen.
+  bool get privacyScreenActive => _privacyScreenActive;
+
+  /// Whether the privacy screen is currently being previewed locally.
+  bool get privacyScreenPreviewing => _privacyScreenPreviewing;
 
   /// Last queried Windows virtual display driver status, or null before
   /// [refreshVirtualDisplayStatus] runs.
@@ -228,11 +295,29 @@ class ScreenHostService extends ChangeNotifier {
   void _subscribePermissions(BaoScreenHost host) {
     if (identical(_subscribedHost, host)) return;
     unawaited(_permissionsSub?.cancel());
+    unawaited(_privacyDismissedSub?.cancel());
     _subscribedHost = host;
     _permissionsSub = host.permissionsChanged.listen(
       _applyPermissions,
       onError: (Object _) {},
     );
+    _privacyDismissedSub = host.privacyScreenDismissed.listen(
+      (_) => _onPrivacyScreenDismissed(),
+      onError: (Object _) {},
+    );
+  }
+
+  void _onPrivacyScreenDismissed() {
+    if (_disposed) return;
+    final wasActive = _privacyScreenActive || _privacyScreenPreviewing;
+    _privacyScreenActive = false;
+    _privacyScreenPreviewing = false;
+    if (!wasActive) return;
+    if (_activeSession case final session?) {
+      _syncBanner(session);
+      session.sendStatus();
+    }
+    _notify();
   }
 
   void _applyPermissions(ScreenPermissions next) {
@@ -256,10 +341,14 @@ class ScreenHostService extends ChangeNotifier {
     bool? allowView,
     bool? allowControl,
     bool? autoVirtualDisplay,
+    bool? privacyScreenEnabled,
+    PrivacyScreenConfig? privacyScreenConfig,
   }) {
     final prevView = _allowView;
     final prevControl = this.allowControl;
     final prevAutoVdd = _autoVirtualDisplay;
+    final prevPrivacyEnabled = _privacyScreenEnabled;
+    final prevPrivacyConfig = _privacyScreenConfig;
 
     if (allowView != null) {
       _allowView = allowView;
@@ -278,15 +367,31 @@ class ScreenHostService extends ChangeNotifier {
     if (autoVirtualDisplay != null) {
       _autoVirtualDisplay = autoVirtualDisplay;
     }
+    if (privacyScreenEnabled != null) {
+      _privacyScreenEnabled = privacyScreenEnabled;
+    }
+    if (privacyScreenConfig != null) {
+      _privacyScreenConfig = privacyScreenConfig;
+    }
 
     final changed =
         prevView != _allowView ||
         prevControl != this.allowControl ||
-        prevAutoVdd != _autoVirtualDisplay;
+        prevAutoVdd != _autoVirtualDisplay ||
+        prevPrivacyEnabled != _privacyScreenEnabled ||
+        prevPrivacyConfig != _privacyScreenConfig;
     if (!_allowView && _activeSession != null) {
       unawaited(stopAll());
-    } else if (changed && _activeSession != null) {
-      _activeSession!.onPermissionsOrPolicyChanged();
+    } else if (_activeSession != null) {
+      if (prevPrivacyEnabled != _privacyScreenEnabled) {
+        unawaited(setSessionPrivacyScreen(_privacyScreenEnabled));
+      } else if (prevPrivacyConfig != _privacyScreenConfig &&
+          _privacyScreenActive) {
+        unawaited(setSessionPrivacyScreen(true));
+      }
+      if (prevView != _allowView || prevControl != this.allowControl) {
+        _activeSession!.onPermissionsOrPolicyChanged();
+      }
     }
     if (changed) {
       _notify();
@@ -299,6 +404,129 @@ class ScreenHostService extends ChangeNotifier {
 
   void setAutoVirtualDisplay(bool value) =>
       configure(autoVirtualDisplay: value);
+
+  void setPrivacyScreenEnabled(bool value) =>
+      configure(privacyScreenEnabled: value);
+
+  void setPrivacyScreenConfig(PrivacyScreenConfig config) =>
+      configure(privacyScreenConfig: config);
+
+  /// Queries whether this host OS supports local privacy screen overlays that
+  /// are excluded from remote capture.
+  Future<bool> refreshPrivacyScreenSupport() async {
+    final host = _ensureHost();
+    if (host == null) return _privacyScreenSupported ?? false;
+    final supported = await host.isPrivacyScreenSupported();
+    if (_disposed) return supported;
+    final changed = _privacyScreenSupported != supported;
+    _privacyScreenSupported = supported;
+    if (changed) {
+      if (_activeSession case final session?) {
+        _syncBanner(session);
+      }
+      _notify();
+    }
+    return supported;
+  }
+
+  PrivacyScreenConfig _effectivePrivacyConfig() {
+    final strings =
+        privacyScreenStrings?.call() ?? PrivacyScreenOverlayStrings.english;
+    return _privacyScreenConfig.copyWith(
+      title: (_privacyScreenConfig.title?.trim().isNotEmpty ?? false)
+          ? _privacyScreenConfig.title
+          : strings.defaultTitle,
+      subtitle: (_privacyScreenConfig.subtitle?.trim().isNotEmpty ?? false)
+          ? _privacyScreenConfig.subtitle
+          : strings.defaultSubtitle,
+    );
+  }
+
+  String _privacyEscapeHint({required bool preview}) {
+    final strings =
+        privacyScreenStrings?.call() ?? PrivacyScreenOverlayStrings.english;
+    return preview ? strings.previewEscapeHint : strings.escapeHint;
+  }
+
+  /// Toggles the privacy screen overlay for the currently active remote screen
+  /// session (without altering the user's saved default preference).
+  Future<Map<String, Object?>> setSessionPrivacyScreen(bool enabled) async {
+    final host = _ensureHost();
+    if (host == null || _disposed) {
+      return {'ok': false, 'active': false, 'supported': false};
+    }
+    final supported =
+        _privacyScreenSupported ?? await refreshPrivacyScreenSupport();
+    if (_disposed) {
+      return {'ok': false, 'active': false, 'supported': supported};
+    }
+    if (!supported) {
+      _privacyScreenActive = false;
+      _privacyScreenPreviewing = false;
+      if (_activeSession case final session?) {
+        _syncBanner(session);
+        session.sendStatus();
+      }
+      _notify();
+      return {'ok': !enabled, 'active': false, 'supported': false};
+    }
+
+    final active = await host.setPrivacyScreen(
+      enabled: enabled,
+      config: _effectivePrivacyConfig(),
+      escapeHint: _privacyEscapeHint(preview: false),
+      preview: false,
+    );
+    if (_disposed) {
+      return {'ok': false, 'active': false, 'supported': supported};
+    }
+    _privacyScreenActive = active;
+    _privacyScreenPreviewing = false;
+    if (_activeSession case final session?) {
+      _syncBanner(session);
+      session.sendStatus();
+    }
+    _notify();
+    return {
+      'ok': enabled ? active : !active,
+      'active': active,
+      'supported': supported,
+    };
+  }
+
+  /// Shows a temporary local preview of the configured privacy screen (click
+  /// anywhere or press Esc to close). No-op if a remote session is active.
+  Future<bool> previewPrivacyScreen() async {
+    if (_disposed || _activeSession != null) return false;
+    final host = _ensureHost();
+    if (host == null) return false;
+    final supported =
+        _privacyScreenSupported ?? await refreshPrivacyScreenSupport();
+    if (!supported || _disposed || _activeSession != null) return false;
+    final active = await host.setPrivacyScreen(
+      enabled: true,
+      config: _effectivePrivacyConfig(),
+      escapeHint: _privacyEscapeHint(preview: true),
+      preview: true,
+    );
+    if (_disposed) return false;
+    _privacyScreenActive = active;
+    _privacyScreenPreviewing = active;
+    _notify();
+    return active;
+  }
+
+  /// Closes an active local privacy screen preview.
+  Future<void> stopPrivacyScreenPreview() async {
+    if (!_privacyScreenPreviewing) return;
+    _privacyScreenPreviewing = false;
+    _privacyScreenActive = false;
+    final host = _host;
+    if (host != null && _activeSession == null) {
+      await host.setPrivacyScreen(enabled: false);
+    }
+    _notify();
+  }
 
   /// Queries the host OS for virtual display driver and service status.
   Future<VirtualDisplayStatus> refreshVirtualDisplayStatus() async {
@@ -501,6 +729,9 @@ class ScreenHostService extends ChangeNotifier {
       'allowControl': _allowView && _allowControl,
       'viewing': _activeSession != null,
       'controlling': _activeBanner.value?.controlling ?? false,
+      'privacyScreenEnabled': _privacyScreenEnabled,
+      'privacyScreenActive': _privacyScreenActive,
+      'privacyScreenSupported': privacyScreenSupported,
       'permissionScreen': perms.screen,
       'permissionInput': perms.input,
       'platform': perms.platform,
@@ -1067,6 +1298,32 @@ class ScreenHostService extends ChangeNotifier {
     }
 
     final profile = rateController.currentProfile;
+    final privacySupported =
+        _privacyScreenSupported ?? await refreshPrivacyScreenSupport();
+    var activatedPrivacyThisCall = false;
+    final wantPrivacy = _privacyScreenEnabled && privacySupported;
+    if (wantPrivacy) {
+      activatedPrivacyThisCall = await host.setPrivacyScreen(
+        enabled: true,
+        config: _effectivePrivacyConfig(),
+        escapeHint: _privacyEscapeHint(preview: false),
+        preview: false,
+      );
+    } else if (_privacyScreenPreviewing || _privacyScreenActive) {
+      await host.setPrivacyScreen(enabled: false);
+      _privacyScreenPreviewing = false;
+      _privacyScreenActive = false;
+    }
+
+    Future<void> rollbackPrivacyIfNeeded() async {
+      if (activatedPrivacyThisCall && _activeSession == null) {
+        activatedPrivacyThisCall = false;
+        _privacyScreenActive = false;
+        _privacyScreenPreviewing = false;
+        await host.setPrivacyScreen(enabled: false);
+      }
+    }
+
     final capture = await host.startCapture(
       displayId: selected.id,
       maxWidth: profile.maxWidth,
@@ -1076,6 +1333,7 @@ class ScreenHostService extends ChangeNotifier {
     );
 
     if (!capture.ok) {
+      await rollbackPrivacyIfNeeded();
       if (activatedVddThisCall && _activeSession == null) {
         await _disableOwnedVirtualDisplayNow(host);
       }
@@ -1094,6 +1352,7 @@ class ScreenHostService extends ChangeNotifier {
         peer.isClosed ||
         !_allowView) {
       await host.stopCapture();
+      await rollbackPrivacyIfNeeded();
       if (activatedVddThisCall && _activeSession == null) {
         await _disableOwnedVirtualDisplayNow(host);
       }
@@ -1112,6 +1371,7 @@ class ScreenHostService extends ChangeNotifier {
         peer.isClosed ||
         !_allowView) {
       await host.stopCapture();
+      await rollbackPrivacyIfNeeded();
       if (activatedVddThisCall && _activeSession == null) {
         await _disableOwnedVirtualDisplayNow(host);
       }
@@ -1141,6 +1401,8 @@ class ScreenHostService extends ChangeNotifier {
       'mode': rateController.mode.name,
       'width': capture.width > 0 ? capture.width : selected.width,
       'height': capture.height > 0 ? capture.height : selected.height,
+      'privacyScreen': activatedPrivacyThisCall,
+      'privacyScreenSupported': privacySupported,
       'displays': [for (final d in displays) d.toJson()],
       'permissions': perms.toJson(),
     };
@@ -1150,6 +1412,7 @@ class ScreenHostService extends ChangeNotifier {
         await onBeforeStartSession(reply);
       } on Object {
         await host.stopCapture();
+        await rollbackPrivacyIfNeeded();
         if (activatedVddThisCall && _activeSession == null) {
           await _disableOwnedVirtualDisplayNow(host);
         }
@@ -1162,6 +1425,7 @@ class ScreenHostService extends ChangeNotifier {
           peer.isClosed ||
           !_allowView) {
         await host.stopCapture();
+        await rollbackPrivacyIfNeeded();
         if (activatedVddThisCall && _activeSession == null) {
           await _disableOwnedVirtualDisplayNow(host);
         }
@@ -1173,6 +1437,8 @@ class ScreenHostService extends ChangeNotifier {
     }
 
     _activeSession = session;
+    _privacyScreenActive = activatedPrivacyThisCall;
+    _privacyScreenPreviewing = false;
     session.start();
     _syncBanner(session);
     _notify();
@@ -1228,6 +1494,8 @@ class ScreenHostService extends ChangeNotifier {
       deviceName: session.deviceName,
       controlling: session.isControlling,
       displayName: session.activeDisplay.name,
+      privacyScreenActive: _privacyScreenActive,
+      privacyScreenSupported: privacyScreenSupported,
     );
     if (_activeBanner.value != next) {
       _activeBanner.value = next;
@@ -1237,6 +1505,14 @@ class ScreenHostService extends ChangeNotifier {
   void _onSessionClosed(_ActiveScreenSession session) {
     if (!identical(_activeSession, session)) return;
     _activeSession = null;
+    if (_privacyScreenActive || _privacyScreenPreviewing) {
+      _privacyScreenActive = false;
+      _privacyScreenPreviewing = false;
+      final host = _host;
+      if (host != null) {
+        unawaited(host.setPrivacyScreen(enabled: false));
+      }
+    }
     if (_activeBanner.value != null) {
       _activeBanner.value = null;
     }
@@ -1369,7 +1645,12 @@ class ScreenHostService extends ChangeNotifier {
     _generation++;
     unawaited(_permissionsSub?.cancel());
     _permissionsSub = null;
+    unawaited(_privacyDismissedSub?.cancel());
+    _privacyDismissedSub = null;
     _subscribedHost = null;
+    final hidePrivacy = _privacyScreenActive || _privacyScreenPreviewing;
+    _privacyScreenActive = false;
+    _privacyScreenPreviewing = false;
     _virtualDisplayDisableTimer?.cancel();
     _virtualDisplayDisableTimer = null;
     final disableVdd = _virtualDisplayOwned;
@@ -1386,6 +1667,9 @@ class ScreenHostService extends ChangeNotifier {
     }
     final host = _host;
     if (host != null) {
+      if (hidePrivacy) {
+        unawaited(host.setPrivacyScreen(enabled: false));
+      }
       if (disableVdd) {
         unawaited(host.setVirtualDisplayEnabled(false));
       } else if (savedResolutions.isNotEmpty) {
@@ -1775,6 +2059,10 @@ class _ActiveScreenSession {
 
   Future<void> _applyClientConfig(ScreenStreamConfig config) async {
     if (_closed) return;
+    if (config.privacyScreen case final requestedPrivacy?) {
+      await service.setSessionPrivacyScreen(requestedPrivacy);
+      if (_closed) return;
+    }
     if (config.mode == ScreenMode.control &&
         service.allowControl &&
         (canControlPeer?.call() ?? true) &&
@@ -1892,6 +2180,7 @@ class _ActiveScreenSession {
       locked: locked,
       canControl: canControlNow,
       localInputActive: _localInputActive,
+      privacyScreen: service.privacyScreenActive,
       mode: rateController.mode,
       stats: ScreenStreamStats(
         fps: rateController.currentProfile.fps.toDouble(),

@@ -116,12 +116,14 @@ import 'keybindings/keybinding_service.dart';
 import 'keybindings/window_keybindings.dart';
 import 'l10n/command_titles.dart';
 import 'l10n/l10n.dart';
+import 'link/privacy_screen_tools.dart';
 import 'link/screen_host_service.dart';
 import 'notifications/attention_host.dart';
 import 'notifications/attention_service.dart';
 import 'notifications/attention_settings.dart';
 import 'notifications/webhook_dispatcher.dart';
 import 'notifications/webhook_settings.dart';
+import 'platform/app_platform.dart';
 import 'platform/data_dir.dart' show DataDirectory;
 import 'platform/event_log.dart' show appEvent;
 import 'platform/local_paths.dart'
@@ -1239,6 +1241,22 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       unawaited(BrowserTools.start());
       // Pictures, for agents, while an image model is turned on.
       ImageTools.start();
+      // Remote privacy screen customization & generation tool for agents.
+      final link = widget.settings?.link;
+      if (link != null) {
+        link.screenHost.privacyScreenStrings = () {
+          final l10n = context.l10n;
+          return PrivacyScreenOverlayStrings(
+            defaultTitle: l10n.mobileScreenPrivacyOverlayTitle,
+            defaultSubtitle: l10n.mobileScreenPrivacyOverlaySubtitle,
+            escapeHint: AppPlatform.isWindows
+                ? l10n.mobileScreenPrivacyOverlayHintWin
+                : l10n.mobileScreenPrivacyOverlayHintMac,
+            previewEscapeHint: l10n.mobileScreenPrivacyOverlayPreviewHint,
+          );
+        };
+        PrivacyScreenTools.start(host: link);
+      }
       // The calls kept and the models' prices, for agents.
       UsageTools.start();
       // Agent plugins: skill and management tools, for agents.
@@ -7479,6 +7497,71 @@ class _RemoteScreenTopBanner extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (banner.privacyScreenSupported) ...[
+                    const SizedBox(width: 8),
+                    IdeHover(
+                      message: l10n.mobileScreenPrivacyBannerTooltip,
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: () => unawaited(
+                            screenHost.setSessionPrivacyScreen(
+                              !banner.privacyScreenActive,
+                            ),
+                          ),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color:
+                                  (banner.privacyScreenActive
+                                          ? AppColors.added
+                                          : AppColors.textMuted)
+                                      .withValues(alpha: 0.16),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color:
+                                    (banner.privacyScreenActive
+                                            ? AppColors.added
+                                            : AppColors.textMuted)
+                                        .withValues(alpha: 0.4),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  banner.privacyScreenActive
+                                      ? Codicons.eyeClosed
+                                      : Codicons.eye,
+                                  size: 12,
+                                  color: banner.privacyScreenActive
+                                      ? AppColors.added
+                                      : AppColors.textPrimary,
+                                ),
+                                const SizedBox(width: 4),
+                                Text(
+                                  banner.privacyScreenActive
+                                      ? l10n.mobileScreenPrivacyBannerOn
+                                      : l10n.mobileScreenPrivacyBannerOff,
+                                  style: TextStyle(
+                                    color: banner.privacyScreenActive
+                                        ? AppColors.added
+                                        : AppColors.textPrimary,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    height: 1.2,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                   const SizedBox(width: 8),
                   IdeHover(
                     message: l10n.mobileScreenBannerStopTooltip,

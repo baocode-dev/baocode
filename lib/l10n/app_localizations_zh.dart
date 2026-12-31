@@ -14604,6 +14604,88 @@ class AppLocalizationsZh extends AppLocalizations {
   String get mobileScreenDefaultDevice => '手机';
 
   @override
+  String get mobileScreenPrivacy => '远程隐私屏';
+
+  @override
+  String get mobileScreenPrivacyDescription =>
+      '远程查看或控制时自动遮蔽本地物理显示器，手机端仍可正常查看真实桌面。本地连续按 3 次 Esc 或 Ctrl+Option+P（Windows 为 Ctrl+Alt+P）可随时退出。';
+
+  @override
+  String get mobileScreenPrivacyUnsupported =>
+      '当前系统不支持隐私屏（需要 macOS 12.3+ 或 Windows 10 2004+）。';
+
+  @override
+  String get mobileScreenPrivacyVisual => '隐私屏画面';
+
+  @override
+  String get mobileScreenPrivacyVisualDescription =>
+      '支持默认暗色幕布、自定义图片/HTML，或由 AI / Agent 直接生成画面。';
+
+  @override
+  String get mobileScreenPrivacyModeBuiltin => '默认幕布';
+
+  @override
+  String get mobileScreenPrivacyModeImage => '自定义图片';
+
+  @override
+  String get mobileScreenPrivacyModeHtml => '自定义网页画面';
+
+  @override
+  String get mobileScreenPrivacyPickFile => '选择画面';
+
+  @override
+  String get mobileScreenPrivacyGenerate => 'AI 生成';
+
+  @override
+  String get mobileScreenPrivacyGenerating => '生成中…';
+
+  @override
+  String get mobileScreenPrivacyGeneratePlaceholder =>
+      '描述想要的隐私屏画面，例如：极简暗黑星空、安静的深夜书桌…';
+
+  @override
+  String get mobileScreenPrivacyGenerateNoModel =>
+      '未在「设置 → 模型」中启用生图模型。可先启用生图模型，或直接在聊天中让 Agent 生成画面。';
+
+  @override
+  String get mobileScreenPrivacyPreview => '预览';
+
+  @override
+  String get mobileScreenPrivacyReset => '恢复默认';
+
+  @override
+  String get mobileScreenPrivacyFitCover => '铺满屏幕';
+
+  @override
+  String get mobileScreenPrivacyFitContain => '完整显示';
+
+  @override
+  String get mobileScreenPrivacyBannerOn => '隐私屏已开';
+
+  @override
+  String get mobileScreenPrivacyBannerOff => '开启隐私屏';
+
+  @override
+  String get mobileScreenPrivacyBannerTooltip => '切换本地隐私屏';
+
+  @override
+  String get mobileScreenPrivacyOverlayTitle => '隐私屏已开启';
+
+  @override
+  String get mobileScreenPrivacyOverlaySubtitle => '正在远程访问此电脑，本地画面已隐藏';
+
+  @override
+  String get mobileScreenPrivacyOverlayHintMac =>
+      '连续按 3 次 Esc 或 Ctrl+Option+P 退出隐私屏';
+
+  @override
+  String get mobileScreenPrivacyOverlayHintWin =>
+      '连续按 3 次 Esc 或 Ctrl+Alt+P 退出隐私屏';
+
+  @override
+  String get mobileScreenPrivacyOverlayPreviewHint => '点击任意位置或按 Esc 关闭预览';
+
+  @override
   String get remoteHostDialogTitle => '打开远程项目';
 
   @override

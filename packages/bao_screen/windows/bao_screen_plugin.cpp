@@ -24,6 +24,7 @@ constexpr char kDecodeFrameChannelName[] =
 constexpr UINT kWmDrainEncodedFrames = WM_APP + 0x201;
 constexpr UINT kWmLocalInputYield = WM_APP + 0x202;
 constexpr UINT kWmRunUiCallbacks = WM_APP + 0x203;
+constexpr UINT kWmPrivacyScreenDismissed = WM_APP + 0x204;
 constexpr UINT_PTR kTimerLocalYieldCheck = 0xBA01;
 constexpr uint64_t kLocalYieldDurationMs = 3000;
 constexpr int32_t kMouseMoveThresholdPx = 20;
@@ -172,6 +173,8 @@ BaoScreenPlugin::~BaoScreenPlugin() {
   messenger_ = nullptr;
   registrar_ = nullptr;
 
+  privacy_screen_active_.store(false, std::memory_order_release);
+  privacy_screen_.Hide();
   StopLocalInputMonitor(/*notify_dart=*/false);
   StopCaptureInternal(/*notify_dart=*/false);
 
@@ -249,6 +252,10 @@ LRESULT CALLBACK BaoScreenPlugin::MessageWndProc(HWND hwnd,
     self->OnLocalYieldMessage(wparam != 0);
     return 0;
   }
+  if (self && msg == kWmPrivacyScreenDismissed) {
+    self->OnPrivacyScreenDismissedOnUiThread();
+    return 0;
+  }
   if (self && msg == WM_TIMER && wparam == kTimerLocalYieldCheck) {
     self->OnLocalYieldTimer();
     return 0;
@@ -323,6 +330,31 @@ LRESULT CALLBACK BaoScreenPlugin::LowLevelKeyboardProc(int n_code,
           info->dwExtraInfo == static_cast<ULONG_PTR>(kBaoInjectExtraInfo) ||
           (info->flags & (LLKHF_INJECTED | LLKHF_LOWER_IL_INJECTED)) != 0;
       if (!is_injected && IsPhysicalUserKey(info->vkCode)) {
+        if (self->privacy_screen_active_.load(std::memory_order_acquire)) {
+          const bool ctrl_down = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+          const bool alt_down = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+          bool dismiss = false;
+          if (info->vkCode == 'P' && ctrl_down && alt_down) {
+            dismiss = true;
+          } else if (info->vkCode == VK_ESCAPE) {
+            const uint64_t now = GetTickCount64();
+            const uint64_t t1 =
+                self->esc_press_1_ms_.load(std::memory_order_relaxed);
+            const uint64_t t2 =
+                self->esc_press_2_ms_.load(std::memory_order_relaxed);
+            if (t1 != 0 && t2 != 0 && now >= t1 && (now - t1) <= 1500) {
+              self->esc_press_1_ms_.store(0, std::memory_order_relaxed);
+              self->esc_press_2_ms_.store(0, std::memory_order_relaxed);
+              dismiss = true;
+            } else {
+              self->esc_press_1_ms_.store(t2, std::memory_order_relaxed);
+              self->esc_press_2_ms_.store(now, std::memory_order_relaxed);
+            }
+          }
+          if (dismiss && self->msg_hwnd_) {
+            PostMessageW(self->msg_hwnd_, kWmPrivacyScreenDismissed, 0, 0);
+          }
+        }
         self->OnLocalInputDetectedFromHook();
       }
     }
@@ -482,6 +514,20 @@ void BaoScreenPlugin::NotifyLocalInputYieldToDart(bool active) {
   control_channel_->InvokeMethod(
       "onLocalInputYield",
       std::make_unique<flutter::EncodableValue>(std::move(args)));
+}
+
+void BaoScreenPlugin::OnPrivacyScreenDismissedOnUiThread() {
+  if (!privacy_screen_active_.exchange(false, std::memory_order_acq_rel) &&
+      !privacy_screen_.IsActive()) {
+    return;
+  }
+  privacy_screen_.Hide();
+  NotifyPrivacyScreenDismissedToDart();
+}
+
+void BaoScreenPlugin::NotifyPrivacyScreenDismissedToDart() {
+  if (!messenger_ || !control_channel_) return;
+  control_channel_->InvokeMethod("onPrivacyScreenDismissed", nullptr);
 }
 
 void BaoScreenPlugin::PostEncodedFrameToUiThread(std::vector<uint8_t> packet,
@@ -1077,6 +1123,44 @@ void BaoScreenPlugin::HandleMethodCall(
   if (method == "stopCapture") {
     StopCaptureInternal();
     result->Success();
+    return;
+  }
+
+  if (method == "isPrivacyScreenSupported") {
+    result->Success(flutter::EncodableValue(PrivacyScreenOverlay::IsSupported()));
+    return;
+  }
+
+  if (method == "setPrivacyScreen") {
+    bool enabled = false;
+    PrivacyScreenOptions opts;
+    if (const auto* args =
+            std::get_if<flutter::EncodableMap>(method_call.arguments())) {
+      enabled = GetBoolArg(*args, "enabled", false);
+      opts.mode = GetStringArg(*args, "mode", "builtin");
+      opts.image_path = GetStringArg(*args, "imagePath", "");
+      opts.fit = GetStringArg(*args, "fit", "cover");
+      opts.title = GetStringArg(*args, "title", "");
+      opts.subtitle = GetStringArg(*args, "subtitle", "");
+      opts.escape_hint = GetStringArg(*args, "escapeHint", "");
+      opts.preview = GetBoolArg(*args, "preview", false);
+    }
+    if (!enabled) {
+      privacy_screen_active_.store(false, std::memory_order_release);
+      esc_press_1_ms_.store(0, std::memory_order_relaxed);
+      esc_press_2_ms_.store(0, std::memory_order_relaxed);
+      privacy_screen_.Hide();
+      result->Success(flutter::EncodableValue(false));
+      return;
+    }
+    const bool active = privacy_screen_.Show(opts, [this]() {
+      privacy_screen_active_.store(false, std::memory_order_release);
+      NotifyPrivacyScreenDismissedToDart();
+    });
+    privacy_screen_active_.store(active, std::memory_order_release);
+    esc_press_1_ms_.store(0, std::memory_order_relaxed);
+    esc_press_2_ms_.store(0, std::memory_order_relaxed);
+    result->Success(flutter::EncodableValue(active));
     return;
   }
 

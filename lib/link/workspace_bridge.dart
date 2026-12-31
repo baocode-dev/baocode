@@ -1897,6 +1897,16 @@ class WorkspaceBridge {
           width: width,
           height: height,
         );
+      case LinkMethods.screenSetPrivacy:
+        final host = screenHost;
+        if (host == null) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'Remote screen is not supported',
+          );
+        }
+        final enabled = params['enabled'] == true;
+        return host.setSessionPrivacyScreen(enabled);
       case LinkMethods.polishPrompt:
         return _polishPrompt(params);
       case LinkMethods.cancelPolishPrompt:

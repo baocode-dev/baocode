@@ -474,6 +474,29 @@ final class ScreenCaptureManager {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
 
+    /// Supplies `CGWindowID`s of local privacy overlay windows to exclude from
+    /// ScreenCaptureKit capture.
+    var excludedWindowIDsProvider: (() -> Set<CGWindowID>)?
+
+    var isCapturing: Bool {
+        stateLock.lock()
+        let active = (backend != nil)
+        stateLock.unlock()
+        return active
+    }
+
+    func refreshExcludedWindows(completion: (() -> Void)? = nil) {
+        stateLock.lock()
+        let activeBackend = backend
+        let cgId = config?.cgDisplayID
+        stateLock.unlock()
+        guard let activeBackend = activeBackend, let cgId = cgId else {
+            completion?()
+            return
+        }
+        activeBackend.updateExcludedWindows(cgDisplayID: cgId, completion: completion)
+    }
+
     init() {
         registerPowerAndSessionObservers()
     }
@@ -895,6 +918,9 @@ final class ScreenCaptureManager {
             return SCKitCaptureBackend(
                 queue: captureQueue,
                 contentRetryTimeout: contentRetryTimeout,
+                excludedWindowIDsProvider: { [weak self] in
+                    self?.excludedWindowIDsProvider?() ?? []
+                },
                 onWakeDisplay: allowWakeOnRetry ? { [weak self] in
                     self?.powerController.wakeDisplay(minIntervalSec: 1.0)
                 } : nil,
@@ -1280,6 +1306,7 @@ private protocol CaptureBackend: AnyObject {
         completion: @escaping (_ resolvedCGDisplayID: CGDirectDisplayID, _ actualWidth: Int, _ actualHeight: Int, _ error: String?) -> Void
     )
     func update(cgDisplayID: CGDirectDisplayID, width: Int, height: Int, fps: Int)
+    func updateExcludedWindows(cgDisplayID: CGDirectDisplayID, completion: (() -> Void)?)
     func stop()
 }
 
@@ -1290,6 +1317,7 @@ private final class SCKitCaptureBackend: NSObject, CaptureBackend, SCStreamOutpu
 
     private let queue: DispatchQueue
     private let contentRetryTimeout: Double
+    private let excludedWindowIDsProvider: (() -> Set<CGWindowID>)?
     private let onWakeDisplay: (() -> Void)?
     private let onUnexpectedStop: ((Error) -> Void)?
     private let onPixelBuffer: (CVPixelBuffer, CMTime) -> Void
@@ -1301,12 +1329,14 @@ private final class SCKitCaptureBackend: NSObject, CaptureBackend, SCStreamOutpu
     init(
         queue: DispatchQueue,
         contentRetryTimeout: Double,
+        excludedWindowIDsProvider: (() -> Set<CGWindowID>)?,
         onWakeDisplay: (() -> Void)?,
         onUnexpectedStop: ((Error) -> Void)?,
         onPixelBuffer: @escaping (CVPixelBuffer, CMTime) -> Void
     ) {
         self.queue = queue
         self.contentRetryTimeout = contentRetryTimeout
+        self.excludedWindowIDsProvider = excludedWindowIDsProvider
         self.onWakeDisplay = onWakeDisplay
         self.onUnexpectedStop = onUnexpectedStop
         self.onPixelBuffer = onPixelBuffer
@@ -1435,7 +1465,11 @@ private final class SCKitCaptureBackend: NSObject, CaptureBackend, SCStreamOutpu
                 fallbackLogicalHeight: scDisplay.height
             )
 
-            let filter = SCContentFilter(display: scDisplay, excludingWindows: [])
+            let excludedIDs = self.excludedWindowIDsProvider?() ?? []
+            let excludedWindows = excludedIDs.isEmpty
+                ? []
+                : content.windows.filter { excludedIDs.contains($0.windowID) }
+            let filter = SCContentFilter(display: scDisplay, excludingWindows: excludedWindows)
             let streamConfig = self.makeStreamConfiguration(
                 width: resolvedTarget.width,
                 height: resolvedTarget.height,
@@ -1560,6 +1594,34 @@ private final class SCKitCaptureBackend: NSObject, CaptureBackend, SCStreamOutpu
 
         let newConfig = makeStreamConfiguration(width: width, height: height, fps: fps)
         activeStream.updateConfiguration(newConfig) { _ in }
+    }
+
+    func updateExcludedWindows(cgDisplayID: CGDirectDisplayID, completion: (() -> Void)?) {
+        lock.lock()
+        let activeStream = stream
+        let wasStarted = started
+        let wasStopped = stopped
+        lock.unlock()
+        guard !wasStopped, wasStarted, let activeStream = activeStream else {
+            completion?()
+            return
+        }
+
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: false) { [weak self] content, _ in
+            guard let self = self, !self.isStopped(), let content = content, !content.displays.isEmpty else {
+                completion?()
+                return
+            }
+            let scDisplay = content.displays.first(where: { $0.displayID == cgDisplayID }) ?? content.displays[0]
+            let excludedIDs = self.excludedWindowIDsProvider?() ?? []
+            let excludedWindows = excludedIDs.isEmpty
+                ? []
+                : content.windows.filter { excludedIDs.contains($0.windowID) }
+            let filter = SCContentFilter(display: scDisplay, excludingWindows: excludedWindows)
+            activeStream.updateContentFilter(filter) { _ in
+                completion?()
+            }
+        }
     }
 
     func stop() {
@@ -1720,6 +1782,10 @@ private final class CGDisplayStreamCaptureBackend: CaptureBackend {
             height: height,
             fps: fps
         ) { _, _, _, _ in }
+    }
+
+    func updateExcludedWindows(cgDisplayID: CGDirectDisplayID, completion: (() -> Void)?) {
+        completion?()
     }
 
     func stop() {

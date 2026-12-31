@@ -40,6 +40,26 @@ abstract class BaoScreenHost {
   /// without native permission push notifications default to an empty stream.
   Stream<ScreenPermissions> get permissionsChanged => const Stream.empty();
 
+  /// Broadcast stream emitting whenever the local desktop user dismisses an
+  /// active privacy screen overlay via the physical escape shortcut (e.g.
+  /// `Esc × 3` or `Ctrl+Option+P` / `Ctrl+Alt+P`) or preview click.
+  Stream<void> get privacyScreenDismissed => const Stream.empty();
+
+  /// Whether this host platform can display a local full-screen privacy
+  /// overlay while excluding it from remote screen capture.
+  Future<bool> isPrivacyScreenSupported() async => false;
+
+  /// Shows, updates, or hides the local privacy screen overlay across physical
+  /// displays while excluding it from remote screen capture.
+  ///
+  /// Returns `true` when the privacy screen is active on screen after the call.
+  Future<bool> setPrivacyScreen({
+    required bool enabled,
+    PrivacyScreenConfig config = PrivacyScreenConfig.defaults,
+    String? escapeHint,
+    bool preview = false,
+  }) async => false;
+
   /// Checks current OS screen capture and input injection permissions.
   Future<ScreenPermissions> checkPermissions();
 
@@ -216,6 +236,8 @@ class MethodChannelBaoScreenHost extends BaoScreenHost {
       StreamController<bool>.broadcast();
   final StreamController<ScreenPermissions> _permissionsController =
       StreamController<ScreenPermissions>.broadcast();
+  final StreamController<void> _privacyScreenDismissedController =
+      StreamController<void>.broadcast();
   bool _disposed = false;
 
   @override
@@ -227,6 +249,10 @@ class MethodChannelBaoScreenHost extends BaoScreenHost {
   @override
   Stream<ScreenPermissions> get permissionsChanged =>
       _permissionsController.stream;
+
+  @override
+  Stream<void> get privacyScreenDismissed =>
+      _privacyScreenDismissedController.stream;
 
   void _handleControlCallback(MethodCall call) {
     if (_disposed) return;
@@ -243,6 +269,9 @@ class MethodChannelBaoScreenHost extends BaoScreenHost {
       _permissionsController.add(
         ScreenPermissions.fromMap(call.arguments as Map<Object?, Object?>),
       );
+    } else if (call.method == 'onPrivacyScreenDismissed' &&
+        !_privacyScreenDismissedController.isClosed) {
+      _privacyScreenDismissedController.add(null);
     }
   }
 
@@ -518,6 +547,43 @@ class MethodChannelBaoScreenHost extends BaoScreenHost {
   }
 
   @override
+  Future<bool> isPrivacyScreenSupported() async {
+    try {
+      final supported = await _control.invokeMethod<bool>(
+        'isPrivacyScreenSupported',
+      );
+      return supported ?? false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> setPrivacyScreen({
+    required bool enabled,
+    PrivacyScreenConfig config = PrivacyScreenConfig.defaults,
+    String? escapeHint,
+    bool preview = false,
+  }) async {
+    try {
+      final ok = await _control.invokeMethod<bool>('setPrivacyScreen', {
+        'enabled': enabled,
+        'mode': config.mode.name,
+        'imagePath': ?config.imagePath,
+        'htmlPath': ?config.htmlPath,
+        'fit': config.fit.name,
+        'title': ?config.title,
+        'subtitle': ?config.subtitle,
+        'escapeHint': ?escapeHint,
+        'preview': preview,
+      });
+      return ok ?? false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  @override
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
@@ -529,5 +595,6 @@ class MethodChannelBaoScreenHost extends BaoScreenHost {
     await _framesController.close();
     await _localInputYieldController.close();
     await _permissionsController.close();
+    await _privacyScreenDismissedController.close();
   }
 }

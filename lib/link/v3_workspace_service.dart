@@ -1755,7 +1755,8 @@ class V3WorkspaceService {
     LinkMethods.groupImage ||
     LinkMethods.icon => MeshScope.sessionRead,
     LinkMethods.screenStatus ||
-    LinkMethods.screenListModes => MeshScope.screenView,
+    LinkMethods.screenListModes ||
+    LinkMethods.screenSetPrivacy => MeshScope.screenView,
     LinkMethods.screenClipboardRead ||
     LinkMethods.screenClipboardWrite ||
     LinkMethods.screenSetResolution => MeshScope.screenControl,

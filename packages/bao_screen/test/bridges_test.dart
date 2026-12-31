@@ -517,5 +517,64 @@ void main() {
       await viewerA.dispose();
       await viewerB.dispose();
     });
+
+    test('invokes privacy screen methods and routes dismissal callbacks',
+        () async {
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(controlChannel, (call) async {
+        calls.add(call);
+        switch (call.method) {
+          case 'isPrivacyScreenSupported':
+            return true;
+          case 'setPrivacyScreen':
+            final args = call.arguments as Map<Object?, Object?>;
+            return args['enabled'] == true;
+          default:
+            return null;
+        }
+      });
+
+      final host = BaoScreenHost();
+      var dismissedCount = 0;
+      final sub = host.privacyScreenDismissed.listen((_) => dismissedCount++);
+
+      expect(await host.isPrivacyScreenSupported(), isTrue);
+      expect(
+        await host.setPrivacyScreen(
+          enabled: true,
+          config: const PrivacyScreenConfig(
+            mode: PrivacyScreenMode.image,
+            imagePath: '/tmp/bg.png',
+            fit: PrivacyScreenFit.contain,
+            title: 'Hidden',
+          ),
+          escapeHint: 'Press Esc 3x',
+          preview: false,
+        ),
+        isTrue,
+      );
+      expect(calls.last.method, 'setPrivacyScreen');
+      expect(calls.last.arguments, {
+        'enabled': true,
+        'mode': 'image',
+        'imagePath': '/tmp/bg.png',
+        'fit': 'contain',
+        'title': 'Hidden',
+        'escapeHint': 'Press Esc 3x',
+        'preview': false,
+      });
+
+      const codec = StandardMethodCodec();
+      await messenger.handlePlatformMessage(
+        BaoScreenChannels.control,
+        codec.encodeMethodCall(const MethodCall('onPrivacyScreenDismissed')),
+        (_) {},
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(dismissedCount, 1);
+
+      await sub.cancel();
+      await host.dispose();
+    });
   });
 }

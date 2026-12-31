@@ -346,6 +346,11 @@ abstract final class LinkMethods {
   /// from a desktop before it.
   static const screenSetResolution = 'screenSetResolution';
 
+  /// `{"enabled"}`: toggles the desktop's local privacy screen overlay during
+  /// an active remote screen session (`{"ok", "active", "supported"}`).
+  /// `unknown` from a desktop before privacy screen support.
+  static const screenSetPrivacy = 'screenSetPrivacy';
+
   /// `{"text", "session"?, "project"?, "id"?}` -> `{"text"}`: polishes [text]
   /// into a clearer, more specific prompt using the desktop's auxiliary model
   /// (with the session's last reply, model, and working directory when

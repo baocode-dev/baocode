@@ -24,6 +24,8 @@ list(APPEND PLUGIN_SOURCES
   "vdd_client.h"
   "win_input.cpp"
   "win_input.h"
+  "privacy_screen.cpp"
+  "privacy_screen.h"
 )
 
 add_executable(baocode-vdd-helper WIN32
@@ -84,6 +86,7 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE
   gdi32
   user32
   shell32
+  windowscodecs
   wtsapi32
 )
 
