@@ -143,6 +143,119 @@ FIXME: update python docstring
         isFalse,
       );
     });
+
+    test('tag-first searchPattern matches all comment prefixes including /** and <!---', () {
+      final re = IdeTextQuery(
+        matcher.searchPattern,
+        isRegExp: true,
+        isCaseSensitive: true,
+      ).toRegExp();
+      const positives = [
+        '// TODO: line',
+        '/// FIXME(alice): doc',
+        '/** BUG: javadoc */',
+        '/*NOTE: compact*/',
+        ' * HACK: starred',
+        '  *** XXX: multi-star',
+        '<!-- TODO: html -->',
+        '<!--- FIXME: extra dash -->',
+        '# TODO: shell',
+        '### note: multi-hash',
+        '-- TODO: sql',
+        '; todo: ini',
+        '% NOTE: tex',
+        '"""FIXME: docstring"""',
+        "'''TODO: single docstring'''",
+        '  TODO: bare block line',
+        '  todo(bob): bare lowercase',
+      ];
+      for (final line in positives) {
+        expect(re.hasMatch(line), isTrue, reason: 'should match: $line');
+      }
+      const negatives = [
+        'final TODO_COUNT = 1;',
+        'final FOO_TODO = 2;',
+        '// Note that prose is ignored',
+        'const x = "hello";',
+      ];
+      for (final line in negatives) {
+        expect(re.hasMatch(line), isFalse, reason: 'should reject: $line');
+      }
+    });
+
+    test('mayNeedBlockCommentContext returns false for explicit comments and true only for bare tag lines', () {
+      expect(matcher.mayNeedBlockCommentContext('// TODO: explicit'), isFalse);
+      expect(matcher.mayNeedBlockCommentContext(' * FIXME: starred'), isFalse);
+      expect(matcher.mayNeedBlockCommentContext('# BUG: hash'), isFalse);
+      expect(
+        matcher.mayNeedBlockCommentContext('code(); // TODO: trailing'),
+        isFalse,
+      );
+      expect(matcher.mayNeedBlockCommentContext('  final todo = 1;'), isFalse);
+      expect(matcher.mayNeedBlockCommentContext('  TODO: bare block'), isTrue);
+      expect(
+        matcher.mayNeedBlockCommentContext('  todo(a): bare lower'),
+        isTrue,
+      );
+      expect(matcher.mayNeedBlockCommentContext('  FIXME: closed */'), isTrue);
+      expect(matcher.mayNeedBlockCommentContext('  NOTE: closed -->'), isTrue);
+    });
+
+    test('skips ultra-long minified lines without stalling in matchLine, matchText, and matchSnapshot', () {
+      final minified =
+          '${List.filled(2000, 'var a="hello;world";function f(x){return x%2;--x;};').join()}// TODO: inside minified';
+      expect(minified.length, greaterThan(100000));
+      final doc = '// TODO: before\n$minified\n// FIXME: after\n';
+
+      final sw = Stopwatch()..start();
+      expect(matcher.matchLine(minified, 0), isEmpty);
+      final textMatches = matcher.matchText(doc);
+      final snapMatches = matcher.matchSnapshot(
+        EditorDocumentModel(doc).snapshot,
+      );
+      sw.stop();
+
+      expect(textMatches.map((m) => (m.tag, m.line, m.text)).toList(), [
+        ('TODO', 0, 'before'),
+        ('FIXME', 2, 'after'),
+      ]);
+      expect(snapMatches.map((m) => (m.match.tag, m.match.line)).toList(), [
+        ('TODO', 0),
+        ('FIXME', 2),
+      ]);
+      expect(sw.elapsedMilliseconds, lessThan(1000));
+    });
+
+    test(
+      'fast path without block delimiters matches large files identically',
+      () {
+        final lines = List<String>.generate(
+          4000,
+          (i) => i == 12
+              ? '  // TODO: early item'
+              : i == 3995
+              ? '  # FIXME(dev): late item'
+              : '  final value_$i = compute($i); // regular comment',
+        );
+        final doc = lines.join('\n');
+        expect(TodoCommentMatcher.hasBlockCommentDelimiter(doc), isFalse);
+
+        final textMatches = matcher.matchText(doc);
+        final snapMatches = matcher.matchSnapshot(
+          EditorDocumentModel(doc).snapshot,
+        );
+        expect(textMatches.map((m) => (m.tag, m.line, m.text)).toList(), [
+          ('TODO', 12, 'early item'),
+          ('FIXME', 3995, '(dev) late item'),
+        ]);
+        expect(
+          snapMatches
+              .map((m) => (m.match.tag, m.match.line, m.match.text))
+              .toList(),
+          [('TODO', 12, 'early item'), ('FIXME', 3995, '(dev) late item')],
+        );
+      },
+    );
   });
 
   group('TodoEditorHighlightCache & todoDecorationsForSnapshot', () {

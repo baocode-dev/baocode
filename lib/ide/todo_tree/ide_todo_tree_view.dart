@@ -72,6 +72,14 @@ class IdeTodoTreeViewState extends State<IdeTodoTreeView>
 
   bool _editingTags = false;
   TodoTreeSelection? _revealed;
+  List<String>? _lastSyncedTags;
+  Timer? _filterDebounceTimer;
+  bool? _tickerEnabled;
+
+  /// Debounce threshold for live typing in large Todo sets so keystrokes stay
+  /// instant on small workspaces and silky smooth on 10,000+ item trees.
+  static const _filterDebounceThreshold = 250;
+  static const _filterDebounceDelay = Duration(milliseconds: 80);
 
   TodoTreeController get _controller => widget.controller;
 
@@ -79,33 +87,66 @@ class IdeTodoTreeViewState extends State<IdeTodoTreeView>
   void initState() {
     super.initState();
     _filterController.text = _controller.filter;
+    _lastSyncedTags = _controller.tags;
     _tagsController.text = _controller.tags.join(', ');
     _controller.addListener(_changed);
     _listFocus.addListener(_focusChanged);
     _revealed = _controller.selected;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      _controller.ensureScanned(widget.root, roots: widget.roots);
+      final active = _tickerEnabled ?? true;
+      _controller.setVisible(active);
+      if (active) {
+        _controller.ensureScanned(widget.root, roots: widget.roots);
+      }
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final active = TickerMode.valuesOf(context).enabled;
+    if (_tickerEnabled == active) return;
+    final previous = _tickerEnabled;
+    _tickerEnabled = active;
+    if (previous != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final current = _tickerEnabled ?? true;
+        _controller.setVisible(current);
+        if (current) {
+          _controller.ensureScanned(widget.root, roots: widget.roots);
+        }
+      });
+    }
   }
 
   @override
   void didUpdateWidget(IdeTodoTreeView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
+      _filterDebounceTimer?.cancel();
+      _filterDebounceTimer = null;
       oldWidget.controller.removeListener(_changed);
       widget.controller.addListener(_changed);
       _filterController.text = widget.controller.filter;
+      _lastSyncedTags = widget.controller.tags;
       _tagsController.text = widget.controller.tags.join(', ');
     }
     if (oldWidget.root != widget.root ||
         !_sameStrings(oldWidget.roots, widget.roots)) {
-      _controller.ensureScanned(widget.root, roots: widget.roots);
+      if (_tickerEnabled ?? true) {
+        _controller.ensureScanned(widget.root, roots: widget.roots);
+      } else {
+        _controller.setScope(widget.root, widget.roots);
+      }
     }
   }
 
   @override
   void dispose() {
+    _filterDebounceTimer?.cancel();
+    _filterDebounceTimer = null;
     _controller.removeListener(_changed);
     _listFocus.removeListener(_focusChanged);
     _filterFocus.dispose();
@@ -131,7 +172,8 @@ class IdeTodoTreeViewState extends State<IdeTodoTreeView>
 
   void _changed() {
     if (!mounted) return;
-    if (!_editingTags) {
+    if (!_editingTags && !identical(_lastSyncedTags, _controller.tags)) {
+      _lastSyncedTags = _controller.tags;
       final formatted = _controller.tags.join(', ');
       if (_tagsController.text != formatted) _tagsController.text = formatted;
     }
@@ -146,6 +188,23 @@ class IdeTodoTreeViewState extends State<IdeTodoTreeView>
         });
       }
     }
+  }
+
+  void _onFilterChanged(String value) {
+    _filterDebounceTimer?.cancel();
+    _filterDebounceTimer = null;
+    if (value.isEmpty || _controller.totalCount <= _filterDebounceThreshold) {
+      _controller.filter = value;
+      return;
+    }
+    // Keep the clear-button toggle responsive immediately without running a
+    // full filter pass until typing settles.
+    setState(() {});
+    _filterDebounceTimer = Timer(_filterDebounceDelay, () {
+      _filterDebounceTimer = null;
+      if (!mounted) return;
+      _controller.filter = _filterController.text;
+    });
   }
 
   void _toggleTagsEditor() {
@@ -260,9 +319,7 @@ class IdeTodoTreeViewState extends State<IdeTodoTreeView>
       case TodoTreeGroupRow(:final id, :final expanded):
         if (expanded) _controller.toggleGroup(id);
       case TodoTreeItemRow(:final groupId):
-        final parentIndex = rows.indexWhere(
-          (row) => row is TodoTreeGroupRow && row.id == groupId,
-        );
+        final parentIndex = _controller.groupRowIndex(groupId);
         if (parentIndex >= 0) listFocusAt(parentIndex);
     }
   }
@@ -371,7 +428,7 @@ class IdeTodoTreeViewState extends State<IdeTodoTreeView>
       placeholder: l10n.todoTreeFilterPlaceholder,
       semanticsLabel: l10n.todoTreeFilterPlaceholder,
       padding: const EdgeInsets.fromLTRB(6, 3, 2, 3),
-      onChanged: (value) => _controller.filter = value,
+      onChanged: _onFilterChanged,
       toggles: [
         if (_filterController.text.isNotEmpty)
           IdeActionButton(
@@ -379,6 +436,8 @@ class IdeTodoTreeViewState extends State<IdeTodoTreeView>
             tooltip: l10n.todoTreeClearFilter,
             size: 18,
             onPressed: () {
+              _filterDebounceTimer?.cancel();
+              _filterDebounceTimer = null;
               _filterController.clear();
               _controller.filter = '';
             },
@@ -750,7 +809,7 @@ class _ItemRow extends StatelessWidget {
     final muted = selected
         ? fg.withValues(alpha: 0.8)
         : IdeListColors.description;
-    final summary = item.text.isEmpty ? item.lineText.trim() : item.text;
+    final summary = item.displaySummary;
 
     return IdeListRow(
       selected: selected,
@@ -758,15 +817,15 @@ class _ItemRow extends StatelessWidget {
       onTap: onTap,
       onDoubleTap: onDoubleTap,
       onContextMenu: onContextMenu,
-      tooltip: '${item.basename}:${item.line + 1}  ${item.lineText.trim()}',
+      tooltip: item.tooltipText,
       builder: (context, _) => Stack(
         children: [
-          Positioned.fill(
-            child: CustomPaint(
-              painter: _TodoIndentGuidePainter(
-                colors['tree.inactiveIndentGuidesStroke'],
-              ),
-            ),
+          Positioned(
+            left: 12,
+            top: 0,
+            bottom: 0,
+            width: 1,
+            child: ColoredBox(color: colors['tree.inactiveIndentGuidesStroke']),
           ),
           Padding(
             padding: const EdgeInsets.only(left: 22, right: 10),
@@ -813,22 +872,4 @@ class _ItemRow extends StatelessWidget {
       ),
     );
   }
-}
-
-class _TodoIndentGuidePainter extends CustomPainter {
-  const _TodoIndentGuidePainter(this.color);
-
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1;
-    canvas.drawLine(const Offset(12.5, 0), Offset(12.5, size.height), paint);
-  }
-
-  @override
-  bool shouldRepaint(_TodoIndentGuidePainter oldDelegate) =>
-      oldDelegate.color != color;
 }

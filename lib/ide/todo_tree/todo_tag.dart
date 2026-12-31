@@ -241,17 +241,18 @@ class TodoCommentMatcher {
     _orderedLower = [for (final t in _orderedTags) t.toLowerCase()];
     final escapedUpper = _orderedTags.map(RegExp.escape).join('|');
     final escapedAnyCase = _orderedTags.map(_caseInsensitiveAscii).join('|');
-    // Fast pre-filter regex for IdeTextSearch (isCaseSensitive: true). Matches
-    // either comment-prefixed tags or indented continuation lines (for
-    // un-starred multiline `/* ... */`, `<!-- ... -->`, and Python docstrings)
-    // while avoiding noisy lowercase prose/code identifiers. Exact block-comment
-    // context and string/URL filtering are enforced by [matchText]/[matchLine].
+    // Tag-first pre-filter regex for IdeTextSearch (isCaseSensitive: true).
+    // Placing the tag alternation first lets Dart/V8 Irregexp skip non-matching
+    // text quickly instead of backtracking at every line start and `;`/`%`/`/`
+    // token; the trailing lookbehind verifies comment markers or start-of-line
+    // indentation only after a tag token matched. Exact block-comment context
+    // and string/URL filtering are enforced by [matchText]/[matchLine].
     // Must not contain literal `\n` so IdeTextQuery keeps `isMultiline == false`
     // and evaluates `^` against every line rather than only file offset 0.
-    final tagClause =
-        '(?:(?:$escapedUpper)(?![A-Za-z0-9_])|(?:$escapedAnyCase)(?![A-Za-z0-9_])\\s*(?:\\([^)]{0,48}\\)\\s*)?[:：])';
+    const prefixLookbehind =
+        '(?:(?:\\/\\/|\\/\\*+|<!--+|#|--|;|%|"""|\'\'\'|^[ \\t]*\\*+)[ \\t]*|^[ \\t]*)';
     searchPattern =
-        '(?:(?:\\/\\/+|\\/\\*+|<!--+|#+|--+|;+|%+|"""|\'\'\'|^\\s*\\*+)\\s*|^\\s*)$tagClause';
+        '(?:(?:$escapedUpper)|(?:$escapedAnyCase)(?=[ \\t]*(?:\\([^)]{0,48}\\)[ \\t]*)?[:：]))(?![A-Za-z0-9_])(?<=$prefixLookbehind(?:$escapedAnyCase))';
     quickRegExp = RegExp(
       '(?:$escapedUpper)(?![A-Za-z0-9_])',
       caseSensitive: false,
@@ -272,6 +273,39 @@ class TodoCommentMatcher {
 
   /// Skip extremely long single lines (e.g. minified JS bundles).
   static const maxLineLength = 4096;
+
+  /// Fast whole-text check for any multiline block comment or docstring
+  /// delimiter tracked by [matchText] / [matchSnapshot].
+  static bool hasBlockCommentDelimiter(String text) =>
+      text.contains('/*') ||
+      text.contains('<!--') ||
+      text.contains('"""') ||
+      text.contains("'''");
+
+  /// Whether [lineText] starts (after optional indentation) with a bare tag
+  /// that can only be validated with multiline block-comment context.
+  ///
+  /// Lines starting with explicit comment syntax (`//`, `#`, `*`, `/*`, `--`,
+  /// `<!--`, `;`, `%`, `"""`, `'''`) or code tokens return `false` in O(1),
+  /// allowing workspace scans to skip re-reading files whose hits are already
+  /// resolved by [matchLine].
+  bool mayNeedBlockCommentContext(String lineText) {
+    final len = lineText.length;
+    if (len == 0 || len > maxLineLength) return false;
+    final leading = _skipSpaces(lineText, 0, len);
+    if (leading >= len) return false;
+    // Quick ASCII letter check: valid tags always start with A-Z / a-z.
+    final first = lineText.codeUnitAt(leading);
+    final isAsciiLetter =
+        (first >= 0x41 && first <= 0x5A) || (first >= 0x61 && first <= 0x7A);
+    if (!isAsciiLetter) return false;
+    var bodyEnd = len;
+    for (final closer in const ['*/', '-->', '"""', "'''"]) {
+      final idx = lineText.indexOf(closer, leading);
+      if (idx >= 0 && idx < bodyEnd) bodyEnd = idx;
+    }
+    return _matchAtCommentStart(lineText, 0, leading, bodyEnd) != null;
+  }
 
   /// Matches comment tags on a single [lineText] (zero-based [line]).
   ///
@@ -295,6 +329,9 @@ class TodoCommentMatcher {
   /// block comments (`/* ... */`, `<!-- ... -->`, `""" ... """`, `''' ... '''`).
   List<TodoCommentMatch> matchText(String text, {int maxMatches = 1000}) {
     if (text.isEmpty || !quickRegExp.hasMatch(text)) return const [];
+    if (!hasBlockCommentDelimiter(text)) {
+      return _matchTextWithoutBlocks(text, maxMatches: maxMatches);
+    }
     final results = <TodoCommentMatch>[];
     _BlockCommentKind? block;
     var line = 0;
@@ -326,6 +363,49 @@ class TodoCommentMatcher {
     return results;
   }
 
+  /// Fast path for documents without multiline block delimiters: jump directly
+  /// to lines containing a candidate tag instead of slicing and scanning every
+  /// line of the file.
+  List<TodoCommentMatch> _matchTextWithoutBlocks(
+    String text, {
+    required int maxMatches,
+  }) {
+    final results = <TodoCommentMatch>[];
+    var lastLineStart = -1;
+    var countedPos = 0;
+    var countedLine = 0;
+    for (final hit in quickRegExp.allMatches(text)) {
+      final hitStart = hit.start;
+      var lineStart = hitStart == 0
+          ? 0
+          : text.lastIndexOf('\n', hitStart - 1) + 1;
+      if (lineStart == lastLineStart) continue;
+      lastLineStart = lineStart;
+
+      while (countedPos < lineStart) {
+        final nl = text.indexOf('\n', countedPos);
+        if (nl < 0 || nl >= lineStart) break;
+        countedLine++;
+        countedPos = nl + 1;
+      }
+      var end = text.indexOf('\n', lineStart);
+      if (end < 0) end = text.length;
+      var lineEnd = end;
+      if (lineEnd > lineStart && text.codeUnitAt(lineEnd - 1) == 0x0D) {
+        lineEnd--;
+      }
+      final length = lineEnd - lineStart;
+      if (length <= 0 || length > maxLineLength) continue;
+      final lineText = text.substring(lineStart, lineEnd);
+      final (found, _) = _scanLine(lineText, countedLine, null);
+      for (final item in found) {
+        results.add(item);
+        if (results.length >= maxMatches) return results;
+      }
+    }
+    return results;
+  }
+
   /// Matches comment tags in [snapshot] with exact UTF-16 document offsets for
   /// editor decorations.
   List<TodoSnapshotMatch> matchSnapshot(
@@ -334,6 +414,9 @@ class TodoCommentMatcher {
   }) {
     final text = snapshot.text;
     if (text.isEmpty || !quickRegExp.hasMatch(text)) return const [];
+    if (!hasBlockCommentDelimiter(text)) {
+      return _matchSnapshotWithoutBlocks(snapshot, maxMatches: maxMatches);
+    }
     final results = <TodoSnapshotMatch>[];
     _BlockCommentKind? block;
     final lineCount = snapshot.lineCount;
@@ -349,6 +432,52 @@ class TodoCommentMatcher {
       final lineText = text.substring(lineStart, lineEnd);
       final (found, nextBlock) = _scanLine(lineText, i, block);
       block = nextBlock;
+      for (final item in found) {
+        results.add(
+          TodoSnapshotMatch(
+            match: item,
+            startOffset: lineStart + item.tagStart,
+            endOffset: lineStart + item.tagEnd,
+          ),
+        );
+        if (results.length >= maxMatches) return results;
+      }
+    }
+    return results;
+  }
+
+  List<TodoSnapshotMatch> _matchSnapshotWithoutBlocks(
+    DocumentSnapshot snapshot, {
+    required int maxMatches,
+  }) {
+    final text = snapshot.text;
+    final lineStarts = snapshot.lineStarts;
+    final contentEnds = snapshot.contentEnds;
+    final lineCount = snapshot.lineCount;
+    final results = <TodoSnapshotMatch>[];
+    var lastLine = -1;
+    var lowHint = 0;
+    for (final hit in quickRegExp.allMatches(text)) {
+      final offset = hit.start;
+      var low = lowHint;
+      var high = lineCount - 1;
+      while (low < high) {
+        final mid = (low + high + 1) >> 1;
+        if (lineStarts[mid] <= offset) {
+          low = mid;
+        } else {
+          high = mid - 1;
+        }
+      }
+      lowHint = low;
+      if (low == lastLine) continue;
+      lastLine = low;
+      final lineStart = lineStarts[low];
+      final lineEnd = contentEnds[low];
+      final length = lineEnd - lineStart;
+      if (length <= 0 || length > maxLineLength) continue;
+      final lineText = text.substring(lineStart, lineEnd);
+      final (found, _) = _scanLine(lineText, low, null);
       for (final item in found) {
         results.add(
           TodoSnapshotMatch(

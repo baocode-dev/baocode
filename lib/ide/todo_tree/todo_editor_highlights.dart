@@ -60,6 +60,7 @@ List<EditorDecoration> _buildDecorations(
 /// actually changes—never on cursor movement or scroll frames.
 class TodoEditorHighlightCache {
   DocumentSnapshot? _snapshot;
+  List<String>? _rawTags;
   String? _tagsKey;
   bool? _isDark;
   TodoCommentMatcher? _matcher;
@@ -70,17 +71,24 @@ class TodoEditorHighlightCache {
     required List<String> tags,
     required bool isDark,
   }) {
+    if (identical(_snapshot, snapshot) &&
+        identical(_rawTags, tags) &&
+        _isDark == isDark) {
+      return _decorations;
+    }
     final normalized = normalizeTodoTags(tags);
     final tagsKey = normalized.join('\u0000');
     if (identical(_snapshot, snapshot) &&
         _tagsKey == tagsKey &&
         _isDark == isDark) {
+      _rawTags = tags;
       return _decorations;
     }
     if (_tagsKey != tagsKey || _matcher == null) {
       _matcher = TodoCommentMatcher(normalized);
     }
     _snapshot = snapshot;
+    _rawTags = tags;
     _tagsKey = tagsKey;
     _isDark = isDark;
     _decorations = _buildDecorations(snapshot, _matcher!, isDark: isDark);
@@ -89,6 +97,7 @@ class TodoEditorHighlightCache {
 
   void clear() {
     _snapshot = null;
+    _rawTags = null;
     _tagsKey = null;
     _isDark = null;
     _matcher = null;

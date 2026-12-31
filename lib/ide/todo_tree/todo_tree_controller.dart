@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -8,6 +9,7 @@ import '../file_service.dart'
     show IdeBinaryFileException, IdeFileNotFoundException;
 import '../host_paths.dart';
 import '../search/text_search.dart';
+import 'todo_local.dart';
 import 'todo_tag.dart';
 
 /// How the Todo Tree groups items in the sidebar.
@@ -47,6 +49,22 @@ class TodoItem {
   final String lineText;
 
   String get basename => hostBasename(path);
+
+  /// Single-line display summary capped for fast sidebar layout.
+  String get displaySummary {
+    final raw = text.isEmpty ? lineText.trim() : text;
+    if (raw.length <= 240) return raw;
+    return '${raw.substring(0, 240)}…';
+  }
+
+  /// Bounded hover tooltip avoiding expensive layout on very long lines.
+  String get tooltipText {
+    final trimmed = lineText.trim();
+    final preview = trimmed.length <= 300
+        ? trimmed
+        : '${trimmed.substring(0, 300)}…';
+    return '$basename:${line + 1}  $preview';
+  }
 
   @override
   bool operator ==(Object other) =>
@@ -144,6 +162,292 @@ final class TodoTreeItemRow extends TodoTreeRow {
   TodoTreeSelection get selection => TodoTreeItemSelection(item);
 }
 
+/// Virtualized prefix-sum flat list over grouped Todo rows (modeled after
+/// `IdeSearchRowList`).
+///
+/// Stores one slice per visible group instead of allocating one row object per
+/// Todo item, keeping build cost O(groups), random access O(log groups), and
+/// selection/group lookup O(1) even with 10,000+ items.
+class TodoTreeRowList extends ListBase<TodoTreeRow> {
+  TodoTreeRowList._(
+    this._slices,
+    this._groupRows,
+    this._sliceById, {
+    required this.length,
+    required this.visibleItemCount,
+    required this.visibleGroupCount,
+    required this.anyExpanded,
+    required this.groupMode,
+  });
+
+  static final TodoTreeRowList empty = TodoTreeRowList._(
+    const [],
+    const {},
+    const {},
+    length: 0,
+    visibleItemCount: 0,
+    visibleGroupCount: 0,
+    anyExpanded: false,
+    groupMode: TodoGroupMode.byFile,
+  );
+
+  factory TodoTreeRowList._fromGroups(
+    List<_TodoGroupData> groups,
+    Set<String> collapsed, {
+    required TodoGroupMode groupMode,
+  }) {
+    if (groups.isEmpty) return empty;
+    final slices = <_GroupSlice>[];
+    final groupRows = <String, int>{};
+    final sliceById = <String, _GroupSlice>{};
+    var row = 0;
+    var itemCount = 0;
+    var anyExpanded = false;
+    for (final group in groups) {
+      final expanded = !collapsed.contains(group.id);
+      if (expanded) anyExpanded = true;
+      final slice = _GroupSlice(
+        startRow: row,
+        group: group,
+        expanded: expanded,
+      );
+      slices.add(slice);
+      groupRows[group.id] = row;
+      sliceById[group.id] = slice;
+      itemCount += group.items.length;
+      row += expanded ? 1 + group.items.length : 1;
+    }
+    return TodoTreeRowList._(
+      slices,
+      groupRows,
+      sliceById,
+      length: row,
+      visibleItemCount: itemCount,
+      visibleGroupCount: groups.length,
+      anyExpanded: anyExpanded,
+      groupMode: groupMode,
+    );
+  }
+
+  final List<_GroupSlice> _slices;
+  final Map<String, int> _groupRows;
+  final Map<String, _GroupSlice> _sliceById;
+
+  @override
+  final int length;
+  final int visibleItemCount;
+  final int visibleGroupCount;
+  final bool anyExpanded;
+  final TodoGroupMode groupMode;
+
+  @override
+  set length(int newLength) =>
+      throw UnsupportedError('TodoTreeRowList is unmodifiable');
+
+  @override
+  void operator []=(int index, TodoTreeRow value) =>
+      throw UnsupportedError('TodoTreeRowList is unmodifiable');
+
+  /// All visible group ids in display order without materializing child rows.
+  Iterable<String> get groupIds => _slices.map((s) => s.group.id);
+
+  /// Row index of [groupId] in O(1), or -1 if hidden.
+  int indexOfGroup(String groupId) => _groupRows[groupId] ?? -1;
+
+  /// Row index of [selection] in O(1) for groups and O(group size) for items.
+  int indexOfSelection(TodoTreeSelection? selection) {
+    switch (selection) {
+      case null:
+        return -1;
+      case TodoTreeGroupSelection(:final groupId):
+        return _groupRows[groupId] ?? -1;
+      case TodoTreeItemSelection(:final item):
+        final groupId = groupMode == TodoGroupMode.byFile
+            ? item.path
+            : item.tag;
+        final slice = _sliceById[groupId];
+        if (slice == null || !slice.expanded) return -1;
+        final items = slice.group.items;
+        for (var i = 0; i < items.length; i++) {
+          if (items[i] == item) return slice.startRow + 1 + i;
+        }
+        return -1;
+    }
+  }
+
+  @override
+  TodoTreeRow operator [](int index) {
+    RangeError.checkValidIndex(index, this, 'index', length);
+    var low = 0;
+    var high = _slices.length - 1;
+    while (low <= high) {
+      final mid = (low + high) >> 1;
+      if (_slices[mid].startRow <= index) {
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    final slice = _slices[high];
+    final offset = index - slice.startRow;
+    if (offset == 0) {
+      final g = slice.group;
+      return TodoTreeGroupRow(
+        id: g.id,
+        label: g.label,
+        description: g.description,
+        filePath: g.filePath,
+        tag: g.tag,
+        count: g.items.length,
+        expanded: slice.expanded,
+      );
+    }
+    return TodoTreeItemRow(
+      groupId: slice.group.id,
+      item: slice.group.items[offset - 1],
+      showFile: groupMode == TodoGroupMode.byTag,
+    );
+  }
+}
+
+class _TodoGroupData {
+  const _TodoGroupData({
+    required this.id,
+    required this.label,
+    this.description,
+    this.filePath,
+    this.tag,
+    required this.items,
+  });
+
+  final String id;
+  final String label;
+  final String? description;
+  final String? filePath;
+  final String? tag;
+  final List<TodoItem> items;
+}
+
+class _GroupSlice {
+  const _GroupSlice({
+    required this.startRow,
+    required this.group,
+    required this.expanded,
+  });
+
+  final int startRow;
+  final _TodoGroupData group;
+  final bool expanded;
+}
+
+/// Cached per-file metadata so sorting, filtering, and row construction never
+/// re-run `p.relative` / `.toLowerCase()` per build frame.
+class _FileMeta {
+  _FileMeta({
+    required this.path,
+    required this.basename,
+    required this.relativeFile,
+    required this.relativeFolder,
+  }) : pathLower = path.toLowerCase();
+
+  final String path;
+  final String pathLower;
+  final String basename;
+  final String relativeFile;
+  final String? relativeFolder;
+}
+
+/// Normalized root prefix for fast path stripping without calling `p.relative`
+/// on every search result (adapted from `IdeSearchTree._RootSpec`).
+class _TodoRootSpec {
+  _TodoRootSpec(this.path, this.multiRootPrefix)
+    : isWindows = isWindowsPath(path),
+      normalized = _trimTrailingSep(path),
+      basename = hostBasename(_trimTrailingSep(path)) {
+    normalizedLower = isWindows ? normalized.toLowerCase() : normalized;
+    endsWithSep =
+        normalized.isNotEmpty &&
+        _isSep(normalized.codeUnitAt(normalized.length - 1));
+  }
+
+  final String path;
+  final String multiRootPrefix;
+  final bool isWindows;
+  final String normalized;
+  final String basename;
+  late final String normalizedLower;
+  late final bool endsWithSep;
+
+  bool equalsPath(String candidate) {
+    final trimmed = _trimTrailingSep(candidate);
+    return isWindows
+        ? trimmed.toLowerCase() == normalizedLower
+        : trimmed == normalized;
+  }
+
+  String? relativeOf(String filePath) {
+    final prefixLen = normalized.length;
+    if (prefixLen == 0 || filePath.length <= prefixLen) return null;
+    if (isWindows) {
+      if (filePath.substring(0, prefixLen).toLowerCase() != normalizedLower) {
+        return null;
+      }
+    } else {
+      if (!filePath.startsWith(normalized)) return null;
+    }
+    if (endsWithSep) {
+      return filePath.substring(prefixLen);
+    }
+    if (!_isSep(filePath.codeUnitAt(prefixLen))) return null;
+    if (filePath.length == prefixLen + 1) return null;
+    return filePath.substring(prefixLen + 1);
+  }
+
+  static bool _isSep(int codeUnit) => codeUnit == 0x2F || codeUnit == 0x5C;
+
+  static String _trimTrailingSep(String path) {
+    if (path.isEmpty) return path;
+    var end = path.length;
+    while (end > 1 && _isSep(path.codeUnitAt(end - 1))) {
+      if (end == 3 && path.codeUnitAt(1) == 0x3A) break;
+      end--;
+    }
+    return end == path.length ? path : path.substring(0, end);
+  }
+}
+
+/// File extensions whose syntax never supports `/* ... */`, `<!-- ... -->`,
+/// `""" ... """`, or `''' ... '''` multiline block comments. Bare-line matches
+/// (e.g. YAML `note: foo`) in these formats skip secondary file verification.
+const Set<String> _noBlockCommentExtensions = {
+  '.json',
+  '.yaml',
+  '.yml',
+  '.toml',
+  '.ini',
+  '.cfg',
+  '.conf',
+  '.env',
+  '.csv',
+  '.tsv',
+  '.lock',
+  '.log',
+  '.properties',
+  '.gitignore',
+  '.sh',
+  '.bash',
+  '.zsh',
+  '.fish',
+};
+
+bool _isBlockCommentImpossibleExtension(String path) {
+  final dot = path.lastIndexOf('.');
+  if (dot < 0) return false;
+  final slash = math.max(path.lastIndexOf('/'), path.lastIndexOf(r'\'));
+  if (dot <= slash) return false;
+  return _noBlockCommentExtensions.contains(path.substring(dot).toLowerCase());
+}
+
 /// Default build/cache directories excluded in addition to `.gitignore` and
 /// [ideDefaultSearchExcludes] (`.git`, `node_modules`, `bower_components`, …).
 const String defaultTodoExcludes =
@@ -219,12 +523,6 @@ final _globMeta = RegExp(r'[*?{},[\]]');
 /// Combines [defaultTodoExcludes] with user-ignored workspace entries targeting
 /// [targetRoot] into the comma-separated glob string expected by
 /// [IdeTextQuery.excludes].
-///
-/// Entries are emitted as root-anchored `./...` patterns so ignoring `dist/`
-/// excludes `dist/**` without touching `distribute/` or `dist.dart`, and
-/// ignoring `src/gen.dart` excludes only that exact file. Paths containing glob
-/// metacharacters are skipped here and enforced via exact path matching in
-/// [isTodoPathExcluded].
 String buildTodoSearchExcludes(
   Iterable<String> excludes, {
   String targetRoot = '',
@@ -242,7 +540,6 @@ String buildTodoSearchExcludes(
       if (!raw.startsWith(rootPrefix)) continue;
       relative = raw.substring(rootPrefix.length);
     } else {
-      // Absolute external paths (empty-window open files) are not under a root.
       if (raw.startsWith('/') || isWindowsPath(raw)) continue;
       relative = raw;
     }
@@ -361,12 +658,41 @@ String _relativeToMatchingRoot(String path, String root, List<String> roots) {
   return normalized;
 }
 
+/// Callback that verifies a batch of files for multiline block-comment Todo
+/// tags off the UI isolate without polluting `LocalFiles._snapshots`.
+typedef TodoBatchVerifier =
+    Future<Map<String, TodoLocalVerifyResult>?> Function(
+      List<String> paths, {
+      required List<String> tags,
+      required int maxMatchesPerFile,
+      required int maxBytes,
+    });
+
+/// Callback that scans one file off the UI isolate during incremental refresh.
+typedef TodoFileScanner = Future<TodoLocalVerifyResult?> Function(
+  String path, {
+  required List<String> tags,
+  required int maxMatches,
+  required int maxBytes,
+});
+
+/// Lists direct non-recursive entries of [directory] for incremental watch
+/// updates without re-scanning the entire workspace.
+typedef TodoDirectoryLister =
+    Future<({bool exists, List<TodoDirEntry> entries})?> Function(
+      String directory,
+    );
+
 /// Scans workspace files for Todo comments, groups and filters results, and
 /// keeps them up to date on document edits/saves and filesystem changes.
 class TodoTreeController extends ChangeNotifier {
   TodoTreeController({
     this.engine = ideSearchText,
     this.read,
+    this.verifyFiles,
+    this.scanFile,
+    this.listDirectory,
+    this.statFile,
     this.watch,
     String root = '',
     List<String> roots = const [],
@@ -375,12 +701,21 @@ class TodoTreeController extends ChangeNotifier {
     this.maxResults = 5000,
     this.refreshDebounce = const Duration(milliseconds: 250),
     this.watchDebounce = const Duration(milliseconds: 450),
+    this.streamFlushInterval = const Duration(milliseconds: 100),
+    this.maxVerifyFileBytes = 1024 * 1024,
+    this.maxVerifyFilesPerScan = 256,
+    this.maxWatchedFolders = 64,
+    this.maxIncrementalRefreshFiles = 40,
+    this.maxIncrementalWatchDirs = 8,
+    this.maxConcurrentReads = 8,
   }) : _root = root,
        _roots = List<String>.unmodifiable(roots),
        _hasScope = root.isNotEmpty || roots.isNotEmpty,
        _tags = normalizeTodoTags(tags),
        _matcher = TodoCommentMatcher(tags),
-       _excludes = normalizeTodoExcludes(excludes);
+       _excludes = normalizeTodoExcludes(excludes) {
+    _rebuildRootSpecs();
+  }
 
   final IdeTextSearch engine;
 
@@ -388,14 +723,56 @@ class TodoTreeController extends ChangeNotifier {
   /// falling back to disk) for incremental refresh on edit/save.
   final Future<String> Function(String path)? read;
 
+  /// Optional off-isolate batch verifier for bare multiline block-comment
+  /// candidates during workspace scans.
+  final TodoBatchVerifier? verifyFiles;
+
+  /// Optional off-isolate single-file scanner for incremental watch/edit
+  /// updates without touching `LocalFiles._snapshots`.
+  final TodoFileScanner? scanFile;
+
+  /// Optional non-recursive directory lister used to convert directory watch
+  /// events into targeted single-file incremental updates instead of full
+  /// workspace rescans.
+  final TodoDirectoryLister? listDirectory;
+
+  /// Optional lightweight version token (e.g. `fileStamp`) used to skip
+  /// unchanged files during directory watch incremental checks.
+  final Future<Object?> Function(String path)? statFile;
+
   /// Watches a directory for external filesystem changes.
   final Stream<void> Function(String directory)? watch;
 
-  /// Maximum raw matches accepted per scan to protect massive repositories.
+  /// Maximum verified matches accepted per scan to protect massive workspaces.
   final int maxResults;
 
   final Duration refreshDebounce;
   final Duration watchDebounce;
+
+  /// Coalescing window for streaming scan notifications so large repositories
+  /// never spam `notifyListeners()` on every incoming file.
+  final Duration streamFlushInterval;
+
+  /// Hard per-file byte limit for secondary full-file reads / verification.
+  final int maxVerifyFileBytes;
+
+  /// Upper bound on secondary file verifications per scan so noisy workspaces
+  /// (e.g. thousands of files with bare `note:`) cannot stall scanning or SSH.
+  final int maxVerifyFilesPerScan;
+
+  /// Maximum directories watched simultaneously while the sidebar is visible.
+  final int maxWatchedFolders;
+
+  /// Maximum dirty files refreshed incrementally before coalescing into a
+  /// single background workspace rescan.
+  final int maxIncrementalRefreshFiles;
+
+  /// Maximum simultaneously changed watched directories handled incrementally
+  /// before coalescing into a single workspace rescan.
+  final int maxIncrementalWatchDirs;
+
+  /// Maximum concurrent single-file reads when using [read] fallback.
+  final int maxConcurrentReads;
 
   List<String> _tags;
   TodoCommentMatcher _matcher;
@@ -409,7 +786,7 @@ class TodoTreeController extends ChangeNotifier {
   set groupMode(TodoGroupMode mode) {
     if (_groupMode == mode) return;
     _groupMode = mode;
-    _rowsCache = null;
+    _invalidateFilterCache();
     _changed();
   }
 
@@ -418,13 +795,14 @@ class TodoTreeController extends ChangeNotifier {
   set filter(String value) {
     if (_filter == value) return;
     _filter = value;
-    _rowsCache = null;
+    _invalidateFilterCache(keepNarrowingBase: true);
     _changed();
   }
 
   String _root;
   List<String> _roots;
   bool _hasScope;
+  List<_TodoRootSpec> _rootSpecs = const [];
   String get root => _root;
   List<String> get roots => _roots;
 
@@ -445,37 +823,160 @@ class TodoTreeController extends ChangeNotifier {
   String? get error => _error;
 
   final Map<String, List<TodoItem>> _itemsByFile = {};
+  final Map<String, _FileMeta> _metaByFile = {};
+  final Map<String, List<String>> _textLowerByFile = {};
+  int _totalCount = 0;
+
+  List<String> _sortedPaths = const [];
+  bool _sortedDirty = false;
+
+  // Orthogonal caches:
+  // 1) Filtered & grouped data (only rebuilt on data / filter / groupMode / tags change).
+  // 2) Prefix-sum virtualized row list (O(groups) rebuild on collapse/expand).
+  List<_TodoGroupData>? _filteredGroupsCache;
+  String _filteredNeedle = '';
+  TodoGroupMode? _filteredMode;
+  List<String>? _lastNarrowPaths;
+  Map<String, List<TodoItem>>? _lastNarrowItems;
+  String _lastNarrowNeedle = '';
+
+  TodoTreeRowList? _rowsCache;
+
   final Set<String> _collapsedByFile = {};
   final Set<String> _collapsedByTag = {};
 
   TodoTreeSelection? _selected;
   TodoTreeSelection? get selected => _selected;
 
-  List<TodoTreeRow>? _rowsCache;
-
   StreamSubscription<Object>? _scanSub;
+  Timer? _streamFlushTimer;
+  Timer? _verifyCoalesceTimer;
+  bool _streamDirty = false;
   int _generation = 0;
+  DateTime? _lastScanStartedAt;
 
   final Set<String> _dirtyFiles = {};
   Timer? _fileRefreshTimer;
 
   final Map<String, StreamSubscription<void>> _watches = {};
+  final Map<String, Set<String>> _knownSubdirs = {};
+  final Map<String, Object?> _fileStamps = {};
+  final Set<String> _dirtyWatchDirs = {};
   Timer? _watchSetupTimer;
   Timer? _watchRescanTimer;
   bool _disposed = false;
 
-  static const _maxWatchedFolders = 100;
-
   Set<String> get _collapsed =>
       _groupMode == TodoGroupMode.byFile ? _collapsedByFile : _collapsedByTag;
 
-  int get totalCount =>
-      _itemsByFile.values.fold(0, (sum, list) => sum + list.length);
+  /// Total unfiltered Todo item count in O(1).
+  int get totalCount => _totalCount;
 
+  /// Total unfiltered file count in O(1).
   int get fileCount => _itemsByFile.length;
 
   /// All items across all files (unfiltered).
   Map<String, List<TodoItem>> get itemsByFile => Map.unmodifiable(_itemsByFile);
+
+  void _rebuildRootSpecs() {
+    final candidates = _roots.isNotEmpty
+        ? _roots
+        : (_root.isNotEmpty ? [_root] : const <String>[]);
+    if (candidates.isEmpty) {
+      _rootSpecs = const [];
+      return;
+    }
+    final specs = [
+      for (final r in candidates)
+        if (r.isNotEmpty)
+          _TodoRootSpec(
+            r,
+            _roots.length > 1 ? _multiRootPrefix(r, _roots) : '',
+          ),
+    ]..sort((a, b) => b.normalized.length.compareTo(a.normalized.length));
+    _rootSpecs = specs;
+  }
+
+  void _invalidateDataCache() {
+    _sortedDirty = true;
+    _filteredGroupsCache = null;
+    _lastNarrowPaths = null;
+    _lastNarrowItems = null;
+    _lastNarrowNeedle = '';
+    _rowsCache = null;
+  }
+
+  void _invalidateFilterCache({bool keepNarrowingBase = false}) {
+    _filteredGroupsCache = null;
+    _rowsCache = null;
+    if (!keepNarrowingBase) {
+      _lastNarrowPaths = null;
+      _lastNarrowItems = null;
+      _lastNarrowNeedle = '';
+    }
+  }
+
+  void _putFileItems(String path, List<TodoItem> items) {
+    final prev = _itemsByFile[path];
+    if (items.isEmpty) {
+      if (prev != null) {
+        _totalCount -= prev.length;
+        _itemsByFile.remove(path);
+        _metaByFile.remove(path);
+        _textLowerByFile.remove(path);
+        _sortedDirty = true;
+      }
+      return;
+    }
+    if (prev == null) {
+      _totalCount += items.length;
+      _sortedDirty = true;
+    } else {
+      _totalCount += items.length - prev.length;
+    }
+    _itemsByFile[path] = items;
+    _metaByFile[path] ??= _buildFileMeta(path);
+    _textLowerByFile.remove(path);
+    _filteredGroupsCache = null;
+    _lastNarrowPaths = null;
+    _lastNarrowItems = null;
+    _lastNarrowNeedle = '';
+    _rowsCache = null;
+  }
+
+  void _removeFileItems(String path) {
+    final prev = _itemsByFile.remove(path);
+    if (prev != null) {
+      _totalCount -= prev.length;
+      _metaByFile.remove(path);
+      _textLowerByFile.remove(path);
+      _collapsedByFile.remove(path);
+      _fileStamps.remove(path);
+      _invalidateDataCache();
+    }
+  }
+
+  void _clearAllItems() {
+    _itemsByFile.clear();
+    _metaByFile.clear();
+    _textLowerByFile.clear();
+    _totalCount = 0;
+    _sortedPaths = const [];
+    _sortedDirty = false;
+    _invalidateDataCache();
+  }
+
+  _FileMeta _buildFileMeta(String path) {
+    final rel = relativeFileOf(path);
+    final dir = _dirname(rel);
+    final folder = (dir.isEmpty || dir == '.' || dir == rel) ? null : dir;
+    return _FileMeta(
+      path: path,
+      basename: hostBasename(path),
+      relativeFile: rel,
+      relativeFolder: folder,
+    );
+  }
 
   /// Updates the configured tag list; re-scans if already scanned and visible,
   /// or marks stale if hidden.
@@ -484,13 +985,13 @@ class TodoTreeController extends ChangeNotifier {
     if (listEquals(next, _tags)) return;
     _tags = next;
     _matcher = TodoCommentMatcher(next);
-    _rowsCache = null;
+    _invalidateFilterCache();
     if (_hasScanned) {
       if (_visible) {
         scan(_root, roots: _roots);
-      } else {
-        _staleWorkspace = true;
+        return;
       }
+      _staleWorkspace = true;
     }
     _changed();
   }
@@ -540,7 +1041,7 @@ class TodoTreeController extends ChangeNotifier {
     final removedAny = previous.any((entry) => !next.contains(entry));
     _excludes = next;
     _pruneExcludedItems();
-    _rowsCache = null;
+    _invalidateDataCache();
     if (_hasScanned) {
       if (removedAny || _limitHit || _scanning) {
         if (_visible) {
@@ -548,7 +1049,7 @@ class TodoTreeController extends ChangeNotifier {
           return;
         }
         _staleWorkspace = true;
-      } else {
+      } else if (_visible) {
         _scheduleWatchSetup();
       }
     }
@@ -573,19 +1074,35 @@ class TodoTreeController extends ChangeNotifier {
     return dir;
   }
 
-  String _excludeKey(String path, {required bool isDirectory}) =>
-      todoExcludeKey(
-        path,
-        isDirectory: isDirectory,
-        root: _root,
-        roots: _roots,
-      );
+  String _excludeKey(String path, {required bool isDirectory}) {
+    if (path.isEmpty) return '';
+    for (final spec in _rootSpecs) {
+      if (spec.equalsPath(path)) return '';
+      final relRaw = spec.relativeOf(path);
+      if (relRaw != null) {
+        var key = relRaw.replaceAll(r'\', '/').replaceAll(RegExp(r'/+'), '/');
+        while (key.endsWith('/') && key.length > 1) {
+          key = key.substring(0, key.length - 1);
+        }
+        if (key.isEmpty || key == '/' || key == '.') return '';
+        if (spec.multiRootPrefix.isNotEmpty) {
+          key = '${spec.multiRootPrefix}/$key';
+        }
+        return isDirectory ? '$key/' : key;
+      }
+    }
+    return todoExcludeKey(
+      path,
+      isDirectory: isDirectory,
+      root: _root,
+      roots: _roots,
+    );
+  }
 
   void _pruneExcludedItems() {
     for (final path in _itemsByFile.keys.toList()) {
       if (_isExcludedPath(path)) {
-        _itemsByFile.remove(path);
-        _collapsedByFile.remove(path);
+        _removeFileItems(path);
       }
     }
     _dirtyFiles.removeWhere(_isExcludedPath);
@@ -600,15 +1117,42 @@ class TodoTreeController extends ChangeNotifier {
 
   /// Tracks whether the Todo Tree sidebar is currently visible.
   ///
-  /// Lazily triggers the first scan (or catches up on stale filesystem changes)
-  /// only when shown.
+  /// Lazily triggers the first scan (or catches up on stale/dirty changes)
+  /// only when shown. Hiding immediately cancels any in-flight scan and tears
+  /// down directory watches so hidden panels consume zero CPU/I/O.
   void setVisible(bool value) {
     if (_visible == value) return;
     _visible = value;
-    if (_visible && _hasScope && (!_hasScanned || _staleWorkspace)) {
+    if (!_visible) {
+      final wasScanning = _scanning;
+      if (wasScanning) {
+        _staleWorkspace = true;
+        cancel();
+      }
+      _fileRefreshTimer?.cancel();
+      _fileRefreshTimer = null;
+      _watchRescanTimer?.cancel();
+      _watchRescanTimer = null;
+      _dirtyWatchDirs.clear();
+      _clearWatches();
+      return;
+    }
+
+    if (!_hasScope) return;
+    if (!_hasScanned || _staleWorkspace) {
       _staleWorkspace = false;
       scan(_root, roots: _roots);
+      return;
     }
+    if (_dirtyFiles.isNotEmpty) {
+      if (_dirtyFiles.length > maxIncrementalRefreshFiles) {
+        _dirtyFiles.clear();
+        scan(_root, roots: _roots);
+        return;
+      }
+      _scheduleDirtyFileFlush();
+    }
+    _scheduleWatchSetup();
   }
 
   /// Updates the workspace root(s). When the scope actually changes, cancels
@@ -622,12 +1166,18 @@ class TodoTreeController extends ChangeNotifier {
     if (!changed) return;
     _root = root;
     _roots = normalizedRoots;
+    _rebuildRootSpecs();
     cancel();
     _clearWatches();
+    _knownSubdirs.clear();
+    _fileStamps.clear();
     _dirtyFiles.clear();
+    _dirtyWatchDirs.clear();
     _fileRefreshTimer?.cancel();
+    _fileRefreshTimer = null;
     _watchRescanTimer?.cancel();
-    _itemsByFile.clear();
+    _watchRescanTimer = null;
+    _clearAllItems();
     _collapsedByFile.clear();
     _collapsedByTag.clear();
     _selected = null;
@@ -635,7 +1185,7 @@ class TodoTreeController extends ChangeNotifier {
     _error = null;
     _hasScanned = false;
     _staleWorkspace = false;
-    _rowsCache = null;
+    _lastScanStartedAt = null;
     if (_visible) {
       scan(_root, roots: _roots);
     } else {
@@ -657,38 +1207,83 @@ class TodoTreeController extends ChangeNotifier {
     _generation++;
     unawaited(_scanSub?.cancel());
     _scanSub = null;
+    _streamFlushTimer?.cancel();
+    _streamFlushTimer = null;
+    _verifyCoalesceTimer?.cancel();
+    _verifyCoalesceTimer = null;
+    _streamDirty = false;
     if (!_scanning) return;
     _scanning = false;
     _changed();
   }
 
+  void _scheduleStreamFlush() {
+    if (_disposed || !_streamDirty) return;
+    if (streamFlushInterval <= Duration.zero) {
+      _streamDirty = false;
+      _changed();
+      return;
+    }
+    _streamFlushTimer ??= Timer(streamFlushInterval, () {
+      _streamFlushTimer = null;
+      if (_disposed || !_streamDirty) return;
+      _streamDirty = false;
+      _changed();
+    });
+  }
+
   /// Scans [root] (or [roots]) now, cancelling any previous in-flight scan.
   void scan(String root, {List<String>? roots}) {
     _hasScope = true;
+    var scopeUpdated = false;
     if (roots != null) {
+      if (_root != root || !listEquals(_roots, roots)) scopeUpdated = true;
       _root = root;
       _roots = List<String>.unmodifiable(roots);
     } else if (_root != root) {
+      scopeUpdated = true;
       _root = root;
       _roots = const [];
     }
+    if (scopeUpdated) _rebuildRootSpecs();
+
     _generation++;
     final generation = _generation;
     unawaited(_scanSub?.cancel());
     _scanSub = null;
+    _streamFlushTimer?.cancel();
+    _streamFlushTimer = null;
+    _verifyCoalesceTimer?.cancel();
+    _verifyCoalesceTimer = null;
+    _streamDirty = false;
     _dirtyFiles.clear();
+    _dirtyWatchDirs.clear();
     _fileRefreshTimer?.cancel();
+    _fileRefreshTimer = null;
     _watchRescanTimer?.cancel();
+    _watchRescanTimer = null;
     _clearWatches();
+    _knownSubdirs.clear();
+    _fileStamps.clear();
 
-    _itemsByFile.clear();
+    _clearAllItems();
     _limitHit = false;
     _error = null;
     _hasScanned = true;
     _staleWorkspace = false;
     _scanning = true;
-    _rowsCache = null;
+    _lastScanStartedAt = DateTime.now();
     _changed();
+
+    final batchVerifier = verifyFiles;
+    final reader = read;
+    final hasVerifier = batchVerifier != null || reader != null;
+    // Allow modest raw-match headroom when block-comment verification may filter
+    // false-positive bare lines; stop the underlying isolate stream immediately
+    // once verified items reach [maxResults].
+    final queryMaxResults = hasVerifier
+        ? math.min(math.max(maxResults * 2, maxResults), 20000)
+        : maxResults;
 
     final query = IdeTextQuery(
       _matcher.searchPattern,
@@ -696,23 +1291,54 @@ class TodoTreeController extends ChangeNotifier {
       isCaseSensitive: true,
       excludes: searchExcludesForRoot(_root),
       useExcludesAndIgnoreFiles: true,
-      maxResults: maxResults,
+      maxResults: queryMaxResults,
     );
 
-    final reader = read;
-    final pendingQueue = Queue<IdeFileMatches>();
-    var activeReads = 0;
+    final pendingVerifyQueue = Queue<_PendingVerifyFile>();
+    final fallbackReadQueue = Queue<_PendingVerifyFile>();
+    var activeVerifications = 0;
+    var verifiedCount = 0;
     var streamDone = false;
     var totalMatched = 0;
-    const maxConcurrentReads = 8;
+    const verifyBatchSize = 24;
+    const maxConcurrentBatches = 2;
+    const verifyCoalesceDelay = Duration(milliseconds: 20);
+
+    void cancelBatchTimer() {
+      _verifyCoalesceTimer?.cancel();
+      _verifyCoalesceTimer = null;
+    }
+
+    void stopUnderlyingStream() {
+      if (streamDone) return;
+      streamDone = true;
+      unawaited(_scanSub?.cancel());
+      _scanSub = null;
+    }
 
     void maybeFinish() {
-      if (_disposed || generation != _generation) return;
-      if (!streamDone || activeReads > 0 || pendingQueue.isNotEmpty) return;
+      if (_disposed || generation != _generation) {
+        cancelBatchTimer();
+        return;
+      }
+      if (!streamDone ||
+          activeVerifications > 0 ||
+          pendingVerifyQueue.isNotEmpty ||
+          fallbackReadQueue.isNotEmpty ||
+          _verifyCoalesceTimer != null) {
+        return;
+      }
       if (_scanning) {
+        _streamFlushTimer?.cancel();
+        _streamFlushTimer = null;
+        _streamDirty = false;
         _scanning = false;
-        _rowsCache = null;
-        _scheduleWatchSetup();
+        if (_visible) {
+          _scheduleWatchSetup();
+          if (_dirtyWatchDirs.isNotEmpty) {
+            _scheduleWatchedDirsFlush();
+          }
+        }
         _changed();
       }
     }
@@ -722,28 +1348,47 @@ class TodoTreeController extends ChangeNotifier {
       final left = maxResults - totalMatched;
       if (left <= 0) {
         _limitHit = true;
+        cancelBatchTimer();
+        pendingVerifyQueue.clear();
+        fallbackReadQueue.clear();
+        stopUnderlyingStream();
+        maybeFinish();
         return;
       }
       final kept = parsed.length > left ? parsed.sublist(0, left) : parsed;
-      if (parsed.length > left) _limitHit = true;
-      _itemsByFile[path] = kept;
+      if (parsed.length > left) {
+        _limitHit = true;
+      }
+      _putFileItems(path, kept);
       totalMatched += kept.length;
-      _rowsCache = null;
-      _changed();
+      if (totalMatched >= maxResults) {
+        _limitHit = true;
+        cancelBatchTimer();
+        pendingVerifyQueue.clear();
+        fallbackReadQueue.clear();
+        stopUnderlyingStream();
+        maybeFinish();
+        return;
+      }
+      _streamDirty = true;
+      _scheduleStreamFlush();
     }
 
-    Future<void> pumpQueue() async {
-      while (activeReads < maxConcurrentReads &&
-          pendingQueue.isNotEmpty &&
+    Future<void> pumpReaderVerify() async {
+      while (activeVerifications < maxConcurrentReads &&
+          fallbackReadQueue.isNotEmpty &&
           !_disposed &&
           generation == _generation) {
-        final entry = pendingQueue.removeFirst();
         if (totalMatched >= maxResults) {
           _limitHit = true;
-          pendingQueue.clear();
+          cancelBatchTimer();
+          pendingVerifyQueue.clear();
+          fallbackReadQueue.clear();
+          stopUnderlyingStream();
           break;
         }
-        activeReads++;
+        final entry = fallbackReadQueue.removeFirst();
+        activeVerifications++;
         unawaited(() async {
           try {
             final text = await reader!(entry.path);
@@ -753,35 +1398,25 @@ class TodoTreeController extends ChangeNotifier {
               _limitHit = true;
               return;
             }
+            if (text.length > maxVerifyFileBytes ||
+                !TodoCommentMatcher.hasBlockCommentDelimiter(text)) {
+              recordParsed(entry.path, entry.directItems);
+              return;
+            }
             final matches = _matcher.matchText(text, maxMatches: left + 1);
-            final parsed = [
-              for (final m in matches)
-                TodoItem(
-                  path: entry.path,
-                  line: m.line,
-                  tagStart: m.tagStart,
-                  tagEnd: m.tagEnd,
-                  tag: m.tag,
-                  text: m.text,
-                  lineText: m.lineText,
-                ),
-            ];
-            recordParsed(entry.path, parsed);
+            recordParsed(entry.path, _toTodoItems(entry.path, matches));
           } on IdeFileNotFoundException {
             // File disappeared before verification read.
           } on IdeBinaryFileException {
             // Binary file skipped.
           } catch (_) {
             if (_disposed || generation != _generation) return;
-            recordParsed(
-              entry.path,
-              _parseSearchMatches(entry.path, entry.matches),
-            );
+            recordParsed(entry.path, entry.directItems);
           } finally {
-            activeReads--;
+            activeVerifications--;
             if (!_disposed && generation == _generation) {
-              if (pendingQueue.isNotEmpty) {
-                unawaited(pumpQueue());
+              if (fallbackReadQueue.isNotEmpty) {
+                unawaited(pumpReaderVerify());
               } else {
                 maybeFinish();
               }
@@ -792,27 +1427,156 @@ class TodoTreeController extends ChangeNotifier {
       maybeFinish();
     }
 
+    Future<void> pumpBatchVerify() async {
+      cancelBatchTimer();
+      while (activeVerifications < maxConcurrentBatches &&
+          pendingVerifyQueue.isNotEmpty &&
+          !_disposed &&
+          generation == _generation) {
+        if (totalMatched >= maxResults) {
+          _limitHit = true;
+          cancelBatchTimer();
+          pendingVerifyQueue.clear();
+          fallbackReadQueue.clear();
+          stopUnderlyingStream();
+          break;
+        }
+        final batch = <_PendingVerifyFile>[];
+        while (batch.length < verifyBatchSize &&
+            pendingVerifyQueue.isNotEmpty) {
+          batch.add(pendingVerifyQueue.removeFirst());
+        }
+        if (batch.isEmpty) break;
+        activeVerifications++;
+        unawaited(() async {
+          try {
+            final left = maxResults - totalMatched;
+            if (left <= 0) {
+              _limitHit = true;
+              return;
+            }
+            final results = await batchVerifier!(
+              [for (final entry in batch) entry.path],
+              tags: _tags,
+              maxMatchesPerFile: left + 1,
+              maxBytes: maxVerifyFileBytes,
+            );
+            if (_disposed || generation != _generation) return;
+            for (final entry in batch) {
+              if (totalMatched >= maxResults) {
+                _limitHit = true;
+                break;
+              }
+              final res = results?[entry.path];
+              if (res == null) {
+                if (reader != null) {
+                  fallbackReadQueue.add(entry);
+                } else {
+                  recordParsed(entry.path, entry.directItems);
+                }
+                continue;
+              }
+              if (res.missing) continue;
+              if (res.skipped || !res.hasBlockComment) {
+                recordParsed(entry.path, entry.directItems);
+                continue;
+              }
+              recordParsed(entry.path, _toTodoItems(entry.path, res.matches));
+            }
+          } catch (_) {
+            if (_disposed || generation != _generation) return;
+            for (final entry in batch) {
+              recordParsed(entry.path, entry.directItems);
+            }
+          } finally {
+            activeVerifications--;
+            if (!_disposed && generation == _generation) {
+              if (fallbackReadQueue.isNotEmpty) {
+                unawaited(pumpReaderVerify());
+              }
+              if (pendingVerifyQueue.isNotEmpty) {
+                unawaited(pumpBatchVerify());
+              } else {
+                maybeFinish();
+              }
+            }
+          }
+        }());
+      }
+      maybeFinish();
+    }
+
+    void scheduleBatchVerify() {
+      if (pendingVerifyQueue.length >= verifyBatchSize || streamDone) {
+        unawaited(pumpBatchVerify());
+        return;
+      }
+      _verifyCoalesceTimer ??= Timer(verifyCoalesceDelay, () {
+        _verifyCoalesceTimer = null;
+        if (_disposed || generation != _generation) return;
+        unawaited(pumpBatchVerify());
+      });
+    }
+
     _scanSub = engine(_root, query).listen(
       (event) {
         if (_disposed || generation != _generation) return;
         switch (event) {
           case IdeFileMatches(:final path, :final matches):
             if (_isExcludedPath(path)) break;
-            if (reader != null) {
-              pendingQueue.add(IdeFileMatches(path, matches));
-              unawaited(pumpQueue());
+            if (totalMatched >= maxResults) {
+              _limitHit = true;
+              cancelBatchTimer();
+              stopUnderlyingStream();
+              maybeFinish();
+              break;
+            }
+            final (:directItems, :needsBlockVerify) = _analyzeSearchMatches(
+              path,
+              matches,
+            );
+            final shouldVerify =
+                needsBlockVerify &&
+                hasVerifier &&
+                verifiedCount < maxVerifyFilesPerScan &&
+                !_isBlockCommentImpossibleExtension(path);
+            if (shouldVerify) {
+              verifiedCount++;
+              final pending = _PendingVerifyFile(
+                path: path,
+                directItems: directItems,
+              );
+              if (batchVerifier != null) {
+                pendingVerifyQueue.add(pending);
+                scheduleBatchVerify();
+              } else {
+                fallbackReadQueue.add(pending);
+                unawaited(pumpReaderVerify());
+              }
             } else {
-              recordParsed(path, _parseSearchMatches(path, matches));
+              recordParsed(path, directItems);
             }
           case IdeTextSearchComplete(:final limitHit):
+            // Only treat underlying limitHit as truncated if we did not
+            // already stop at verified [maxResults] or if raw query hit cap.
             _limitHit = _limitHit || limitHit;
             streamDone = true;
-            maybeFinish();
+            cancelBatchTimer();
+            if (batchVerifier != null && pendingVerifyQueue.isNotEmpty) {
+              unawaited(pumpBatchVerify());
+            } else {
+              maybeFinish();
+            }
         }
       },
       onError: (Object error) {
         if (_disposed || generation != _generation) return;
-        pendingQueue.clear();
+        cancelBatchTimer();
+        pendingVerifyQueue.clear();
+        fallbackReadQueue.clear();
+        _streamFlushTimer?.cancel();
+        _streamFlushTimer = null;
+        _streamDirty = false;
         _error = '$error';
         _scanning = false;
         _changed();
@@ -820,80 +1584,35 @@ class TodoTreeController extends ChangeNotifier {
       onDone: () {
         if (_disposed || generation != _generation) return;
         streamDone = true;
-        maybeFinish();
+        cancelBatchTimer();
+        if (batchVerifier != null && pendingVerifyQueue.isNotEmpty) {
+          unawaited(pumpBatchVerify());
+        } else {
+          maybeFinish();
+        }
       },
     );
   }
 
-  List<TodoItem> _parseSearchMatches(
+  /// Classifies raw engine matches in a single pass without reading the file:
+  /// explicit comments are parsed immediately via [TodoCommentMatcher.matchLine],
+  /// and [needsBlockVerify] is true only when at least one hit is a bare
+  /// indented tag that could live inside an un-starred block comment/docstring.
+  ({List<TodoItem> directItems, bool needsBlockVerify}) _analyzeSearchMatches(
     String path,
     List<IdeTextMatch> rawMatches,
   ) {
     final seenLines = <int>{};
     final items = <TodoItem>[];
+    var needsBlockVerify = false;
     for (final raw in rawMatches) {
       if (!seenLines.add(raw.line)) continue;
-      final found = _matcher.matchLine(raw.text, raw.line);
-      for (final m in found) {
-        items.add(
-          TodoItem(
-            path: path,
-            line: m.line,
-            tagStart: m.tagStart,
-            tagEnd: m.tagEnd,
-            tag: m.tag,
-            text: m.text,
-            lineText: m.lineText,
-          ),
-        );
-      }
-    }
-    return items;
-  }
-
-  /// Incrementally refreshes [paths] after edits or saves, debounced.
-  ///
-  /// Adds files that newly gained todo comments, updates changed files, and
-  /// removes files whose todo comments were all deleted.
-  void refreshFiles(Iterable<String> paths) {
-    if (_disposed || !_hasScanned || read == null) return;
-    if (!_visible) {
-      _staleWorkspace = true;
-      return;
-    }
-    final before = _dirtyFiles.length;
-    for (final path in paths) {
-      if (path.isEmpty) continue;
-      if (_isExcludedPath(path) && !_itemsByFile.containsKey(path)) continue;
-      _dirtyFiles.add(path);
-    }
-    if (_dirtyFiles.length == before) return;
-    _fileRefreshTimer?.cancel();
-    _fileRefreshTimer = Timer(
-      refreshDebounce,
-      () => unawaited(_flushDirtyFiles()),
-    );
-  }
-
-  Future<void> _flushDirtyFiles() async {
-    final read = this.read;
-    if (read == null || _disposed || !_hasScanned) return;
-    final generation = _generation;
-    final paths = [..._dirtyFiles];
-    _dirtyFiles.clear();
-    var changed = false;
-
-    for (final path in paths) {
-      if (_isExcludedPath(path)) {
-        if (_itemsByFile.remove(path) != null) changed = true;
-        continue;
-      }
-      List<TodoItem> updated;
-      try {
-        final text = await read(path);
-        final matches = _matcher.matchText(text, maxMatches: maxResults);
-        updated = [
-          for (final m in matches)
+      final lineText = raw.text;
+      if (lineText.length > TodoCommentMatcher.maxLineLength) continue;
+      final found = _matcher.matchLine(lineText, raw.line);
+      if (found.isNotEmpty) {
+        for (final m in found) {
+          items.add(
             TodoItem(
               path: path,
               line: m.line,
@@ -903,31 +1622,159 @@ class TodoTreeController extends ChangeNotifier {
               text: m.text,
               lineText: m.lineText,
             ),
-        ];
-      } on IdeFileNotFoundException {
-        updated = const [];
-      } on IdeBinaryFileException {
-        updated = const [];
-      } catch (_) {
+          );
+        }
+      }
+      if (!needsBlockVerify && _matcher.mayNeedBlockCommentContext(lineText)) {
+        needsBlockVerify = true;
+      }
+    }
+    return (directItems: items, needsBlockVerify: needsBlockVerify);
+  }
+
+  List<TodoItem> _toTodoItems(String path, List<TodoCommentMatch> matches) => [
+    for (final m in matches)
+      TodoItem(
+        path: path,
+        line: m.line,
+        tagStart: m.tagStart,
+        tagEnd: m.tagEnd,
+        tag: m.tag,
+        text: m.text,
+        lineText: m.lineText,
+      ),
+  ];
+
+  /// Incrementally refreshes [paths] after edits or saves, debounced.
+  ///
+  /// Adds files that newly gained todo comments, updates changed files, and
+  /// removes files whose todo comments were all deleted. When hidden, records
+  /// up to [maxIncrementalRefreshFiles] dirty paths for fast catch-up on
+  /// re-open instead of forcing a full workspace rescan.
+  void refreshFiles(Iterable<String> paths) {
+    if (_disposed || !_hasScanned || (read == null && scanFile == null)) return;
+    final before = _dirtyFiles.length;
+    for (final path in paths) {
+      if (path.isEmpty) continue;
+      if (_isExcludedPath(path) && !_itemsByFile.containsKey(path)) continue;
+      _dirtyFiles.add(path);
+    }
+    if (_dirtyFiles.length == before) return;
+    if (!_visible) {
+      if (_dirtyFiles.length > maxIncrementalRefreshFiles) {
+        _dirtyFiles.clear();
+        _staleWorkspace = true;
+      }
+      return;
+    }
+    _scheduleDirtyFileFlush();
+  }
+
+  void _scheduleDirtyFileFlush() {
+    _fileRefreshTimer?.cancel();
+    _fileRefreshTimer = Timer(
+      refreshDebounce,
+      () => unawaited(_flushDirtyFiles()),
+    );
+  }
+
+  Future<void> _flushDirtyFiles() async {
+    _fileRefreshTimer = null;
+    if ((read == null && scanFile == null) || _disposed || !_hasScanned) return;
+    final paths = [..._dirtyFiles];
+    _dirtyFiles.clear();
+    if (paths.isEmpty) return;
+
+    if (paths.length > maxIncrementalRefreshFiles) {
+      if (_visible) {
+        scan(_root, roots: _roots);
+      } else {
+        _staleWorkspace = true;
+      }
+      return;
+    }
+    await _refreshPathsIncremental(paths);
+  }
+
+  Future<void> _refreshPathsIncremental(List<String> paths) async {
+    final generation = _generation;
+    final reader = read;
+    final scanner = scanFile;
+    final statter = statFile;
+    var changed = false;
+
+    for (final path in paths) {
+      if (_disposed || generation != _generation) return;
+      if (_isExcludedPath(path)) {
+        if (_itemsByFile.containsKey(path)) {
+          _removeFileItems(path);
+          changed = true;
+        }
         continue;
       }
+      List<TodoItem>? updated;
+      if (scanner != null) {
+        try {
+          final res = await scanner(
+            path,
+            tags: _tags,
+            maxMatches: maxResults,
+            maxBytes: maxVerifyFileBytes,
+          );
+          if (res != null) {
+            if (res.missing) {
+              updated = const [];
+            } else if (!res.skipped) {
+              updated = _toTodoItems(path, res.matches);
+            } else {
+              continue;
+            }
+          }
+        } catch (_) {
+          // Fall through to [reader] if available.
+        }
+      }
+      if (updated == null && reader != null) {
+        try {
+          final text = await reader(path);
+          if (text.length > maxVerifyFileBytes) continue;
+          final matches = _matcher.matchText(text, maxMatches: maxResults);
+          updated = _toTodoItems(path, matches);
+        } on IdeFileNotFoundException {
+          updated = const [];
+        } on IdeBinaryFileException {
+          updated = const [];
+        } catch (_) {
+          continue;
+        }
+      }
+      if (updated == null) continue;
       if (_disposed || generation != _generation) return;
+
+      if (statter != null) {
+        final stamp = await statter(path);
+        if (_disposed || generation != _generation) return;
+        if (stamp == null) {
+          _fileStamps.remove(path);
+        } else {
+          _fileStamps[path] = stamp;
+        }
+      }
 
       final existing = _itemsByFile[path];
       if (updated.isEmpty) {
         if (existing != null) {
-          _itemsByFile.remove(path);
+          _removeFileItems(path);
           changed = true;
         }
       } else if (existing == null || !listEquals(existing, updated)) {
-        _itemsByFile[path] = updated;
+        _putFileItems(path, updated);
         changed = true;
       }
     }
 
-    if (changed) {
-      _rowsCache = null;
-      _scheduleWatchSetup();
+    if (changed && !_disposed && generation == _generation) {
+      if (_visible) _scheduleWatchSetup();
       _changed();
     }
   }
@@ -947,53 +1794,218 @@ class TodoTreeController extends ChangeNotifier {
         return true;
       }
     }
-    final relative = _relativeToMatchingRoot(path, _root, _roots);
+    final relative = _fastRelativePath(path);
     return _defaultTodoExcludedGlobs.hasMatch(relative);
   }
 
+  String _fastRelativePath(String path) {
+    for (final spec in _rootSpecs) {
+      final rel = spec.relativeOf(path);
+      if (rel != null) return rel.replaceAll(r'\', '/');
+    }
+    var normalized = path.replaceAll(r'\', '/');
+    while (normalized.startsWith('/')) {
+      normalized = normalized.substring(1);
+    }
+    return normalized;
+  }
+
   void _scheduleWatchSetup() {
-    if (watch == null || _disposed) return;
+    if (watch == null || _disposed || !_visible) return;
     _watchSetupTimer?.cancel();
     _watchSetupTimer = Timer(const Duration(milliseconds: 250), _syncWatches);
   }
 
   void _syncWatches() {
+    _watchSetupTimer = null;
     final watch = this.watch;
-    if (watch == null || _disposed) return;
+    if (watch == null || _disposed || !_visible) return;
     final desired = <String>{};
     for (final root in _roots.isNotEmpty ? _roots : [_root]) {
-      if (root.isNotEmpty && desired.length < _maxWatchedFolders) {
+      if (root.isNotEmpty && desired.length < maxWatchedFolders) {
         desired.add(root);
       }
     }
     for (final path in _itemsByFile.keys) {
-      if (desired.length >= _maxWatchedFolders) break;
+      if (desired.length >= maxWatchedFolders) break;
       final dir = _dirname(path);
       if (dir.isNotEmpty) desired.add(dir);
     }
     for (final dir in _watches.keys.toList()) {
       if (!desired.contains(dir)) {
         unawaited(_watches.remove(dir)!.cancel());
+        _knownSubdirs.remove(dir);
       }
     }
+    final lister = listDirectory;
+    final generation = _generation;
     for (final dir in desired) {
-      _watches[dir] ??= watch(dir)
-          .listen((_) => _onWatchedDirectoryChanged(), onError: (Object _) {});
+      if (_watches.containsKey(dir)) continue;
+      _watches[dir] = watch(
+        dir,
+      ).listen((_) => _onWatchedDirectoryChanged(dir), onError: (Object _) {});
+      if (lister != null && !_knownSubdirs.containsKey(dir)) {
+        unawaited(
+          lister(dir).then((listing) {
+            if (_disposed ||
+                generation != _generation ||
+                !_watches.containsKey(dir) ||
+                listing == null ||
+                !listing.exists) {
+              return;
+            }
+            _knownSubdirs[dir] = {
+              for (final e in listing.entries)
+                if (e.isDirectory &&
+                    !_isExcludedPath(e.path, isDirectory: true))
+                  e.path,
+            };
+          }),
+        );
+      }
     }
   }
 
-  void _onWatchedDirectoryChanged() {
+  void _onWatchedDirectoryChanged(String dir) {
     if (_disposed || !_hasScanned) return;
     if (!_visible) {
       _staleWorkspace = true;
       return;
     }
+    _dirtyWatchDirs.add(dir);
     if (_scanning) return;
+    _scheduleWatchedDirsFlush();
+  }
+
+  void _scheduleWatchedDirsFlush() {
     _watchRescanTimer?.cancel();
-    _watchRescanTimer = Timer(watchDebounce, () {
-      if (_disposed || !_visible) return;
+    _watchRescanTimer = Timer(
+      watchDebounce,
+      () => unawaited(_flushWatchedDirs()),
+    );
+  }
+
+  Future<void> _flushWatchedDirs() async {
+    _watchRescanTimer = null;
+    if (_disposed || !_visible || !_hasScanned || _scanning) return;
+    final dirs = [..._dirtyWatchDirs];
+    _dirtyWatchDirs.clear();
+    if (dirs.isEmpty) return;
+
+    final lister = listDirectory;
+    if (lister == null || dirs.length > maxIncrementalWatchDirs) {
       scan(_root, roots: _roots);
-    });
+      return;
+    }
+
+    final generation = _generation;
+    final statter = statFile;
+    final watermarkMicros = _lastScanStartedAt == null
+        ? null
+        : _lastScanStartedAt!.microsecondsSinceEpoch - 2000000;
+
+    final changedFiles = <String>{};
+    var removedAny = false;
+
+    for (final dir in dirs) {
+      final listing = await lister(dir);
+      if (_disposed || generation != _generation || !_visible) return;
+      if (listing == null) {
+        scan(_root, roots: _roots);
+        return;
+      }
+      if (!listing.exists) {
+        for (final path in _itemsByFile.keys.toList()) {
+          if (_dirname(path) == dir ||
+              path.startsWith('$dir/') ||
+              path.startsWith('$dir\\')) {
+            _removeFileItems(path);
+            removedAny = true;
+          }
+        }
+        _knownSubdirs.remove(dir);
+        continue;
+      }
+
+      final currentSubdirs = <String>{};
+      final currentFiles = <String>{};
+      for (final entry in listing.entries) {
+        if (entry.isDirectory) {
+          if (!_isExcludedPath(entry.path, isDirectory: true)) {
+            currentSubdirs.add(entry.path);
+          }
+        } else if (!_isExcludedPath(entry.path)) {
+          currentFiles.add(entry.path);
+        }
+      }
+
+      final prevSubdirs = _knownSubdirs[dir];
+      if (prevSubdirs != null) {
+        final hasNewSubdir = currentSubdirs.any(
+          (d) => !prevSubdirs.contains(d),
+        );
+        _knownSubdirs[dir] = currentSubdirs;
+        if (hasNewSubdir) {
+          scan(_root, roots: _roots);
+          return;
+        }
+      } else {
+        _knownSubdirs[dir] = currentSubdirs;
+      }
+
+      // Drop tracked files that disappeared from this directory.
+      for (final tracked in _itemsByFile.keys.toList()) {
+        if (_dirname(tracked) == dir && !currentFiles.contains(tracked)) {
+          _removeFileItems(tracked);
+          removedAny = true;
+        }
+      }
+
+      if (statter == null) {
+        if (currentFiles.length > maxIncrementalRefreshFiles) {
+          scan(_root, roots: _roots);
+          return;
+        }
+        changedFiles.addAll(currentFiles);
+        continue;
+      }
+
+      // Inspect lightweight stamps to touch only files modified since the last
+      // scan or since their last incremental check.
+      for (final filePath in currentFiles) {
+        final stamp = await statter(filePath);
+        if (_disposed || generation != _generation || !_visible) return;
+        if (stamp == null) continue;
+        final prevStamp = _fileStamps[filePath];
+        if (prevStamp != null) {
+          if (prevStamp == stamp) continue;
+          _fileStamps[filePath] = stamp;
+          changedFiles.add(filePath);
+          continue;
+        }
+        // Uncached file: compare its mtime against scan start watermark.
+        final modifiedMicros = switch (stamp) {
+          (final int mtime, int _) => mtime,
+          _ => null,
+        };
+        _fileStamps[filePath] = stamp;
+        if (watermarkMicros == null ||
+            modifiedMicros == null ||
+            modifiedMicros >= watermarkMicros) {
+          changedFiles.add(filePath);
+        }
+      }
+    }
+
+    if (changedFiles.length > maxIncrementalRefreshFiles) {
+      scan(_root, roots: _roots);
+      return;
+    }
+    if (changedFiles.isNotEmpty) {
+      await _refreshPathsIncremental(changedFiles.toList());
+    } else if (removedAny) {
+      _changed();
+    }
   }
 
   void _clearWatches() {
@@ -1005,44 +2017,36 @@ class TodoTreeController extends ChangeNotifier {
     _watches.clear();
   }
 
-  /// Flattened visible rows for the current [groupMode], [filter], and
-  /// collapsed group set.
-  List<TodoTreeRow> get rows {
+  /// Flattened virtualized visible rows for the current [groupMode], [filter],
+  /// and collapsed group set.
+  ///
+  /// Returns a [TodoTreeRowList] (which implements `List<TodoTreeRow>`) so
+  /// collapse/expand rebuilds in O(groups) without materializing child rows.
+  TodoTreeRowList get rows {
     final cached = _rowsCache;
     if (cached != null) return cached;
-    return _rowsCache = _buildRows();
+    final groups = _ensureFilteredGroups();
+    return _rowsCache = TodoTreeRowList._fromGroups(
+      groups,
+      _collapsed,
+      groupMode: _groupMode,
+    );
   }
 
-  /// Number of items visible after applying [filter].
-  int get visibleItemCount {
-    var count = 0;
-    for (final row in rows) {
-      if (row is TodoTreeGroupRow) count += row.count;
-    }
-    return count;
-  }
+  /// Number of items visible after applying [filter], in O(1).
+  int get visibleItemCount => rows.visibleItemCount;
 
-  /// Number of groups visible after applying [filter].
-  int get visibleGroupCount {
-    var count = 0;
-    for (final row in rows) {
-      if (row is TodoTreeGroupRow) count++;
-    }
-    return count;
-  }
+  /// Number of groups visible after applying [filter], in O(1).
+  int get visibleGroupCount => rows.visibleGroupCount;
 
-  bool get anyExpanded =>
-      rows.any((row) => row is TodoTreeGroupRow && row.expanded);
+  /// Whether any visible group is expanded, in O(1).
+  bool get anyExpanded => rows.anyExpanded;
 
-  int get selectedIndex {
-    final sel = _selected;
-    if (sel == null) return -1;
-    final list = rows;
-    for (var i = 0; i < list.length; i++) {
-      if (list[i].selection == sel) return i;
-    }
-    return -1;
-  }
+  /// Row index of [selected] in O(1) for groups / O(group items) for items.
+  int get selectedIndex => rows.indexOfSelection(_selected);
+
+  /// Row index of [groupId] in O(1), or -1 if not visible.
+  int groupRowIndex(String groupId) => rows.indexOfGroup(groupId);
 
   void select(TodoTreeRow? row) {
     final next = row?.selection;
@@ -1054,15 +2058,15 @@ class TodoTreeController extends ChangeNotifier {
   void toggleGroup(String groupId) {
     final collapsed = _collapsed;
     if (!collapsed.remove(groupId)) collapsed.add(groupId);
+    // Only invalidate the O(groups) prefix-sum slice list; keep sorted &
+    // filtered groups intact.
     _rowsCache = null;
     _changed();
   }
 
   void collapseAll() {
     final collapsed = _collapsed;
-    for (final row in rows) {
-      if (row is TodoTreeGroupRow) collapsed.add(row.id);
-    }
+    collapsed.addAll(rows.groupIds);
     if (_selected case TodoTreeItemSelection(:final item)) {
       _selected = TodoTreeGroupSelection(
         _groupMode == TodoGroupMode.byFile ? item.path : item.tag,
@@ -1080,84 +2084,155 @@ class TodoTreeController extends ChangeNotifier {
 
   void toggleCollapseAll() => anyExpanded ? collapseAll() : expandAll();
 
-  List<TodoTreeRow> _buildRows() {
+  List<String> _ensureSortedPaths() {
+    if (!_sortedDirty) return _sortedPaths;
+    final paths = _itemsByFile.keys.toList();
+    paths.sort((a, b) {
+      final aLower = _metaByFile[a]?.pathLower ?? a.toLowerCase();
+      final bLower = _metaByFile[b]?.pathLower ?? b.toLowerCase();
+      return aLower.compareTo(bLower);
+    });
+    _sortedPaths = paths;
+    _sortedDirty = false;
+    return paths;
+  }
+
+  List<String> _textLowerFor(String path, List<TodoItem> items) {
+    final existing = _textLowerByFile[path];
+    if (existing != null && existing.length == items.length) return existing;
+    return _textLowerByFile[path] = [
+      for (final item in items) item.text.toLowerCase(),
+    ];
+  }
+
+  List<_TodoGroupData> _ensureFilteredGroups() {
     final needle = _filter.trim().toLowerCase();
-    bool matchesFilter(TodoItem item) {
-      if (needle.isEmpty) return true;
-      return item.tag.toLowerCase().contains(needle) ||
-          item.text.toLowerCase().contains(needle) ||
-          item.path.toLowerCase().contains(needle);
+    final cached = _filteredGroupsCache;
+    if (cached != null &&
+        _filteredNeedle == needle &&
+        _filteredMode == _groupMode) {
+      return cached;
     }
 
-    final result = <TodoTreeRow>[];
-    if (_groupMode == TodoGroupMode.byFile) {
-      final sortedPaths = _itemsByFile.keys.toList()..sort(_comparePaths);
-      for (final path in sortedPaths) {
-        final items = [
-          for (final item in _itemsByFile[path]!)
-            if (matchesFilter(item)) item,
-        ];
-        if (items.isEmpty) continue;
-        final expanded = !_collapsedByFile.contains(path);
-        result.add(
-          TodoTreeGroupRow(
-            id: path,
-            label: hostBasename(path),
-            description: relativeFolderOf(path),
-            filePath: path,
-            count: items.length,
-            expanded: expanded,
-          ),
+    final sortedPaths = _ensureSortedPaths();
+    final Map<String, List<TodoItem>> filteredByFile;
+    final List<String> candidatePaths;
+
+    if (needle.isEmpty) {
+      candidatePaths = sortedPaths;
+      filteredByFile = _itemsByFile;
+      _lastNarrowPaths = null;
+      _lastNarrowItems = null;
+      _lastNarrowNeedle = '';
+    } else {
+      // Incremental narrowing when typing forward (like `FileIndexStore.find`):
+      // only rescan the previously matched subset.
+      final canNarrow =
+          _lastNarrowPaths != null &&
+          _lastNarrowItems != null &&
+          _lastNarrowNeedle.isNotEmpty &&
+          needle.startsWith(_lastNarrowNeedle);
+      final sourcePaths = canNarrow ? _lastNarrowPaths! : sortedPaths;
+      final sourceItems = canNarrow ? _lastNarrowItems! : _itemsByFile;
+
+      // Pre-compute which tags match [needle] once instead of calling
+      // `item.tag.toLowerCase().contains(needle)` per item.
+      final matchedTags = <String>{
+        for (final tag in _tags)
+          if (tag.toLowerCase().contains(needle)) tag,
+      };
+      final tagMatchCache = <String, bool>{};
+      bool tagMatches(String tag) {
+        if (matchedTags.contains(tag)) return true;
+        return tagMatchCache.putIfAbsent(
+          tag,
+          () => tag.toLowerCase().contains(needle),
         );
-        if (expanded) {
-          for (final item in items) {
-            result.add(
-              TodoTreeItemRow(groupId: path, item: item, showFile: false),
-            );
+      }
+
+      final nextPaths = <String>[];
+      final nextItems = <String, List<TodoItem>>{};
+      for (final path in sourcePaths) {
+        final items = sourceItems[path];
+        if (items == null || items.isEmpty) continue;
+        final meta = _metaByFile[path] ??= _buildFileMeta(path);
+        if (meta.pathLower.contains(needle)) {
+          nextPaths.add(path);
+          nextItems[path] = items;
+          continue;
+        }
+        final fullItems = _itemsByFile[path];
+        final useCache = identical(items, fullItems);
+        final lowerTexts = useCache ? _textLowerFor(path, items) : null;
+        List<TodoItem>? kept;
+        for (var i = 0; i < items.length; i++) {
+          final item = items[i];
+          if (tagMatches(item.tag) ||
+              (lowerTexts != null
+                  ? lowerTexts[i].contains(needle)
+                  : item.text.toLowerCase().contains(needle))) {
+            (kept ??= []).add(item);
           }
         }
-      }
-      return result;
-    }
-
-    // Group by tag, preserving configured tag order.
-    final grouped = <String, List<TodoItem>>{};
-    final sortedPaths = _itemsByFile.keys.toList()..sort(_comparePaths);
-    for (final path in sortedPaths) {
-      for (final item in _itemsByFile[path]!) {
-        if (!matchesFilter(item)) continue;
-        (grouped[item.tag] ??= []).add(item);
-      }
-    }
-    final orderedTags = [
-      for (final tag in _tags)
-        if (grouped.containsKey(tag)) tag,
-      for (final tag in grouped.keys)
-        if (!_tags.contains(tag)) tag,
-    ];
-    for (final tag in orderedTags) {
-      final items = grouped[tag]!;
-      final expanded = !_collapsedByTag.contains(tag);
-      result.add(
-        TodoTreeGroupRow(
-          id: tag,
-          label: tag,
-          tag: tag,
-          count: items.length,
-          expanded: expanded,
-        ),
-      );
-      if (expanded) {
-        for (final item in items) {
-          result.add(TodoTreeItemRow(groupId: tag, item: item, showFile: true));
+        if (kept != null) {
+          nextPaths.add(path);
+          nextItems[path] = kept;
         }
       }
+      candidatePaths = nextPaths;
+      filteredByFile = nextItems;
+      _lastNarrowPaths = nextPaths;
+      _lastNarrowItems = nextItems;
+      _lastNarrowNeedle = needle;
     }
-    return result;
+
+    final List<_TodoGroupData> groups;
+    if (_groupMode == TodoGroupMode.byFile) {
+      groups = [
+        for (final path in candidatePaths)
+          if (filteredByFile[path] case final items? when items.isNotEmpty)
+            () {
+              final meta = _metaByFile[path] ??= _buildFileMeta(path);
+              return _TodoGroupData(
+                id: path,
+                label: meta.basename,
+                description: meta.relativeFolder,
+                filePath: path,
+                items: items,
+              );
+            }(),
+      ];
+    } else {
+      final grouped = <String, List<TodoItem>>{};
+      for (final path in candidatePaths) {
+        final items = filteredByFile[path];
+        if (items == null) continue;
+        for (final item in items) {
+          (grouped[item.tag] ??= []).add(item);
+        }
+      }
+      final orderedTags = [
+        for (final tag in _tags)
+          if (grouped.containsKey(tag)) tag,
+        for (final tag in grouped.keys)
+          if (!_tags.contains(tag)) tag,
+      ];
+      groups = [
+        for (final tag in orderedTags)
+          _TodoGroupData(id: tag, label: tag, tag: tag, items: grouped[tag]!),
+      ];
+    }
+
+    _filteredGroupsCache = groups;
+    _filteredNeedle = needle;
+    _filteredMode = _groupMode;
+    return groups;
   }
 
   /// Human-readable relative folder of [filePath], or null if directly in root.
   String? relativeFolderOf(String filePath) {
+    final cached = _metaByFile[filePath];
+    if (cached != null) return cached.relativeFolder;
     final rel = relativeFileOf(filePath);
     final dir = _dirname(rel);
     if (dir.isEmpty || dir == '.' || dir == rel) return null;
@@ -1166,13 +2241,13 @@ class TodoTreeController extends ChangeNotifier {
 
   /// Relative path of [filePath] against the matching workspace root.
   String relativeFileOf(String filePath) {
-    final context = _pathContext(filePath);
-    final candidates = _roots.isNotEmpty ? _roots : [_root];
-    for (final root in candidates) {
-      if (root.isEmpty) continue;
-      if (context.isWithin(root, filePath)) {
-        final rel = context.relative(filePath, from: root);
-        return _roots.length > 1 ? '${hostBasename(root)}/$rel' : rel;
+    final cached = _metaByFile[filePath];
+    if (cached != null) return cached.relativeFile;
+    for (final spec in _rootSpecs) {
+      final rel = spec.relativeOf(filePath);
+      if (rel != null) {
+        final normalized = spec.isWindows ? rel : rel.replaceAll(r'\', '/');
+        return _roots.length > 1 ? '${spec.basename}/$normalized' : normalized;
       }
     }
     return filePath;
@@ -1191,7 +2266,7 @@ class TodoTreeController extends ChangeNotifier {
       final nextMode = TodoGroupMode.values.asNameMap()[name] ?? _groupMode;
       if (nextMode != _groupMode) {
         _groupMode = nextMode;
-        _rowsCache = null;
+        _invalidateFilterCache();
         changed = true;
       }
     }
@@ -1205,7 +2280,7 @@ class TodoTreeController extends ChangeNotifier {
     if (!listEquals(restoredExcludes, _excludes)) {
       _excludes = restoredExcludes;
       _pruneExcludedItems();
-      _rowsCache = null;
+      _invalidateDataCache();
       changed = true;
       if (_hasScanned) {
         if (_visible) {
@@ -1226,18 +2301,28 @@ class TodoTreeController extends ChangeNotifier {
 
   static String _dirname(String path) => _pathContext(path).dirname(path);
 
-  static int _comparePaths(String a, String b) =>
-      a.toLowerCase().compareTo(b.toLowerCase());
-
   @override
   void dispose() {
     _disposed = true;
     _generation++;
     unawaited(_scanSub?.cancel());
     _scanSub = null;
+    _streamFlushTimer?.cancel();
+    _streamFlushTimer = null;
+    _verifyCoalesceTimer?.cancel();
+    _verifyCoalesceTimer = null;
     _fileRefreshTimer?.cancel();
+    _fileRefreshTimer = null;
     _watchRescanTimer?.cancel();
+    _watchRescanTimer = null;
     _clearWatches();
     super.dispose();
   }
+}
+
+class _PendingVerifyFile {
+  const _PendingVerifyFile({required this.path, required this.directItems});
+
+  final String path;
+  final List<TodoItem> directItems;
 }
