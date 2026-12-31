@@ -92,7 +92,7 @@ final _unsafeId = RegExp(r'[^a-zA-Z0-9_-]');
 
 /// Whether [type] is one of Anthropic's built-in web search tool types.
 bool isAntigravityWebSearchToolType(String type) =>
-    type == 'web_search_20250305' || type == 'web_search_20260209';
+    isClaudeWebSearchToolType(type);
 
 /// Whether [model] runs Google Search natively on Antigravity: Gemini text
 /// models, not Claude, GPT-OSS or image-generation models.

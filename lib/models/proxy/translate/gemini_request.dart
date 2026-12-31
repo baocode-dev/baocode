@@ -154,7 +154,7 @@ Map<String, Object?> convertClaudeRequestToGemini(
     final tool = toolValue.value;
     if (tool is! Map) continue;
     final type = '${tool['type'] ?? ''}';
-    if (isAntigravityWebSearchToolType(type)) {
+    if (isClaudeWebSearchToolType(type)) {
       webSearch ??= Map<String, Object?>.of(tool.cast<String, Object?>());
       continue;
     }

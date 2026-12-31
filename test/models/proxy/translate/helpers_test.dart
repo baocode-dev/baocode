@@ -423,6 +423,41 @@ void main() {
           [for (final t in allDeferred) t.get('name').string],
           ['alpha', 'beta'],
         );
+
+        // Built-in web_search does not count as an eager function tool: when
+        // all function tools are deferred and none activated, keep all of them.
+        final webSearchOnlyDeferred = selectActiveClaudeTools(
+          JsonValue({
+            'tools': [
+              {'type': 'web_search_20250305', 'name': 'web_search'},
+              {'name': 'alpha', 'defer_loading': true},
+              {'name': 'beta', 'defer_loading': true},
+            ],
+            'messages': [],
+          }),
+        );
+        expect(
+          [for (final t in webSearchOnlyDeferred) t.get('name').string],
+          ['web_search', 'alpha', 'beta'],
+        );
+
+        // When ToolSearch (or another eager function tool) is present alongside
+        // web_search, inactive deferred tools are still filtered out.
+        final webSearchWithToolSearch = selectActiveClaudeTools(
+          JsonValue({
+            'tools': [
+              {'type': 'web_search_20260209', 'name': 'web_search'},
+              {'name': 'ToolSearch'},
+              {'name': 'alpha', 'defer_loading': true},
+              {'name': 'beta', 'defer_loading': true},
+            ],
+            'messages': [],
+          }),
+        );
+        expect(
+          [for (final t in webSearchWithToolSearch) t.get('name').string],
+          ['web_search', 'ToolSearch'],
+        );
       },
     );
   });

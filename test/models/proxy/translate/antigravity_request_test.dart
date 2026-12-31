@@ -369,5 +369,36 @@ void main() {
         });
       },
     );
+
+    test(
+      'web_search plus all-deferred tools retains function declarations on '
+      'Antigravity Claude, while still filtering when ToolSearch is present',
+      () {
+        final withoutToolSearch = convertClaudeRequestToAntigravity({
+          'tools': [
+            {'type': 'web_search_20250305', 'name': 'web_search'},
+            tool('mcp__a', deferred: true),
+            tool('mcp__b', deferred: true),
+          ],
+          'messages': [
+            {'role': 'user', 'content': 'go'},
+          ],
+        }, model: 'claude-opus-5-5-high');
+        expect(declNames(withoutToolSearch), ['mcp__a', 'mcp__b']);
+
+        final withToolSearch = convertClaudeRequestToAntigravity({
+          'tools': [
+            {'type': 'web_search_20250305', 'name': 'web_search'},
+            tool('ToolSearch'),
+            tool('mcp__a', deferred: true),
+            tool('mcp__b', deferred: true),
+          ],
+          'messages': [
+            {'role': 'user', 'content': 'go'},
+          ],
+        }, model: 'claude-opus-5-5-high');
+        expect(declNames(withToolSearch), ['ToolSearch']);
+      },
+    );
   });
 }

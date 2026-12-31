@@ -13,6 +13,8 @@ import 'signature.dart';
 import 'thinking.dart';
 import 'util.dart';
 
+export 'common.dart' show isClaudeWebSearchToolType;
+
 /// Longest name or `call_id` the Responses API takes.
 const _nameLimit = 64;
 
@@ -415,10 +417,6 @@ String shortenCallIdIfNeeded(String id) {
       '_${digest.map((b) => b.toRadixString(16).padLeft(2, '0')).join()}';
   return _truncateBytes(id, _nameLimit - suffix.length) + suffix;
 }
-
-/// Whether [type] is one of Claude's web search tools.
-bool isClaudeWebSearchToolType(String type) =>
-    type == 'web_search_20250305' || type == 'web_search_20260209';
 
 Object? _convertToolChoice(
   JsonValue choice,

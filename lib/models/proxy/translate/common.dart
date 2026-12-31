@@ -76,6 +76,10 @@ Map<String, String> buildUniqueToolNameMap(
   return map;
 }
 
+/// Whether [type] is one of Anthropic's built-in web search tool types.
+bool isClaudeWebSearchToolType(String type) =>
+    type == 'web_search_20250305' || type == 'web_search_20260209';
+
 /// Whether [tool] is Claude Code's `DeferredToolPlaceholder` sentinel.
 bool isDeferredToolPlaceholder(JsonValue tool) =>
     tool.isObject && tool.get('name').string == deferredToolPlaceholderName;
@@ -207,9 +211,11 @@ List<String> collectActivatedDeferredToolNames(JsonValue request) {
 /// - Omits inactive `defer_loading: true` tools and appends activated deferred
 ///   tools after eager tools in deterministic first-seen activation order so
 ///   earlier prompt-cache prefixes stay stable across turns.
-/// - Fallback protection: when a request declares only deferred tools (no
-///   eager tools and no activated deferred tools), keeps all non-placeholder
-///   deferred tools in original order rather than emptying `tools`.
+/// - Fallback protection: when a request declares no eager function tools
+///   (e.g. only deferred tools, or only built-in `web_search` plus deferred
+///   tools) and no deferred tool is activated, keeps all non-placeholder
+///   deferred tools in original order alongside any eager entries rather than
+///   dropping every function declaration.
 List<JsonValue> selectActiveClaudeTools(JsonValue request) {
   final tools = request.get('tools');
   if (!tools.isArray) return const [];
@@ -241,8 +247,11 @@ List<JsonValue> selectActiveClaudeTools(JsonValue request) {
     }
   }
 
-  if (eager.isEmpty && activated.isEmpty) {
-    return deferred;
+  final hasEagerFunction = eager.any(
+    (tool) => !isClaudeWebSearchToolType(tool.get('type').string),
+  );
+  if (!hasEagerFunction && activated.isEmpty) {
+    return [...eager, ...deferred];
   }
   return [...eager, ...activated];
 }
