@@ -212,8 +212,15 @@ class PushWatcher {
     for (final thread in workspace.threads) {
       if (thread.archived ||
           botThreads.contains(thread) ||
-          !listed.contains(thread.project) ||
-          !workspace.listsInSidebar(thread)) {
+          !listed.contains(thread.project)) {
+        continue;
+      }
+      // A delegated child is not listed, but only the user can answer it:
+      // looked at for that alone. Orchestrator workers are not looked at.
+      final lists = workspace.listsInSidebar(thread);
+      if (!lists &&
+          (workspace.isOrchestratorWorkerThread(thread) ||
+              !workspace.isDelegatedSubConversation(thread))) {
         continue;
       }
       final id = WorkspaceBridge.idOf(thread);
@@ -231,11 +238,9 @@ class PushWatcher {
           !(status == ThreadStatus.idle && was == ThreadStatus.running)) {
         continue;
       }
-      // Delegated child sessions report back to their parent agent; suppress
-      // their completion push while still pushing manual user-input prompts.
-      if (!asking && workspace.isDelegatedChildThread(thread)) {
-        continue;
-      }
+      // Delegated child sessions report back to their parent agent: nothing
+      // but their waiting on the user is pushed.
+      if (!asking && !lists) continue;
       final title = thread.localizedTitle(l10n);
       events.add(
         _AgentEvent(

@@ -171,4 +171,141 @@ void main() {
     expect(pushed.last.title, 'Parent');
     expect(pushed.last.body, 'Mac done');
   });
+
+  test('PushWatcher pushes nothing for a delegated child done with its turn',
+      () async {
+    final fixture = _Fixture();
+    final (child, childKernel) = fixture.start('Child');
+    final (parent, parentKernel) = fixture.start('Parent');
+    fixture.workspace.attachChild(child, parent);
+    fixture.watch();
+
+    child.session.send(const ComposerMessage(text: 'child work'));
+    await fixture.settle();
+    childKernel.finishLastTurn();
+    await fixture.settle();
+    expect(fixture.pushed, isEmpty);
+
+    // The watcher is telling: of the parent's turn.
+    parent.session.send(const ComposerMessage(text: 'parent work'));
+    await fixture.settle();
+    parentKernel.finishLastTurn();
+    await fixture.settle();
+    expect(fixture.pushed.map((m) => m.title), ['Parent']);
+  });
+
+  test('PushWatcher pushes a delegated child\'s wait once', () async {
+    final fixture = _Fixture();
+    final (child, childKernel) = fixture.start('Child');
+    final (parent, _) = fixture.start('Parent');
+    fixture.workspace.attachChild(child, parent);
+    fixture.watch();
+
+    child.session.send(const ComposerMessage(text: 'child ask'));
+    await fixture.settle();
+    childKernel.ask(_approval);
+    await fixture.settle();
+    expect(fixture.pushed, hasLength(1));
+
+    // Looked at again, still waiting on the same.
+    for (var i = 0; i < 3; i++) {
+      fixture.workspace.rename(parent, 'Parent $i');
+      fixture.workspace.rename(child, 'Child $i');
+      await fixture.settle();
+    }
+    expect(fixture.pushed, hasLength(1));
+  });
+
+  test('PushWatcher pushes nothing for a hidden orchestrator worker', () async {
+    final fixture = _Fixture();
+    final (worker, workerKernel) = fixture.start('Worker');
+    final (child, childKernel) = fixture.start('Child');
+    final (parent, _) = fixture.start('Parent');
+    fixture.workspace.attachChild(child, parent);
+    fixture.workspace.markOrchestratorWorkerSession(workerKernel.sessionId!);
+    expect(fixture.workspace.isOrchestratorWorkerThread(worker), isTrue);
+    fixture.watch();
+
+    worker.session.send(const ComposerMessage(text: 'worker ask'));
+    await fixture.settle();
+    workerKernel.ask(_approval);
+    await fixture.settle();
+    expect(worker.shownStatus, ThreadStatus.needsInput);
+    expect(fixture.pushed, isEmpty);
+
+    // The watcher is telling: of the delegated child's wait.
+    child.session.send(const ComposerMessage(text: 'child ask'));
+    await fixture.settle();
+    childKernel.ask(_approval);
+    await fixture.settle();
+    expect(fixture.pushed.map((m) => m.title), ['Child']);
+  });
+}
+
+const _approval = ApprovalRequest(
+  id: 'req-1',
+  toolName: 'Bash',
+  title: 'Run command',
+);
+
+/// A workspace of fake agents, and a phone away watching it.
+class _Fixture {
+  _Fixture() {
+    addTearDown(workspace.dispose);
+  }
+
+  final _spawned = <_FakeKernel>[];
+  final pushed = <PushMessage>[];
+  late final KernelDescriptor _descriptor = KernelDescriptor(
+    id: 'fake-push',
+    label: 'Fake Push',
+    icon: Icons.smart_toy_rounded,
+    description: '',
+    create: (_, {sessionId, resume = false, cwd, project}) {
+      final kernel = _FakeKernel(
+        _descriptor,
+        sessionId: sessionId ?? 'push-${_spawned.length + 1}',
+      );
+      _spawned.add(kernel);
+      return kernel;
+    },
+  );
+  late final workspace = Workspace(
+    kernels: [_descriptor],
+    projects: [const Project('repo', '/repo')],
+  );
+
+  (AgentThread, _FakeKernel) start(String title) {
+    final thread = workspace.startAgent(workspace.projectAt('/repo'));
+    thread.session;
+    final kernel = _spawned.last;
+    workspace.rename(thread, title);
+    return (thread, kernel);
+  }
+
+  void watch() {
+    final watcher = PushWatcher(
+      workspace: workspace,
+      bots: null,
+      desktopId: () => 'desk',
+      desktopName: () => 'Mac',
+      away: () => const [
+        PhonePush(
+          token:
+              '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+          needsInput: '{device} needs input',
+          done: '{device} done',
+        ),
+      ],
+      every: const Duration(milliseconds: 10),
+      send: (_, message) async {
+        pushed.add(message);
+        return true;
+      },
+    )..start();
+    addTearDown(watcher.dispose);
+  }
+
+  Future<void> settle() =>
+      Future<void>.delayed(const Duration(milliseconds: 30));
 }
