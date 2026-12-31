@@ -2123,9 +2123,15 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String sidebarWorkspaceDeleted(String name) {
-    return '已删除工作区「$name」';
+  String sidebarWorkspaceRemoved(String name) {
+    return '已移除工作区「$name」';
   }
+
+  @override
+  String get sidebarSessionsKept => '保留文件夹与会话记录';
+
+  @override
+  String get sidebarSessionsDeleted => '会话记录将被删除';
 
   @override
   String get sidebarDropToPin => '拖到这里置顶';
@@ -8716,7 +8722,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarEditWorkspace => '编辑工作区…';
 
   @override
-  String get sidebarDeleteWorkspace => '删除工作区';
+  String get sidebarRemoveWorkspace => '移除工作区';
 
   @override
   String get sidebarEditProject => '编辑项目…';

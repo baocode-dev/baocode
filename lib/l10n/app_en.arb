@@ -1189,13 +1189,22 @@
       }
     }
   },
-  "sidebarWorkspaceDeleted": "Deleted workspace “{name}”",
-  "@sidebarWorkspaceDeleted": {
+  "sidebarWorkspaceRemoved": "Removed workspace “{name}”",
+  "@sidebarWorkspaceRemoved": {
+    "description": "The note at the bottom of the window, Undo beside it, once a workspace is removed from the sidebar.",
     "placeholders": {
       "name": {
         "type": "String"
       }
     }
+  },
+  "sidebarSessionsKept": "Folders and sessions are kept",
+  "@sidebarSessionsKept": {
+    "description": "Secondary line in the undo toast when a project or workspace is removed from the sidebar."
+  },
+  "sidebarSessionsDeleted": "Session history will be deleted",
+  "@sidebarSessionsDeleted": {
+    "description": "Secondary line in the undo toast when one or more sessions are deleted."
   },
   "sidebarDropToPin": "Drop here to pin",
   "sidebarMoreActions": "More Actions…",
@@ -6692,9 +6701,9 @@
     }
   },
   "sidebarEditWorkspace": "Edit Workspace…",
-  "sidebarDeleteWorkspace": "Delete Workspace",
-  "@sidebarDeleteWorkspace": {
-    "description": "Forgets a workspace; its folders and sessions are kept."
+  "sidebarRemoveWorkspace": "Remove Workspace",
+  "@sidebarRemoveWorkspace": {
+    "description": "Removes a workspace from the sidebar; its folders and sessions are kept."
   },
   "sidebarEditProject": "Edit Project…",
   "sidebarAddFolder": "Add Folder…",

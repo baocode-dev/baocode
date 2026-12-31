@@ -3904,11 +3904,23 @@ abstract class AppLocalizations {
   /// **'Removed “{name}” from the list'**
   String sidebarProjectRemoved(String name);
 
-  /// No description provided for @sidebarWorkspaceDeleted.
+  /// The note at the bottom of the window, Undo beside it, once a workspace is removed from the sidebar.
   ///
   /// In en, this message translates to:
-  /// **'Deleted workspace “{name}”'**
-  String sidebarWorkspaceDeleted(String name);
+  /// **'Removed workspace “{name}”'**
+  String sidebarWorkspaceRemoved(String name);
+
+  /// Secondary line in the undo toast when a project or workspace is removed from the sidebar.
+  ///
+  /// In en, this message translates to:
+  /// **'Folders and sessions are kept'**
+  String get sidebarSessionsKept;
+
+  /// Secondary line in the undo toast when one or more sessions are deleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Session history will be deleted'**
+  String get sidebarSessionsDeleted;
 
   /// No description provided for @sidebarDropToPin.
   ///
@@ -14894,11 +14906,11 @@ abstract class AppLocalizations {
   /// **'Edit Workspace…'**
   String get sidebarEditWorkspace;
 
-  /// Forgets a workspace; its folders and sessions are kept.
+  /// Removes a workspace from the sidebar; its folders and sessions are kept.
   ///
   /// In en, this message translates to:
-  /// **'Delete Workspace'**
-  String get sidebarDeleteWorkspace;
+  /// **'Remove Workspace'**
+  String get sidebarRemoveWorkspace;
 
   /// A project's menu item: its name and folder, in a dialog.
   ///

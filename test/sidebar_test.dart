@@ -4588,6 +4588,116 @@ void main() {
     aside.session.stop();
     await tester.pump(const Duration(seconds: 1));
   });
+
+  testWidgets(
+    'workspace removal uses remove icon/copy and undo toasts state session retention',
+    (tester) async {
+      final member = paths.absolute('work', 'client');
+      final other = paths.absolute('work', 'beta');
+      final spacePath = paths.absolute('storage', 'ws1');
+      const longTitle =
+          'Investigate a very long session title that would truncate inline toast text';
+      final workspace = await pumpKept(
+        tester,
+        KeptCatalog([
+          SessionRecord(
+            id: 'a',
+            title: longTitle,
+            updatedAt: DateTime.now().subtract(const Duration(minutes: 1)),
+            cwd: member,
+          ),
+          SessionRecord(
+            id: 'b',
+            title: 'Beta chat',
+            updatedAt: DateTime.now().subtract(const Duration(minutes: 2)),
+            cwd: other,
+          ),
+        ]),
+        preferences: MemoryPreferenceStore({
+          'workspaces': [
+            {
+              'id': 'ws1',
+              'name': 'Client workspace',
+              'path': spacePath,
+              'folders': [member],
+            },
+          ],
+        }),
+      );
+      workspace.sidebarGrouping = 'project';
+      await tester.pump();
+
+      // Workspace menu uses Remove Workspace + non-destructive icon, never a
+      // delete trash icon.
+      await tester.tap(
+        inSidebar(find.text('Client workspace')),
+        buttons: kSecondaryButton,
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Remove Workspace'), findsOneWidget);
+      expect(find.text('Delete Workspace'), findsNothing);
+      final removeWorkspaceRow = find.ancestor(
+        of: find.text('Remove Workspace'),
+        matching: find.byType(Row),
+      );
+      expect(
+        find.descendant(
+          of: removeWorkspaceRow.first,
+          matching: find.byIcon(Icons.visibility_off_outlined),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: removeWorkspaceRow.first,
+          matching: find.byIcon(Icons.delete_outline_rounded),
+        ),
+        findsNothing,
+      );
+
+      // Removing a workspace shows the kept-sessions detail and can be undone.
+      await tester.tap(find.text('Remove Workspace'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Removed workspace “Client workspace”'), findsOneWidget);
+      expect(find.text('Folders and sessions are kept'), findsOneWidget);
+      await tester.tap(find.text('Undo'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(inSidebar(find.text('Client workspace')), findsOneWidget);
+      expect(workspace.workspaces, hasLength(1));
+
+      // Letting the undo window elapse forgets the workspace while keeping its
+      // member folder sessions intact.
+      await pickFromMenu(tester, 'Client workspace', 'Remove Workspace');
+      await tester.pump(Workspace.deleteDelay);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(workspace.workspaces, isEmpty);
+      expect(inSidebar(find.text('Client workspace')), findsNothing);
+      expect(workspace.threads.any((t) => t.record?.id == 'a'), isTrue);
+
+      // Removing a project from the list also clarifies sessions are kept.
+      await pickFromMenu(tester, 'beta', 'Remove from List');
+      expect(find.text('Removed “beta” from the list'), findsOneWidget);
+      expect(find.text('Folders and sessions are kept'), findsOneWidget);
+      await tester.tap(find.text('Undo'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(inSidebar(find.text('beta')), findsOneWidget);
+
+      // Deleting a session clarifies that session history will be deleted even
+      // when the title itself is long.
+      await tester.tap(
+        inSidebar(find.text(longTitle)),
+        buttons: kSecondaryButton,
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Delete'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Deleted “$longTitle”'), findsOneWidget);
+      expect(find.text('Session history will be deleted'), findsOneWidget);
+      await tester.tap(find.text('Undo'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(inSidebar(find.text(longTitle)), findsOneWidget);
+    },
+  );
 }
 
 class _OrchSidebarWorkerKernel implements AgentKernel {
