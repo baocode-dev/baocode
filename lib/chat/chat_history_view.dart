@@ -1782,6 +1782,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _editingBaseline = null;
       _closingIndex = null;
       _editorFrom = null;
+      _editorHeight = 0;
+      _editorFromHeight = 0;
+      _editorHeightNotifier.setSilent(0);
       _setEditorRevealValueSilent(1);
       _clearEditorScrollTracking();
       _syncEditNotifiers(silent: true);
@@ -5966,7 +5969,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       return switch (editState.editingIndex ??
                           editState.closingIndex) {
                         final index? => _buildEditorLayer(index),
-                        null => const IgnorePointer(child: SizedBox.shrink()),
+                        null => const IgnorePointer(),
                       };
                     },
                   ),
@@ -6999,24 +7002,24 @@ class _EditorRevealSimulation extends Simulation {
   bool _firstStepSeen = false;
   double _offsetSeconds = 0;
 
-  double _effectiveTime(double time) {
+  double _readEffectiveTime(double time) =>
+      math.max(0.0, time - _offsetSeconds);
+
+  @override
+  double x(double time) {
     if (!_firstStepSeen && time > 0) {
       _firstStepSeen = true;
       if (time > _nominalFirstStepSeconds && time < durationSeconds) {
         _offsetSeconds = time - _nominalFirstStepSeconds;
       }
     }
-    return math.max(0.0, time - _offsetSeconds);
+    return (_readEffectiveTime(time) / durationSeconds).clamp(0.0, 1.0);
   }
 
   @override
-  double x(double time) =>
-      (_effectiveTime(time) / durationSeconds).clamp(0.0, 1.0);
-
-  @override
   double dx(double time) =>
-      _effectiveTime(time) >= durationSeconds ? 0.0 : 1.0 / durationSeconds;
+      _readEffectiveTime(time) >= durationSeconds ? 0.0 : 1.0 / durationSeconds;
 
   @override
-  bool isDone(double time) => _effectiveTime(time) >= durationSeconds;
+  bool isDone(double time) => _readEffectiveTime(time) >= durationSeconds;
 }

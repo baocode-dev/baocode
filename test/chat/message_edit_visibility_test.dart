@@ -680,6 +680,15 @@ void main() {
             // Morphing editor isolates repaints and suppresses clipped shadows.
             final composer = tester.widget<ChatComposer>(_editor());
             expect(composer.suppressShadows, isTrue);
+            final morphRim = tester.widget<OpticalHoverRim>(
+              find
+                  .descendant(
+                    of: _editor(),
+                    matching: find.byType(OpticalHoverRim),
+                  )
+                  .first,
+            );
+            expect(morphRim.outsetShadows, isNull);
             final boundary = tester.widget<OpticalRepaintBoundary>(
               find
                   .ancestor(
@@ -706,6 +715,17 @@ void main() {
         expect(tester.widget<UserMessageEditMorph>(morphFinder).progress, 1);
         // Once settled, temporary boundary is released and shadows return.
         expect(tester.widget<ChatComposer>(_editor()).suppressShadows, isFalse);
+        final settledRim = tester.widget<OpticalHoverRim>(
+          find
+              .descendant(of: _editor(), matching: find.byType(OpticalHoverRim))
+              .first,
+        );
+        expect(settledRim.outsetShadows, isNotNull);
+        expect(settledRim.outsetShadows, isNotEmpty);
+        expect(
+          settledRim.outsetShadows,
+          ThemeSurfaceStyle.current!.composerFocusedShadows,
+        );
         final settledBoundary = tester.widget<OpticalRepaintBoundary>(
           find
               .ancestor(

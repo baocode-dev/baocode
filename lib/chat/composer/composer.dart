@@ -488,8 +488,16 @@ class ChatComposerState extends State<ChatComposer>
       if (!mounted) return;
       _focusNode.requestFocus();
       if (_pendingInitialFocus) {
-        _pendingInitialFocus = false;
-        if (!_focusNode.hasFocus) setState(() {});
+        // Resolve the focus request synchronously so a successful focus gain
+        // runs _handleFocusChanged while _pendingInitialFocus is still true
+        // and skips a redundant frame-2 rebuild; a denied request still falls
+        // through below and reverts to the unfocused visual state.
+        FocusManager.instance.applyFocusChangesIfNeeded();
+        if (!mounted) return;
+        if (_pendingInitialFocus) {
+          _pendingInitialFocus = false;
+          if (!_focusNode.hasFocus) setState(() {});
+        }
       }
       _takeDraftFiles();
       _takeDraftCode();
