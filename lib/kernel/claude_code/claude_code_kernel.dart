@@ -4499,10 +4499,11 @@ class ClaudeCodeKernel
     if (control == null) return;
     final contextRequest = _usage?.mainContextRequest;
     try {
-      // In full: each part's things too (the system prompt's sections,
-      // the built-in tools, the messages by tool), counted where it runs.
+      // The parts and their things, estimated where the CLI runs: 'full'
+      // has each counted with the API, some 45 requests (and connections)
+      // at once in every process started.
       final usage = await control.request('get_context_usage', {
-        'detail': 'full',
+        'detail': 'summary',
       }, const Duration(seconds: 60));
       if (!identical(control, _control)) return;
       _applyContextUsage(
