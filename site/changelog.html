@@ -36,6 +36,18 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.0.22">
+    <h2 class="plain"><a href="#v2.0.22">2.0.22</a></h2>
+    <p>This stability release resolves critical Windows crashes, silent frame freezes, and high-concurrency memory exhaustion, while fixing Swarm worktree routing, project matching, and write-lock enforcement on remote SSH servers.</p>
+    <p>Fixed</p>
+    <ul>
+    <li>Windows process cleanup BSOD (#2009): verify monotonic process creation times when walking Windows child process trees and skip recursive taskkill fallbacks after child job teardown succeeds, preventing PID reuse from ever touching unrelated system services.</li>
+    <li>Windows silent frame freezes &amp; GPU recovery: add a dynamically loaded D3D11/DXGI GPU sentinel that detects driver TDR or device loss and offers a native recovery restart dialog even when Flutter's SwapChain is frozen; cancel queued present-stall resyncs as soon as frames recover, cap stall retries, and keep the hang watchdog active past the first three reports.</li>
+    <li>High-concurrency memory &amp; process reclamation (#1608): automatically release idle Swarm workers, background plugin sessions, and idle Claude Code CLI processes, deduplicate ACP history replay on wake, enforce an upstream cap with high-water idle tightening in the MCP pool, and evict least-recently-used idle background runtimes under Windows commit memory pressure.</li>
+    <li>Remote SSH Swarm mode: preserve ssh:// host prefixes when spawning isolated worktrees so remote workers launch on the remote server instead of locally, clean up merged remote worktrees and branches automatically, resolve bare remote paths (including Windows SSH hosts) cleanly in project and session lookups without cross-host misrouting, and enforce files_owned edit locks across remote sessions and remote plugin edit hooks.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.0.21">
     <h2 class="plain"><a href="#v2.0.21">2.0.21</a></h2>
     <p>This release upgrades multi-agent orchestration into Swarm mode with a redesigned right side panel and 120Hz graph rendering for 300+ nodes, launches the Community Plugins marketplace with README previews, update badges, and GitHub comments, adds a desktop Schedules manager and webhook notifications, brings block-aligned Copy as Image, one-click message rewind, Mermaid previews in Stash, and cross-protocol deferred MCP tool loading, while accelerating Todo Tree and MCP startup, fixing 100+ MB session freezes and timeouts, and resolving proxy, kernel, Windows, and macOS edge cases.</p>

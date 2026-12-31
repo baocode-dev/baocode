@@ -36,6 +36,18 @@
   <h1>更新日志</h1>
   <p class="subtitle">BaoCode 每个版本的变化。</p>
 
+  <section class="release" id="v2.0.22">
+    <h2 class="plain"><a href="#v2.0.22">2.0.22</a></h2>
+    <p>这一稳定性版本重点解决 Windows 下的蓝屏风险、静默冻帧与高并发内存耗尽问题，并修复远程 SSH 主机上 Swarm 编排模式的 worktree 路由、路径匹配与文件写锁失效缺陷。</p>
+    <p>修复</p>
+    <ul>
+    <li>Windows 进程树清理蓝屏修复（#2009）：遍历 Windows 子进程树时强制校验进程创建时间单调性，并在子作业组终止成功后禁用 taskkill /T /F 回退，彻底杜绝 PID 复用误杀系统关键服务。</li>
+    <li>Windows 静默冻帧与显卡恢复：新增动态加载的 D3D11/DXGI GPU 哨兵，监测到显卡驱动重置或设备丢失时弹出独立原生恢复重启对话框；渲染帧恢复后立即取消排队中的 SwapChain 重建并收敛重试次数，同时避免卡死看门狗在上报 3 次后永久停止工作。</li>
+    <li>高并发内存与子进程回收（#1608）：自动释放空闲的 Swarm Worker、后台插件会话与空闲 Claude Code CLI 进程，修复插件唤醒后的历史重复回放，为 MCP 连接池增加进程上限与高水位快速回收，并在 Windows 系统提交内存吃紧时按 LRU 回收空闲后台运行时。</li>
+    <li>远程 SSH 主机 Swarm 编排修复：远端创建隔离 worktree 时保留 ssh:// 主机前缀避免 Worker 误落本机，合并后自动清理远端 worktree 与分支；支持按远端裸路径（含未连接的 Windows 远端主机）准确匹配项目与会话列表且杜绝跨主机劫持；补全 SSH 会话与远端插件编辑钩子的 files_owned 文件写锁校验。</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.0.21">
     <h2 class="plain"><a href="#v2.0.21">2.0.21</a></h2>
     <p>这一版将多智能体编排升级为全新的 Swarm 模式与右侧编排面板并实现 300+ 节点 120Hz 流畅滚缩，上线支持 README 详情、更新提醒与 GitHub 评论的社区插件市场，新增桌面端定时任务管理页与 Webhook 推送通知，带来块对齐的复制为图片、消息一键回溯、Stash Mermaid 预览以及内置内核跨协议 MCP 延迟加载，同时大幅优化大仓库 Todo Tree 扫描与 MCP 启动性能，彻底解决超大历史会话卡死与启动超时，并修复非 Anthropic 模型代理、内核调度及 Windows/macOS 多项问题。</p>
