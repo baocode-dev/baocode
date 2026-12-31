@@ -371,20 +371,14 @@ class SessionContext {
       for (final tool in tools.tools)
         if (tool is McpTool) tool.server.name,
     };
-    final deferredServers = <String>{
-      for (final tool in tools.deferredTools) tool.server.name,
-    };
     final hasResourceTool = tools.find('ListMcpResourcesTool') != null;
     final parts = <String>[];
     for (final server in session.mcp.servers.values) {
       if (!server.connected || server.instructions == null) continue;
-      // Omit instructions for servers whose tools are 100% deferred:
-      // ToolSearch surfaces their instructions on demand when matched.
-      if (deferredServers.contains(server.name) &&
-          !eagerServers.contains(server.name)) {
-        continue;
-      }
       final hasResources = hasResourceTool && server.resources.isNotEmpty;
+      // Include instructions if the server has eager tools or accessible
+      // resources; omit 100%-deferred tool-only servers (ToolSearch surfaces
+      // their instructions on demand) and servers inaccessible to this agent.
       if (!eagerServers.contains(server.name) && !hasResources) {
         continue;
       }

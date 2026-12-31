@@ -148,6 +148,11 @@ $instructions''';
 /// deferred tool listings under MCP/tool definitions rather than user text.
 const deferredToolsMarker = 'deferred tools are now available';
 
+/// Matches a `<system-reminder>` block emitted by [deferredToolsReminder].
+final RegExp deferredToolsReminderPattern = RegExp(
+  r'<system-reminder>\s*The following deferred tools are now available[\s\S]*?</system-reminder>',
+);
+
 /// Lists the deferred MCP tool names (no schemas) in a `<system-reminder>`
 /// block injected with the first message and carried over after compaction.
 String deferredToolsReminder(List<String> toolNames) =>

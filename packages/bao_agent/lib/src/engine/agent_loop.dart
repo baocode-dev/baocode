@@ -379,7 +379,12 @@ class AgentLoop {
     final cache = !_truthy(session.environment['DISABLE_PROMPT_CACHING']);
     final maxTokens = _maxTokens(info);
     final settings = _thinking(info, maxTokens);
-    _addContext(conversation, inline: inline, settings: settings);
+    _addContext(
+      conversation,
+      inline: inline,
+      settings: settings,
+      firstIsCompactSummary: messages == null && _firstIsCompactSummary(),
+    );
     final texts = [
       ...prompt.system,
       if (!inline) prompt.context,
@@ -540,9 +545,38 @@ class AgentLoop {
     return betas;
   }
 
-  static final _deferredReminderPattern = RegExp(
-    r'<system-reminder>\s*The following deferred tools are now available[\s\S]*?</system-reminder>',
-  );
+  /// Whether the first API message in [store.chain] (after any compaction
+  /// boundary) is a synthetic compact summary entry (`isCompactSummary == true`).
+  bool _firstIsCompactSummary() {
+    final chain = store.chain;
+    var start = 0;
+    for (var i = chain.length - 1; i >= 0; i--) {
+      final entry = chain[i];
+      if (entry['type'] == 'system' && entry['subtype'] == 'compact_boundary') {
+        start = i + 1;
+        break;
+      }
+    }
+    for (final entry in chain.skip(start)) {
+      final type = entry['type'];
+      if (type != 'user' && type != 'assistant') continue;
+      final message = asMap(entry['message']);
+      if (type == 'assistant' && message['model'] == '<synthetic>') continue;
+      final content = message['content'];
+      final hasContent = switch (content) {
+        final String text => text.trim().isNotEmpty,
+        final List<Object?> list => list.any((raw) {
+          final block = asMap(raw);
+          return block['type'] != 'text' ||
+              '${block['text'] ?? ''}'.trim().isNotEmpty;
+        }),
+        _ => false,
+      };
+      if (!hasContent) continue;
+      return type == 'user' && entry['isCompactSummary'] == true;
+    }
+    return false;
+  }
 
   /// Tells the model of its context: the reminders with the first
   /// message, and (when [inline]) where it works in a system message after
@@ -551,68 +585,82 @@ class AgentLoop {
     List<Map<String, Object?>> conversation, {
     required bool inline,
     required Map<String, Object?> settings,
+    required bool firstIsCompactSummary,
   }) {
     if (conversation.isEmpty) return;
     final first = conversation.first;
     var firstBlocks = _asBlocks(first['content']);
-    final firstText = [
-      for (final block in firstBlocks)
-        if (block['type'] == 'text') '${block['text'] ?? ''}',
-    ].join('\n');
+    // Only block 0 of a real compact summary entry can contain a carried-over
+    // deferred-tool reminder; never inspect or rewrite user-authored messages.
+    final compactBlockText =
+        firstIsCompactSummary &&
+            firstBlocks.isNotEmpty &&
+            firstBlocks.first['type'] == 'text'
+        ? '${firstBlocks.first['text'] ?? ''}'
+        : null;
+    final compactMatches = compactBlockText == null
+        ? const <RegExpMatch>[]
+        : deferredToolsReminderPattern.allMatches(compactBlockText).toList();
+    final compactHasDeferred = compactMatches.isNotEmpty;
+
     var firstModified = false;
     final reminders = <Map<String, Object?>>[];
     var promptHasDeferred = false;
     for (final text in prompt.reminders) {
       final trimmed = text.trim();
       if (trimmed.isEmpty) continue;
-      if (trimmed.contains(deferredToolsMarker)) {
+      if (deferredToolsReminderPattern.hasMatch(trimmed)) {
         promptHasDeferred = true;
-        if (firstText.contains(trimmed)) continue;
-        // A compacted summary already carries a deferred-tool block: refresh
-        // it in-place for this request if MCP tools changed since compaction.
-        if (firstText.contains(deferredToolsMarker)) {
-          firstBlocks = [
-            for (final block in firstBlocks)
-              if (block['type'] == 'text' &&
-                  '${block['text'] ?? ''}'.contains(deferredToolsMarker))
-                {
-                  ...block,
-                  'text': '${block['text']}'.replaceFirst(
-                    _deferredReminderPattern,
-                    trimmed,
-                  ),
-                }
-              else
-                block,
-          ];
-          firstModified = true;
-          continue;
+        if (compactHasDeferred && compactBlockText != null) {
+          if (compactMatches.length == 1 &&
+              compactMatches.single.group(0) == trimmed) {
+            continue;
+          }
+          // Refresh an outdated or duplicated carried-over block in-place.
+          var replacedFirst = false;
+          final updated = compactBlockText.replaceAllMapped(
+            deferredToolsReminderPattern,
+            (_) {
+              if (!replacedFirst) {
+                replacedFirst = true;
+                return trimmed;
+              }
+              return '';
+            },
+          ).trim();
+          if (replacedFirst) {
+            firstBlocks = [
+              if (updated.isNotEmpty) {...firstBlocks.first, 'text': updated},
+              ...firstBlocks.skip(1),
+            ];
+            firstModified = true;
+            continue;
+          }
         }
       }
       reminders.add({'type': 'text', 'text': text});
     }
-    if (!promptHasDeferred && firstText.contains(deferredToolsMarker)) {
+    if (!promptHasDeferred && compactHasDeferred && compactBlockText != null) {
       // Deferred servers were all disabled/removed after compaction: strip the
-      // stale carried-over index from the ephemeral API request.
+      // stale carried-over block and drop the block if it becomes empty.
+      final stripped = compactBlockText
+          .replaceAll(deferredToolsReminderPattern, '')
+          .trim();
       firstBlocks = [
-        for (final block in firstBlocks)
-          if (block['type'] == 'text' &&
-              '${block['text'] ?? ''}'.contains(deferredToolsMarker))
-            {
-              ...block,
-              'text': '${block['text']}'
-                  .replaceAll(_deferredReminderPattern, '')
-                  .trim(),
-            }
-          else
-            block,
+        if (stripped.isNotEmpty) {...firstBlocks.first, 'text': stripped},
+        ...firstBlocks.skip(1),
       ];
       firstModified = true;
     }
     if (reminders.isNotEmpty || firstModified) {
+      final combined = [...reminders, ...firstBlocks];
       conversation[0] = {
         ...first,
-        'content': [...reminders, ...firstBlocks],
+        'content': combined.isEmpty
+            ? [
+                {'type': 'text', 'text': '(compacted)'},
+              ]
+            : combined,
       };
     }
     if (inline && prompt.context.trim().isNotEmpty) {
@@ -1335,7 +1383,12 @@ class AgentLoop {
             case McpCallInvalid(:final message):
               invalid = message;
             case McpCallResolved(:final target, :final arguments):
-              final targetInvalid = await target.validate(arguments, context);
+              final observed =
+                  _safelyMap(
+                    () => target.observableInput(arguments, session),
+                  ) ??
+                  arguments;
+              final targetInvalid = await target.validate(observed, context);
               if (targetInvalid != null) {
                 invalid =
                     'Invalid arguments for ${target.name}: $targetInvalid.\n'
@@ -1343,9 +1396,9 @@ class AgentLoop {
                     '${McpCallTool.compactSchema(target.inputSchema)}';
               } else {
                 effectiveTool = target;
-                effectiveInput = arguments;
+                effectiveInput = observed;
                 call.resolvedName = target.name;
-                call.resolvedInput = arguments;
+                call.resolvedInput = observed;
               }
           }
         } else {

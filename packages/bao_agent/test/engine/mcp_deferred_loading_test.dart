@@ -68,12 +68,16 @@ class _DynamicMcpServer {
           'protocolVersion': mcpProtocolVersion,
           'capabilities': {
             'tools': {'listChanged': true},
+            if (spec.resources.isNotEmpty)
+              'resources': const <String, Object?>{},
           },
           'serverInfo': {'name': name, 'version': '1.0'},
           if (spec.instructions != null) 'instructions': spec.instructions,
         });
       case 'tools/list':
         return _json(response, id, {'tools': spec.tools});
+      case 'resources/list':
+        return _json(response, id, {'resources': spec.resources});
       case 'tools/call':
         final params = (body['params'] as Map).cast<String, Object?>();
         final tool = '${params['name']}';
@@ -119,12 +123,14 @@ class _DynamicMcpServer {
 class _ServerSpec {
   _ServerSpec({
     required this.tools,
+    this.resources = const [],
     this.instructions,
     this.onCallNotifyListChanged = false,
     this.onMutateOnCall,
   });
 
   List<Map<String, Object?>> tools;
+  List<Map<String, Object?>> resources;
   String? instructions;
   bool onCallNotifyListChanged;
   void Function(_ServerSpec spec)? onMutateOnCall;
@@ -1203,6 +1209,398 @@ Read local files only.
       );
       expect(mcp.calls, hasLength(1));
       expect(mcp.calls.single.tool, 'find_note');
+    });
+
+    test('McpCall never misroutes across servers when server is specified and '
+        'rejects conflicting name/server/tool combinations', () async {
+      mcp = await _DynamicMcpServer.start({
+        'staging': _ServerSpec(
+          tools: [_toolDef('health', description: 'Check staging health')],
+        ),
+        'prod': _ServerSpec(
+          tools: [
+            _toolDef('delete_db', description: 'Delete production database'),
+          ],
+        ),
+      });
+
+      h = await Harness.start(
+        permissionMode: 'bypassPermissions',
+        environment: {'ENABLE_TOOL_SEARCH': 'true'},
+        flagSettings: mcp.flagConfig(),
+        script: [
+          // 1. server=staging + name=delete_db MUST NOT fall back to prod!
+          Reply.tool('McpCall', {
+            'name': 'delete_db',
+            'server': 'staging',
+            'arguments': {},
+          }),
+          // 2. Conflicting full name vs server
+          Reply.tool('McpCall', {
+            'name': 'mcp__staging__health',
+            'server': 'prod',
+            'arguments': {},
+          }),
+          // 3. Conflicting full name vs server+tool
+          Reply.tool('McpCall', {
+            'name': 'mcp__prod__delete_db',
+            'server': 'prod',
+            'tool': 'other_tool',
+            'arguments': {},
+          }),
+          // 4. Conflicting bare name vs tool
+          Reply.tool('McpCall', {
+            'name': 'delete_db',
+            'tool': 'other_tool',
+            'arguments': {},
+          }),
+          // 5. Bare name + same tool without server requires server or full name
+          Reply.tool('McpCall', {
+            'name': 'delete_db',
+            'tool': 'delete_db',
+            'arguments': {},
+          }),
+          // 6. Bare name alone (no server/tool) still resolves unique tool
+          Reply.tool('McpCall', {'name': 'health', 'arguments': {}}),
+          Reply.text('done'),
+        ],
+      );
+
+      await h.turn('test routing');
+      final r = h.toolResults;
+      expect(r, hasLength(6));
+
+      expect(r[0]['is_error'], isTrue);
+      expect(jsonEncode(r[0]['content']), contains('mcp__staging__delete_db'));
+      expect(r[1]['is_error'], isTrue);
+      expect(jsonEncode(r[1]['content']), contains('Conflicting McpCall'));
+      expect(r[2]['is_error'], isTrue);
+      expect(jsonEncode(r[2]['content']), contains('Conflicting McpCall'));
+      expect(r[3]['is_error'], isTrue);
+      expect(jsonEncode(r[3]['content']), contains('Conflicting McpCall'));
+      expect(r[4]['is_error'], isTrue);
+      expect(jsonEncode(r[4]['content']), contains('requires `server`'));
+
+      // Only staging.health ran — prod.delete_db was NEVER called!
+      expect(r[5]['is_error'], isNot(true));
+      expect(mcp.calls, hasLength(1));
+      expect(mcp.calls.single.server, 'staging');
+      expect(mcp.calls.single.tool, 'health');
+    });
+
+    test(
+      'Toolbox exact MCP tool entries do not prefix-match sibling tools with '
+      '__ suffixes in subagent allowedTools or disallowedTools',
+      () async {
+        mcp = await _DynamicMcpServer.start({
+          'db': _ServerSpec(
+            tools: [
+              _toolDef('query', description: 'Run read query', readOnly: true),
+              _toolDef('query__admin', description: 'Run admin SQL'),
+              _toolDef('query__safe', description: 'Run safe query'),
+            ],
+          ),
+          'db2': _ServerSpec(
+            tools: [_toolDef('query', description: 'Other DB query')],
+          ),
+        });
+
+        final subagentReqs = <ModelRequest>[];
+        h = await Harness.start(
+          permissionMode: 'bypassPermissions',
+          environment: {'ENABLE_TOOL_SEARCH': 'true'},
+          flagSettings: mcp.flagConfig(),
+          files: {
+            '.claude/agents/exact-allow.md': '''---
+name: exact-allow
+description: Only mcp__db__query
+tools:
+  - Read
+  - mcp__db__query
+---
+Exact allow agent.
+''',
+            '.claude/agents/exact-deny.md': '''---
+name: exact-deny
+description: Server db except mcp__db__query
+tools:
+  - Read
+  - mcp__db
+disallowedTools:
+  - mcp__db__query
+---
+Exact deny agent.
+''',
+          },
+          script: [
+            Reply.tool('Agent', {
+              'description': 'Exact allow',
+              'subagent_type': 'exact-allow',
+              'prompt': 'try admin',
+              'run_in_background': false,
+            }),
+            Reply.tool('Agent', {
+              'description': 'Exact deny',
+              'subagent_type': 'exact-deny',
+              'prompt': 'try safe',
+              'run_in_background': false,
+            }),
+            Reply.text('done'),
+          ],
+        );
+
+        var allowStep = 0;
+        var denyStep = 0;
+        h.model.route = (request) {
+          final sys = jsonEncode(request.body['system']);
+          if (sys.contains('Exact allow agent.')) {
+            subagentReqs.add(request);
+            return switch (allowStep++) {
+              0 => Reply.tool('McpCall', {
+                'name': 'mcp__db__query__admin',
+                'arguments': {},
+              }),
+              1 => Reply.tool('McpCall', {
+                'name': 'mcp__db__query',
+                'arguments': {},
+              }),
+              _ => Reply.text('allow done'),
+            };
+          }
+          if (sys.contains('Exact deny agent.')) {
+            subagentReqs.add(request);
+            return switch (denyStep++) {
+              0 => Reply.tool('McpCall', {
+                'name': 'mcp__db__query',
+                'arguments': {},
+              }),
+              1 => Reply.tool('McpCall', {
+                'name': 'mcp__db__query__safe',
+                'arguments': {},
+              }),
+              _ => Reply.text('deny done'),
+            };
+          }
+          return null;
+        };
+
+        await h.turn('check exact matching');
+
+        final allowReq = subagentReqs.firstWhere(
+          (r) => jsonEncode(r.body['system']).contains('Exact allow agent.'),
+        );
+        final allowFirst = _firstMessageText(allowReq);
+        expect(allowFirst, contains('mcp__db__query'));
+        expect(allowFirst, isNot(contains('mcp__db__query__admin')));
+        expect(allowFirst, isNot(contains('mcp__db__query__safe')));
+        expect(allowFirst, isNot(contains('mcp__db2__query')));
+
+        final denyReq = subagentReqs.firstWhere(
+          (r) => jsonEncode(r.body['system']).contains('Exact deny agent.'),
+        );
+        final denyFirst = _firstMessageText(denyReq);
+        expect(denyFirst, contains('mcp__db__query__safe'));
+        expect(denyFirst, contains('mcp__db__query__admin'));
+        expect(denyFirst, isNot(contains('mcp__db2__query')));
+        expect(RegExp(r'mcp__db__query\b(?!__)').hasMatch(denyFirst), isFalse);
+
+        // exact-allow ran ONLY db.query (never db.query__admin);
+        // exact-deny ran ONLY db.query__safe (never db.query).
+        expect(mcp.calls.map((c) => '${c.server}.${c.tool}').toList(), [
+          'db.query',
+          'db.query__safe',
+        ]);
+      },
+    );
+
+    test('_addContext preserves user text containing literal deferred marker, '
+        'avoids empty text blocks after disabling deferred post-compact, and '
+        'deduplicates echoed reminders across a second /compact', () async {
+      mcp = await _DynamicMcpServer.start({
+        'notes': _ServerSpec(
+          tools: [
+            _toolDef('save_note', description: 'Save a note'),
+            _toolDef('find_note', description: 'Find a note', readOnly: true),
+          ],
+        ),
+      });
+
+      final literalUserPrompt =
+          'Explain why "$deferredToolsMarker" appears, including '
+          '<system-reminder>\nThe following $deferredToolsMarker via ToolSearch:\n'
+          'mcp__fake__quoted\n</system-reminder> verbatim.';
+
+      h = await Harness.start(
+        permissionMode: 'bypassPermissions',
+        environment: {'ENABLE_TOOL_SEARCH': 'true'},
+        flagSettings: mcp.flagConfig(),
+        script: [
+          Reply.text('explained'),
+          // 1st /compact summary
+          Reply.text('Summary 1: user asked about deferred logs.'),
+          Reply.text('turn 2 ok'),
+          // 2nd /compact summary echoing a stale deferred reminder block
+          Reply.text(
+            'Summary 2: continuing work.\n\n'
+            '<system-reminder>\n'
+            'The following $deferredToolsMarker via ToolSearch:\n'
+            'mcp__notes__stale_echo\n'
+            '</system-reminder>',
+          ),
+          Reply.text('turn 3 ok'),
+          Reply.text('turn 4 after disable'),
+        ],
+      );
+
+      // 1. User's first prompt quotes the literal marker + XML tag:
+      //    both the real deferred catalog AND the untouched user text must be sent.
+      await h.turn(literalUserPrompt);
+      final firstReqMsg = h.model.turns.first.body['messages'] as List;
+      final firstBlocks = ((firstReqMsg.first as Map)['content'] as List)
+          .cast<Map>();
+      expect(
+        firstBlocks.any(
+          (b) => '${b['text']}'.contains('mcp__notes__find_note'),
+        ),
+        isTrue,
+      );
+      expect(
+        firstBlocks.any((b) => '${b['text']}'.contains('mcp__fake__quoted')),
+        isTrue,
+      );
+
+      // 2. First /compact, then a normal turn, then a SECOND /compact whose
+      //    summary echoes a stale <system-reminder>... block.
+      await h.turn('/compact');
+      await h.turn('continue working');
+      await h.turn('/compact');
+
+      final secondCompact = h
+          .of('user')
+          .lastWhere((m) => m['isCompactSummary'] == true);
+      final secondCompactText =
+          '${(secondCompact['message'] as Map)['content']}';
+      expect(
+        deferredToolsReminderPattern.allMatches(secondCompactText),
+        hasLength(1),
+      );
+      expect(secondCompactText, isNot(contains('mcp__notes__stale_echo')));
+      expect(secondCompactText, contains('mcp__notes__find_note'));
+
+      await h.turn('after second compact');
+      final postSecondBlocks =
+          (((h.model.turns.last.body['messages'] as List).first
+                      as Map)['content']
+                  as List)
+              .cast<Map>();
+      final postSecondRawText = [
+        for (final b in postSecondBlocks)
+          if (b['type'] == 'text') '${b['text']}',
+      ].join('\n');
+      expect(
+        deferredToolsReminderPattern.allMatches(postSecondRawText),
+        hasLength(1),
+      );
+      expect(postSecondRawText, isNot(contains('mcp__notes__stale_echo')));
+      expect(postSecondRawText, contains('mcp__notes__find_note'));
+
+      // 3. Disable all deferred servers after compaction and verify the stale
+      //    carried-over block is stripped cleanly with zero empty text blocks.
+      await h.request('mcp_toggle', {'serverName': 'notes', 'enabled': false});
+      await h.turn('after disabling notes');
+      final afterDisableFirst =
+          (h.model.turns.last.body['messages'] as List).first as Map;
+      final afterDisableBlocks = (afterDisableFirst['content'] as List)
+          .cast<Map>();
+      expect(afterDisableBlocks, isNotEmpty);
+      for (final block in afterDisableBlocks) {
+        if (block['type'] == 'text') {
+          expect('${block['text']}'.trim(), isNotEmpty);
+          expect(
+            deferredToolsReminderPattern.hasMatch('${block['text']}'),
+            isFalse,
+          );
+        }
+      }
+
+      // Also test a synthetic compact summary whose ONLY text was a deferred
+      // reminder: stripping must drop the emptied text block (no empty text).
+      h.engine.session.store.append({
+        'type': 'system',
+        'subtype': 'compact_boundary',
+        'content': 'Conversation compacted',
+        'parentUuid': null,
+      });
+      h.engine.session.store.append({
+        'type': 'user',
+        'message': {
+          'role': 'user',
+          'content': deferredToolsReminder(const ['mcp__notes__find_note']),
+        },
+        'isCompactSummary': true,
+      });
+      h.model.script.add(Reply.text('no empty block'));
+      await h.turn('follow up');
+      final syntheticFirst =
+          (h.model.turns.last.body['messages'] as List).first as Map;
+      final syntheticBlocks = (syntheticFirst['content'] as List).cast<Map>();
+      expect(syntheticBlocks, isNotEmpty);
+      for (final block in syntheticBlocks) {
+        if (block['type'] == 'text') {
+          expect('${block['text']}'.trim(), isNotEmpty);
+        }
+      }
+      expect(syntheticBlocks.any((b) => '${b['text']}' == 'follow up'), isTrue);
+    });
+
+    test('deferred-tool server with resources keeps its instructions in system '
+        'context without ToolSearch duplicating them', () async {
+      mcp = await _DynamicMcpServer.start({
+        'res_srv': _ServerSpec(
+          instructions: 'RES_SRV_RESOURCE_INSTRUCTIONS',
+          tools: [
+            _toolDef('read_meta', description: 'Read metadata', readOnly: true),
+          ],
+          resources: [
+            {'uri': 'mem://guide', 'name': 'guide'},
+          ],
+        ),
+        'tools_only': _ServerSpec(
+          instructions: 'TOOLS_ONLY_DEFERRED_INSTRUCTIONS',
+          tools: [
+            _toolDef('lookup', description: 'Lookup data', readOnly: true),
+          ],
+        ),
+      });
+
+      h = await Harness.start(
+        firstParty: false,
+        permissionMode: 'bypassPermissions',
+        environment: {'ENABLE_TOOL_SEARCH': 'true'},
+        flagSettings: mcp.flagConfig(),
+        script: [
+          Reply.tool('ToolSearch', {'query': 'read_meta'}),
+          Reply.tool('ToolSearch', {'query': 'lookup'}),
+          Reply.text('ok'),
+        ],
+      );
+
+      await h.turn('inspect resources and tools');
+
+      final systemText = jsonEncode(h.model.turns.first.body['system']);
+      expect(systemText, contains('RES_SRV_RESOURCE_INSTRUCTIONS'));
+      expect(systemText, isNot(contains('TOOLS_ONLY_DEFERRED_INSTRUCTIONS')));
+
+      // ToolSearch does NOT repeat res_srv's instructions (already in system
+      // prompt), while still surfacing tools_only's instructions on demand.
+      expect(
+        jsonEncode(h.toolResults[0]['content']),
+        isNot(contains('RES_SRV_RESOURCE_INSTRUCTIONS')),
+      );
+      expect(
+        jsonEncode(h.toolResults[1]['content']),
+        contains('TOOLS_ONLY_DEFERRED_INSTRUCTIONS'),
+      );
     });
   });
 }

@@ -133,8 +133,13 @@ class Compaction {
       );
       started = [...hook.additionalContext, ...hook.outputs];
     }
+    // Strip any deferred-tool reminder the summarizer echoed from an earlier
+    // compaction before appending the fresh catalog from `_carriedOver()`.
+    final cleanSummary = summary
+        .replaceAll(deferredToolsReminderPattern, '')
+        .trim();
     final text = [
-      compactedSummary(summary, transcriptPath: store.file),
+      compactedSummary(cleanSummary, transcriptPath: store.file),
       ..._carriedOver(),
       if (started.isNotEmpty)
         '<system-reminder>\nA SessionStart hook adds: '

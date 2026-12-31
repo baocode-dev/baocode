@@ -131,12 +131,23 @@ class Toolbox {
       ToolSearchPolicy.parse(session.environment['ENABLE_TOOL_SEARCH']);
 
   static bool _matchesMcpEntry(String entry, String toolName) {
-    if (!entry.startsWith('mcp__')) return false;
-    if (entry.endsWith('__')) return toolName.startsWith(entry);
-    if (entry.endsWith('__*')) {
-      return toolName.startsWith(entry.substring(0, entry.length - 1));
+    if (!entry.startsWith('mcp__') || !toolName.startsWith('mcp__')) {
+      return false;
     }
-    return toolName == entry || toolName.startsWith('${entry}__');
+    if (entry == 'mcp__' || entry == 'mcp__*') return true;
+    if (toolName == entry) return true;
+    final entryParts = entry.split('__');
+    final toolParts = toolName.split('__');
+    if (toolParts.length < 3) return false;
+    // Align with PermissionRule.isFor: only server-level entries (`mcp__server`,
+    // `mcp__server__`, `mcp__server__*`) match all tools of a server. Exact
+    // 3+-segment tool names (`mcp__db__query`) match only exact equality above.
+    final isServerLevel =
+        (entryParts.length == 2 && entryParts[1].isNotEmpty) ||
+        (entryParts.length == 3 &&
+            entryParts[1].isNotEmpty &&
+            (entryParts[2].isEmpty || entryParts[2] == '*'));
+    return isServerLevel && toolParts[1] == entryParts[1];
   }
 
   bool _isWholeToolDenied(String toolName) => session.permissions.rules.any(
@@ -264,10 +275,17 @@ class Toolbox {
       return out;
     }
 
+    final hasResourceTool = offeredBuiltIn.any(
+      (tool) => tool.name == 'ListMcpResourcesTool',
+    );
     final topLevel = <Tool>[
       ...offeredBuiltIn,
       const McpCallTool(),
-      ToolSearchTool(resolveDeferred, resolveEagerMcp: resolveEagerMcp),
+      ToolSearchTool(
+        resolveDeferred,
+        resolveEagerMcp: resolveEagerMcp,
+        hasResourceTool: hasResourceTool,
+      ),
     ]..sort((a, b) => a.name.compareTo(b.name));
     topLevel.addAll(alwaysLoadMcp);
 

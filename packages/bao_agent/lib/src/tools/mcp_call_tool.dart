@@ -133,34 +133,94 @@ class McpCallTool extends Tool {
     final rawServer = asText(input['server'])?.trim();
     final rawTool = asText(input['tool'])?.trim();
 
+    final hasName = rawName != null && rawName.isNotEmpty;
+    final hasServer = rawServer != null && rawServer.isNotEmpty;
+    final hasTool = rawTool != null && rawTool.isNotEmpty;
+
     McpTool? target;
     String? requested;
 
-    if (rawName != null && rawName.isNotEmpty) {
-      requested = rawName;
-      target = tools.findMcp(rawName);
-      if (target == null && rawServer != null && rawServer.isNotEmpty) {
-        requested = mcpToolName(rawServer, rawName);
-        target = tools.findMcp(requested);
-      }
-      if (target == null && !rawName.startsWith('mcp__')) {
-        final bareMatches = [
-          for (final t in tools.allMcpTools)
-            if (t.toolName == rawName) t,
-        ];
-        if (bareMatches.length == 1) {
-          target = bareMatches.single;
-        } else if (bareMatches.length > 1) {
+    if (hasName) {
+      if (hasServer && hasTool) {
+        final combined = mcpToolName(rawServer, rawTool);
+        final matchesCombined =
+            rawName == combined ||
+            rawName == rawTool ||
+            (!rawName.startsWith('mcp__') &&
+                mcpToolName(rawServer, rawName) == combined);
+        if (!matchesCombined) {
           return McpCallInvalid(
-            'Ambiguous MCP tool name "$rawName". Specify the full name: '
-            '${bareMatches.map((t) => t.name).join(', ')}.',
+            'Conflicting McpCall parameters: `name` ("$rawName") conflicts '
+            'with `server` ("$rawServer") and `tool` ("$rawTool"). Pass '
+            'either `name` alone or `server` and `tool`.',
           );
         }
+        requested = combined;
+        target = tools.findMcp(combined);
+      } else if (hasServer) {
+        if (rawName.startsWith('mcp__')) {
+          final serverPrefix = 'mcp__${mcpNormalize(rawServer)}__';
+          if (!rawName.startsWith(serverPrefix)) {
+            return McpCallInvalid(
+              'Conflicting McpCall parameters: `name` ("$rawName") does not '
+              'belong to `server` ("$rawServer"). Pass either `name` alone or '
+              'matching `server` and `tool`.',
+            );
+          }
+          requested = rawName;
+          target = tools.findMcp(rawName);
+        } else {
+          // Server was explicitly pinned: look up ONLY on that server, never
+          // fall back to bare-name matching across other servers.
+          requested = mcpToolName(rawServer, rawName);
+          target = tools.findMcp(requested);
+        }
+      } else if (hasTool) {
+        if (rawName.startsWith('mcp__')) {
+          final parts = rawName.split('__');
+          final suffix = parts.length >= 3 ? parts.sublist(2).join('__') : '';
+          if (suffix != rawTool && suffix != mcpNormalize(rawTool)) {
+            return McpCallInvalid(
+              'Conflicting McpCall parameters: `name` ("$rawName") conflicts '
+              'with `tool` ("$rawTool"). Pass either `name` alone or `server` '
+              'and `tool`.',
+            );
+          }
+          requested = rawName;
+          target = tools.findMcp(rawName);
+        } else if (rawName != rawTool) {
+          return McpCallInvalid(
+            'Conflicting McpCall parameters: `name` ("$rawName") conflicts '
+            'with `tool` ("$rawTool"). Pass either `name` alone or `server` '
+            'and `tool`.',
+          );
+        } else {
+          return const McpCallInvalid(
+            'McpCall parameter `tool` requires `server`, or pass the full '
+            '`name` (e.g. "mcp__server__tool") alone.',
+          );
+        }
+      } else {
+        // Neither `server` nor `tool` was given: try exact match, then unique
+        // bare-name fallback ONLY when `name` is not already `mcp__`-prefixed.
+        requested = rawName;
+        target = tools.findMcp(rawName);
+        if (target == null && !rawName.startsWith('mcp__')) {
+          final bareMatches = [
+            for (final t in tools.allMcpTools)
+              if (t.toolName == rawName) t,
+          ];
+          if (bareMatches.length == 1) {
+            target = bareMatches.single;
+          } else if (bareMatches.length > 1) {
+            return McpCallInvalid(
+              'Ambiguous MCP tool name "$rawName". Specify the full name: '
+              '${bareMatches.map((t) => t.name).join(', ')}.',
+            );
+          }
+        }
       }
-    } else if (rawServer != null &&
-        rawServer.isNotEmpty &&
-        rawTool != null &&
-        rawTool.isNotEmpty) {
+    } else if (hasServer && hasTool) {
       requested = mcpToolName(rawServer, rawTool);
       target = tools.findMcp(requested);
     } else {

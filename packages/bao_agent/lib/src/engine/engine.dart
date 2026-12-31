@@ -774,11 +774,11 @@ class AgentEngine {
     ]);
     final deferredReminders = [
       for (final r in prompt.reminders)
-        if (r.contains(deferredToolsMarker)) r,
+        if (deferredToolsReminderPattern.hasMatch(r)) r,
     ];
     final memoryReminders = [
       for (final r in prompt.reminders)
-        if (!r.contains(deferredToolsMarker)) r,
+        if (!deferredToolsReminderPattern.hasMatch(r)) r,
     ];
     final mcp =
         estimateTokens([

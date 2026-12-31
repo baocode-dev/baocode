@@ -9,7 +9,11 @@ import 'tool.dart';
 /// JSON `input_schema` slices without mutating the frozen top-level API
 /// `tools` array (preserving Prompt Cache across all protocols).
 class ToolSearchTool extends Tool {
-  const ToolSearchTool(this._resolveDeferred, {this._resolveEagerMcp});
+  const ToolSearchTool(
+    this._resolveDeferred, {
+    this._resolveEagerMcp,
+    this._hasResourceTool = false,
+  });
 
   static const toolName = 'ToolSearch';
   static const defaultMaxResults = 5;
@@ -18,6 +22,7 @@ class ToolSearchTool extends Tool {
 
   final List<McpTool> Function() _resolveDeferred;
   final List<McpTool> Function()? _resolveEagerMcp;
+  final bool _hasResourceTool;
 
   @override
   String get name => toolName;
@@ -396,6 +401,7 @@ class ToolSearchTool extends Tool {
     for (final tool in matches) {
       final server = tool.server;
       if (eagerServers.contains(server.name)) continue;
+      if (_hasResourceTool && server.resources.isNotEmpty) continue;
       if (!shownInstructions.add(server.name)) continue;
       final instructions = server.instructions?.trim();
       if (instructions == null || instructions.isEmpty) continue;
