@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:bao_remote/local.dart';
 import 'package:path/path.dart' as p;
@@ -9,7 +11,8 @@ import '../plugins/kernel_plugin_manager.dart' show KernelPluginManager;
 
 /// Claude Code's own record of its sessions on this machine (see
 /// [ClaudeSessions]).
-class ClaudeStorage implements SessionCatalog, MovesSessions {
+class ClaudeStorage
+    implements SessionCatalog, MovesSessions, ReadsNamedSessions {
   const ClaudeStorage({this.configDir, this.tempDir, this.cacheFile});
 
   /// Where Claude Code keeps its state; by default `BAOCODE_CLAUDE_DATA_PATH`
@@ -78,6 +81,78 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
 
   @override
   Future<int> moveSessions(String from, String to) => _sessions.move(from, to);
+
+  /// Read from the head of each file, the listing hiding some of them.
+  @override
+  Future<List<SessionRecord>> sessionsNamed(Set<String> ids) async {
+    final root = p.join(
+      configDir ?? await ClaudeEnvironment.configDir(),
+      'projects',
+    );
+    return Isolate.run(() => _named(root, ids));
+  }
+
+  static List<SessionRecord> _named(String root, Set<String> ids) {
+    final directory = Directory(root);
+    if (!directory.existsSync()) return const [];
+    final found = <SessionRecord>[];
+    for (final project in directory.listSync().whereType<Directory>()) {
+      for (final file in project.listSync().whereType<File>()) {
+        if (p.extension(file.path) != '.jsonl') continue;
+        final id = p.basenameWithoutExtension(file.path);
+        if (!ids.contains(id)) continue;
+        try {
+          final (:cwd, :title) = _head(file);
+          if (cwd == null) continue;
+          found.add(
+            SessionRecord(
+              id: id,
+              title: title,
+              updatedAt: file.lastModifiedSync(),
+              cwd: cwd,
+              path: file.path,
+            ),
+          );
+        } on FileSystemException {
+          // Gone meanwhile, or not to be read: not listed.
+        }
+      }
+    }
+    return found;
+  }
+
+  /// Where the session in [file] works and the title it was given, as its
+  /// first lines say.
+  static ({String? cwd, String title}) _head(File file) {
+    final opened = file.openSync();
+    final String text;
+    try {
+      // A worker's brief, in its first message, is long.
+      text = utf8.decode(opened.readSync(512 * 1024), allowMalformed: true);
+    } finally {
+      opened.closeSync();
+    }
+    String? cwd;
+    var title = '';
+    for (final line in const LineSplitter().convert(text)) {
+      final Object? entry;
+      try {
+        entry = jsonDecode(line);
+      } on FormatException {
+        continue;
+      }
+      if (entry is! Map) continue;
+      if (entry['cwd'] case final String at) cwd ??= at;
+      if (entry case {
+        'type': 'custom-title',
+        'customTitle': final String given,
+      }) {
+        title = given;
+      }
+      if (cwd != null && title.isNotEmpty) break;
+    }
+    return (cwd: cwd, title: title);
+  }
 
   @override
   Future<List<ProjectRecord>> projects() async => [

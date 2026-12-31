@@ -682,6 +682,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
     _restoreChatView();
     if (!_disposed) resumes.resume = _resumeAfterReset;
+    // Not waited for: the sidebar counts them once they are read.
+    unawaited(_findKeptWorkers());
     if (_selected == null && demo != null) {
       select(demo);
     } else if (_selected == null && _projects.isNotEmpty) {
@@ -1136,11 +1138,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (_orchestratorWorkerIds.contains(session.id) ||
         OrchestratorRuntimeRegistry.isHiddenWorkerSession(session.id)) {
       // No thread of it until its parent is unfolded (see [_keptWorkers]).
-      _keptWorkers[session.id] = (
-        kernel: kernel,
-        project: project,
-        session: session,
-      );
+      _keptWorkers[session.id] = (kernel: kernel, session: session);
       return;
     }
     // Listed already, or it is an agent of this run.
@@ -1974,13 +1972,38 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   // not listed on their own (see [listsInSidebar]): the sidebar nests them
   // under the conversation whose agent did, folded.
 
-  /// The workers' sessions the kernels keep from before this run, by id: made
-  /// threads of only once their parent is unfolded (there may be hundreds).
-  final Map<
-    String,
-    ({KernelDescriptor kernel, Project project, SessionRecord session})
-  >
+  /// The workers' sessions the kernels keep from before this run, by id (see
+  /// [_findKeptWorkers]): made threads of, in their parent's project, only
+  /// once it is unfolded (there may be hundreds).
+  final Map<String, ({KernelDescriptor kernel, SessionRecord session})>
   _keptWorkers = {};
+
+  /// Asks the catalogs for the workers' sessions, which they do not list.
+  Future<void> _findKeptWorkers() async {
+    final ids = {
+      for (final id in _orchestratorParentBySessionId.keys)
+        // Noted before its session had an id: no session has that name.
+        if (!id.startsWith('new-') &&
+            _orchestratorWorkerIds.contains(id) &&
+            !_removed.contains(id))
+          id,
+    };
+    if (ids.isEmpty) return;
+    var found = false;
+    for (final kernel in kernels) {
+      if (kernel.catalog case final ReadsNamedSessions catalog) {
+        try {
+          for (final session in await catalog.sessionsNamed(ids)) {
+            _keptWorkers[session.id] = (kernel: kernel, session: session);
+            found = true;
+          }
+        } on Object catch (error) {
+          debugPrint('Workers kept not read: $error');
+        }
+      }
+    }
+    if (found && !_disposed) notifyListeners();
+  }
 
   /// The conversations whose sub-conversations the sidebar unfolds, by
   /// session id: folded unless here, and not kept for the next run.
@@ -2074,13 +2097,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   Iterable<(String, AgentThread)> _unloadedWorkers(
     Map<String, AgentThread> byId,
   ) sync* {
-    for (final MapEntry(key: id, value: worker) in _keptWorkers.entries) {
-      if (byId.containsKey(id) ||
-          _removed.contains(id) ||
-          !_projects.contains(worker.project) ||
-          isAppFolder(worker.project.path)) {
-        continue;
-      }
+    for (final id in _keptWorkers.keys) {
+      if (byId.containsKey(id) || _removed.contains(id)) continue;
       final parentId = _orchestratorParentBySessionId[id];
       if (parentId == null) continue;
       if (byId[parentId] case final parent?) {
@@ -2098,12 +2116,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// Makes threads of the kept workers [ids]; opened, they are as one opened
   /// from a session link is.
   void _loadKept(List<String> ids) {
+    final byId = _threadsById();
     final workers = [for (final id in ids) _keptWorkers[id]!]
       ..sort((a, b) => a.session.updatedAt.compareTo(b.session.updatedAt));
     for (final worker in workers) {
       final session = worker.session;
+      final parent = byId[_orchestratorParentBySessionId[session.id]];
+      if (parent == null) continue;
       ensureOrchestratorWorkerThread(
-        worker.project,
+        parent.project,
         sessionId: session.id,
         title:
             _names[session.id] ??

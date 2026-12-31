@@ -559,6 +559,13 @@ abstract interface class DeletesSessionIn {
   Future<void> deleteIn(String id, String cwd);
 }
 
+/// A [SessionCatalog] that reads sessions asked for by id, those it does not
+/// list too: Claude Code's lists no orchestrator worker's.
+abstract interface class ReadsNamedSessions {
+  /// Those of [ids] it keeps.
+  Future<List<SessionRecord>> sessionsNamed(Set<String> ids);
+}
+
 /// A [SessionCatalog] that can have a directory's sessions belong to
 /// another (a project's folder moved): listed, and continued, there.
 abstract interface class MovesSessions {

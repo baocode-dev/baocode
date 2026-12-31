@@ -2,11 +2,15 @@
 // orchestrator workers) in the sidebar: nested under their parent, folded,
 // with their count; listed nowhere on their own.
 
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:bao_link/bao_link.dart';
 import 'package:baocode/ide/ide_list.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
+import 'package:baocode/kernel/claude_code/claude_storage_io.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
 import 'package:baocode/link/workspace_bridge.dart';
 import 'package:baocode/sidebar/sidebar.dart';
@@ -20,21 +24,41 @@ import 'package:flutter_test/flutter_test.dart';
 
 const _cwd = '/tmp/alpha';
 
-class _Catalog implements SessionCatalog {
+/// As Claude Code's catalog: no worker is listed, only read when asked for by
+/// id.
+class _Catalog implements SessionCatalog, ReadsNamedSessions {
   _Catalog(this.kept);
 
   final List<SessionRecord> kept;
 
+  static bool _isWorker(SessionRecord record) =>
+      record.id.startsWith('w-') || record.id.startsWith('run-');
+
   @override
   Future<List<ProjectRecord>> projects() async => [
-    ProjectRecord(path: _cwd, sessions: kept),
+    ProjectRecord(
+      path: _cwd,
+      sessions: [
+        for (final record in kept)
+          if (!_isWorker(record)) record,
+      ],
+    ),
+  ];
+
+  @override
+  Future<List<SessionRecord>> sessionsNamed(Set<String> ids) async => [
+    for (final record in kept)
+      if (ids.contains(record.id)) record,
   ];
 
   @override
   Future<List<SessionRecord>> sessionsIn(String cwd) async => const [];
 
+  /// The sessions deleted, by every catalog of this test.
+  static final deleted = <String>[];
+
   @override
-  Future<void> delete(String id) async {}
+  Future<void> delete(String id) async => deleted.add(id);
 }
 
 /// The mock CLI, telling the id it was resumed by, as Claude Code does (the
@@ -195,7 +219,75 @@ Future<void> _stopAll(WidgetTester tester, Workspace workspace) async {
   await tester.pump(const Duration(seconds: 2));
 }
 
+/// Picks Delete in the menu of [title]'s row.
+Future<void> _delete(WidgetTester tester, String title) async {
+  await _click(tester, _title(title), buttons: kSecondaryButton);
+  await _click(tester, find.text('Delete'));
+}
+
+/// Past the time a deletion can be called off.
+Future<void> _done(WidgetTester tester) async {
+  await tester.pump(Workspace.deleteDelay);
+  await tester.pump(const Duration(seconds: 2));
+}
+
 void main() {
+  setUp(_Catalog.deleted.clear);
+
+  for (final unfolded in [false, true]) {
+    testWidgets('a parent deleted takes its workers with it and says how many, '
+        '${unfolded ? 'unfolded' : 'never unfolded'}', (tester) async {
+      final workspace = await _pump(tester);
+      if (unfolded) await _click(tester, _tag('Parent thread'));
+
+      await _delete(tester, 'Parent thread');
+      expect(
+        find.text('With 3 sub-conversations: Deleted “Parent thread”'),
+        findsOneWidget,
+      );
+      expect(_title('Parent thread'), findsNothing);
+      for (var i = 1; i <= 3; i++) {
+        expect(_title('Worker $i'), findsNothing);
+      }
+      expect(_Catalog.deleted, isEmpty);
+      await _done(tester);
+      expect(_Catalog.deleted, unorderedEquals(['parent', 'w-1', 'w-2', 'w-3']));
+      expect(_title('Plain thread'), findsOneWidget);
+      await _stopAll(tester, workspace);
+    });
+  }
+
+  testWidgets('a parent\'s deletion called off leaves it and its workers', (
+    tester,
+  ) async {
+    final workspace = await _pump(tester);
+    await _delete(tester, 'Parent thread');
+    await _click(tester, find.text('Undo'));
+    await _done(tester);
+
+    expect(_Catalog.deleted, isEmpty);
+    expect(_inRow('Parent thread', find.text('3')), findsOneWidget);
+    expect(_title('Worker 1'), findsNothing);
+    await _stopAll(tester, workspace);
+  });
+
+  testWidgets('one sub-conversation deleted goes at once, alone', (
+    tester,
+  ) async {
+    final workspace = await _pump(tester);
+    await _click(tester, _tag('Parent thread'));
+
+    await _delete(tester, 'Worker 2');
+    expect(find.text('Deleted “Worker 2”'), findsOneWidget);
+    expect(_title('Worker 2'), findsNothing);
+    expect(_title('Worker 1'), findsOneWidget);
+    await _done(tester);
+    expect(_Catalog.deleted, ['w-2']);
+    expect(_title('Worker 2'), findsNothing);
+    expect(_title('Worker 3'), findsOneWidget);
+    await _stopAll(tester, workspace);
+  });
+
   testWidgets('after a restart, folded with their count and not loaded; '
       'unfolded, listed under the parent; one opens', (tester) async {
     final workspace = await _pump(tester);
@@ -288,11 +380,11 @@ void main() {
     await tester.pump();
     expect(_title('Parent thread'), findsNothing);
     expect(_title('Worker 1'), findsNothing);
+    // One archived: the workers go with it, not counted on their own.
+    expect(_inSidebar(find.text('Archived · 1')), findsOneWidget);
 
     workspace.showArchived = true;
     await tester.pump(const Duration(seconds: 1));
-    // One archived: the workers go with it, not counted on their own.
-    expect(_inSidebar(find.text('Archived · 1')), findsOneWidget);
     final at = tester.getTopLeft(_title('Parent thread'));
     for (var i = 1; i <= 3; i++) {
       expect(tester.getTopLeft(_title('Worker $i')).dy, greaterThan(at.dy));
@@ -323,6 +415,9 @@ void main() {
     for (var i = 1; i <= 3; i++) {
       expect(_title('Worker $i'), findsOneWidget);
     }
+    // Loaded, they are still not counted on their own.
+    workspace.showArchived = false;
+    await tester.pump(const Duration(seconds: 1));
     expect(_inSidebar(find.text('Archived · 1')), findsOneWidget);
     await _stopAll(tester, workspace);
   });
@@ -409,12 +504,96 @@ void main() {
     await _stopAll(tester, workspace);
   });
 
+  test('a worker Claude Code\'s catalog hides is read for its parent', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final temp = await Directory.systemTemp.createTemp('sub_conversations');
+    addTearDown(() => temp.delete(recursive: true));
+    const parentId = '10000000-0000-4000-8000-000000000001';
+    const workerId = '20000000-0000-4000-8000-000000000001';
+    final sessions = Directory('${temp.path}/projects/work')
+      ..createSync(recursive: true);
+    void write(String id, String title, String said) {
+      File('${sessions.path}/$id.jsonl').writeAsStringSync(
+        [
+          {'type': 'custom-title', 'customTitle': title, 'sessionId': id},
+          {
+            'type': 'user',
+            'message': {'role': 'user', 'content': said},
+            'uuid': id,
+            'timestamp': '2026-12-31T00:00:00.000Z',
+            'cwd': temp.path,
+            'sessionId': id,
+          },
+        ].map((line) => '${jsonEncode(line)}\n').join(),
+      );
+    }
+
+    write(parentId, 'The parent', 'Do the thing.');
+    write(
+      workerId,
+      'tester',
+      'You are tester, a worker in a BaoCode cross-agent orchestration team.',
+    );
+    final storage = ClaudeStorage(
+      configDir: temp.path,
+      cacheFile: '${temp.path}/cache.json',
+    );
+    final listed = [
+      for (final project in await storage.projects())
+        for (final session in project.sessions) session.id,
+    ];
+    expect(listed, [parentId]);
+
+    late final KernelDescriptor claude;
+    claude = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      catalog: storage,
+      create: (context) => ClaudeCodeKernel(
+        claude,
+        context,
+        start: MockClaudeCodeTransport.start,
+      ),
+    );
+    final workspace = Workspace(
+      kernels: [claude],
+      preferences: MemoryPreferenceStore({
+        'sidebar': {
+          'orchestratorWorkers': [workerId],
+          'orchestratorParents': {
+            workerId: parentId,
+            // Noted before the worker's session had an id.
+            'new-abc-1': parentId,
+          },
+        },
+      }),
+    );
+    addTearDown(workspace.dispose);
+    await workspace.load();
+    for (var i = 0; i < 100; i++) {
+      if (workspace.subConversations().unloaded.isNotEmpty) break;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    final parent = _thread(workspace, parentId);
+    expect(workspace.subConversations().unloaded, {parent: 1});
+
+    workspace.toggleSubConversations(parent);
+    final worker = workspace.subConversations().loaded[parent]!.single;
+    expect(worker.title, 'tester');
+    expect(worker.record!.cwd, temp.path);
+    expect(worker.project, parent.project);
+    expect(workspace.listsInSidebar(worker), isFalse);
+  });
+
   test('the phone and the assistants list none of them, unfolded or not', (
   ) async {
     TestWidgetsFlutterBinding.ensureInitialized();
     final workspace = _workspace(_kept(), _state());
     addTearDown(workspace.dispose);
     await workspace.load();
+    await pumpEventQueue();
     workspace.toggleSubConversations(_thread(workspace, 'parent'));
     final workers = [
       for (var i = 1; i <= 3; i++) _thread(workspace, 'w-$i'),
