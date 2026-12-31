@@ -144,6 +144,19 @@ What the connected MCP servers say of using their tools and resources:
 
 $instructions''';
 
+/// Marker recognized by usage accounting (`usage_capture.dart`) to tally
+/// deferred tool listings under MCP/tool definitions rather than user text.
+const deferredToolsMarker = 'deferred tools are now available';
+
+/// Lists the deferred MCP tool names (no schemas) in a `<system-reminder>`
+/// block injected with the first message and carried over after compaction.
+String deferredToolsReminder(List<String> toolNames) =>
+    '''
+<system-reminder>
+The following $deferredToolsMarker via ToolSearch (inspect schemas with ToolSearch, invoke via McpCall):
+${toolNames.join('\n')}
+</system-reminder>''';
+
 /// The instructions that apply, each file in turn.
 String instructionsReminder(List<String> files) =>
     '''

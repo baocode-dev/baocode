@@ -1836,32 +1836,65 @@ class ClaudeTranslator {
     String base(String? path) =>
         path == null ? '' : path.split(RegExp(r'[/\\]')).last;
     final name = tool.name;
-    // The app's own, shown as it says.
-    if (ClaudeSdkTools.called(name) case ClaudeSdkTool(
-      :final name,
-      :final kind?,
-      :final summary,
-      :final files,
-    )) {
-      final said = _string(input['description'])?.trim() ?? '';
-      final savedFiles = switch ((files, output)) {
-        (final files?, final output?) => files(output),
-        _ => const <String>[],
-      };
+    ToolCallItem? sdkItem(String toolName, Map<String, Object?> toolInput) {
+      if (ClaudeSdkTools.called(toolName) case ClaudeSdkTool(
+        :final name,
+        :final kind?,
+        :final summary,
+        :final files,
+      )) {
+        final said = _string(toolInput['description'])?.trim() ?? '';
+        final savedFiles = switch ((files, output)) {
+          (final files?, final output?) => files(output),
+          _ => const <String>[],
+        };
+        return ToolCallItem(
+          kind: kind,
+          tool: name,
+          callId: tool.id,
+          input: toolInput,
+          // Said by the agent, it is the line, whole.
+          label: said.isEmpty ? null : '',
+          target: said.isNotEmpty
+              ? said
+              : summary?.call(toolInput, output) ?? '',
+          status: status,
+          output: output,
+          images: images,
+          imageFiles: savedFiles.isNotEmpty ? savedFiles : imageFiles,
+        );
+      }
+      return null;
+    }
+
+    if (name == 'McpCall') {
+      final unwrapped = _unwrapMcpCall(input);
+      if (unwrapped == null) {
+        return ToolCallItem(
+          kind: ToolKind.mcp,
+          label: tense('Called MCP tool', 'Calling MCP tool'),
+          target: '',
+          status: status,
+          output: output,
+          images: images,
+          imageFiles: imageFiles,
+        );
+      }
+      if (sdkItem(unwrapped.name, unwrapped.arguments) case final item?) {
+        return item;
+      }
       return ToolCallItem(
-        kind: kind,
-        tool: name,
-        callId: tool.id,
-        input: input,
-        // Said by the agent, it is the line, whole.
-        label: said.isEmpty ? null : '',
-        target: said.isNotEmpty ? said : summary?.call(input, output) ?? '',
+        kind: ToolKind.mcp,
+        label: unwrapped.label,
+        target: _summary(unwrapped.arguments),
         status: status,
         output: output,
         images: images,
-        imageFiles: savedFiles.isNotEmpty ? savedFiles : imageFiles,
+        imageFiles: imageFiles,
       );
     }
+    // The app's own, shown as it says.
+    if (sdkItem(name, input) case final item?) return item;
     if (name.startsWith('mcp__')) {
       final parts = name.split('__');
       return ToolCallItem(
@@ -4175,6 +4208,53 @@ class ClaudeTranslator {
             },
           }),
   ];
+
+  static ({String name, String label, Map<String, Object?> arguments})?
+  _unwrapMcpCall(Map<String, Object?> input) {
+    final rawName = _string(input['name'])?.trim();
+    final rawServer = _string(input['server'])?.trim();
+    final rawTool = _string(input['tool'])?.trim();
+
+    String effectiveName;
+    String displayLabel;
+    if (rawName != null && rawName.isNotEmpty) {
+      if (rawName.startsWith('mcp__')) {
+        effectiveName = rawName;
+        final parts = rawName.split('__');
+        displayLabel = parts.length > 2
+            ? '${parts[1]} · ${parts.sublist(2).join('__')}'
+            : rawName;
+      } else if (rawServer != null && rawServer.isNotEmpty) {
+        effectiveName = 'mcp__${rawServer}__$rawName';
+        displayLabel = '$rawServer · $rawName';
+      } else {
+        effectiveName = rawName;
+        displayLabel = rawName;
+      }
+    } else if (rawServer != null &&
+        rawServer.isNotEmpty &&
+        rawTool != null &&
+        rawTool.isNotEmpty) {
+      effectiveName = 'mcp__${rawServer}__$rawTool';
+      displayLabel = '$rawServer · $rawTool';
+    } else {
+      return null;
+    }
+
+    var args = const <String, Object?>{};
+    final rawArgs = input['arguments'];
+    if (rawArgs is Map) {
+      args = _map(rawArgs);
+    } else if (rawArgs is String && rawArgs.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawArgs);
+        if (decoded is Map) args = _map(decoded);
+      } on FormatException {
+        // Leave empty when malformed JSON string.
+      }
+    }
+    return (name: effectiveName, label: displayLabel, arguments: args);
+  }
 
   static String _summary(Map<String, Object?> input) {
     for (final value in input.values) {

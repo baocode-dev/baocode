@@ -9,6 +9,7 @@ import '../hooks/hooks.dart';
 import '../permissions/decision.dart';
 import '../prompts/system_prompt.dart';
 import '../prompts/task_prompts.dart';
+import '../tools/mcp_call_tool.dart';
 import '../tools/mcp_tools.dart';
 import '../tools/tool.dart';
 import '../util/cancel.dart';
@@ -21,15 +22,57 @@ import 'session.dart';
 import 'session_store.dart';
 import 'transcript.dart';
 
-/// The tools an agent has, by name.
+/// The tools an agent has: top-level eager [tools] (frozen for Prompt Cache
+/// stability) and live-resolved [deferredTools] accessed via `ToolSearch` and
+/// `McpCall`.
 class ToolSet {
-  ToolSet(this.tools);
+  ToolSet(this.tools, {this._resolveDeferred, this._resolveEagerMcp});
 
   final List<Tool> tools;
+  final List<McpTool> Function()? _resolveDeferred;
+  final List<McpTool> Function()? _resolveEagerMcp;
+
+  /// Deferred MCP tools currently visible to this agent.
+  List<McpTool> get deferredTools => _resolveDeferred?.call() ?? const [];
+
+  bool get hasDeferredTools => deferredTools.isNotEmpty;
+
+  List<McpTool> get _liveEagerMcp {
+    if (_resolveEagerMcp case final resolve?) return resolve();
+    return [
+      for (final tool in tools)
+        if (tool is McpTool && tool.server.connected)
+          for (final def in tool.server.tools)
+            if ('${def['name']}' == tool.toolName) McpTool(tool.server, def),
+    ];
+  }
+
+  /// All connected MCP tools permitted for this agent (deferred + eager).
+  List<McpTool> get allMcpTools {
+    final deferred = deferredTools;
+    final seen = {for (final t in deferred) t.name};
+    return [
+      ...deferred,
+      for (final tool in _liveEagerMcp)
+        if (seen.add(tool.name)) tool,
+    ];
+  }
 
   Tool? find(String name) {
     for (final tool in tools) {
       if (tool.name == name || tool.aliases.contains(name)) return tool;
+    }
+    return null;
+  }
+
+  /// Finds a permitted MCP tool by full name (`mcp__server__tool`), checking
+  /// live deferred tools first and then connected eager MCP tools.
+  McpTool? findMcp(String name) {
+    for (final tool in deferredTools) {
+      if (tool.name == name) return tool;
+    }
+    for (final tool in _liveEagerMcp) {
+      if (tool.name == name) return tool;
     }
     return null;
   }
@@ -72,6 +115,11 @@ class _Call {
   final String id;
   final String name;
   Map<String, Object?> input;
+
+  /// When [name] is `McpCall`, the resolved real MCP tool name and unpacked
+  /// arguments (for hooks and auditing).
+  String? resolvedName;
+  Map<String, Object?>? resolvedInput;
   bool done = false;
 
   /// The result's content, as the model is sent it.
@@ -492,6 +540,10 @@ class AgentLoop {
     return betas;
   }
 
+  static final _deferredReminderPattern = RegExp(
+    r'<system-reminder>\s*The following deferred tools are now available[\s\S]*?</system-reminder>',
+  );
+
   /// Tells the model of its context: the reminders with the first
   /// message, and (when [inline]) where it works in a system message after
   /// it, with the turn's settings; system messages in a row made one.
@@ -501,15 +553,66 @@ class AgentLoop {
     required Map<String, Object?> settings,
   }) {
     if (conversation.isEmpty) return;
-    final reminders = [
-      for (final text in prompt.reminders)
-        if (text.trim().isNotEmpty) {'type': 'text', 'text': text},
-    ];
-    if (reminders.isNotEmpty) {
-      final first = conversation.first;
+    final first = conversation.first;
+    var firstBlocks = _asBlocks(first['content']);
+    final firstText = [
+      for (final block in firstBlocks)
+        if (block['type'] == 'text') '${block['text'] ?? ''}',
+    ].join('\n');
+    var firstModified = false;
+    final reminders = <Map<String, Object?>>[];
+    var promptHasDeferred = false;
+    for (final text in prompt.reminders) {
+      final trimmed = text.trim();
+      if (trimmed.isEmpty) continue;
+      if (trimmed.contains(deferredToolsMarker)) {
+        promptHasDeferred = true;
+        if (firstText.contains(trimmed)) continue;
+        // A compacted summary already carries a deferred-tool block: refresh
+        // it in-place for this request if MCP tools changed since compaction.
+        if (firstText.contains(deferredToolsMarker)) {
+          firstBlocks = [
+            for (final block in firstBlocks)
+              if (block['type'] == 'text' &&
+                  '${block['text'] ?? ''}'.contains(deferredToolsMarker))
+                {
+                  ...block,
+                  'text': '${block['text']}'.replaceFirst(
+                    _deferredReminderPattern,
+                    trimmed,
+                  ),
+                }
+              else
+                block,
+          ];
+          firstModified = true;
+          continue;
+        }
+      }
+      reminders.add({'type': 'text', 'text': text});
+    }
+    if (!promptHasDeferred && firstText.contains(deferredToolsMarker)) {
+      // Deferred servers were all disabled/removed after compaction: strip the
+      // stale carried-over index from the ephemeral API request.
+      firstBlocks = [
+        for (final block in firstBlocks)
+          if (block['type'] == 'text' &&
+              '${block['text'] ?? ''}'.contains(deferredToolsMarker))
+            {
+              ...block,
+              'text': '${block['text']}'
+                  .replaceAll(_deferredReminderPattern, '')
+                  .trim(),
+            }
+          else
+            block,
+      ];
+      firstModified = true;
+    }
+    if (reminders.isNotEmpty || firstModified) {
       conversation[0] = {
         ...first,
-        'content': [...reminders, ..._asBlocks(first['content'])],
+        'content': [...reminders, ...firstBlocks],
       };
     }
     if (inline && prompt.context.trim().isNotEmpty) {
@@ -855,9 +958,14 @@ class AgentLoop {
     };
     var shown = block;
     final isToolUse = block['type'] == 'tool_use';
-    final toolName = isToolUse ? '${block['name']}' : null;
+    final rawToolName = isToolUse ? '${block['name']}' : null;
+    var reportedToolName = rawToolName;
     if (isToolUse) {
-      if (tools.find('${block['name']}') case final tool?) {
+      if (rawToolName == McpCallTool.toolName) {
+        reportedToolName =
+            McpCallTool.targetNameFromInput(asMap(block['input'])) ??
+            rawToolName;
+      } else if (tools.find('$rawToolName') case final tool?) {
         final input = _safelyMap(
           () => tool.observableInput(asMap(block['input']), session),
         );
@@ -876,7 +984,7 @@ class AgentLoop {
       entry: entry,
       shownMessage: shownMessage,
       isToolUse: isToolUse,
-      toolName: toolName,
+      toolName: reportedToolName,
     );
   }
 
@@ -1133,8 +1241,18 @@ class AgentLoop {
     var groupSafe = false;
     for (final call in calls) {
       final tool = tools.find(call.name);
-      final safe =
-          tool != null && _safely(() => tool.isConcurrencySafe(call.input));
+      final bool safe;
+      if (tool is McpCallTool) {
+        safe = switch (McpCallTool.resolve(call.input, tools)) {
+          McpCallResolved(:final target, :final arguments) => _safely(
+            () => target.isConcurrencySafe(arguments),
+          ),
+          McpCallInvalid() => false,
+        };
+      } else {
+        safe =
+            tool != null && _safely(() => tool.isConcurrencySafe(call.input));
+      }
       if (safe && groupSafe && groups.isNotEmpty) {
         groups.last.add(call);
       } else {
@@ -1190,52 +1308,98 @@ class AgentLoop {
     var stop = false;
     try {
       if (tool == null) {
-        output = ToolOutput.error(
-          '<tool_use_error>There is no tool named ${call.name}.</tool_use_error>',
-        );
+        if (tools.findMcp(call.name) != null) {
+          output = ToolOutput.error(
+            '<tool_use_error>Tool "${call.name}" is a deferred MCP tool and '
+            'cannot be called directly. Call ToolSearch(query: '
+            '"select:${call.name}") to inspect its input_schema, then invoke '
+            'it via McpCall(name: "${call.name}", arguments: {...}).'
+            '</tool_use_error>',
+          );
+        } else {
+          output = ToolOutput.error(
+            '<tool_use_error>There is no tool named ${call.name}.</tool_use_error>',
+          );
+        }
       } else if (call.input.containsKey('_unparsed')) {
         output = ToolOutput.error(
           '<tool_use_error>The input was not valid JSON.</tool_use_error>',
         );
       } else {
-        var input = coerceInput(tool.inputSchema, call.input);
-        input = _safelyMap(() => tool.observableInput(input, session)) ?? input;
-        final invalid =
-            validateSchema(tool.inputSchema, input) ??
-            await tool.validate(input, context);
-        if (invalid != null) {
+        Tool? effectiveTool;
+        Map<String, Object?>? effectiveInput;
+        String? invalid;
+        if (tool is McpCallTool) {
+          await session.mcp.waitForPendingRefresh();
+          switch (McpCallTool.resolve(call.input, tools)) {
+            case McpCallInvalid(:final message):
+              invalid = message;
+            case McpCallResolved(:final target, :final arguments):
+              final targetInvalid = await target.validate(arguments, context);
+              if (targetInvalid != null) {
+                invalid =
+                    'Invalid arguments for ${target.name}: $targetInvalid.\n'
+                    'Expected input_schema: '
+                    '${McpCallTool.compactSchema(target.inputSchema)}';
+              } else {
+                effectiveTool = target;
+                effectiveInput = arguments;
+                call.resolvedName = target.name;
+                call.resolvedInput = arguments;
+              }
+          }
+        } else {
+          var input = coerceInput(tool.inputSchema, call.input);
+          input =
+              _safelyMap(() => tool.observableInput(input, session)) ?? input;
+          invalid =
+              validateSchema(tool.inputSchema, input) ??
+              await tool.validate(input, context);
+          effectiveTool = tool;
+          effectiveInput = input;
+        }
+        if (invalid != null ||
+            effectiveTool == null ||
+            effectiveInput == null) {
           output = ToolOutput.error(
-            '<tool_use_error>$invalid</tool_use_error>',
+            '<tool_use_error>${invalid ?? 'Invalid tool call.'}</tool_use_error>',
           );
         } else {
-          final verdict = await _authorize(tool, input, context);
+          final targetTool = effectiveTool;
+          var input = effectiveInput;
+          final verdict = await _authorize(targetTool, input, context);
           switch (verdict) {
             case PermissionAllow(:final updatedInput):
               input = updatedInput ?? input;
-              call.input = input;
-              output = await _execute(tool, input, context);
+              if (tool is McpCallTool) {
+                call.resolvedInput = input;
+              } else {
+                call.input = input;
+              }
+              output = await _execute(targetTool, input, context);
             case PermissionDeny(:final message, :final interrupt):
               denials.add({
-                'tool_name': tool.name,
+                'tool_name': targetTool.name,
                 'tool_use_id': call.id,
                 'tool_input': input,
               });
               session.hooks.notify(HookEvent.permissionDenied, {
                 ..._who,
-                'tool_name': tool.name,
+                'tool_name': targetTool.name,
                 'tool_input': input,
                 'tool_use_id': call.id,
                 'reason': message,
-                'mcp_server': ?_mcpServer(tool),
-              }, query: tool.name);
+                'mcp_server': ?_mcpServer(targetTool),
+              }, query: targetTool.name);
               session.emitSystem('permission_denied', {
                 'tool_use_id': call.id,
-                'tool_name': tool.name,
+                'tool_name': targetTool.name,
                 'message': message,
               });
               output = ToolOutput(message, isError: true);
               if (interrupt) cancel.cancel('denied');
-              if (tool.endsTurnWhenDenied && verdict.reasonType == 'user') {
+              if (targetTool.endsTurnWhenDenied &&
+                  verdict.reasonType == 'user') {
                 _endsTurn = true;
               }
             default:
@@ -1669,8 +1833,8 @@ class AgentLoop {
         'tool_calls': [
           for (final call in calls)
             {
-              'tool_name': call.name,
-              'tool_input': call.input,
+              'tool_name': call.resolvedName ?? call.name,
+              'tool_input': call.resolvedInput ?? call.input,
               'tool_use_id': call.id,
               'tool_response': ?call.sent,
             },

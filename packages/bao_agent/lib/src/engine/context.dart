@@ -7,6 +7,7 @@ import '../config/memory.dart';
 import '../config/output_styles.dart';
 import '../prompts/bundled_skills.dart';
 import '../prompts/system_prompt.dart';
+import '../tools/mcp_tools.dart';
 import '../tools/skill_tool.dart';
 import '../util/processes.dart' show ShellKind;
 import 'agent_loop.dart';
@@ -250,6 +251,7 @@ class SessionContext {
         ?_instructions(),
         ?_gitStatus(),
         if (own == null) _attribution(),
+        ?_deferredTools(tools),
         ...notes,
       ],
       context: _context(model, tools),
@@ -282,7 +284,11 @@ class SessionContext {
             budgetNote(AgentPrompt.budget),
           ].join('\n\n'),
         ],
-        reminders: [if (!omitsMemory(agent)) ?_instructions(), _attribution()],
+        reminders: [
+          if (!omitsMemory(agent)) ?_instructions(),
+          _attribution(),
+          ?_deferredTools(tools),
+        ],
         context: _context(model, tools),
       );
 
@@ -293,7 +299,7 @@ class SessionContext {
     if (tools.find('Agent') != null) agentTypesSection(_agentLines()),
     if (tools.find('Skill') != null && _skillLines().isNotEmpty)
       skillsSection(_skillLines()),
-    ?_mcpInstructions(),
+    ?_mcpInstructions(tools),
     'Today is ${_date(DateTime.now())}.',
   ].join('\n\n');
 
@@ -354,10 +360,38 @@ class SessionContext {
     return '# Output style: ${style.name}\n${style.prompt}';
   }
 
-  String? _mcpInstructions() {
-    final instructions = session.mcp.instructions;
-    if (instructions == null) return null;
-    return mcpSection(instructions);
+  String? _deferredTools(ToolSet tools) {
+    final deferred = tools.deferredTools;
+    if (deferred.isEmpty) return null;
+    return deferredToolsReminder([for (final tool in deferred) tool.name]);
+  }
+
+  String? _mcpInstructions(ToolSet tools) {
+    final eagerServers = <String>{
+      for (final tool in tools.tools)
+        if (tool is McpTool) tool.server.name,
+    };
+    final deferredServers = <String>{
+      for (final tool in tools.deferredTools) tool.server.name,
+    };
+    final hasResourceTool = tools.find('ListMcpResourcesTool') != null;
+    final parts = <String>[];
+    for (final server in session.mcp.servers.values) {
+      if (!server.connected || server.instructions == null) continue;
+      // Omit instructions for servers whose tools are 100% deferred:
+      // ToolSearch surfaces their instructions on demand when matched.
+      if (deferredServers.contains(server.name) &&
+          !eagerServers.contains(server.name)) {
+        continue;
+      }
+      final hasResources = hasResourceTool && server.resources.isNotEmpty;
+      if (!eagerServers.contains(server.name) && !hasResources) {
+        continue;
+      }
+      parts.add('## ${server.name}\n${server.instructions}');
+    }
+    if (parts.isEmpty) return null;
+    return mcpSection(parts.join('\n\n'));
   }
 
   /// Whether [agent]'s context leaves the memory files out (a quick

@@ -48,6 +48,13 @@ class McpTool extends Tool {
 
   Map<String, Object?> get _annotations => asMap(definition['annotations']);
 
+  Map<String, Object?> get _meta => asMap(definition['_meta']);
+
+  /// Whether the MCP server marked this tool as always loaded
+  /// (`_meta['anthropic/alwaysLoad'] == true`), keeping it in the top-level
+  /// eager `tools` array even when deferred tool loading is active.
+  bool get alwaysLoad => _meta['anthropic/alwaysLoad'] == true;
+
   @override
   bool isReadOnly(Map<String, Object?> input) =>
       _annotations['readOnlyHint'] == true;

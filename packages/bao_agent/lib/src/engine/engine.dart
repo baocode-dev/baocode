@@ -772,11 +772,23 @@ class AgentEngine {
       for (final tool in tools)
         if (!tool.name.startsWith('mcp__')) tool.toApi(session),
     ]);
-    final mcp = estimateTokens([
-      for (final tool in tools)
-        if (tool.name.startsWith('mcp__')) tool.toApi(session),
-    ]);
-    final memory = estimateTokens(prompt.reminders.join('\n'));
+    final deferredReminders = [
+      for (final r in prompt.reminders)
+        if (r.contains(deferredToolsMarker)) r,
+    ];
+    final memoryReminders = [
+      for (final r in prompt.reminders)
+        if (!r.contains(deferredToolsMarker)) r,
+    ];
+    final mcp =
+        estimateTokens([
+          for (final tool in tools)
+            if (tool.name.startsWith('mcp__')) tool.toApi(session),
+        ]) +
+        (deferredReminders.isEmpty
+            ? 0
+            : estimateTokens(deferredReminders.join('\n')));
+    final memory = estimateTokens(memoryReminders.join('\n'));
     final fixed = systemTokens + builtIn + mcp + memory;
     final compaction = Compaction(session);
     final used = session.lastUsage == null
@@ -855,10 +867,13 @@ class AgentEngine {
       session.emitSystem('session_state_changed', {'state': state});
 
   void _emitInit() {
-    final tools = session.toolbox.main().tools;
+    final toolSet = session.toolbox.main();
     session.emitSystem('init', {
       'cwd': session.cwd,
-      'tools': [for (final tool in tools) tool.name],
+      'tools': [
+        for (final tool in toolSet.tools) tool.name,
+        for (final tool in toolSet.deferredTools) tool.name,
+      ],
       'mcp_servers': [
         for (final server in session.mcp.servers.values)
           {'name': server.name, 'status': server.status},

@@ -117,10 +117,19 @@ class McpManager {
   final McpOAuth oauth;
   final Map<String, McpServer> servers = {};
   final Set<Future<void>> _inFlightConnects = {};
+  final Set<Future<void>> _inFlightRefreshes = {};
   bool _closed = false;
 
   /// Whether [close] has been called; once closed, no new transports start.
   bool get isClosed => _closed;
+
+  /// Waits for any in-flight `notifications/*/list_changed` refresh to settle.
+  /// Returns immediately when no refresh is running.
+  Future<void> waitForPendingRefresh() async {
+    if (_inFlightRefreshes.isEmpty) return;
+    await Future.wait(List.of(_inFlightRefreshes))
+        .timeout(const Duration(seconds: 5), onTimeout: () => const []);
+  }
 
   /// Told when the tools on offer change.
   void Function()? onToolsChanged;
@@ -847,9 +856,13 @@ class McpManager {
       case 'notifications/tools/list_changed' ||
           'notifications/resources/list_changed' ||
           'notifications/prompts/list_changed':
-        unawaited(
-          _list(server).then((_) => onToolsChanged?.call()).catchError((_) {}),
-        );
+        late final Future<void> refresh;
+        refresh = _list(server)
+            .then((_) => onToolsChanged?.call())
+            .catchError((Object _) {})
+            .whenComplete(() => _inFlightRefreshes.remove(refresh));
+        _inFlightRefreshes.add(refresh);
+        unawaited(refresh);
     }
   }
 

@@ -4,6 +4,7 @@ import '../api/message_accumulator.dart';
 import '../api/model_catalog.dart';
 import '../api/model_client.dart';
 import '../hooks/hooks.dart';
+import '../prompts/system_prompt.dart';
 import '../prompts/task_prompts.dart';
 import '../util/cancel.dart';
 import '../util/json.dart';
@@ -179,7 +180,7 @@ class Compaction {
   }
 
   /// What the model is to keep in view after the summary: the plan it was
-  /// writing.
+  /// writing and any deferred MCP tool index.
   List<String> _carriedOver() {
     final out = <String>[];
     if (session.planSlug != null && session.planExists) {
@@ -187,6 +188,10 @@ class Compaction {
         '<system-reminder>\nThe plan of this session is in '
         '${session.planFilePath}.\n</system-reminder>',
       );
+    }
+    final deferred = session.toolbox.main().deferredTools;
+    if (deferred.isNotEmpty) {
+      out.add(deferredToolsReminder([for (final tool in deferred) tool.name]));
     }
     return out;
   }
