@@ -456,6 +456,7 @@ class ClaudeCodeKernel
     _pendingSessionId = null;
     if (notify) emitInfoChanged();
   }
+
   bool _disposed = false;
 
   /// Whether the CLI says it is at work (`session_state_changed`): from a
@@ -465,6 +466,14 @@ class ClaudeCodeKernel
   /// Out of view, but busy when asked to free the process: freed once the
   /// CLI says it is idle.
   bool _releaseWanted = false;
+
+  /// A task in the background ended and the CLI has not said it is idle
+  /// since: it has yet to take up the task's notice.
+  bool _noticeDue = false;
+
+  /// Whether this process has said its state (`session_state_changed`): one
+  /// that never does gives no idle to wait for.
+  bool _saysState = false;
 
   /// Idle auto-release timeout for a running CLI process with no active turn,
   /// pending permission, background task, or scheduled job (#1608).
@@ -1483,6 +1492,8 @@ class ClaudeCodeKernel
     _sendsNow = false;
     _interruptSparesBackground = false;
     _cliWorking = false;
+    _noticeDue = false;
+    _saysState = false;
     _releaseWanted = false;
     _cancelIdleReleaseTimer();
     _scheduled.clear();
@@ -1660,8 +1671,8 @@ class ClaudeCodeKernel
   }
 
   /// Whether stopping the process would cut work short: [_working], or a
-  /// task in the background whose notice the agent awaits.
-  bool get _busy => _working || _translator.workingInBackground;
+  /// task in the background whose notice the agent has yet to take up.
+  bool get _busy => _working || _translator.workingInBackground || _noticeDue;
 
   /// A turn (or the CLI's work past one), one to come, or the start.
   bool get _working =>
@@ -1732,9 +1743,10 @@ class ClaudeCodeKernel
       }
       return;
     }
-    // Never retain deferred release flags when no process is alive or
-    // starting: stale background/scheduled markers must not trap the session.
-    if (_transport == null && _starting == null) {
+    // Never retain deferred release flags when no process is alive and no
+    // work is on its way to one: stale background/scheduled markers must not
+    // trap the session. A message just sent has no process starting yet.
+    if (_transport == null && !_working) {
       _releaseWanted = false;
       _cancelIdleReleaseTimer();
       _scheduled.clear();
@@ -3334,6 +3346,7 @@ class ClaudeCodeKernel
         _bindSessionId(sid);
       }
     }
+    final inBackground = _translator.workingInBackground;
     switch (message['type']) {
       case ClaudeExit.type:
         _exited(
@@ -3414,9 +3427,13 @@ class ClaudeCodeKernel
         _translator.translate(message);
       case 'system' when message['subtype'] == 'session_state_changed':
         _cliWorking = message['state'] != 'idle';
+        _saysState = true;
         if (!_cliWorking) _clearCancelWatchdog();
         // A turn's checks of the goal are all kept by now.
         if (!_cliWorking) _syncGoal();
+        // Said after a notice is taken up, or where there is none to take up
+        // (a task stopped).
+        if (!_cliWorking) _noticeDue = false;
         if (!_cliWorking && _releaseWanted) release();
         _syncIdleReleaseTimer();
       // Its name as it stands, at start and on each change. The host's own
@@ -3531,6 +3548,14 @@ class ClaudeCodeKernel
           }
         }
         _translator.translate(message);
+    }
+    // A task just ended, and the CLI will say it is idle after its notice.
+    // Not a plugin's: it only tells of it, with nothing to follow.
+    if (inBackground &&
+        !_translator.workingInBackground &&
+        _saysState &&
+        _launched?.pluginId == null) {
+      _noticeDue = true;
     }
     if (_releaseWanted && _running && !_busy && !_scheduled.pending) {
       release();
