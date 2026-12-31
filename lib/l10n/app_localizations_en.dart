@@ -2193,9 +2193,15 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String sidebarWorkspaceDeleted(String name) {
-    return 'Deleted workspace “$name”';
+  String sidebarWorkspaceRemoved(String name) {
+    return 'Removed workspace “$name”';
   }
+
+  @override
+  String get sidebarSessionsKept => 'Folders and sessions are kept';
+
+  @override
+  String get sidebarSessionsDeleted => 'Session history will be deleted';
 
   @override
   String get sidebarDropToPin => 'Drop here to pin';
@@ -9271,7 +9277,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarEditWorkspace => 'Edit Workspace…';
 
   @override
-  String get sidebarDeleteWorkspace => 'Delete Workspace';
+  String get sidebarRemoveWorkspace => 'Remove Workspace';
 
   @override
   String get sidebarEditProject => 'Edit Project…';

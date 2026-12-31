@@ -3692,6 +3692,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     showUndoToast(
       context,
       l10n.sidebarAgentDeleted(thread.localizedTitle(l10n)),
+      detail: l10n.sidebarSessionsDeleted,
       onUndo: _workspace.deleteLater([thread]),
       shown: Workspace.deleteDelay,
     );

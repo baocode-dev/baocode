@@ -3379,17 +3379,19 @@ class _SidebarState extends State<Sidebar>
         onSelected: () => showUndoToast(
           context,
           l10n.sidebarProjectRemoved(project.name),
+          detail: l10n.sidebarSessionsKept,
           onUndo: _workspace.hideProjectLater(project),
           shown: Workspace.deleteDelay,
         ),
       ),
       if (multi != null)
         SidebarMenuItem(
-          l10n.sidebarDeleteWorkspace,
-          icon: Icons.delete_outline_rounded,
+          l10n.sidebarRemoveWorkspace,
+          icon: Icons.visibility_off_outlined,
           onSelected: () => showUndoToast(
             context,
-            l10n.sidebarWorkspaceDeleted(multi.name),
+            l10n.sidebarWorkspaceRemoved(multi.name),
+            detail: l10n.sidebarSessionsKept,
             onUndo: _workspace.deleteWorkspaceLater(multi),
             shown: Workspace.deleteDelay,
           ),
@@ -3969,6 +3971,7 @@ class _SidebarState extends State<Sidebar>
     showUndoToast(
       context,
       message,
+      detail: l10n.sidebarSessionsDeleted,
       onUndo: _workspace.deleteLater(threads),
       shown: Workspace.deleteDelay,
     );

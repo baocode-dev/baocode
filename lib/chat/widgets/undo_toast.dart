@@ -17,12 +17,14 @@ import 'hover_builder.dart';
 void showUndoToast(
   BuildContext context,
   String message, {
+  String? detail,
   required VoidCallback onUndo,
   required Duration shown,
   Object? tapRegionGroupId,
 }) => _insertToast(
   context,
   message,
+  detail: detail,
   onUndo: onUndo,
   shown: shown,
   tapRegionGroupId: tapRegionGroupId,
@@ -45,6 +47,7 @@ void showNoticeToast(
 void _insertToast(
   BuildContext context,
   String message, {
+  String? detail,
   VoidCallback? onUndo,
   required Duration shown,
   Object? tapRegionGroupId,
@@ -65,6 +68,7 @@ void _insertToast(
   entry = OverlayEntry(
     builder: (context) => _UndoToast(
       message: message,
+      detail: detail,
       onUndo: onUndo,
       shown: shown,
       onDone: remove,
@@ -78,6 +82,7 @@ void _insertToast(
 class _UndoToast extends StatefulWidget {
   const _UndoToast({
     required this.message,
+    this.detail,
     this.onUndo,
     required this.shown,
     required this.onDone,
@@ -88,6 +93,7 @@ class _UndoToast extends StatefulWidget {
   static VoidCallback? current;
 
   final String message;
+  final String? detail;
   final VoidCallback? onUndo;
   final Duration shown;
   final VoidCallback onDone;
@@ -144,11 +150,17 @@ class _UndoToastState extends State<_UndoToast>
       fontSize: 12.5,
       decoration: TextDecoration.none,
     );
+    final detail = widget.detail;
     final hasUndo = widget.onUndo != null;
     Widget surface = OpticalDialogSurface.wrap(
       constraints: const BoxConstraints(maxWidth: 360),
       padding: hasUndo
-          ? const EdgeInsets.fromLTRB(14, 4, 4, 4)
+          ? EdgeInsets.fromLTRB(
+              14,
+              detail == null ? 4 : 6,
+              4,
+              detail == null ? 4 : 6,
+            )
           : const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
       borderRadius: BorderRadius.circular(8),
       showTopHighlight: false,
@@ -172,12 +184,35 @@ class _UndoToastState extends State<_UndoToast>
           mainAxisSize: MainAxisSize.min,
           children: [
             Flexible(
-              child: Text(
-                widget.message,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: style,
-              ),
+              child: detail == null
+                  ? Text(
+                      widget.message,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: style,
+                    )
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          widget.message,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: style,
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          detail,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: style.copyWith(
+                            color: AppColors.textMuted,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                    ),
             ),
             if (hasUndo) ...[
               const SizedBox(width: 10),

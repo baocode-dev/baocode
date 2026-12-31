@@ -2227,9 +2227,15 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
-  String sidebarWorkspaceDeleted(String name) {
-    return 'Đã xóa không gian làm việc “$name”';
+  String sidebarWorkspaceRemoved(String name) {
+    return 'Đã gỡ không gian làm việc “$name”';
   }
+
+  @override
+  String get sidebarSessionsKept => 'Thư mục và lịch sử phiên được giữ lại';
+
+  @override
+  String get sidebarSessionsDeleted => 'Lịch sử phiên sẽ bị xóa';
 
   @override
   String get sidebarDropToPin => 'Thả vào đây để ghim';
@@ -9303,7 +9309,7 @@ class AppLocalizationsVi extends AppLocalizations {
   String get sidebarEditWorkspace => 'Chỉnh sửa không gian làm việc…';
 
   @override
-  String get sidebarDeleteWorkspace => 'Xóa không gian làm việc';
+  String get sidebarRemoveWorkspace => 'Gỡ không gian làm việc';
 
   @override
   String get sidebarEditProject => 'Chỉnh sửa dự án…';
