@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -13,6 +14,7 @@ import '../chat/widgets/hover_builder.dart';
 import '../chat/widgets/step_header.dart';
 import '../chat/widgets/tool_call_row.dart' show toolVerb;
 import '../ide/ide_button.dart';
+import '../ide/ide_hover.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../models/codex/codex_service.dart';
@@ -28,14 +30,20 @@ import 'image_tools.dart';
 /// A picture's icon (Remix Icon's image-line), an image step's.
 const imageIcon = 'assets/icons/image-line.svg';
 
+typedef RetryImage = Future<ImageGeneration> Function(
+  Map<String, Object?> input, {
+  required ImageSession session,
+  required String ref,
+});
+
 /// A call of `generate_image` (see image_tools.dart) as a step: its line,
 /// which upstream and model (and masked subscription account, if any) make
 /// them, then the pictures it made, whole, as the conversation's answer
 /// would show them. While no image model is the default, it first asks which
 /// to make them with ([ImagePicks]); while they are made, their places, as
-/// big as they will be, a light sweeping across. Made with a model that is
-/// not the default, its line offers to make it so; while the mouse is over
-/// it, a faint button copies its prompt. It opens to what it answered (where
+/// big as they will be, a light sweeping across. The provider icon shows
+/// the source on hover and opens the default image picker on click. A faint
+/// button copies the prompt. The step opens to what it answered (where
 /// they were saved, or why it failed).
 class ImageStep extends StatefulWidget {
   const ImageStep({
@@ -44,8 +52,13 @@ class ImageStep extends StatefulWidget {
     this.expanded = false,
     this.onToggle,
     this.accounts,
+    this.session,
+    this.generate = ImageTools.retry,
   });
 
+  /// A retry runs in the original session only, never the active project.
+  final ImageSession? session;
+  final RetryImage generate;
   final ToolCallItem item;
   final bool expanded;
   final VoidCallback? onToggle;
@@ -70,6 +83,19 @@ class _ImageStepState extends State<ImageStep> {
 
   CodexService get _accounts => widget.accounts ?? codexService;
 
+  _ImageRetry? get _retry {
+    if (item.status != ToolStatus.failed || widget.session == null) return null;
+    if (item.input['prompt'] case final String prompt
+        when prompt.trim().isNotEmpty) {
+      final refs = item.input['reference_images'];
+      if ((refs == null || refs is List) &&
+          ImageHost(widget.session!.cwd).hasWorkspace) {
+        return _ImageRetry.of(item);
+      }
+    }
+    return null;
+  }
+
   @override
   void dispose() {
     _hovered.dispose();
@@ -85,6 +111,7 @@ class _ImageStepState extends State<ImageStep> {
         ImagePicks.instance,
         ModelProviders.current,
         _accounts,
+        _retry,
       ]),
       builder: (context, _) => _build(context),
     ),
@@ -109,7 +136,24 @@ class _ImageStepState extends State<ImageStep> {
         ? item.imageFiles
         : const <String>[];
     final used = imageModelUsed(item);
-    final source = imageSourceOf(item, providers, accounts: accounts);
+    final retry = declined ? null : _retry;
+    final retrying = retry?.running != null;
+    final retried = retry?.madeWith != null;
+    final canRetry =
+        retry != null &&
+        !retrying &&
+        !retried &&
+        providers.imageModels.isNotEmpty;
+    final source =
+        retry?.madeWith ??
+        retry?.running ??
+        imageSourceOf(item, providers, accounts: accounts);
+    final details = [
+      if (output.isNotEmpty) output,
+      ?retry?.error,
+      if (retry != null)
+        for (final image in retry.images) image.file!,
+    ];
     final Widget? action;
     if (used == null ||
         item.status == ToolStatus.failed ||
@@ -118,14 +162,14 @@ class _ImageStepState extends State<ImageStep> {
           (entry) => modelRef(entry.provider.id, entry.model.id) != used,
         )) {
       action = null;
-    } else if (used != providers.imageModel) {
+    } else if (providers.imageModel == null) {
       action = _DefaultButton(
         onTap: () {
           setState(() => _madeDefault = true);
           unawaited(providers.setImageModel(used));
         },
       );
-    } else if (_madeDefault) {
+    } else if (_madeDefault && used == providers.imageModel) {
       action = Text(
         l10n.imageDefaultSet,
         style: TextStyle(color: AppColors.textFaint, fontSize: 12),
@@ -138,41 +182,78 @@ class _ImageStepState extends State<ImageStep> {
       _ => null,
     };
     return Column(
+      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         StepHeader(
-          verb:
-              item.label ??
-              (asking
-                  ? l10n.toolImageWaiting
-                  : toolVerb(item.kind, status: item.status, l10n: l10n)),
+          verb: retrying
+              ? l10n.toolGeneratingImage
+              : retried
+              ? l10n.toolGeneratedImage
+              : item.label ??
+                    (asking
+                        ? l10n.toolImageWaiting
+                        : toolVerb(item.kind, status: item.status, l10n: l10n)),
           object: item.target,
-          running: running && !asking,
+          running: retrying || (running && !asking),
           expanded: widget.expanded,
-          onToggle: output.isEmpty ? null : widget.onToggle,
+          onToggle: details.isEmpty ? null : widget.onToggle,
           icon: SvgPicture.asset(
             imageIcon,
             width: 14,
             height: 14,
             colorFilter: ColorFilter.mode(AppColors.textMuted, BlendMode.srcIn),
           ),
-          action: prompt == null || asking
+          action: source == null && (prompt == null || asking)
               ? action
               : Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (action case final action?) ...[
-                      action,
-                      const SizedBox(width: 4),
-                    ],
-                    _PromptCopy(prompt: prompt, hovered: _hovered),
+                    if (action != null) ...[action, const SizedBox(width: 4)],
+                    _HoverActions(
+                      hovered: _hovered,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (canRetry)
+                            _ImageRetryActions(
+                              item: item,
+                              retry: retry,
+                              session: widget.session!,
+                              accounts: accounts,
+                              generate: widget.generate,
+                            )
+                          else if (source != null)
+                            _ImageSourceButton(
+                              source: source,
+                              accounts: accounts,
+                            ),
+                          if (prompt != null && !asking)
+                            ChatUnselectable(
+                              child: CopyButton(
+                                text: prompt,
+                                tooltip: l10n.imageCopyPrompt,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
         ),
-        if (source != null) _ImageSourceMeta(source: source),
-        if (widget.expanded && output.isNotEmpty)
-          StepBody(child: Text(output, style: stepMono)),
-        if (asking)
+        if (widget.expanded && details.isNotEmpty)
+          StepBody(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (final detail in details) Text(detail, style: stepMono),
+              ],
+            ),
+          ),
+        if (retried)
+          ToolImages(images: retry!.images)
+        else if (asking)
           _PickCard(
             callId: item.callId!,
             models: providers.imageModels,
@@ -235,7 +316,7 @@ bool callInputKnown(ToolCallItem item) => item.input.containsKey('prompt');
 bool asksForModel(ToolCallItem item, ModelProviders providers) {
   final picks = ImagePicks.instance;
   final id = item.callId;
-  if (id == null || picks.answered(id)) return false;
+  if (id == null || picks.answered(id) || picks.runOf(id) != null) return false;
   if (picks.waiting(id)) return true;
   if (item.input['model'] case final String named when named.isNotEmpty) {
     return false;
@@ -318,6 +399,7 @@ ImageRunSource _sourceFor(
   ModelProvider provider,
   ProviderModel model, {
   CodexService? accounts,
+  String? session,
   bool includeAccount = true,
 }) => ImageRunSource(
   providerName: provider.name,
@@ -326,7 +408,12 @@ ImageRunSource _sourceFor(
   providerId: provider.id,
   modelId: model.id,
   account: includeAccount
-      ? maskedImageAccountFor(provider, model, accounts: accounts)
+      ? maskedImageAccountFor(
+          provider,
+          model,
+          accounts: accounts,
+          session: session,
+        )
       : null,
 );
 
@@ -483,39 +570,253 @@ List<KernelOption> imageModelOptions(List<ImageModel> models) => [
     ),
 ];
 
-/// Subtle attribution line under an image step's header showing the channel,
-/// model, and (for subscription upstreams) masked account.
-class _ImageSourceMeta extends StatelessWidget {
-  const _ImageSourceMeta({required this.source});
+Map<String, String> _pickerAccounts(
+  List<ImageModel> models,
+  CodexService accounts, {
+  String? session,
+}) {
+  final labels = <String, String>{};
+  for (final (:provider, :model) in models) {
+    if (!provider.protocol.usesAccounts || labels.containsKey(provider.id)) {
+      continue;
+    }
+    if (maskedImageAccountFor(
+          provider,
+          model,
+          accounts: accounts,
+          session: session,
+        )
+        case final masked?) {
+      labels[provider.id] = masked;
+    }
+  }
+  return labels;
+}
+
+Widget _sourceIcon(String? providerId, bool active) => Container(
+  width: 22,
+  height: 22,
+  alignment: Alignment.center,
+  decoration: BoxDecoration(
+    color: active ? AppColors.hover : null,
+    borderRadius: BorderRadius.circular(5),
+  ),
+  child: ProviderIcon(
+    providerId ?? '',
+    size: 14,
+    color: active ? AppColors.text : AppColors.textMuted,
+  ),
+);
+
+/// The icon and hover describe this run. The menu changes the default for
+/// future calls; it must not relabel or resubmit this one.
+class _ImageSourceButton extends StatelessWidget {
+  const _ImageSourceButton({required this.source, required this.accounts});
 
   final ImageRunSource source;
+  final CodexService accounts;
 
   @override
   Widget build(BuildContext context) {
-    final providerId = source.providerId;
-    final hasProvider =
-        providerId != null &&
-        ModelProviders.current.provider(providerId) != null;
+    final providers = ModelProviders.current;
+    final models = providers.imageModels;
+    final l10n = context.l10n;
+    Widget icon(bool active) => _sourceIcon(source.providerId, active);
+    if (models.isEmpty) {
+      return IdeHover(message: source.label, child: icon(false));
+    }
+    final options = imageModelOptions(models);
+    final ask = KernelOption('', l10n.modelsImageFirst, Icons.help_outline, '');
     return ChatUnselectable(
-      child: Padding(
-        padding: const EdgeInsets.only(left: 19, bottom: 3),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (hasProvider) ...[
-              ProviderIcon(providerId, size: 12, color: AppColors.textFaint),
-              const SizedBox(width: 5),
-            ],
-            Flexible(
-              child: Text(
-                source.label,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: AppColors.textFaint, fontSize: 12),
-              ),
-            ),
-          ],
+      child: _imagePicker(
+        context,
+        models: models,
+        accounts: accounts,
+        options: [...options, ask],
+        selected:
+            options
+                .where((option) => option.id == providers.imageModel)
+                .firstOrNull ??
+            ask,
+        title: '${l10n.modelsImage} · ${l10n.imageSetDefault}',
+        label: source.label,
+        iconProvider: source.providerId,
+        onSelected: (option) => unawaited(
+          providers.setImageModel(option.id.isEmpty ? null : option.id),
         ),
+      ),
+    );
+  }
+}
+
+ComposerPicker _imagePicker(
+  BuildContext context, {
+  required List<ImageModel> models,
+  required CodexService accounts,
+  required List<KernelOption> options,
+  required KernelOption selected,
+  required String label,
+  required ValueChanged<KernelOption> onSelected,
+  String? session,
+  String? title,
+  String? iconProvider,
+}) {
+  final labels = _pickerAccounts(models, accounts, session: session);
+  return ComposerPicker(
+    options: options,
+    selected: selected,
+    label: label,
+    tooltip: label,
+    title: title,
+    triggerBuilder: title == null
+        ? null
+        : (_, hovered, open) => _sourceIcon(iconProvider, hovered || open),
+    describes: false,
+    alwaysShowGroups: true,
+    groupTrailingOf: (group) => labels[group.id],
+    menuWidth: labels.isEmpty ? 260 : 300,
+    searchPlaceholder: context.l10n.modelsSearch,
+    onSelected: onSelected,
+  );
+}
+
+/// Kept with the failed item while it is in the transcript, even when the
+/// history scrolls its row out of view. Never modifies the agent's result.
+class _ImageRetry extends ChangeNotifier {
+  static final _attempts = Expando<_ImageRetry>();
+  static _ImageRetry of(ToolCallItem item) => _attempts[item] ??= _ImageRetry();
+
+  String? picked;
+  ImageRunSource? running;
+  String? error;
+  ImageRunSource? madeWith;
+  List<ChatImage> images = const [];
+
+  void pick(KernelOption option) {
+    picked = option.id;
+    notifyListeners();
+  }
+
+  Future<void> run(
+    ToolCallItem item,
+    ImageSession session,
+    ImageRunSource target,
+    RetryImage generate,
+  ) async {
+    if (running != null || madeWith != null) return;
+    running = target;
+    picked = target.modelRef;
+    error = null;
+    notifyListeners();
+    try {
+      final result = await generate(
+        item.input,
+        session: session,
+        ref: target.modelRef!,
+      );
+      images = [
+        for (final image in result.saved)
+          (
+            image: ImageAttachment(
+              bytes: base64Decode(image.preview),
+              mediaType: image.previewType,
+            ),
+            file: image.path,
+          ),
+      ];
+      madeWith = result.source;
+    } on Object catch (e) {
+      error = e.toString();
+    } finally {
+      running = null;
+      notifyListeners();
+    }
+  }
+}
+
+class _ImageRetryActions extends StatelessWidget {
+  const _ImageRetryActions({
+    required this.retry,
+    required this.item,
+    required this.session,
+    required this.accounts,
+    required this.generate,
+  });
+
+  final ToolCallItem item;
+  final ImageSession session;
+  final CodexService accounts;
+  final RetryImage generate;
+
+  final _ImageRetry retry;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final providers = ModelProviders.current;
+    final models = providers.imageModels;
+    if (models.isEmpty) return const SizedBox.shrink();
+    // Only an exact ref can preselect a target. A missing or removed source
+    // requires a new choice, even if another upstream has the same model.
+    final ref =
+        retry.picked ??
+        imageModelUsed(item) ??
+        _parseOutputSource(item.output, providers)?.modelRef ??
+        item.input['model'];
+    final options = imageModelOptions(models);
+    final index = options.indexWhere((option) => option.id == ref);
+    final target = index < 0
+        ? null
+        : _sourceFor(
+            models[index].provider,
+            models[index].model,
+            accounts: accounts,
+            session: session.sessionId,
+          );
+    final references = ImageTools.referencePaths(item.input);
+    final tooltip = [
+      ?retry.error,
+      if (target == null)
+        l10n.imagePickTitle
+      else
+        '${l10n.modelsRetry} · ${target.label}',
+      if (target != null && references.isNotEmpty) ...[
+        l10n.imageRetryReferences(target.providerName),
+        ...references,
+      ],
+    ].join('\n');
+    return ChatUnselectable(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _imagePicker(
+            context,
+            models: models,
+            accounts: accounts,
+            session: session.sessionId,
+            options: options,
+            selected: index < 0
+                ? KernelOption(
+                    '',
+                    l10n.imagePickTitle,
+                    Icons.image_outlined,
+                    '',
+                  )
+                : options[index],
+            title: l10n.modelsImage,
+            label: target?.label ?? l10n.imagePickTitle,
+            iconProvider: target?.providerId,
+            onSelected: retry.pick,
+          ),
+          IdeActionButton(
+            icon: Icons.refresh_rounded,
+            tooltip: tooltip,
+            color: target == null ? AppColors.textFaint : AppColors.textMuted,
+            onPressed: target == null
+                ? null
+                : () => retry.run(item, session, target, generate),
+          ),
+        ],
       ),
     );
   }
@@ -549,30 +850,7 @@ class _PickCardState extends State<_PickCard> {
     final selected =
         options.where((option) => option.id == _picked).firstOrNull ??
         options.first;
-    final selectedEntry =
-        widget.models
-            .where(
-              (entry) =>
-                  modelRef(entry.provider.id, entry.model.id) == selected.id,
-            )
-            .firstOrNull ??
-        widget.models.first;
-    final selectedLabel = _sourceFor(
-      selectedEntry.provider,
-      selectedEntry.model,
-      accounts: widget.accounts,
-    ).label;
-    final accountsByProvider = <String, String>{};
-    for (final (:provider, :model) in widget.models) {
-      if (!provider.protocol.usesAccounts ||
-          accountsByProvider.containsKey(provider.id)) {
-        continue;
-      }
-      if (maskedImageAccountFor(provider, model, accounts: widget.accounts)
-          case final masked?) {
-        accountsByProvider[provider.id] = masked;
-      }
-    }
+    final selectedEntry = widget.models[options.indexOf(selected)];
     return Padding(
       padding: const EdgeInsets.only(top: 4, bottom: 6),
       child: ConstrainedBox(
@@ -596,17 +874,17 @@ class _PickCardState extends State<_PickCard> {
               Row(
                 children: [
                   Flexible(
-                    child: ComposerPicker(
+                    child: _imagePicker(
+                      context,
+                      models: widget.models,
+                      accounts: widget.accounts,
                       options: options,
                       selected: selected,
-                      label: selectedLabel,
-                      describes: false,
-                      alwaysShowGroups: accountsByProvider.isNotEmpty,
-                      groupTrailingOf: accountsByProvider.isEmpty
-                          ? null
-                          : (group) => accountsByProvider[group.id],
-                      menuWidth: accountsByProvider.isEmpty ? 260 : 300,
-                      searchPlaceholder: l10n.modelsSearch,
+                      label: _sourceFor(
+                        selectedEntry.provider,
+                        selectedEntry.model,
+                        accounts: widget.accounts,
+                      ).label,
                       onSelected: (option) =>
                           setState(() => _picked = option.id),
                     ),
@@ -633,12 +911,11 @@ class _PickCardState extends State<_PickCard> {
   }
 }
 
-/// Copies a step's prompt: there while the mouse is over the step, kept in
-/// place (and its "copied" with it) while not.
-class _PromptCopy extends StatelessWidget {
-  const _PromptCopy({required this.prompt, required this.hovered});
+/// Keep the action slots in place so hovering never moves the title.
+class _HoverActions extends StatelessWidget {
+  const _HoverActions({required this.child, required this.hovered});
 
-  final String prompt;
+  final Widget child;
   final ValueListenable<bool> hovered;
 
   @override
@@ -652,9 +929,7 @@ class _PromptCopy extends StatelessWidget {
         child: child,
       ),
     ),
-    child: ChatUnselectable(
-      child: CopyButton(text: prompt, tooltip: context.l10n.imageCopyPrompt),
-    ),
+    child: child,
   );
 }
 

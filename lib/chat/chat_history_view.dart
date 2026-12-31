@@ -5206,9 +5206,21 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
     Widget? shown;
     if (row.item) {
+      final imageSession = item is ToolCallItem && item.kind == ToolKind.image
+          ? _owningSession
+          : null;
       final view = ChatItemView(
         key: item is LiveStatusItem ? _statusKey : ValueKey(index),
         item: item,
+        imageSession: switch (imageSession?.kernelContext.cwd) {
+          final cwd? => (
+            cwd: cwd,
+            sessionId:
+                imageSession?.sessionId ??
+                imageSession?.kernelContext.resume?.id,
+          ),
+          null => null,
+        },
         expanded: _isExpanded(index),
         historicalTodo: _folds.isSupersededTodo(index),
         liveTodo: _folds.isLiveTodo(index),
@@ -5555,12 +5567,14 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _ => null,
   };
 
+  ChatSession? get _owningSession => switch (widget.feed) {
+    final ChatSession s => s,
+    final SubagentFeed f => f.session,
+    _ => null,
+  };
+
   Map<String, String> get _feedPeerModels {
-    final owningSession = switch (widget.feed) {
-      final ChatSession s => s,
-      final SubagentFeed f => f.session,
-      _ => null,
-    };
+    final owningSession = _owningSession;
     final swarm = owningSession?.swarm;
     final runtime = _resolveOrchestratorRuntime();
     final orchestrator = runtime?.snapshot;
@@ -5631,11 +5645,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   }
 
   Map<String, String> get _feedPeerKernels {
-    final owningSession = switch (widget.feed) {
-      final ChatSession s => s,
-      final SubagentFeed f => f.session,
-      _ => null,
-    };
+    final owningSession = _owningSession;
     final swarm = owningSession?.swarm;
     final orchestrator = _resolveOrchestratorRuntime()?.snapshot;
     if (swarm == null && orchestrator == null) return const {};

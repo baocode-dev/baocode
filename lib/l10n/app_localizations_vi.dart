@@ -2630,6 +2630,11 @@ class AppLocalizationsVi extends AppLocalizations {
   String get imagePickDecline => 'Nhảy';
 
   @override
+  String imageRetryReferences(String provider) {
+    return 'Khi thử lại, các ảnh tham chiếu sau sẽ được gửi đến $provider:';
+  }
+
+  @override
   String get imageSetDefault => 'Đặt làm mặc định';
 
   @override

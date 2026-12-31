@@ -2521,6 +2521,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get imagePickDecline => '不生成';
 
   @override
+  String imageRetryReferences(String provider) {
+    return '重试会将以下参考图发送给 $provider：';
+  }
+
+  @override
   String get imageSetDefault => '设为默认';
 
   @override

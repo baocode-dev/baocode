@@ -757,6 +757,7 @@
   "imagePickTitle": "选择用来生成的模型",
   "imagePickGenerate": "生成",
   "imagePickDecline": "不生成",
+  "imageRetryReferences": "重试会将以下参考图发送给 {provider}：",
   "imageSetDefault": "设为默认",
   "imageDefaultSet": "已设为默认图片模型",
   "imageCopyPrompt": "复制提示词",

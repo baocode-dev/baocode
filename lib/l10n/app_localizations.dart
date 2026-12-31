@@ -4642,6 +4642,12 @@ abstract class AppLocalizations {
   /// **'Skip'**
   String get imagePickDecline;
 
+  /// No description provided for @imageRetryReferences.
+  ///
+  /// In en, this message translates to:
+  /// **'Retrying will send these reference images to {provider}:'**
+  String imageRetryReferences(String provider);
+
   /// No description provided for @imageSetDefault.
   ///
   /// In en, this message translates to:

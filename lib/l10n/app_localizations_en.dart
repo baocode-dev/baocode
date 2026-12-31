@@ -2595,6 +2595,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get imagePickDecline => 'Skip';
 
   @override
+  String imageRetryReferences(String provider) {
+    return 'Retrying will send these reference images to $provider:';
+  }
+
+  @override
   String get imageSetDefault => 'Set as default';
 
   @override

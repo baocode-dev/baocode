@@ -184,6 +184,63 @@ abstract final class ImageTools {
       named: _string(input['model']),
       call: call,
     );
+    final (:source, :saved, :revisedPrompt) = await _generateAndSave(
+      input,
+      prompt,
+      call,
+      provider,
+      model,
+      generateImages,
+    );
+    return [
+      claudeSdkText(
+        describeSaved(
+          saved,
+          model: '${source.label} (${source.modelRef})',
+          revisedPrompt: revisedPrompt,
+        ),
+      ),
+      for (final image in saved)
+        claudeSdkImage(image.preview, image.previewType),
+    ];
+  }
+
+  /// A manual retry must use exactly the chosen upstream, never the current
+  /// default or another upstream offering a model with the same name. No tool
+  /// use id: this must not change the original call's recorded source.
+  static Future<ImageGeneration> retry(
+    Map<String, Object?> input, {
+    required ImageSession session,
+    required String ref,
+    ImageGenerateCallback generate = generateImages,
+  }) async {
+    if (!ImageHost(session.cwd).hasWorkspace) {
+      throw const ImageToolError('Missing workspace location.');
+    }
+    final prompt = _string(input['prompt']);
+    if (prompt == null) throw const ImageToolError('Give a prompt.');
+    final selected = ModelProviders.current.imageModels
+        .where((entry) => modelRef(entry.provider.id, entry.model.id) == ref)
+        .firstOrNull;
+    if (selected == null) throw ImageToolError('The image model $ref is gone.');
+    return _generateAndSave(
+      input,
+      prompt,
+      ClaudeSdkCall(cwd: session.cwd, sessionId: session.sessionId),
+      selected.provider,
+      selected.model,
+      generate,
+    );
+  }
+
+  static Future<ImageGeneration> _generateAndSave(
+    Map<String, Object?> input,
+    String prompt,
+    ClaudeSdkCall call,
+    ModelProvider provider,
+    ProviderModel model,
+    ImageGenerateCallback generate,
+  ) async {
     final ref = modelRef(provider.id, model.id);
     var source = ImageRunSource(
       providerName: provider.name,
@@ -198,12 +255,7 @@ abstract final class ImageTools {
     }
     final host = ImageHost(call.cwd);
     final references = [
-      for (final path
-          in (input['reference_images'] as List? ?? const [])
-              .whereType<String>()
-              .where((path) => path.trim().isNotEmpty)
-              .take(8))
-        await host.readImage(path.trim()),
+      for (final path in referencePaths(input)) await host.readImage(path),
     ];
     final request = ImageRequest(
       prompt: prompt,
@@ -217,7 +269,7 @@ abstract final class ImageTools {
       },
       references: references,
     );
-    final generating = generateImages(
+    final generating = generate(
       provider,
       model,
       request,
@@ -268,17 +320,7 @@ abstract final class ImageTools {
         .map((image) => image.revisedPrompt)
         .whereType<String>()
         .firstOrNull;
-    return [
-      claudeSdkText(
-        describeSaved(
-          saved,
-          model: '${source.label} ($ref)',
-          revisedPrompt: revised,
-        ),
-      ),
-      for (final image in saved)
-        claudeSdkImage(image.preview, image.previewType),
-    ];
+    return (source: source, saved: saved, revisedPrompt: revised);
   }
 
   /// The model to make the pictures with: the one [named] (the user asked
@@ -343,6 +385,13 @@ abstract final class ImageTools {
         (throw ImageToolError('The image model $picked is gone.'));
   }
 
+  /// Also shown before a retry, so the user knows which files would be sent.
+  static Iterable<String> referencePaths(Map<String, Object?> input) =>
+      (input['reference_images'] as List? ?? const [])
+          .map(_string)
+          .whereType<String>()
+          .take(8);
+
   static String? _string(Object? value) => switch (value) {
     final String text when text.trim().isNotEmpty => text.trim(),
     _ => null,
@@ -351,6 +400,22 @@ abstract final class ImageTools {
 
 /// An image model of an upstream.
 typedef ImageModel = ({ModelProvider provider, ProviderModel model});
+
+typedef ImageSession = ({String cwd, String? sessionId});
+
+typedef ImageGeneration = ({
+  ImageRunSource source,
+  List<SavedImage> saved,
+  String? revisedPrompt,
+});
+
+typedef ImageGenerateCallback = Future<List<GeneratedImage>> Function(
+  ModelProvider provider,
+  ProviderModel model,
+  ImageRequest request, {
+  String? session,
+  void Function(ProviderAccount account)? onAccount,
+});
 
 /// Masked subscription account that [provider] will use for [model] (or null
 /// when [provider] does not use subscription accounts or has no available
@@ -462,6 +527,11 @@ class ImageHost {
   p.Context get _paths => RemoteLocation.pathsOf(cwd);
 
   String get _root => RemoteLocation.pathOf(cwd);
+
+  /// Never resolve a replayed relative path against the app's own directory.
+  bool get hasWorkspace =>
+      (!_remote || (RemoteLocation.hostOf(cwd)?.isNotEmpty ?? false)) &&
+      _paths.isAbsolute(_root);
 
   /// Where a remote host keeps pictures saved without a path.
   static const remoteFolder = '/tmp/baocode-images';

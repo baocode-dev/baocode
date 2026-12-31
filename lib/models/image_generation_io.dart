@@ -167,31 +167,30 @@ class ImageGenerator {
     final endpoints = codex.endpoints;
     final edit = request.references.isNotEmpty;
     final url = edit ? endpoints.imageEdits : endpoints.imageGenerations;
-    final List<int> body;
-    final ContentType type;
+    // Codex edits use JSON image references, not the multipart form used
+    // by the public Images API. Keep all references in the original order.
+    final body = imageGenerationBody(model.id, request);
     if (edit) {
-      final form = _editForm(model.id, request);
-      body = form.body;
-      type = ContentType(
-        'multipart',
-        'form-data',
-        parameters: {'boundary': form.boundary},
-      );
-    } else {
-      body = utf8.encode(jsonEncode(imageGenerationBody(model.id, request)));
-      type = ContentType.json;
+      body['images'] = [
+        for (final image in request.references) {'image_url': image.dataUrl},
+      ];
     }
     final (status, text) = await codex.post(
       provider,
       url,
-      body,
-      contentType: type,
+      utf8.encode(jsonEncode(body)),
+      contentType: ContentType.json,
       session: session,
       timeout: timeout,
       onAccount: onAccount,
     );
     if (status < 400) return parseImagesResponse(_decode(text, url));
-    if (status != 404 && status != 405) {
+    // Only fall back on an unavailable endpoint or rejected edit format,
+    // not invalid parameters, moderation failures, or ambiguous I/O errors.
+    final unsupportedEdit =
+        edit &&
+        (status == 415 || (status == 400 && _unsupportedContentType(text)));
+    if (status != 404 && status != 405 && !unsupportedEdit) {
       throw UpstreamException(
         '${upstreamErrorMessage(status, text)} (POST $url)',
       );
@@ -223,6 +222,21 @@ class ImageGenerator {
       );
     }
     return parseResponsesImages(events);
+  }
+
+  static bool _unsupportedContentType(String text) {
+    String message;
+    try {
+      message = switch (jsonDecode(text)) {
+        {'detail': final String detail} => detail,
+        {'error': {'message': final String error}} => error,
+        {'message': final String error} => error,
+        _ => text,
+      };
+    } on FormatException {
+      message = text;
+    }
+    return message.trim().toLowerCase() == 'unsupported content type';
   }
 
   /// As an Antigravity Google account, through Code Assist's

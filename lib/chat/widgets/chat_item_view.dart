@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../browser/browser_steps.dart';
 import '../../images/image_steps.dart';
+import '../../images/image_tools.dart' show ImageSession;
 import '../../l10n/l10n.dart';
 import '../chat_models.dart';
 import '../session_links.dart';
@@ -39,8 +40,11 @@ class ChatItemView extends StatelessWidget {
     this.onStop,
     this.onOpen,
     this.onSetGoal,
+    this.imageSession,
   });
 
+  /// Original workspace location (including its remote host) for image retries.
+  final ImageSession? imageSession;
   final ChatItem item;
   final bool expanded;
 
@@ -114,6 +118,7 @@ class ChatItemView extends StatelessWidget {
       ),
       final ToolCallItem tool when tool.kind == ToolKind.image => ImageStep(
         item: tool,
+        session: imageSession,
         expanded: expanded,
         onToggle: onToggle,
       ),
