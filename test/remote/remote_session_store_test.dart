@@ -175,6 +175,7 @@ void main() {
       await flushFuture;
 
       expect(flushed, isTrue);
+      expect(callCount, 2);
       expect(maxInFlight, 1);
       expect(client.appendReplaces, everyElement(isFalse));
       expect(receivedLines, hasLength(3));
@@ -237,6 +238,75 @@ void main() {
       await store.flush();
       expect(calls, 1);
       expect(store.chain, hasLength(2));
+    },
+  );
+
+  test(
+    'flush completes without spinning when the peer is already closed',
+    () async {
+      final client = _FakeSessionClient();
+      var calls = 0;
+      client.onAppend = (_, _, _, {replace = false}) async {
+        calls++;
+        return true;
+      };
+      client.peer.close();
+
+      final store = await RemoteSessionStore.open(
+        client: client,
+        remoteCwd: '/srv/app',
+        sessionId: 'sess-closed',
+      );
+      store.append({
+        'type': 'user',
+        'uuid': 'u1',
+        'message': {'role': 'user', 'content': 'after close'},
+      });
+      await store.flush().timeout(const Duration(seconds: 2));
+      expect(calls, 0);
+    },
+  );
+
+  test(
+    'flush settles cleanly when the peer closes mid-drain with queued lines',
+    () async {
+      final client = _FakeSessionClient();
+      final firstGate = Completer<void>();
+      var calls = 0;
+      client.onAppend = (_, _, _, {replace = false}) async {
+        calls++;
+        await firstGate.future;
+        throw const RemoteException('peer closed');
+      };
+
+      final store = await RemoteSessionStore.open(
+        client: client,
+        remoteCwd: '/srv/app',
+        sessionId: 'sess-mid-close',
+      );
+      store.append({
+        'type': 'user',
+        'uuid': 'u1',
+        'message': {'role': 'user', 'content': 'first'},
+      });
+      store.append({
+        'type': 'assistant',
+        'uuid': 'a1',
+        'message': {'role': 'assistant', 'content': 'queued'},
+      });
+
+      final flushFuture = store.flush();
+      await Future<void>.delayed(Duration.zero);
+      expect(calls, 1);
+
+      client.peer.close();
+      firstGate.complete();
+      await flushFuture.timeout(const Duration(seconds: 2));
+      expect(calls, 1);
+
+      store.writeLine('{"type":"assistant"}');
+      await store.flush().timeout(const Duration(seconds: 2));
+      expect(calls, 1);
     },
   );
 
