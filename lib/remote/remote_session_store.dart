@@ -116,50 +116,67 @@ class RemoteSessionStore extends SessionStore {
   @override
   void writeLine(String line) {
     if (!_persist || _unsupported) return;
+    if (client.peer.isClosed) {
+      _pending.clear();
+      return;
+    }
     _pending.add(line);
-    _draining ??= _drain();
+    _scheduleDrain();
+  }
+
+  void _scheduleDrain() {
+    if (_draining != null) return;
+    final done = Completer<void>();
+    _draining = done.future;
+    // Clear `_draining` before completing `done`, and always outside `_drain`
+    // itself: if `_drain` ever returns before its first `await`, an inline
+    // `finally` would run before `_draining` was assigned and leave a
+    // completed future stored forever, making `flush()` spin in the microtask
+    // loop.
+    unawaited(
+      _drain().whenComplete(() {
+        if (identical(_draining, done.future)) _draining = null;
+        if (_pending.isNotEmpty && !_unsupported && !client.peer.isClosed) {
+          _scheduleDrain();
+        }
+        done.complete();
+      }),
+    );
   }
 
   Future<void> _drain() async {
-    try {
-      while (_pending.isNotEmpty && !_unsupported) {
-        if (client.peer.isClosed) {
+    while (_pending.isNotEmpty && !_unsupported) {
+      if (client.peer.isClosed) {
+        _pending.clear();
+        return;
+      }
+      final batch = List<String>.of(_pending);
+      _pending.clear();
+      try {
+        // Strictly append-only (`replace: false`): never overwrite the remote
+        // JSONL file from a potentially tail-truncated in-memory store.
+        final ok = await client.claudeAppend(remoteCwd, sessionId, batch);
+        if (!ok) {
+          _unsupported = true;
           _pending.clear();
           return;
         }
-        final batch = List<String>.of(_pending);
-        _pending.clear();
-        try {
-          // Strictly append-only (`replace: false`): never overwrite the remote
-          // JSONL file from a potentially tail-truncated in-memory store.
-          final ok = await client.claudeAppend(remoteCwd, sessionId, batch);
-          if (!ok) {
-            _unsupported = true;
-            _pending.clear();
-            return;
-          }
-        } on RpcError catch (error) {
-          if (error.code == RpcError.methodNotFound) {
-            _unsupported = true;
-            _pending.clear();
-            return;
-          }
-          debugPrint('Remote session append failed for $sessionId: $error');
-        } on RemoteException catch (error) {
-          if (error.code == RpcError.methodNotFound) {
-            _unsupported = true;
-            _pending.clear();
-            return;
-          }
-          debugPrint('Remote session append failed for $sessionId: $error');
-        } on Object catch (error) {
-          debugPrint('Remote session append failed for $sessionId: $error');
+      } on RpcError catch (error) {
+        if (error.code == RpcError.methodNotFound) {
+          _unsupported = true;
+          _pending.clear();
+          return;
         }
-      }
-    } finally {
-      _draining = null;
-      if (_pending.isNotEmpty && !_unsupported && !client.peer.isClosed) {
-        _draining = _drain();
+        debugPrint('Remote session append failed for $sessionId: $error');
+      } on RemoteException catch (error) {
+        if (error.code == RpcError.methodNotFound) {
+          _unsupported = true;
+          _pending.clear();
+          return;
+        }
+        debugPrint('Remote session append failed for $sessionId: $error');
+      } on Object catch (error) {
+        debugPrint('Remote session append failed for $sessionId: $error');
       }
     }
   }
