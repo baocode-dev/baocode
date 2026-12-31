@@ -2141,8 +2141,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// [threads] and all that goes when they are deleted: their asides and the
   /// workers their agents started, theirs too. Workers kept from before this
   /// run are made threads of first, so that it comes to the same whether
-  /// their parent was unfolded or not.
-  Set<AgentThread> _deletedWith(Iterable<AgentThread> threads) {
+  /// their parent was unfolded or not; [loadKept]: false, they are left
+  /// where they are, and [deletedAlong] counts them instead (counting for
+  /// the note must make no thread).
+  Set<AgentThread> _deletedWith(
+    Iterable<AgentThread> threads, {
+    bool loadKept = true,
+  }) {
     final selected = <AgentThread>{};
     var next = threads.toList();
     while (next.isNotEmpty) {
@@ -2150,7 +2155,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       final ids = {
         for (final thread in next) ...[?thread.id, ?thread.record?.id],
       };
-      if (_keptWorkers.isNotEmpty) {
+      if (loadKept && _keptWorkers.isNotEmpty) {
         final byId = _threadsById();
         _loadKept([
           for (final id in _keptWorkers.keys)
@@ -2172,12 +2177,42 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     return selected;
   }
 
-  /// How many conversations besides [threads] go when they are deleted.
+  /// How many conversations besides [threads] go when they are deleted:
+  /// their asides and their workers, the workers kept from before this run
+  /// (none a thread of yet) counted, not made threads of — a note in the
+  /// menu must make none ([deleteAll] makes them, when it is time to
+  /// delete).
   int deletedAlong(Iterable<AgentThread> threads) {
     final own = threads.toSet();
-    return _deletedWith(own)
+    final selected = _deletedWith(own, loadKept: false);
+    var along = selected
         .where((t) => !own.contains(t) && !_deleting.contains(t))
         .length;
+    final byId = _threadsById();
+    final ids = {
+      for (final thread in selected) ...[?thread.id, ?thread.record?.id],
+    };
+    var next = [
+      for (final id in _keptWorkers.keys)
+        if (!byId.containsKey(id) &&
+            !_removed.contains(id) &&
+            ids.contains(_orchestratorParentBySessionId[id]))
+          id,
+    ];
+    // A worker kept under one kept: theirs, in turn.
+    while (next.isNotEmpty) {
+      along += next.length;
+      ids.addAll(next);
+      next = [
+        for (final id in _keptWorkers.keys)
+          if (!ids.contains(id) &&
+              !byId.containsKey(id) &&
+              !_removed.contains(id) &&
+              ids.contains(_orchestratorParentBySessionId[id]))
+            id,
+      ];
+    }
+    return along;
   }
 
   /// The sidebar's key for the group of [path]'s project.
@@ -3193,7 +3228,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// nothing of them changes (nor if the app quits first), but they are
   /// not in [threads], so not on the sidebar nor the phone, nor in a pane.
   VoidCallback deleteLater(Iterable<AgentThread> threads) {
-    final selected = _deletedWith(threads)
+    // Kept workers are made threads of when the deletion is done (see
+    // [deleteAll]): calling it off must leave none behind, so none is made
+    // here ([deletedAlong] counts them for the note).
+    final selected = _deletedWith(threads, loadKept: false)
       ..removeWhere((t) => !_threads.contains(t) || _deleting.contains(t));
     if (selected.isEmpty) return () {};
     _deleting.addAll(selected);

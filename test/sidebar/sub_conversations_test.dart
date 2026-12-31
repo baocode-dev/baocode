@@ -141,6 +141,14 @@ Workspace _workspace(List<SessionRecord> kept, Map<String, Object?> state) {
   );
 }
 
+/// Whether [state] configures orchestrator workers: none kept is asked for
+/// when none is (see [Workspace.load]).
+bool _configuresWorkers(Map<String, Object?>? state) {
+  final workers =
+      (state?['sidebar'] as Map<String, Object?>?)?['orchestratorWorkers'];
+  return workers is List<Object?> && workers.isNotEmpty;
+}
+
 Future<Workspace> _pump(
   WidgetTester tester, {
   List<SessionRecord>? kept,
@@ -149,7 +157,8 @@ Future<Workspace> _pump(
   tester.view.physicalSize = const Size(400, 800);
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  final workspace = _workspace(kept ?? _kept(), state ?? _state());
+  final configured = state ?? _state();
+  final workspace = _workspace(kept ?? _kept(), configured);
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
@@ -161,6 +170,17 @@ Future<Workspace> _pump(
     ),
   );
   await tester.runAsync(workspace.load);
+  // The workers kept are counted once load is over, not waited for (see
+  // Workspace.load): wait for that count, as the restart test below does,
+  // or the assertions here could run before the read is back.
+  if (_configuresWorkers(configured)) {
+    await tester.runAsync(() async {
+      for (var i = 0; i < 100; i++) {
+        if (workspace.subConversations().unloaded.isNotEmpty) break;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    });
+  }
   await tester.pump();
   return workspace;
 }
@@ -268,6 +288,8 @@ void main() {
 
     expect(_Catalog.deleted, isEmpty);
     expect(_inRow('Parent thread', find.text('3')), findsOneWidget);
+    // Counted for the note, not made threads of: still lazy.
+    expect(_loaded(workspace, 'w-1'), isFalse);
     expect(_title('Worker 1'), findsNothing);
     await _stopAll(tester, workspace);
   });

@@ -3333,6 +3333,7 @@ class _SidebarState extends State<Sidebar>
         ),
         asideLine: asideLine,
         sub: _subParents.containsKey(thread),
+        subOf: _workspace.isNestedSubConversation,
         // A worker is its orchestrator's: not to be made one of its own.
         onDetach: aside && !_workspace.isOrchestratorWorkerThread(thread)
             ? () => _workspace.detach(thread)
@@ -5090,6 +5091,7 @@ class _ThreadRow extends StatelessWidget {
     this.onDetach,
     this.asides,
     this.sub = false,
+    required this.subOf,
     required this.menuTargets,
     required this.onPinAll,
     required this.onArchiveAll,
@@ -5194,6 +5196,10 @@ class _ThreadRow extends StatelessWidget {
   /// A sub-conversation: it stays under its parent, pinned and archived
   /// with it, not on its own.
   final bool sub;
+
+  /// Whether a thread is one of another's (see [sub]): however many are
+  /// selected together, none of them is pinned nor archived on its own.
+  final bool Function(AgentThread thread) subOf;
   final List<AgentThread> Function() menuTargets;
   final void Function(List<AgentThread>, bool) onPinAll;
   final void Function(List<AgentThread>, bool) onArchiveAll;
@@ -5261,22 +5267,33 @@ class _ThreadRow extends StatelessWidget {
     final count = targets.length;
     // Several: only what is done to them all, saying how many.
     if (count > 1) {
+      // A sub-conversation follows its parent (its row's menu pins and
+      // archives nothing on its own): none of them, however many are
+      // selected together. Deleted, they go with theirs ([onDeleteAll]
+      // takes them all).
+      final whole = [
+        for (final thread in targets)
+          if (!subOf(thread)) thread,
+      ];
+      final pinned = whole.every((thread) => thread.pinned);
+      final archived = whole.every((thread) => thread.archived);
       return [
-        if (targets.every((thread) => !thread.archived))
+        if (whole.isNotEmpty && whole.every((thread) => !thread.archived))
           SidebarMenuItem(
             pinned
-                ? l10n.sidebarUnpinCount(count)
-                : l10n.sidebarPinCount(count),
+                ? l10n.sidebarUnpinCount(whole.length)
+                : l10n.sidebarPinCount(whole.length),
             icon: pinned ? Icons.push_pin : Icons.push_pin_outlined,
-            onSelected: () => onPinAll(targets, !pinned),
+            onSelected: () => onPinAll(whole, !pinned),
           ),
-        SidebarMenuItem(
-          archived
-              ? l10n.sidebarUnarchiveCount(count)
-              : l10n.sidebarArchiveCount(count),
-          icon: Icons.inventory_2_outlined,
-          onSelected: () => onArchiveAll(targets, !archived),
-        ),
+        if (whole.isNotEmpty)
+          SidebarMenuItem(
+            archived
+                ? l10n.sidebarUnarchiveCount(whole.length)
+                : l10n.sidebarArchiveCount(whole.length),
+            icon: Icons.inventory_2_outlined,
+            onSelected: () => onArchiveAll(whole, !archived),
+          ),
         ..._tagMenuItems(context, l10n, targets),
         SidebarMenuItem(
           l10n.sidebarDeleteCount(count),
