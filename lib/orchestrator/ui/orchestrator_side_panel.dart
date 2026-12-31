@@ -19,7 +19,6 @@ import '../../chat/widgets/pixel_loader.dart';
 import '../../chat/widgets/scroll_edge_fade.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
-import '../../theme/svg_icons.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
 import '../../theme/thickness_border.dart';
@@ -588,25 +587,18 @@ class _OrchestratorSidePanelState extends State<OrchestratorSidePanel> {
 
     Widget buildTitleChip(double maxWidth) => Padding(
       padding: const EdgeInsets.only(right: 8),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          AppIcon(SvgIcons.swarm, size: 13.5, color: AppColors.textMuted),
-          const SizedBox(width: 6),
-          ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: maxWidth),
-            child: Text(
-              summary.title,
-              key: const ValueKey('orchestrator-panel-title'),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: _titleStyle.copyWith(
-                color: AppColors.textPrimary,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: Text(
+          summary.title,
+          key: const ValueKey('orchestrator-panel-title'),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: _titleStyle.copyWith(
+            color: AppColors.textPrimary,
+            fontWeight: FontWeight.w500,
           ),
-        ],
+        ),
       ),
     );
 

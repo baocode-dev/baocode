@@ -468,11 +468,7 @@ void main() {
           (w) => w is AppIcon && w.icon == SvgIcons.swarm,
         ),
       );
-      expect(panelSwarmIcon, findsOneWidget);
-      expect(
-        find.descendant(of: panelSwarmIcon, matching: find.byType(SvgPicture)),
-        findsOneWidget,
-      );
+      expect(panelSwarmIcon, findsNothing);
 
       // Exiting orchestrator mode with zero board events -> automatically falls back to Changes.
       orchSession.exitOrchestratorMode();
