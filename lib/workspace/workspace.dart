@@ -2567,6 +2567,19 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// The order the user dragged projects in, by path.
   final List<String> _projectOrder = [];
 
+  // Intermediate directories have no project of their own. Keep their order
+  // independent of the flat project list and of activity in other branches.
+  final List<String> _folderOrder = [];
+  Iterable<String> get folderOrder => _folderOrder;
+
+  void orderFolders(List<String> siblings) {
+    final moved = siblings.toSet();
+    _folderOrder.removeWhere(moved.contains);
+    _folderOrder.addAll(siblings);
+    _save();
+    notifyListeners();
+  }
+
   /// The projects the user pinned, by path, in their order on top.
   final List<String> _pinnedProjects = [];
 
@@ -3829,6 +3842,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _collapsedGroups.length,
       _expandedGroups.length,
       _projectOrder.length,
+      _folderOrder.length,
       _pinnedProjects.length,
       _hiddenProjects.length,
       _order.length,
@@ -3841,6 +3855,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _collapsedGroups.removeWhere(gone);
     _expandedGroups.removeWhere(gone);
     _projectOrder.retainWhere(paths.contains);
+    _folderOrder.removeWhere(gone);
     _pinnedProjects.retainWhere(paths.contains);
     _hiddenProjects.removeWhere((path, _) => !paths.contains(path));
     _order.removeWhere((path, _) => !paths.contains(path));
@@ -4316,6 +4331,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _folders.addAll(list('folders'));
       _expandedGroups.addAll(list('expanded'));
       _projectOrder.addAll(list('projectOrder'));
+      _folderOrder.addAll(list('folderOrder'));
       _pinnedProjects.addAll(list('pinnedProjects'));
       _sshHosts.addAll(list('sshHosts'));
       _hostNames.addAll(strings(sidebar['hostNames']));
@@ -4519,6 +4535,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         'folders': [..._folders],
         'expanded': [..._expandedGroups],
         'projectOrder': [..._projectOrder],
+        if (_folderOrder.isNotEmpty) 'folderOrder': [..._folderOrder],
         'pinnedProjects': [..._pinnedProjects],
         'sshHosts': [..._sshHosts],
         'hostNames': {..._hostNames},

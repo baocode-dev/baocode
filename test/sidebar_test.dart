@@ -230,6 +230,53 @@ Future<void> runUntilQuestion(WidgetTester tester, ChatSession session) async {
 }
 
 void main() {
+  testWidgets(
+    'folder tree reorders siblings and preserves subtrees on reload',
+    (tester) async {
+      final store = MemoryPreferenceStore();
+      final catalog = KeptCatalog([
+        kept('a', paths.absolute('work', 'team', 'branch', 'first'), 1),
+        kept('b', paths.absolute('work', 'team', 'branch', 'second'), 2),
+        kept('c', paths.absolute('work', 'team', 'nested', 'leaf'), 3),
+        kept('d', paths.absolute('work', 'other'), 4),
+      ]);
+      final workspace = await pumpKept(tester, catalog, preferences: store);
+      workspace.sidebarGrouping = 'folders';
+      await tester.pump();
+      Finder label(String name) => inSidebar(find.text(name));
+      double top(String name) => tester.getTopLeft(label(name)).dy;
+      Future<void> before(String source, String target) => mouseDrag(
+        tester,
+        tester.getCenter(label(source)),
+        () => tester.getTopLeft(label(target)) + const Offset(20, 1),
+      );
+      expect(top('branch'), lessThan(top('leaf')));
+      await before('second', 'first');
+      expect(top('second'), lessThan(top('first')));
+      await before('leaf', 'branch');
+      expect(top('leaf'), lessThan(top('branch')));
+      await before('other', 'team');
+      expect(top('other'), lessThan(top('team')));
+      expect(workspace.projectSort, ProjectSort.recent);
+      await tester.pumpWidget(const SizedBox());
+      await pumpKept(tester, catalog, preferences: store);
+      expect(top('other'), lessThan(top('team')));
+      expect(top('team'), lessThan(top('leaf')));
+      expect(top('leaf'), lessThan(top('branch')));
+      expect(top('second'), lessThan(top('first')));
+      await mouseDrag(
+        tester,
+        tester.getCenter(label('leaf')),
+        () => tester.getBottomLeft(label('first')),
+      );
+      expect(top('first'), lessThan(top('leaf')));
+      await tester.tap(label('branch'));
+      await tester.pump();
+      expect(label('leaf'), findsOneWidget);
+      expect(label('first'), findsNothing);
+    },
+  );
+
   testWidgets('folder tree places a workspace beside its member project', (
     tester,
   ) async {

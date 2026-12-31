@@ -212,7 +212,31 @@ List<_Group> _folderTree(List<_Group> projects, Workspace workspace) {
     }
     node.projectGroup = group;
   }
-  return [...pinned, ...root.flatten(const [])];
+  final groups = root.flatten(const []);
+  if (workspace.folderOrder.isEmpty) return [...pinned, ...groups];
+
+  // Order the visible hierarchy after compressing single-child paths.
+  final children = <String?, List<_Group>>{};
+  for (final group in groups) {
+    (children[group.parents.lastOrNull] ??= []).add(group);
+  }
+  final rank = {for (final (i, id) in workspace.folderOrder.indexed) id: i};
+  final result = [...pinned];
+  void append(String? parent) {
+    final siblings = children[parent];
+    if (siblings == null) return;
+    final ordered = siblings.where((g) => rank.containsKey(g.id)).toList()
+      ..sort((a, b) => rank[a.id]!.compareTo(rank[b.id]!));
+    for (final group in ordered.followedBy(
+      siblings.where((g) => !rank.containsKey(g.id)),
+    )) {
+      result.add(group);
+      append(group.id);
+    }
+  }
+
+  append(null);
+  return result;
 }
 
 const _pinnedGroup = 'pinned';
@@ -567,7 +591,6 @@ class _SidebarState extends State<Sidebar>
   Timer? _autoScroll;
   Offset? _dragPosition;
   Offset? _projectDragPosition;
-  List<Project> _projectDragProjects = const [];
 
   /// Speed search, as IntelliJ's trees have: typed with the list focused (a
   /// row or a project clicked), the project whose name matches best is
@@ -2968,10 +2991,7 @@ class _SidebarState extends State<Sidebar>
                           final before =
                               (row.thread != null &&
                                   identical(spot?.before, row.thread)) ||
-                              (row.kind == _ListRowKind.header &&
-                                  row.group.project != null &&
-                                  _projectSpot ==
-                                      projects.indexOf(row.group.project!));
+                              _projectSpot == index;
                           final after =
                               (row.thread != null &&
                                   identical(spot?.after, row.thread)) ||
@@ -2982,7 +3002,7 @@ class _SidebarState extends State<Sidebar>
                                   spot.after == null &&
                                   row.group.threads.isNotEmpty) ||
                               (index == rows.length - 1 &&
-                                  _projectSpot == projects.length);
+                                  _projectSpot == rows.length);
                           final indent = _rowIndent(row.group);
                           return Stack(
                             key: row.key,
@@ -3075,7 +3095,7 @@ class _SidebarState extends State<Sidebar>
       added: project == null
           ? const []
           : _workspace.multiRootAt(project.path)?.added ?? const [],
-      dragged: project != null && identical(project, _draggedProject),
+      dragged: group.id == _draggedProject?.id,
       speedMatch: _speedHits[group.id],
       // The one the speed search found; else one folded over the agent open.
       located:
@@ -3111,15 +3131,15 @@ class _SidebarState extends State<Sidebar>
     );
     // Projects are ordered by dragging their headers, where there are
     // several to order.
-    if (project == null ||
+    if ((project == null && !group.folder) ||
         projects.length < 2 ||
-        _grouping == SidebarGrouping.folders) {
+        _speedQuery.isNotEmpty) {
       return header;
     }
     return _ProjectDragSource(
-      onStart: () => setState(() => _draggedProject = project),
-      onUpdate: (position) => _moveProjectDrag(position, projects),
-      onEnd: () => _endProjectDrag(projects),
+      onStart: () => setState(() => _draggedProject = group),
+      onUpdate: _moveProjectDrag,
+      onEnd: _endProjectDrag,
       child: header,
     );
   }
@@ -3439,44 +3459,81 @@ class _SidebarState extends State<Sidebar>
 
   // --- Dragging projects -----------------------------------------------------
 
-  Project? _draggedProject;
+  _Group? _draggedProject;
 
-  /// Where the dragged project would go among the projects listed (it
-  /// included), as the line between them shows.
+  /// Row before which to draw the insertion line, or the end of the list.
   int? _projectSpot;
 
-  void _moveProjectDrag(Offset position, List<Project> projects) {
+  bool _pinnedProject(_Group group) =>
+      group.project != null && _workspace.isPinnedProject(group.project!);
+
+  List<int> _siblingRows(_Group source) {
+    final pinned = _pinnedProject(source);
+    return [
+      for (final group in _listGroups)
+        if ((group.folder || group.project != null) &&
+            group.parents.lastOrNull == source.parents.lastOrNull &&
+            _pinnedProject(group) == pinned)
+          ?_rowIndices[ValueKey(group.id)],
+    ];
+  }
+
+  int? _projectDropLine(_Group source, double y) {
+    final rows = _siblingRows(source);
+    final from = rows.indexWhere((i) => _listRows[i].group.id == source.id);
+    if (from < 0) return null;
+    final at = rows
+        .takeWhile((i) => y >= _rowOffsets[i] + _headerHeight / 2)
+        .length;
+    if (at == from || at == from + 1) return null;
+    if (at < rows.length) return rows[at];
+
+    // The last sibling includes its conversations and its entire subtree.
+    final last = _listRows[rows.last].group.id;
+    var end = rows.last + 1;
+    while (end < _listRows.length) {
+      final group = _listRows[end].group;
+      if (group.id != last && !group.parents.contains(last)) break;
+      end++;
+    }
+    return end;
+  }
+
+  void _moveProjectDrag(Offset position) {
     _projectDragPosition = position;
-    _projectDragProjects = projects;
     _updateAutoScroll(position);
     final list = _box(_listSlot);
-    if (list == null || !_listScroll.hasClients) return;
-    final y = list.globalToLocal(position).dy + _listScroll.offset;
-    var at = projects.length;
-    for (final (index, project) in projects.indexed) {
-      final row = _rowIndices[ValueKey(Workspace.projectGroup(project.path))];
-      if (row != null && y < _rowOffsets[row] + _listRows[row].extent / 2) {
-        at = index;
-        break;
-      }
-    }
-    // Pinned ones stay on top: the dragged one moves among its kind.
-    final pinned = projects.where(_workspace.isPinnedProject).length;
-    at = _workspace.isPinnedProject(_draggedProject!)
-        ? at.clamp(0, pinned)
-        : at.clamp(pinned, projects.length);
-    final from = projects.indexOf(_draggedProject!);
-    final spot = at == from || at == from + 1 ? null : at;
+    final source = _draggedProject;
+    if (list == null || !_listScroll.hasClients || source == null) return;
+    final point = list.globalToLocal(position);
+    final spot = point.dx < 0 || point.dx > list.size.width
+        ? null
+        : _projectDropLine(source, point.dy + _listScroll.offset);
     if (spot != _projectSpot) setState(() => _projectSpot = spot);
   }
 
-  void _endProjectDrag(List<Project> projects) {
+  void _endProjectDrag() {
     _projectDragPosition = null;
     _stopAutoScroll();
-    final (project, at) = (_draggedProject, _projectSpot);
+    final (source, line) = (_draggedProject, _projectSpot);
     setState(() => _draggedProject = _projectSpot = null);
-    if (project == null || at == null) return;
-    _workspace.moveProject(project, before: projects.elementAtOrNull(at));
+    if (source == null || line == null) return;
+    final rows = _siblingRows(source);
+    final from = rows.indexWhere((i) => _listRows[i].group.id == source.id);
+    if (from < 0) return;
+    rows.removeAt(from);
+    final at = rows.takeWhile((i) => i < line).length;
+    if (_grouping == SidebarGrouping.folders && !_pinnedProject(source)) {
+      final order = [for (final i in rows) _listRows[i].group.id];
+      order.insert(at, source.id);
+      _workspace.orderFolders(order);
+    } else if (source.project case final project?) {
+      final next = rows.elementAtOrNull(at);
+      _workspace.moveProject(
+        project,
+        before: next == null ? null : _listRows[next].group.project,
+      );
+    }
   }
 
   // --- Dragging agents within the list ---------------------------------------
@@ -3697,7 +3754,7 @@ class _SidebarState extends State<Sidebar>
         (scroll.pixels + move.step).clamp(0.0, scroll.maxScrollExtent),
       );
       if (_projectDragPosition case final at?) {
-        _moveProjectDrag(at, _projectDragProjects);
+        _moveProjectDrag(at);
       } else {
         widget.drag?.refresh();
       }
