@@ -1,3 +1,19 @@
+/// Whether [attachment], kept beside a session's messages, is a message sent
+/// while the agent worked that joined the turn running: the CLI keeps it no
+/// other way. `origin: {'kind': 'human'}` covers messages from people in both
+/// private and group chats; task notifications stay excluded.
+bool isJoinedMessage(Object? attachment) => switch (attachment) {
+  final Map<Object?, Object?> it =>
+    it['type'] == 'queued_command' &&
+        it['commandMode'] == 'prompt' &&
+        it['isMeta'] != true &&
+        switch (it['origin']) {
+          null || {'kind': 'human'} => true,
+          _ => false,
+        },
+  _ => false,
+};
+
 /// Some of a kept session's conversation, along the branch it ended on:
 /// its last turns, or those before others already read.
 class ClaudeHistoryPage {

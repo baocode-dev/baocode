@@ -1986,13 +1986,14 @@ bool _beginsMessage(List<Map<String, Object?>> branch, int index) {
   return true;
 }
 
-/// Whether [entry] is read back: a message, or how the session's goal
+/// Whether [entry] is read back: a message (one that joined the turn running
+/// is kept as an attachment, see [isJoinedMessage]), or how the session's goal
 /// stood (set, checked, met), which may follow the last message.
 bool _kept(Map<String, Object?> entry) => switch (entry['type']) {
   'user' || 'assistant' || 'system' => true,
   'attachment' => switch (entry['attachment']) {
     {'type': 'goal_status'} => true,
-    _ => false,
+    final attachment => isJoinedMessage(attachment),
   },
   _ => false,
 };

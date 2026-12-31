@@ -735,4 +735,50 @@ void main() {
     final updated = (await sessions.projects()).single.sessions.single;
     expect(updated.lastPrompt, 'Follow up question');
   });
+
+  test('a message that joined the turn running is read back', () async {
+    Map<String, Object?> joined(
+      String uuid,
+      String parent,
+      Object? origin, {
+      String mode = 'prompt',
+    }) => {
+      'type': 'attachment',
+      'uuid': uuid,
+      'parentUuid': parent,
+      'attachment': {
+        'type': 'queued_command',
+        'commandMode': mode,
+        'source_uuid': 'sent-$uuid',
+        'origin': ?origin,
+        'prompt': 'hi',
+      },
+    };
+    final file = writeSession('joined', [
+      user('u1', null, 'Turn 1'),
+      assistant('a1', 'u1', 'Answer 1'),
+      joined('q1', 'a1', {'kind': 'human'}),
+      joined('q2', 'q1', null),
+      joined('n1', 'q2', {'kind': 'task-notification'}),
+      joined('n2', 'n1', null, mode: 'task-notification'),
+      assistant('a2', 'n2', 'Answer 2'),
+      user('u2', 'a2', 'Turn 2'),
+      assistant('a3', 'u2', 'Answer 3'),
+    ]);
+
+    List<Object?> ids(Iterable<Map<String, Object?>> entries) => [
+      for (final e in entries) e['uuid'],
+    ];
+    const expected = ['u1', 'a1', 'q1', 'q2', 'a2', 'u2', 'a3'];
+    expect(ids(await ClaudeSessions.read(file.path)), expected);
+    expect(
+      ids((await ClaudeSessions.readPage(file.path, turns: 100)).entries),
+      expected,
+    );
+    // Not taken for how the goal stood, which the newest page has all along.
+    expect(ids((await ClaudeSessions.readPage(file.path, turns: 1)).entries), [
+      'u2',
+      'a3',
+    ]);
+  });
 }

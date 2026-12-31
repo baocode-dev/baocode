@@ -56,7 +56,7 @@ class SessionIndex {
        toolUses = toolUses ?? <IndexedToolUse>[],
        toolResults = toolResults ?? <IndexedToolResult>[];
 
-  static const int formatVersion = 3;
+  static const int formatVersion = 4;
   static const int _markLength = 32;
   static const int _chunkBytes = 4 << 20;
 
@@ -258,7 +258,10 @@ class SessionIndex {
     final parent = entry['parentUuid'] ?? entry['logicalParentUuid'];
     final kept = _isKept(entry);
     final sidechain = entry['isSidechain'] == true;
-    final goal = kept && entry['type'] == 'attachment';
+    final goal = switch (entry) {
+      {'type': 'attachment', 'attachment': {'type': 'goal_status'}} => true,
+      _ => false,
+    };
     final prompt = isPromptEntry(entry);
     final mainThread = !sidechain && entry['parent_tool_use_id'] == null;
     final compact =
@@ -538,7 +541,7 @@ class SessionIndex {
     return hits;
   }
 
-  /// Encodes the structural index (without [texts]) into compact binary v3.
+  /// Encodes the structural index (without [texts]) into compact binary v4.
   Uint8List encodeBinary() {
     final w = _BinWriter();
     w
@@ -633,7 +636,7 @@ class SessionIndex {
     return w.takeBytes();
   }
 
-  /// Decodes a binary v3 structural index (returned with `textsLoaded = false`).
+  /// Decodes a binary v4 structural index (returned with `textsLoaded = false`).
   static SessionIndex? decodeBinary(Uint8List bytes) {
     if (bytes.length < 4 ||
         bytes[0] != _idxMagic0 ||
@@ -995,7 +998,7 @@ class SessionIndex {
     'user' || 'assistant' || 'system' => true,
     'attachment' => switch (entry['attachment']) {
       {'type': 'goal_status'} => true,
-      _ => false,
+      final attachment => isJoinedMessage(attachment),
     },
     _ => false,
   };

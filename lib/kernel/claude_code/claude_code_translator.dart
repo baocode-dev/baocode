@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:bao_remote/claude.dart' show isJoinedMessage;
+
 import '../../chat/chat_models.dart';
 import '../../chat/compaction_text.dart';
 import '../../l10n/l10n.dart';
@@ -737,12 +739,54 @@ class ClaudeTranslator {
         _replayedAt(message);
       case 'system':
         _system(message);
-      // Kept beside a session's messages: how its goal stood.
+      // Kept beside a session's messages: how its goal stood, and what was
+      // sent that joined the turn running.
       case 'attachment' when replaying:
-        if (_map(message['attachment'])['type'] == 'goal_status') {
+        final attachment = _map(message['attachment']);
+        if (attachment['type'] == 'goal_status') {
           _goalRecords.add(message);
+        } else if (isJoinedMessage(attachment)) {
+          final cleaned = _stripJoinedReminders(attachment['prompt']);
+          if (cleaned != null) {
+            _user({
+              'uuid': attachment['source_uuid'],
+              'timestamp': message['timestamp'],
+              'message': {'content': cleaned},
+            }, null);
+          }
         }
     }
+  }
+
+  static final _leadingReminder = RegExp(
+    r'^(?:\s*<system-reminder>[\s\S]*?</system-reminder>\s*)+',
+  );
+
+  /// Strips leading `<system-reminder>` blocks from a replayed
+  /// `queued_command` prompt (string or content block list) so injected host
+  /// notes never leak as user text and trailing `<agent-message>` blocks still
+  /// route through [_prompt]'s `fromAgent` handling. Returns `null` when
+  /// nothing remains.
+  static Object? _stripJoinedReminders(Object? prompt) {
+    if (prompt is String) {
+      final stripped = prompt.replaceFirst(_leadingReminder, '').trim();
+      return stripped.isEmpty ? null : stripped;
+    }
+    if (prompt is List) {
+      final out = <Object?>[];
+      for (final raw in prompt) {
+        if (raw is Map && raw['type'] == 'text' && raw['text'] is String) {
+          final stripped = (raw['text'] as String)
+              .replaceFirst(_leadingReminder, '')
+              .trim();
+          if (stripped.isNotEmpty) out.add({...raw, 'text': stripped});
+        } else {
+          out.add(raw);
+        }
+      }
+      return out.isEmpty ? null : out;
+    }
+    return prompt;
   }
 
   // --- Turn times, replaying ------------------------------------------------------

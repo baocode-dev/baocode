@@ -446,12 +446,12 @@ void main() {
     });
   });
 
-  group('Binary v3 split sidecar, lazy texts, and embedded toolResultTokens', () {
+  group('Binary v4 split sidecar, lazy texts, and embedded toolResultTokens', () {
     test(
       'writes uncompressed binary .idx + lazy .txt.gz, cleans legacy .idx.gz, '
       'and recovers from corrupt .idx or missing .txt.gz',
       () {
-        final file = writeSession('split_v3', [
+        final file = writeSession('split_v4', [
           userLine('u1', null, 'Question with 中文 and ascii'),
           assistantLine('a1', 'u1', 'Reply one about supernova'),
           // Rewound branch + external orphan parent to cover all parent tags.
