@@ -61,8 +61,8 @@ class ProcessTreeSnapshot {
   /// recycled PIDs even when the tree shares the host process group.
   final Map<int, String> posixCommands;
 
-  /// On Windows, exact 100ns FILETIME creation timestamps of snapshotted
-  /// descendants so follow-up cleanup never kills a reused PID.
+  /// On Windows, exact 100ns FILETIME creation timestamps of the verified
+  /// [rootPid] and [descendants]. A process without one is never terminated.
   final Map<int, int> windowsCreationTimes;
 
   bool get isEmpty =>
@@ -190,6 +190,94 @@ ProcessTreePlan collectProcessTree(
     rootIsolatedPgids: rootIsolatedPgids,
   );
 }
+
+/// The Windows tree under [rootPid], holding only processes proven to be in
+/// it. Windows keeps a process's parent PID after the parent is gone and hands
+/// that PID to a new process, so a parent PID alone says nothing: a new child
+/// of ours that gets `wininit.exe`'s dead parent's PID would otherwise "own"
+/// `wininit.exe` and every service below it.
+///
+/// - The root must be the process that was started: created at
+///   [rootCreationTime] when that is known, else a child of this process that
+///   is not older than it. Otherwise nothing is returned.
+/// - A descendant must name a member as parent and not be older than it. One
+///   whose creation time cannot be read is not a descendant.
+/// - [listProcesses] is read again after the creation times: a PID that passed
+///   to another process in between is dropped.
+///
+/// Anything doubtful is left out: a leftover process is better than a wrong
+/// one ended.
+ProcessTreeSnapshot planWindowsProcessTree(
+  int rootPid, {
+  required List<ProcessTableEntry> Function() listProcesses,
+  required WindowsProcessIdentity? Function(int pid) identityOf,
+  int? rootCreationTime,
+  int? ownPid,
+}) {
+  final selfPid = ownPid ?? pid;
+  final none = ProcessTreeSnapshot(rootPid: rootPid);
+  if (rootPid <= _windowsSystemPid || rootPid == selfPid) return none;
+  final table = listProcesses();
+  final root = identityOf(rootPid);
+  if (root == null || root.creationTime <= 0) return none;
+  if (rootCreationTime != null) {
+    if (root.creationTime != rootCreationTime) return none;
+  } else {
+    final self = identityOf(selfPid);
+    if (self == null || root.creationTime < self.creationTime) return none;
+  }
+
+  final times = <int, int>{rootPid: root.creationTime};
+  final parents = <int, int>{};
+  final found = <int>[];
+  final plan = collectProcessTree(rootPid, table, ownPid: selfPid);
+  final parentOf = {for (final entry in table) entry.pid: entry.ppid};
+  // Breadth-first, so a parent is decided before its children.
+  for (final child in plan.descendants) {
+    final parent = parentOf[child]!;
+    final parentTime = times[parent];
+    if (child <= _windowsSystemPid || parentTime == null) continue;
+    final identity = identityOf(child);
+    if (identity == null || identity.creationTime < parentTime) continue;
+    times[child] = identity.creationTime;
+    parents[child] = parent;
+    found.add(child);
+  }
+
+  final now = {for (final entry in listProcesses()) entry.pid: entry.ppid};
+  if (rootCreationTime == null && now[rootPid] != selfPid) return none;
+  final descendants = <int>[];
+  for (final child in found) {
+    if (now[child] == parents[child] && times.containsKey(parents[child])) {
+      descendants.add(child);
+    } else {
+      times.remove(child);
+    }
+  }
+  return ProcessTreeSnapshot(
+    rootPid: rootPid,
+    descendants: descendants,
+    windowsCreationTimes: times,
+  );
+}
+
+/// Whether Windows may terminate a process, from what was read on the very
+/// handle that would terminate it. Anything that could not be read says no:
+/// - it is still the process created at [expectedCreationTime];
+/// - Windows does not mark it critical (ending one stops the machine);
+/// - it is in this process's logon session.
+bool windowsMayTerminate({
+  required int expectedCreationTime,
+  required int? creationTime,
+  required bool? isCritical,
+  required int? sessionId,
+  required int? ownSessionId,
+}) =>
+    expectedCreationTime > 0 &&
+    creationTime == expectedCreationTime &&
+    isCritical == false &&
+    sessionId != null &&
+    sessionId == ownSessionId;
 
 /// Computes which POSIX PIDs and isolated process groups are safe to signal
 /// during follow-up cleanup or `SIGKILL` escalation.
@@ -484,8 +572,9 @@ class WindowsChildJob {
     this.rootPid,
     this._handle,
     this._terminateHandle,
-    this._closeHandle,
-  );
+    this._closeHandle, {
+    this.rootCreationTime,
+  });
 
   /// Creates a test double backed by injected Win32 handle callbacks so job
   /// lifecycle and idempotency can be tested on every platform.
@@ -494,9 +583,21 @@ class WindowsChildJob {
     int handle = 1,
     required bool Function(int handle) terminateHandle,
     required void Function(int handle) closeHandle,
-  }) => WindowsChildJob._(rootPid, handle, terminateHandle, closeHandle);
+    int? rootCreationTime,
+  }) => WindowsChildJob._(
+    rootPid,
+    handle,
+    terminateHandle,
+    closeHandle,
+    rootCreationTime: rootCreationTime,
+  );
 
   final int rootPid;
+
+  /// When the process [rootPid] was launched as, was created (`FILETIME`),
+  /// read while its starter held it: a later process with the same PID is
+  /// told apart by it.
+  final int? rootCreationTime;
   int _handle;
   bool _terminated = false;
   final bool Function(int handle) _terminateHandle;
@@ -522,6 +623,7 @@ class WindowsChildJob {
       handle,
       win32.terminateJobObject,
       win32.closeHandle,
+      rootCreationTime: win32.processIdentity(childPid)?.creationTime,
     );
   }
 
@@ -575,33 +677,35 @@ bool windowsIsProcessAlive(int targetPid) {
   return _Win32.instance?.isProcessAlive(targetPid) ?? false;
 }
 
-/// Terminates Windows process [targetPid] via `TerminateProcess`. Never
-/// terminates PIDs `<= 1` or the current process.
-bool windowsTerminatePid(int targetPid) {
-  if (!Platform.isWindows || targetPid <= 1 || targetPid == pid) return false;
-  return _Win32.instance?.terminatePid(targetPid) ?? false;
+/// Terminates Windows process [targetPid] via `TerminateProcess`, only when it
+/// is still the process created at [creationTime] and [windowsMayTerminate]
+/// allows it: a PID alone never does.
+bool windowsTerminatePid(int targetPid, {required int creationTime}) {
+  if (!Platform.isWindows ||
+      targetPid <= _windowsSystemPid ||
+      targetPid == pid) {
+    return false;
+  }
+  return _Win32.instance?.terminatePid(targetPid, creationTime) ?? false;
 }
 
 /// Captures a synchronous [ProcessTreeSnapshot] for [targetPid] on the current
-/// platform.
-ProcessTreeSnapshot snapshotProcessTreeSync(int targetPid, {int? knownPgid}) {
+/// platform. [rootCreationTime] is Windows' alone: when the process launched
+/// as [targetPid] was created (see [planWindowsProcessTree]).
+ProcessTreeSnapshot snapshotProcessTreeSync(
+  int targetPid, {
+  int? knownPgid,
+  int? rootCreationTime,
+}) {
   if (targetPid <= 1 || targetPid == pid) {
     return ProcessTreeSnapshot(rootPid: targetPid);
   }
   if (Platform.isWindows) {
-    final table = windowsListProcessRelations();
-    final plan = collectProcessTree(targetPid, table);
-    final creationTimes = <int, int>{};
-    for (final descPid in plan.descendants) {
-      final identity = windowsProcessIdentity(descPid);
-      if (identity != null) {
-        creationTimes[descPid] = identity.creationTime;
-      }
-    }
-    return ProcessTreeSnapshot(
-      rootPid: targetPid,
-      descendants: plan.descendants,
-      windowsCreationTimes: creationTimes,
+    return planWindowsProcessTree(
+      targetPid,
+      listProcesses: windowsListProcessRelations,
+      identityOf: windowsProcessIdentity,
+      rootCreationTime: rootCreationTime,
     );
   }
   try {
@@ -661,15 +765,18 @@ void reapWindowsSnapshotSurvivors(
     return;
   }
   final lookup = identityOf ?? windowsProcessIdentity;
-  final kill = terminate ?? windowsTerminatePid;
   for (var i = snapshot.descendants.length - 1; i >= 0; i--) {
     final descPid = snapshot.descendants[i];
     if (descPid <= 1 || descPid == pid) continue;
     final expectedTime = snapshot.windowsCreationTimes[descPid];
     if (expectedTime == null) continue;
     final live = lookup(descPid);
-    if (live != null && live.creationTime == expectedTime) {
-      kill(descPid);
+    if (live == null || live.creationTime != expectedTime) continue;
+    if (terminate != null) {
+      terminate(descPid);
+    } else {
+      // Checked once more on the handle that terminates it.
+      windowsTerminatePid(descPid, creationTime: expectedTime);
     }
   }
 }
@@ -722,6 +829,8 @@ final class _Posix {
 // --- Windows kernel32 FFI ----------------------------------------------------
 
 const _heapZeroMemory = 0x00000008;
+/// The `System` process, and below it the idle one.
+const _windowsSystemPid = 4;
 const _processTerminate = 0x0001;
 const _processSetQuota = 0x0100;
 const _processQueryLimitedInformation = 0x1000;
@@ -876,6 +985,16 @@ final class _Win32 {
             Int32 Function(IntPtr, Uint32),
             int Function(int, int)
           >('TerminateProcess', isLeaf: true),
+      _isProcessCritical = kernel32
+          .lookupFunction<
+            Int32 Function(IntPtr, Pointer<Int32>),
+            int Function(int, Pointer<Int32>)
+          >('IsProcessCritical', isLeaf: true),
+      _processIdToSessionId = kernel32
+          .lookupFunction<
+            Int32 Function(Uint32, Pointer<Uint32>),
+            int Function(int, Pointer<Uint32>)
+          >('ProcessIdToSessionId', isLeaf: true),
       _getExitCodeProcess = kernel32
           .lookupFunction<
             Int32 Function(IntPtr, Pointer<Uint32>),
@@ -960,6 +1079,8 @@ final class _Win32 {
   final int Function() _getLastError;
   final int Function(int, int, int) _openProcess;
   final int Function(int, int) _terminateProcess;
+  final int Function(int, Pointer<Int32>) _isProcessCritical;
+  final int Function(int, Pointer<Uint32>) _processIdToSessionId;
   final int Function(int, Pointer<Uint32>) _getExitCodeProcess;
   final int Function(
     int,
@@ -1136,6 +1257,14 @@ final class _Win32 {
   WindowsProcessIdentity? processIdentity(int targetPid) {
     final handle = _openProcess(_processQueryLimitedInformation, 0, targetPid);
     if (handle == 0) return null;
+    try {
+      return _identityOfHandle(targetPid, handle);
+    } finally {
+      _closeHandle(handle);
+    }
+  }
+
+  WindowsProcessIdentity? _identityOfHandle(int targetPid, int handle) {
     final heap = _getProcessHeap();
     final codePtr = _heapAlloc(
       heap,
@@ -1191,16 +1320,43 @@ final class _Win32 {
       if (times != nullptr) _heapFree(heap, 0, times.cast());
       if (nameBuf != nullptr) _heapFree(heap, 0, nameBuf.cast());
       if (sizePtr != nullptr) _heapFree(heap, 0, sizePtr.cast());
-      _closeHandle(handle);
     }
   }
 
-  bool terminatePid(int targetPid) {
-    final handle = _openProcess(_processTerminate, 0, targetPid);
+  bool terminatePid(int targetPid, int expectedCreationTime) {
+    // While this handle is open the PID cannot pass to another process.
+    final handle = _openProcess(
+      _processTerminate | _processQueryLimitedInformation,
+      0,
+      targetPid,
+    );
     if (handle == 0) return false;
+    final heap = _getProcessHeap();
+    final out = _heapAlloc(
+      heap,
+      _heapZeroMemory,
+      sizeOf<Uint32>(),
+    ).cast<Uint32>();
     try {
+      if (out == nullptr) return false;
+      bool? isCritical;
+      if (_isProcessCritical(handle, out.cast()) != 0) {
+        isCritical = out.value != 0;
+      }
+      int? sessionOf(int id) =>
+          _processIdToSessionId(id, out) != 0 ? out.value : null;
+      if (!windowsMayTerminate(
+        expectedCreationTime: expectedCreationTime,
+        creationTime: _identityOfHandle(targetPid, handle)?.creationTime,
+        isCritical: isCritical,
+        sessionId: sessionOf(targetPid),
+        ownSessionId: sessionOf(pid),
+      )) {
+        return false;
+      }
       return _terminateProcess(handle, 1) != 0;
     } finally {
+      if (out != nullptr) _heapFree(heap, 0, out.cast());
       _closeHandle(handle);
     }
   }

@@ -27,9 +27,10 @@ abstract final class PtyProcesses {
   static ChildProcessRegistry registry = ChildProcessRegistry(
     file: File(DataDirectory.current.processRegistryFile('pty')),
     signal: _reapTerminal,
+    windowsSignal: _reapTerminal,
   );
 
-  static bool _reapTerminal(int childPid) {
+  static bool _reapTerminal(int childPid, [int? creationTime]) {
     if (!Platform.isWindows) {
       // Shells spawned by bao_pty call setsid() so pgid == pid; verify before
       // signaling the process group so a non-leader PID never targets another
@@ -40,7 +41,11 @@ abstract final class PtyProcesses {
       Process.killPid(childPid, ProcessSignal.sighup);
     }
     unawaited(
-      stopProcessTree(childPid, timeout: const Duration(milliseconds: 1500)),
+      stopProcessTree(
+        childPid,
+        rootCreationTime: creationTime,
+        timeout: const Duration(milliseconds: 1500),
+      ),
     );
     return true;
   }

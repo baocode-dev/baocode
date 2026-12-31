@@ -73,6 +73,7 @@ class ChildProcessRegistry {
     bool? isWindows,
     this.lookup = psLookup,
     this.signal = _signal,
+    bool Function(int pid, int creationTime)? windowsSignal,
     this.recognizes = _never,
     Future<int?> Function(int pid)? lookupPgid,
     Future<List<ProcessGroupMember>> Function(int pgid)? lookupGroupMembers,
@@ -88,6 +89,9 @@ class ChildProcessRegistry {
            (identical(lookup, psLookup) ? _defaultPgidLookup : null),
        _lookupGroupMembers = lookupGroupMembers ?? psGroupMembersLookup,
        _signalGroup = signalGroup ?? _defaultSignalGroup,
+       _windowsSignal =
+           windowsSignal ??
+           (identical(signal, _signal) ? _signal : (pid, _) => signal(pid)),
        _windowsLookup = windowsLookup ?? _defaultWindowsLookup,
        _isParentAlive = isParentAlive ?? _defaultIsParentAlive,
        _now = now ?? DateTime.now;
@@ -100,6 +104,11 @@ class ChildProcessRegistry {
   /// The parent and command line of a running process; null when none runs.
   final Future<RunningProcess?> Function(int pid) lookup;
   final bool Function(int pid) signal;
+
+  /// [signal] on Windows, told when the recorded process was created: one left
+  /// by an earlier run is not this process's child, so only that tells it is
+  /// still the same.
+  final bool Function(int pid, int creationTime) _windowsSignal;
 
   /// Whether a command line is of this kind, for entries without one.
   final bool Function(String command) recognizes;
@@ -271,7 +280,7 @@ class ChildProcessRegistry {
       }
 
       final running = await _windowsLookup(child);
-      if (running == null) continue;
+      if (running == null || creationTime == null) continue;
       if (!_matchesWindowsEntry(
         running: running,
         recordedCommand: command is String ? command : null,
@@ -279,34 +288,22 @@ class ChildProcessRegistry {
       )) {
         continue;
       }
-      signal(child);
+      _windowsSignal(child, creationTime);
     }
   }
 
+  /// Whether [running] is the recorded process, proven by both its creation
+  /// time and its image: an entry or a lookup missing either proves nothing.
   bool _matchesWindowsEntry({
     required WindowsProcessIdentity running,
     required String? recordedCommand,
-    required int? recordedCreationTime,
-  }) {
-    if (recordedCreationTime != null) {
-      if (running.creationTime != recordedCreationTime) return false;
-      if (recordedCommand != null &&
-          recordedCommand.isNotEmpty &&
-          running.executable.isNotEmpty) {
-        return _sameWindowsPath(running.executable, recordedCommand);
-      }
-      return true;
-    }
-    if (recordedCommand != null &&
-        recordedCommand.isNotEmpty &&
-        running.executable.isNotEmpty) {
-      return _sameWindowsPath(running.executable, recordedCommand);
-    }
-    if (running.executable.isNotEmpty) {
-      return recognizes(running.executable);
-    }
-    return false;
-  }
+    required int recordedCreationTime,
+  }) =>
+      running.creationTime == recordedCreationTime &&
+      recordedCommand != null &&
+      recordedCommand.isNotEmpty &&
+      running.executable.isNotEmpty &&
+      _sameWindowsPath(running.executable, recordedCommand);
 
   static bool _sameWindowsPath(String a, String b) =>
       a.replaceAll('\\', '/').toLowerCase() ==
@@ -319,22 +316,27 @@ class ChildProcessRegistry {
     if (Platform.isWindows) {
       trackManagedChildProcess(child);
     }
+    // Read now, while whoever started the child still holds it: after waiting
+    // for [reaped] a short-lived one's PID may be another process's, which
+    // would then be recorded as ours.
+    final launched = _isWindows
+        ? _windowsLookup(child).then<WindowsProcessIdentity?>(
+            (identity) => identity,
+            onError: (Object _) => null,
+          )
+        : null;
     await reaped;
     int? resolvedPgid = pgid;
     int? startedAt;
     int? creationTime;
 
     if (_isWindows) {
-      try {
-        final identity = await _windowsLookup(child);
-        if (identity != null) {
-          creationTime = identity.creationTime;
-          if (command == null && identity.executable.isNotEmpty) {
-            command = identity.executable;
-          }
+      final identity = await launched;
+      if (identity != null) {
+        creationTime = identity.creationTime;
+        if (command == null && identity.executable.isNotEmpty) {
+          command = identity.executable;
         }
-      } on Object {
-        // Best-effort lookup.
       }
     } else {
       if (command == null) {
@@ -521,9 +523,13 @@ class ChildProcessRegistry {
   static Future<bool> _defaultIsParentAlive(int parentPid) async =>
       windowsIsProcessAlive(parentPid);
 
-  static bool _signal(int child) {
+  static bool _signal(int child, [int? creationTime]) {
     unawaited(
-      stopProcessTree(child, timeout: const Duration(milliseconds: 1500)),
+      stopProcessTree(
+        child,
+        rootCreationTime: creationTime,
+        timeout: const Duration(milliseconds: 1500),
+      ),
     );
     return true;
   }

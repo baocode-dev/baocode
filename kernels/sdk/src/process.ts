@@ -1,6 +1,8 @@
 import { dlopen, FFIType } from "bun:ffi";
 
-const WIN32_TASKKILL_TIMEOUT_MS = 4_000;
+const WIN32_EXIT_TIMEOUT_MS = 4_000;
+/** How long a Windows child has to leave on its own once its stdin closes. */
+const WIN32_STDIN_GRACE_MS = 400;
 const DEFAULT_GRACE_MS = 1_500;
 const FORCE_EXIT_WAIT_MS = 500;
 
@@ -214,36 +216,37 @@ async function settledWithin(
 }
 
 /**
- * Terminates a Windows process tree via `taskkill /pid <pid> /T /F` without
- * flashing a console window.
+ * Ends a child on Windows through the handle Bun holds for it, so it cannot
+ * reach a process that was given the same PID later.
+ */
+function killOwnChild(proc: ReturnType<typeof Bun.spawn>): void {
+  try {
+    proc.kill();
+  } catch {
+    // Already exited.
+  }
+}
+
+/**
+ * Ends the tracked child with [pid] on Windows; false for any other PID, and
+ * when it has not exited within [timeoutMs].
+ *
+ * Only that child: its descendants cannot be told apart from strangers by
+ * parent PIDs (`taskkill /T`), and signaling a bare PID may hit a process that
+ * was given it later. What is left running ends with the Job Object the app
+ * holds this process in.
  */
 export async function killWindowsProcessTree(
   pid: number,
-  timeoutMs = WIN32_TASKKILL_TIMEOUT_MS,
+  timeoutMs = WIN32_EXIT_TIMEOUT_MS,
 ): Promise<boolean> {
-  if (process.platform !== "win32" || !Number.isInteger(pid) || pid <= 1) {
+  if (process.platform !== "win32") return false;
+  const record = trackedProcesses.get(pid);
+  if (!record || record.exited || hasSubprocessExited(record.proc)) {
     return false;
   }
-  try {
-    const killer = Bun.spawn(["taskkill", "/pid", String(pid), "/T", "/F"], {
-      stdin: "ignore",
-      stdout: "ignore",
-      stderr: "ignore",
-      windowsHide: true,
-    });
-    const settled = await settledWithin(killer.exited, timeoutMs);
-    if (!settled) {
-      try {
-        killer.kill();
-      } catch {
-        // Ignore already-exited killer.
-      }
-      return false;
-    }
-    return (await killer.exited.catch(() => -1)) === 0;
-  } catch {
-    return false;
-  }
+  killOwnChild(record.proc);
+  return settledWithin(record.proc.exited, timeoutMs);
 }
 
 /**
@@ -408,10 +411,10 @@ export interface TerminateProcessTreeOptions {
  * platforms:
  * - Already-exited process guard: if `proc` already exited and has no active
  *   leaderless orphan-group record in the tracker, returns immediately without
- *   sending signals or invoking `taskkill` (preventing PID/PGID reuse kills).
- * - Windows: runs `taskkill /pid <pid> /T /F` (with `windowsHide: true`) while
- *   the parent PID is still alive so `node.exe` / MCP grandchildren are reaped,
- *   then falls back to `proc.kill()`. Never runs `taskkill` for exited procs.
+ *   sending signals (preventing PID/PGID reuse kills).
+ * - Windows: closes stdin, so the child and what it started can leave on their
+ *   own, then ends the child itself through its handle
+ *   (see [killWindowsProcessTree] for why nothing else).
  * - POSIX: signals the child's entire process group (`kill(-pid, SIGTERM)`)
  *   when `isSafeExternalPgid(pid)` holds (degrading to `ps` descendant kills
  *   if libc FFI is unavailable), waits up to `graceMs`, and escalates to
@@ -430,7 +433,7 @@ export async function terminateProcessTree(
     opts?.detached ?? record?.detached ?? process.platform !== "win32";
   const alreadyExited = hasSubprocessExited(proc) || record?.exited === true;
 
-  // Never signal or taskkill an already-exited process that is no longer
+  // Never signal an already-exited process that is no longer
   // tracked (PID/PGID may have been recycled by the OS).
   if (alreadyExited && !record) {
     return true;
@@ -491,17 +494,12 @@ export async function terminateProcessTree(
   };
 
   if (process.platform === "win32") {
-    // Kill the full process tree while the root PID is still alive so
-    // grandchildren (`node.exe`, MCP servers) are discovered by taskkill /T.
-    const killed = await killWindowsProcessTree(pid);
     closeStdinQuietly();
-    let dead = killed && (await settledWithin(proc.exited, graceMs));
+    let dead =
+      !force &&
+      (await settledWithin(proc.exited, Math.min(graceMs, WIN32_STDIN_GRACE_MS)));
     if (!dead && !hasSubprocessExited(proc)) {
-      try {
-        proc.kill();
-      } catch {
-        // Already exited.
-      }
+      killOwnChild(proc);
       dead = await settledWithin(proc.exited, graceMs);
     }
     if (trackedProcesses.get(pid) === record) {
@@ -638,15 +636,7 @@ export function killProcessTreeBestEffort(
   }
 
   if (process.platform === "win32") {
-    void killWindowsProcessTree(pid).then((killed) => {
-      if (!killed && !hasSubprocessExited(proc)) {
-        try {
-          proc.kill();
-        } catch {
-          // Already exited.
-        }
-      }
-    });
+    killOwnChild(proc);
     return;
   }
 
@@ -709,21 +699,9 @@ export function killProcessTreeSync(
   if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return;
   const leaderExited = opts?.leaderExited === true;
   if (process.platform === "win32") {
-    if (leaderExited) return;
-    try {
-      Bun.spawnSync(["taskkill", "/pid", String(pid), "/T", "/F"], {
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-        windowsHide: true,
-      });
-    } catch {
-      try {
-        process.kill(pid);
-      } catch {
-        // Already exited.
-      }
-    }
+    // Only a tracked child, through its handle: never by the PID alone.
+    const record = trackedProcesses.get(pid);
+    if (!leaderExited && record && !record.exited) killOwnChild(record.proc);
     return;
   }
 
@@ -755,8 +733,8 @@ export function killProcessTreeSync(
 
 /**
  * Gracefully terminates every process still registered in the runner-wide
- * tracker, escalating to `SIGKILL` / `taskkill /T /F` so no plugin can leave
- * orphan subprocesses behind on shutdown.
+ * tracker, escalating to `SIGKILL` so no plugin can leave orphan subprocesses
+ * behind on shutdown.
  */
 export async function terminateAllTrackedProcesses(
   graceMs = DEFAULT_GRACE_MS,
@@ -791,6 +769,11 @@ export function killAllTrackedProcessesSync(): void {
       ) {
         killProcessTreeSync(record.pid, { detached: true, leaderExited: true });
       }
+      continue;
+    }
+    if (process.platform === "win32") {
+      // The tracker is already cleared: end it by the record's own handle.
+      killOwnChild(record.proc);
       continue;
     }
     killProcessTreeSync(record.pid, { detached: record.detached });

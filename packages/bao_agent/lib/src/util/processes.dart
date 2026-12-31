@@ -18,6 +18,7 @@ export 'process_tree_native.dart'
         parseProcessTable,
         parseProcessTableWithCommands,
         planPosixEscalation,
+        planWindowsProcessTree,
         posixIsProcessAlive,
         posixKillPid,
         posixKillProcessGroup,
@@ -30,6 +31,7 @@ export 'process_tree_native.dart'
         trackManagedChildProcess,
         windowsIsProcessAlive,
         windowsListProcessRelations,
+        windowsMayTerminate,
         windowsProcessIdentity,
         windowsTerminatePid;
 
@@ -46,7 +48,7 @@ Future<void> killTree(
   WindowsChildJob? childJob,
   Duration escalationDelay = const Duration(seconds: 2),
   ProcessTreeSnapshot Function(int pid)? windowsSnapshot,
-  Future<void> Function(int pid)? windowsTaskkill,
+  void Function(int pid, int creationTime)? windowsTerminate,
   void Function(ProcessTreeSnapshot snapshot)? windowsReapSurvivors,
   bool Function(int pid)? windowsIsAlive,
 }) async {
@@ -68,19 +70,24 @@ Future<void> killTree(
     await Future<void>.delayed(Duration.zero);
   }
   if (windows ?? Platform.isWindows) {
-    final snapshot =
-        initialSnapshot ??
-        (rootExited
-            ? null
-            : (windowsSnapshot != null
-                  ? windowsSnapshot(targetPid)
-                  : (Platform.isWindows
-                        ? snapshotProcessTreeSync(targetPid)
-                        : null)));
+    // Never `taskkill /T`: only processes this checked are terminated, each
+    // by the creation time recorded for it.
+    final rootCreationTime =
+        initialSnapshot?.windowsCreationTimes[targetPid] ??
+        childJob?.rootCreationTime;
+    final liveSnapshot = rootExited
+        ? null
+        : (windowsSnapshot != null
+              ? windowsSnapshot(targetPid)
+              : (Platform.isWindows
+                    ? snapshotProcessTreeSync(
+                        targetPid,
+                        rootCreationTime: rootCreationTime,
+                      )
+                    : null));
     final jobTerminated = childJob?.terminateAndClose() ?? false;
     // `TerminateJobObject` initiates process termination asynchronously; wait
-    // briefly for `exited` before probing `windowsIsProcessAlive` so we don't
-    // fall back to spawning `taskkill.exe` on already-dying processes.
+    // briefly for `exited` before probing `windowsIsProcessAlive`.
     if (!rootExited && jobTerminated && exited != null) {
       await exited
           .then<void>(
@@ -93,21 +100,20 @@ Future<void> killTree(
         windowsIsAlive ??
         (Platform.isWindows ? windowsIsProcessAlive : (_) => false);
     if (!rootExited && (!jobTerminated || checkAlive(targetPid))) {
-      if (windowsTaskkill != null) {
-        await windowsTaskkill(targetPid);
-      } else {
-        try {
-          await Process.run('taskkill', ['/T', '/F', '/PID', '$targetPid']);
-        } on ProcessException {
-          if (Platform.isWindows) {
-            if (!windowsTerminatePid(targetPid)) Process.killPid(targetPid);
-          } else {
-            Process.killPid(targetPid);
-          }
+      final expected =
+          liveSnapshot?.windowsCreationTimes[targetPid] ?? rootCreationTime;
+      if (windowsTerminate == null && !Platform.isWindows) {
+        // Windows' way run elsewhere (tests): just the process.
+        Process.killPid(targetPid);
+      } else if (expected != null) {
+        if (windowsTerminate != null) {
+          windowsTerminate(targetPid, expected);
+        } else {
+          windowsTerminatePid(targetPid, creationTime: expected);
         }
       }
     }
-    if (snapshot != null) {
+    for (final snapshot in [?liveSnapshot, ?initialSnapshot]) {
       if (windowsReapSurvivors != null) {
         windowsReapSurvivors(snapshot);
       } else if (Platform.isWindows) {

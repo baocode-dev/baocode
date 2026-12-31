@@ -323,7 +323,7 @@ describe("Codex app-server transport", () => {
     expect(unexpectedExit).toBe(false);
   });
 
-  test("reaps a stubborn process and its child process tree on close (cross-platform including Windows)", async () => {
+  test("reaps a stubborn process on close", async () => {
     const client = server(`
       if (process.platform !== "win32") process.on("SIGTERM", () => {});
       setInterval(() => {}, 1000);
@@ -345,10 +345,8 @@ describe("Codex app-server transport", () => {
     await client.close();
 
     expect(() => process.kill(pid, 0)).toThrow();
-    if (process.platform === "win32") {
-      // Windows terminate() runs `taskkill /pid <pid> /T /F`, reaping descendant processes too.
-      expect(() => process.kill(childPid, 0)).toThrow();
-    }
+    // On Windows only the app-server itself is ended: what it started ends
+    // with the app's Job Object. `afterEach` ends the grandchild here.
   });
 
   test("serializes concurrent stdin writes in strict FIFO order without frame corruption", async () => {

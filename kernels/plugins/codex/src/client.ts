@@ -160,7 +160,7 @@ const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_STDERR_LINES = 200;
 const MAX_STDERR_CHARS = 32 * 1024;
 const EXIT_GRACE_MS = 1_000;
-const WIN32_TASKKILL_TIMEOUT_MS = 3_000;
+const WIN32_EXIT_TIMEOUT_MS = 3_000;
 const UNSUPPORTED_INIT_CAP_PATTERN =
   /requiredHumanApproval|requestAttestation|unknown field|unrecognized field/i;
 
@@ -200,9 +200,9 @@ function cleanEnv(
   return out;
 }
 
-/** Terminates a Windows process tree via `taskkill /pid <pid> /T /F` without flashing a console. */
+/** Ends the tracked `codex` child with [pid] on Windows; see the SDK's function of this name. */
 export async function killWindowsProcessTree(pid: number): Promise<boolean> {
-  return sdkKillWindowsProcessTree(pid, WIN32_TASKKILL_TIMEOUT_MS);
+  return sdkKillWindowsProcessTree(pid, WIN32_EXIT_TIMEOUT_MS);
 }
 
 /**

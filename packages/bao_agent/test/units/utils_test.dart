@@ -672,10 +672,10 @@ void main() {
   }, skip: Platform.isWindows);
 
   group('killTree Windows exit-timing guards', () {
-    test('completed exited future skips snapshot and taskkill on Windows '
+    test('completed exited future skips snapshot and termination on Windows '
         'when no initialSnapshot is provided', () async {
       var snapshotCalled = false;
-      var taskkillCalled = false;
+      var rootTerminated = false;
       var reapCalled = false;
 
       await killTree(
@@ -686,8 +686,8 @@ void main() {
           snapshotCalled = true;
           return ProcessTreeSnapshot(rootPid: targetPid);
         },
-        windowsTaskkill: (_) async {
-          taskkillCalled = true;
+        windowsTerminate: (_, _) {
+          rootTerminated = true;
         },
         windowsReapSurvivors: (_) {
           reapCalled = true;
@@ -695,16 +695,16 @@ void main() {
       );
 
       expect(snapshotCalled, isFalse);
-      expect(taskkillCalled, isFalse);
+      expect(rootTerminated, isFalse);
       expect(reapCalled, isFalse);
     });
 
     test(
       'chained completed exited future with pre-exit initialSnapshot skips '
-      'snapshot/taskkill and reaps only matching snapshot survivors',
+      'snapshot/root termination and reaps only matching snapshot survivors',
       () async {
         var snapshotCalled = false;
-        var taskkillCalled = false;
+        var rootTerminated = false;
         final reaped = <ProcessTreeSnapshot>[];
         final terminated = <int>[];
 
@@ -726,8 +726,8 @@ void main() {
             snapshotCalled = true;
             return ProcessTreeSnapshot(rootPid: targetPid);
           },
-          windowsTaskkill: (_) async {
-            taskkillCalled = true;
+          windowsTerminate: (_, _) {
+            rootTerminated = true;
           },
           windowsReapSurvivors: (snapshot) {
             reaped.add(snapshot);
@@ -758,20 +758,20 @@ void main() {
         );
 
         expect(snapshotCalled, isFalse);
-        expect(taskkillCalled, isFalse);
+        expect(rootTerminated, isFalse);
         expect(reaped, [same(preExitSnapshot)]);
         expect(terminated, [5001]);
       },
     );
 
-    test('running process (pending exited future) snapshots, runs taskkill, '
+    test('running process (pending exited future) snapshots, terminates the root, '
         'and reaps survivors in order on Windows', () async {
       final events = <String>[];
       final pending = Completer<void>();
       final captured = ProcessTreeSnapshot(
         rootPid: 6000,
         descendants: const [6001],
-        windowsCreationTimes: const {6001: 777},
+        windowsCreationTimes: const {6000: 555, 6001: 777},
       );
 
       await killTree(
@@ -782,15 +782,15 @@ void main() {
           events.add('snapshot:$targetPid');
           return captured;
         },
-        windowsTaskkill: (targetPid) async {
-          events.add('taskkill:$targetPid');
+        windowsTerminate: (targetPid, creationTime) {
+          events.add('terminate:$targetPid:$creationTime');
         },
         windowsReapSurvivors: (snapshot) {
           events.add('reap:${snapshot.descendants.join(",")}');
         },
       );
 
-      expect(events, ['snapshot:6000', 'taskkill:6000', 'reap:6001']);
+      expect(events, ['snapshot:6000', 'terminate:6000:555', 'reap:6001']);
     });
 
     test('WindowsChildJob terminateAndClose and close are idempotent and '
@@ -835,7 +835,7 @@ void main() {
 
     test(
       'killTree on Windows terminates WindowsChildJob first and skips '
-      'taskkill when process exits cleanly, falling back on failure',
+      'the root when the process exits cleanly, falling back on failure',
       () async {
         final events = <String>[];
         final pending = Completer<void>();
@@ -863,12 +863,12 @@ void main() {
               windowsCreationTimes: const {8001: 555},
             );
           },
-          windowsTaskkill: (pid) async => events.add('taskkill:$pid'),
+          windowsTerminate: (pid, _) => events.add('terminate:$pid'),
           windowsReapSurvivors: (snap) =>
               events.add('reap:${snap.descendants.join(",")}'),
         );
 
-        // Job terminated atomically and process is dead -> taskkill skipped,
+        // Job terminated atomically and process is dead -> root not terminated,
         // snapshot survivor sweep still runs.
         expect(events, [
           'snapshot:8000',
@@ -897,9 +897,13 @@ void main() {
           windowsIsAlive: (_) => true,
           windowsSnapshot: (pid) {
             fallbackEvents.add('snapshot:$pid');
-            return ProcessTreeSnapshot(rootPid: pid);
+            return ProcessTreeSnapshot(
+              rootPid: pid,
+              windowsCreationTimes: {pid: 444},
+            );
           },
-          windowsTaskkill: (pid) async => fallbackEvents.add('taskkill:$pid'),
+          windowsTerminate: (pid, created) =>
+              fallbackEvents.add('terminate:$pid:$created'),
           windowsReapSurvivors: (_) => fallbackEvents.add('reap'),
         );
 
@@ -907,15 +911,15 @@ void main() {
           'snapshot:8100',
           'job-terminate:404',
           'job-close:404',
-          'taskkill:8100',
+          'terminate:8100:444',
           'reap',
         ]);
 
         // When `exited` resolves asynchronously shortly after
         // TerminateJobObject (within the 150ms grace window), skip BOTH
-        // windowsIsAlive and taskkill.
+        // windowsIsAlive and terminating the root.
         var aliveProbed = false;
-        var taskkillRan = false;
+        var rootTerminated = false;
         final asyncExit = Completer<void>();
         final jobAsync = WindowsChildJob.forTest(
           rootPid: 8200,
@@ -939,11 +943,11 @@ void main() {
             return true;
           },
           windowsSnapshot: (pid) => ProcessTreeSnapshot(rootPid: pid),
-          windowsTaskkill: (_) async => taskkillRan = true,
+          windowsTerminate: (_, _) => rootTerminated = true,
           windowsReapSurvivors: (_) {},
         );
         expect(aliveProbed, isFalse);
-        expect(taskkillRan, isFalse);
+        expect(rootTerminated, isFalse);
 
         // Invalid PID early-return still terminates & closes the child job.
         var invalidClosed = false;

@@ -377,5 +377,63 @@ void main() {
         },
       ]);
     });
+
+    test('an entry that cannot prove the process is the same is left '
+        'alone', () async {
+      file.writeAsStringSync(
+        jsonEncode([
+          // No creation time: an image path alone proves nothing.
+          {'pid': 201, 'parent': 800, 'command': r'C:\Tools\node.exe'},
+          // No creation time, no command: nor does recognizing it.
+          {'pid': 202, 'parent': 800},
+          // The creation time matches, the image does not.
+          {
+            'pid': 203,
+            'parent': 800,
+            'command': r'C:\Tools\node.exe',
+            'creationTime': 133000000000000203,
+          },
+          // The creation time matches, the image cannot be read.
+          {
+            'pid': 204,
+            'parent': 800,
+            'command': r'C:\Tools\node.exe',
+            'creationTime': 133000000000000204,
+          },
+          // Stale: the PID belongs to a newer process now.
+          {
+            'pid': 205,
+            'parent': 800,
+            'command': r'C:\Tools\node.exe',
+            'creationTime': 133000000000000205,
+          },
+        ]),
+      );
+
+      final signaled = <int>[];
+      final winRegistry = ChildProcessRegistry(
+        file: file,
+        ownPid: 900,
+        isWindows: true,
+        isParentAlive: (parentPid) async => false,
+        recognizes: (command) => true,
+        windowsLookup: (targetPid) async => (
+          pid: targetPid,
+          creationTime: targetPid == 205 ? 1 : 133000000000000000 + targetPid,
+          executable: switch (targetPid) {
+            203 => r'C:\Windows\System32\svchost.exe',
+            204 => '',
+            _ => r'C:\Tools\node.exe',
+          },
+        ),
+        signal: (targetPid) {
+          signaled.add(targetPid);
+          return true;
+        },
+      );
+
+      await winRegistry.reaped;
+      expect(signaled, isEmpty);
+    });
   });
 }

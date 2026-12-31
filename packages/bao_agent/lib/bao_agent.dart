@@ -94,6 +94,7 @@ export 'src/util/processes.dart'
         parseProcessTable,
         parseProcessTableWithCommands,
         planPosixEscalation,
+        planWindowsProcessTree,
         posixIsProcessAlive,
         posixKillPid,
         posixKillProcessGroup,
@@ -106,6 +107,7 @@ export 'src/util/processes.dart'
         trackManagedChildProcess,
         windowsIsProcessAlive,
         windowsListProcessRelations,
+        windowsMayTerminate,
         windowsProcessIdentity,
         windowsTerminatePid;
 export 'src/util/windows_paths.dart' show windowsDrivePath;
