@@ -19,6 +19,7 @@ import {
   type PluginStatusPanel,
 } from "@baocode/kernel-sdk";
 import { maskEmail } from "./credentials.ts";
+import { generateAgyImage } from "./image_generation.ts";
 import {
   AgyRuntimeManager,
   AgyUnavailable,
@@ -292,10 +293,12 @@ export function createAntigravityKernel(
     async runAction(
       ctx: KernelHostContext,
       actionId: string,
-      _params: Record<string, unknown>,
+      params: Record<string, unknown>,
       signal: AbortSignal,
     ): Promise<PluginActionResult> {
       const rt = ensureRuntime(ctx);
+      // Internal image-provider action, not a button on the plugin status panel.
+      if (actionId === "generateImage") return generateAgyImage(rt, params, signal);
       try {
         switch (actionId) {
           case "install":

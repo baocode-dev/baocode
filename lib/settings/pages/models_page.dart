@@ -17,6 +17,7 @@ import '../../icons/project_icon_picker.dart';
 import '../../kernel/claude_code/claude_settings_guard.dart';
 import '../../kernel/claude_code/claude_haiku.dart';
 import '../../l10n/l10n.dart';
+import '../../models/antigravity_images.dart';
 import '../../models/claude_resets.dart';
 import '../../models/claude_resets_io.dart';
 import '../../models/codex/codex_quota_format.dart';
@@ -258,6 +259,7 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: Listenable.merge([
       _providers,
+      AntigravityImages.available,
       _magpie,
       _claudeSettingsGuard,
       ?ModelDisplayNamesSetting.changes,
@@ -354,7 +356,8 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
           IdeMenuAction(
             l10n.modelsImageFirst,
             checked: current == null,
-            enabled: models.isNotEmpty,
+            // A signed-out plugin can still be cleared as the default.
+            enabled: models.isNotEmpty || current != null,
             onSelected: () => set(null),
           ),
           if (providers.isNotEmpty) const IdeMenuSeparator(),

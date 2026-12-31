@@ -7,6 +7,7 @@ import '../kernel/claude_code/claude_core_setting.dart';
 import '../kernel/plugins/plugin_model_ref.dart'
     show parsePluginModelRef, pluginModelRef;
 import '../settings/user_settings.dart';
+import 'antigravity_images.dart';
 import 'model_provider.dart';
 import 'secret_store.dart';
 
@@ -392,7 +393,7 @@ class ModelProviders extends ChangeNotifier {
   Future<void> setActionsModel(String? model) => _write(actionsKey, model);
 
   /// The image model the agents make pictures with unless they name
-  /// another (a [modelRef]); null for the first turned on.
+  /// another (a [modelRef]); null to ask in the conversation.
   String? get imageModel => switch (_read(imageKey)) {
     final String model when model.isNotEmpty => model,
     _ => null,
@@ -408,6 +409,8 @@ class ModelProviders extends ChangeNotifier {
         if (provider.enabled && provider.connected)
           for (final model in provider.imageModels)
             (provider: provider, model: model),
+      if (AntigravityImages.available.value)
+        (provider: AntigravityImages.provider, model: AntigravityImages.model),
     ];
     final picked = imageModel;
     final index = all.indexWhere(

@@ -9,6 +9,7 @@ import '../icons/project_icon.dart';
 import '../icons/project_icon_view.dart';
 import '../icons/site_icons.dart';
 import '../theme/codicons.dart';
+import 'antigravity_images.dart';
 import 'featured_upstreams.dart';
 import 'model_brand.dart';
 import 'model_provider.dart';
@@ -76,6 +77,14 @@ class ProviderIcon extends StatelessWidget {
   Widget build(BuildContext context) {
     if (id == builtinProviderId) {
       return BrandLogo(builtinProviderLogo, size: size, color: color);
+    }
+    if (id == AntigravityImages.provider.id) {
+      return ProviderIconView(
+        icon: null,
+        site: Uri.https('antigravity.google'),
+        size: size,
+        color: color,
+      );
     }
     final providers = ModelProviders.current;
     return ListenableBuilder(

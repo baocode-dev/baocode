@@ -15,6 +15,7 @@ import '../chat/widgets/tool_call_row.dart' show toolVerb;
 import '../ide/ide_button.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
+import '../models/antigravity_images.dart';
 import '../models/codex/codex_service.dart';
 import '../models/image_api.dart';
 import '../models/model_icons.dart';
@@ -84,6 +85,7 @@ class _ImageStepState extends State<ImageStep> {
       listenable: Listenable.merge([
         ImagePicks.instance,
         ModelProviders.current,
+        AntigravityImages.available,
         _accounts,
       ]),
       builder: (context, _) => _build(context),
@@ -175,6 +177,11 @@ class _ImageStepState extends State<ImageStep> {
         if (asking)
           _PickCard(
             callId: item.callId!,
+            initial:
+                item.input['model'] == AntigravityImages.ref ||
+                    item.input['model'] == AntigravityImages.model.id
+                ? AntigravityImages.ref
+                : null,
             models: providers.imageModels,
             accounts: accounts,
           )
@@ -228,17 +235,19 @@ class _ImageStepState extends State<ImageStep> {
 /// none, the agent's whole message all of it (its prompt among it).
 bool callInputKnown(ToolCallItem item) => item.input.containsKey('prompt');
 
-/// Whether [item], a call under way, asks the user for its model: it
-/// names none, and no default is picked ([ImageTools]'s choice). From the
+/// Whether [item] asks the user to choose a model or confirm a named
+/// native action that isn't the default ([ImageTools]'s choice). From the
 /// moment its input is known, not once its call has come to the tool (the
 /// agent's message comes first), until answered.
 bool asksForModel(ToolCallItem item, ModelProviders providers) {
   final picks = ImagePicks.instance;
   final id = item.callId;
-  if (id == null || picks.answered(id)) return false;
+  if (id == null || picks.answered(id) || picks.runOf(id) != null) return false;
   if (picks.waiting(id)) return true;
   if (item.input['model'] case final String named when named.isNotEmpty) {
-    return false;
+    return named == AntigravityImages.ref &&
+        providers.imageModel != named &&
+        AntigravityImages.available.value;
   }
   final models = providers.imageModels;
   if (models.isEmpty) return false;
@@ -495,7 +504,8 @@ class _ImageSourceMeta extends StatelessWidget {
     final providerId = source.providerId;
     final hasProvider =
         providerId != null &&
-        ModelProviders.current.provider(providerId) != null;
+        (providerId == AntigravityImages.provider.id ||
+            ModelProviders.current.provider(providerId) != null);
     return ChatUnselectable(
       child: Padding(
         padding: const EdgeInsets.only(left: 19, bottom: 3),
@@ -526,11 +536,13 @@ class _ImageSourceMeta extends StatelessWidget {
 class _PickCard extends StatefulWidget {
   const _PickCard({
     required this.callId,
+    required this.initial,
     required this.models,
     required this.accounts,
   });
 
   final String callId;
+  final String? initial;
   final List<ImageModel> models;
   final CodexService accounts;
 
@@ -539,13 +551,19 @@ class _PickCard extends StatefulWidget {
 }
 
 class _PickCardState extends State<_PickCard> {
-  String? _picked;
+  late String? _picked = widget.initial;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final options = imageModelOptions(widget.models);
-    if (options.isEmpty) return const SizedBox.shrink();
+    if (options.isEmpty) {
+      return IdeButton(
+        label: l10n.imagePickDecline,
+        secondary: true,
+        onPressed: () => ImagePicks.instance.decline(widget.callId),
+      );
+    }
     final selected =
         options.where((option) => option.id == _picked).firstOrNull ??
         options.first;
@@ -564,8 +582,7 @@ class _PickCardState extends State<_PickCard> {
     ).label;
     final accountsByProvider = <String, String>{};
     for (final (:provider, :model) in widget.models) {
-      if (!provider.protocol.usesAccounts ||
-          accountsByProvider.containsKey(provider.id)) {
+      if (accountsByProvider.containsKey(provider.id)) {
         continue;
       }
       if (maskedImageAccountFor(provider, model, accounts: widget.accounts)

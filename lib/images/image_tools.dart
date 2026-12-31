@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import '../chat/chat_models.dart' show ToolKind;
 import '../ide/file_service.dart' show IdeFileExistsException;
 import '../kernel/claude_code/claude_sdk_tools.dart';
+import '../models/antigravity_images.dart';
 import '../models/codex/codex_service.dart';
 import '../models/image_api.dart';
 import '../models/model_provider.dart';
@@ -41,6 +42,9 @@ abstract final class ImageTools {
     if (Platform.environment.containsKey('FLUTTER_TEST')) return;
     _providers?.removeListener(_sync);
     _providers = ModelProviders.current..addListener(_sync);
+    AntigravityImages.available
+      ..removeListener(_sync)
+      ..addListener(_sync);
     _sync();
   }
 
@@ -71,10 +75,15 @@ abstract final class ImageTools {
   );
 
   static String _description(List<ImageModel> models) {
+    const acpLimits =
+        '; confirm in chat unless set as default; one image, '
+        'aspect_ratio only (no size, quality or background); up to 8 PNG, '
+        'JPEG or WebP references, 20 MiB total';
     final list = [
       for (final (:provider, :model) in models)
         '- ${modelRef(provider.id, model.id)}: ${model.displayName} '
-            '(${provider.name})',
+            '(${provider.name})'
+            '${identical(provider, AntigravityImages.provider) ? acpLimits : ''}',
     ].join('\n');
     return 'Generates or edits raster images (photos, illustrations, '
         'icons, textures, mockups, sprites) with an image model, and saves '
@@ -94,6 +103,17 @@ abstract final class ImageTools {
         'Models:\n$list';
   }
 
+  static const _aspectRatios = [
+    '1:1',
+    '3:2',
+    '2:3',
+    '4:3',
+    '3:4',
+    '16:9',
+    '9:16',
+    '21:9',
+  ];
+
   static Map<String, Object?> _schema(List<ImageModel> models) => {
     'type': 'object',
     'properties': {
@@ -106,7 +126,7 @@ abstract final class ImageTools {
       },
       'aspect_ratio': {
         'type': 'string',
-        'enum': ['1:1', '3:2', '2:3', '4:3', '3:4', '16:9', '9:16', '21:9'],
+        'enum': _aspectRatios,
         'description': 'Its shape; square when omitted.',
       },
       'size': {
@@ -197,9 +217,24 @@ abstract final class ImageTools {
       ImagePicks.instance.noteRun(id, source);
     }
     final host = ImageHost(call.cwd);
+    final paths = input['reference_images'] as List? ?? const [];
+    final acp = identical(provider, AntigravityImages.provider);
+    if (acp) {
+      if ((input['count'] ?? 1) != 1) {
+        throw const ImageToolError('Antigravity ACP requires count = 1.');
+      }
+      if (!_aspectRatios.contains(input['aspect_ratio'] ?? '1:1')) {
+        throw const ImageToolError('Unsupported Antigravity ACP aspect_ratio.');
+      }
+      if (paths.length > AntigravityImages.maxReferences) {
+        throw const ImageToolError(
+          'Antigravity ACP accepts up to 8 reference images.',
+        );
+      }
+    }
     final references = [
       for (final path
-          in (input['reference_images'] as List? ?? const [])
+          in paths
               .whereType<String>()
               .where((path) => path.trim().isNotEmpty)
               .take(8))
@@ -222,6 +257,7 @@ abstract final class ImageTools {
       model,
       request,
       session: call.sessionId,
+      cancel: call.cancelled,
       onAccount: (account) {
         final masked = account.maskedDisplayName;
         source = ImageRunSource(
@@ -260,6 +296,7 @@ abstract final class ImageTools {
           bytes,
           asked: asked,
           prompt: prompt,
+          requirePreview: acp,
           index: images.length > 1 ? i + 1 : null,
         ),
       );
@@ -318,20 +355,31 @@ abstract final class ImageTools {
       return same.firstOrNull;
     }
 
-    if (named != null) {
-      return find(named) ??
-          (throw ImageToolError(
-            'No image model $named. Use one of: '
-            '${models.map(refOf).join(', ')}.',
-          ));
+    final defaultRef = ModelProviders.current.imageModel;
+    final choice = find(named ?? defaultRef);
+    if (choice == null && named != null) {
+      throw ImageToolError(
+        'No image model $named. Use one of: ${models.map(refOf).join(', ')}.',
+      );
     }
-    if (find(ModelProviders.current.imageModel) case final model?) {
-      return model;
+    // An agent naming the native action is not consent to send prompts or
+    // references to it. Require an explicit default or a click in the step.
+    if (choice != null &&
+        (!identical(choice.provider, AntigravityImages.provider) ||
+            defaultRef == AntigravityImages.ref)) {
+      return choice;
     }
-    // Without its id (an older Claude Code), its step cannot ask; nor is
-    // there anyone to, for a bot's.
     final id = call.toolUseId;
-    if (id == null || !ClaudeSdkTools.asksUser(call.cwd)) return models.first;
+    if (id == null || !ClaudeSdkTools.asksUser(call.cwd)) {
+      if (choice != null ||
+          defaultRef == AntigravityImages.ref ||
+          identical(models.first.provider, AntigravityImages.provider)) {
+        throw const ImageToolError(
+          'Choose an available default image model in Settings → Models.',
+        );
+      }
+      return models.first;
+    }
     final picked = await ImagePicks.instance.ask(id, cancelled: call.cancelled);
     if (picked == null) {
       throw const ImageToolError(
@@ -339,7 +387,10 @@ abstract final class ImageTools {
         'ask.',
       );
     }
-    return find(picked) ??
+    // The plugin or an upstream may have changed while the picker was open.
+    return imageModels(ModelProviders.current)
+            .where((entry) => refOf(entry) == picked)
+            .firstOrNull ??
         (throw ImageToolError('The image model $picked is gone.'));
   }
 
@@ -361,6 +412,9 @@ String? maskedImageAccountFor(
   String? session,
   CodexService? accounts,
 }) {
+  if (identical(provider, AntigravityImages.provider)) {
+    return AntigravityImages.maskedAccount;
+  }
   if (!provider.protocol.usesAccounts) return null;
   final service = accounts ?? codexService;
   final picked =
@@ -510,6 +564,7 @@ class ImageHost {
     Uint8List bytes, {
     String? asked,
     required String prompt,
+    bool requirePreview = false,
     int? index,
     DateTime? now,
   }) async {
@@ -533,8 +588,11 @@ class ImageHost {
       );
     }
     final stem = index == null ? base : '$base-$index';
-    final path = await _write(stem, extension, bytes);
     final preview = await imagePreview(bytes, type);
+    if (requirePreview && preview.width == null) {
+      throw const ImageToolError('The generated image could not be decoded.');
+    }
+    final path = await _write(stem, extension, bytes);
     return SavedImage(
       path: path,
       width: preview.width,

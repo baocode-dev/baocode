@@ -242,6 +242,7 @@ class PluginProcess {
   Future<void>? _starting;
   Future<void>? _stopping;
   Timer? _idleTimer;
+  int _activeRequests = 0;
   int _generation = 0;
   bool _initialized = false;
   int _negotiatedProtocolVersion = 1;
@@ -949,10 +950,12 @@ class PluginProcess {
       throw StateError('Plugin "$pluginId" process is not running.');
     }
     _cancelIdleTimer();
+    _activeRequests++;
     try {
       final future = peer.request(method, params, cancel);
       return timeout == null ? await future : await future.timeout(timeout);
     } finally {
+      _activeRequests--;
       if (_sessions.isEmpty && isRunning) {
         _scheduleIdleTimer();
       }
@@ -1366,7 +1369,8 @@ class PluginProcess {
 
   void _scheduleIdleTimer() {
     _cancelIdleTimer();
-    if (idleTtl <= Duration.zero) return;
+    // Finishing a concurrent status probe must not stop a long-running action.
+    if (_activeRequests > 0 || idleTtl <= Duration.zero) return;
     _idleTimer = Timer(idleTtl, () {
       if (_sessions.isEmpty && isRunning) {
         unawaited(stop());

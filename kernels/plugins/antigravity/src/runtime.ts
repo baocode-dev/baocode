@@ -1733,7 +1733,10 @@ export class AgyRuntimeManager {
 
   async start(
     cwd: string,
-    opts?: { sessionId?: string },
+    opts?: {
+      sessionId?: string;
+      imageSession?: boolean;
+    },
   ): Promise<AgyProcessTransport> {
     if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
       throw new AgyUnavailable(`The folder ${cwd} is gone`);
@@ -1744,6 +1747,25 @@ export class AgyRuntimeManager {
       );
     }
     let env = await this.runEnvironment();
+    if (opts?.imageSession) {
+      // A spare already has another cwd, settings and tools. Keep only the
+      // current managed login, never a host session or its MCP endpoints.
+      const processEnvironment = { ...env };
+      const otherProviders = new Set([
+        "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL",
+        "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI", "AGY_ADC_AUTH",
+      ]);
+      for (const key of Object.keys(processEnvironment)) {
+        if (/^BAOCODE_/i.test(key) || otherProviders.has(key.toUpperCase())) {
+          delete processEnvironment[key];
+        }
+      }
+      return this.launch(cwd, {
+        env,
+        processEnvironment,
+        imageSession: opts.imageSession,
+      });
+    }
     const syncRes = await this.syncCredentials(env);
     if (syncRes.changed) {
       env = await this.runEnvironment();
@@ -1848,6 +1870,7 @@ export class AgyRuntimeManager {
       env?: Record<string, string>;
       processEnvironment?: Record<string, string>;
       extraArguments?: string[];
+      imageSession?: boolean;
       sync?: boolean;
       geminiDir?: string;
     },
@@ -1868,9 +1891,10 @@ export class AgyRuntimeManager {
     try {
       const geminiDir = opts?.geminiDir ?? this.home;
       await mkdir(geminiDir, { recursive: true });
-      await this.syncProviderSettings(geminiDir);
+      const image = opts?.imageSession;
+      if (!image) await this.syncProviderSettings(geminiDir);
       const processEnv = opts?.processEnvironment ?? resolvedEnv;
-      const diagnosticSecrets = [
+      const diagnosticSecrets = image ? [] : [
         processEnv.BAOCODE_SCHEDULE_TOKEN,
         this.ctx.env?.BAOCODE_SCHEDULE_TOKEN,
         this.apiKey,
@@ -1884,6 +1908,7 @@ export class AgyRuntimeManager {
           [
             executable,
             ...this.acpArgumentsFor(geminiDir),
+            ...(image ? ["--sandbox"] : []),
             ...(opts?.extraArguments ?? []),
           ],
           {
