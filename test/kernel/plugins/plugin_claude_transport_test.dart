@@ -2345,6 +2345,101 @@ void main() {
       expect(await hostCb.beforeEdit('/srv/repo/lib/free.dart'), isNull);
     });
 
+    test('beforeEdit chains multiple PreToolUse hooks and falls back on empty or non-String reason', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-hook-chain-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      late RemoteWorkspaceHostCallbacks hostCb;
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(
+          cwd: temp.path,
+          pluginId: 'demo',
+          permissionMode: 'bypassPermissions',
+          approvesAll: true,
+        ),
+        pluginId: 'demo',
+        label: 'Demo',
+        store: SessionStore(sessionId: 's-hook-chain', cwd: '/srv/repo'),
+        remoteWorkspace: RemoteWorkspaceConfig(
+          host: 'devbox',
+          remoteCwd: '/srv/repo',
+          attachMcp: (cb) {
+            hostCb = cb;
+            return (_) async => null;
+          },
+        ),
+        createKernel: (ctx) => _FakePluginKernel(ctx, onSend: (_, _) async {}),
+      );
+      addTearDown(transport.close);
+
+      final calls = <String>[];
+      Object? secondReason = '   ';
+      final sub = transport.messages.listen((msg) {
+        if (msg['type'] == 'control_request') {
+          final req = msg['request'] as Map<String, Object?>;
+          if (req['subtype'] == 'hook_callback') {
+            final cbId = req['callback_id'] as String;
+            calls.add(cbId);
+            transport.write({
+              'type': 'control_response',
+              'response': {
+                'subtype': 'success',
+                'request_id': msg['request_id'],
+                'response': cbId == 'hook-allow'
+                    ? const <String, Object?>{}
+                    : {
+                        'hookSpecificOutput': {
+                          'hookEventName': 'PreToolUse',
+                          'permissionDecision': 'deny',
+                          'permissionDecisionReason': secondReason,
+                        },
+                      },
+              },
+            });
+          }
+        }
+      });
+      addTearDown(sub.cancel);
+
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'init-hooks-chain',
+        'request': {
+          'subtype': 'initialize',
+          'hooks': {
+            'PreToolUse': [
+              {
+                'matcher': 'Edit|Write',
+                'hookCallbackIds': ['hook-allow', 'hook-deny'],
+              },
+            ],
+          },
+        },
+      });
+      await pumpEventQueue();
+
+      expect(
+        await hostCb.beforeEdit('/srv/repo/lib/empty.dart'),
+        'Blocked edit to "/srv/repo/lib/empty.dart" by PreToolUse hook.',
+      );
+      expect(calls, ['hook-allow', 'hook-deny']);
+
+      calls.clear();
+      secondReason = 42;
+      expect(
+        await hostCb.beforeEdit('/srv/repo/lib/non-string.dart'),
+        'Blocked edit to "/srv/repo/lib/non-string.dart" by PreToolUse hook.',
+      );
+      expect(calls, ['hook-allow', 'hook-deny']);
+
+      calls.clear();
+      secondReason = 'Locked by second hook';
+      expect(
+        await hostCb.beforeEdit('/srv/repo/lib/reason.dart'),
+        'Locked by second hook',
+      );
+      expect(calls, ['hook-allow', 'hook-deny']);
+    });
+
     test('synthesizes hidden remote MCP calls (crush) without duplication and closes open text block', () async {
       final temp = Directory.systemTemp.createTempSync('plg-crush-');
       addTearDown(() => temp.deleteSync(recursive: true));

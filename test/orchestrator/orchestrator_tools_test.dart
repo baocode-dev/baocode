@@ -1489,77 +1489,136 @@ void main() {
     );
   });
 
-  test(
-    'normalizes remote worktreePath and trailing slashes in OrchestratorTools',
-    () async {
-      final host = _StubHost();
-      final runtime = OrchestratorRuntime(
-        host: host,
-        boardStore: OrchestratorBoardStore(
-          storage: MemoryOrchestratorBoardStorage(),
+  test('normalizes remote worktreePath and trailing slashes in OrchestratorTools', () async {
+    final host = _StubHost();
+    final runtime = OrchestratorRuntime(
+      host: host,
+      boardStore: OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      ),
+      sessionId: 'coord-remote-norm',
+      cwd: 'ssh://user@devbox/srv/repo/',
+    );
+    addTearDown(runtime.dispose);
+    runtime.enter();
+
+    // Legacy member with bare worktreePath (no ssh:// prefix) and adopted member.
+    await runtime.recordSpawn(
+      name: 'wt-legacy',
+      sessionId: '',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      worktreeBranch: 'feat/wt-legacy',
+      worktreePath: '/srv/repo-wt-legacy',
+      projectPath: 'ssh://user@devbox/srv/repo',
+      brief: 'Legacy remote worktree',
+    );
+    await runtime.recordSpawn(
+      name: 'adopted-ssh',
+      sessionId: '',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      worktreePath: '/srv/repo-wt-adopted',
+      projectPath: 'ssh://user@devbox/srv/repo',
+      brief: 'Adopted remote worktree',
+      adopted: true,
+    );
+
+    final tools = {for (final t in OrchestratorTools.buildTools()) t.name: t};
+
+    // Unbound call with prefixed worktree cwd resolves runtime & author from bare record.
+    final posted = jsonDecode(
+      await tools['board_post']!.run(
+        {'text': 'hello from remote wt'},
+        const ClaudeSdkCall(
+          cwd: 'ssh://user@devbox/srv/repo-wt-legacy/',
+          sessionId: 'unregistered-wt-sid',
         ),
-        sessionId: 'coord-remote-norm',
-        cwd: 'ssh://user@devbox/srv/repo/',
-      );
-      addTearDown(runtime.dispose);
-      runtime.enter();
+      ) as String,
+    ) as Map;
+    expect(posted['from'], 'wt-legacy');
 
-      // Legacy member with bare worktreePath (no ssh:// prefix) and adopted member.
-      await runtime.recordSpawn(
-        name: 'wt-legacy',
-        sessionId: '',
-        agent: 'claude-code',
-        model: 'claude-sonnet-4-6',
-        worktreeBranch: 'feat/wt-legacy',
-        worktreePath: '/srv/repo-wt-legacy',
-        projectPath: 'ssh://user@devbox/srv/repo',
-        brief: 'Legacy remote worktree',
-      );
-      await runtime.recordSpawn(
-        name: 'adopted-ssh',
-        sessionId: '',
-        agent: 'claude-code',
-        model: 'claude-sonnet-4-6',
-        worktreePath: '/srv/repo-wt-adopted',
-        projectPath: 'ssh://user@devbox/srv/repo',
-        brief: 'Adopted remote worktree',
-        adopted: true,
-      );
-
-      final tools = {for (final t in OrchestratorTools.buildTools()) t.name: t};
-
-      // Unbound call with prefixed worktree cwd resolves runtime & author from bare record.
-      final posted = jsonDecode(
-        await tools['board_post']!.run(
-          {'text': 'hello from remote wt'},
-          const ClaudeSdkCall(
-            cwd: 'ssh://user@devbox/srv/repo-wt-legacy/',
-            sessionId: 'unregistered-wt-sid',
-          ),
-        ) as String,
-      ) as Map;
-      expect(posted['from'], 'wt-legacy');
-
-      // Adopted member blocked after coordinator exits scope, even when record has bare path.
-      runtime.exit();
-      await expectLater(
-        () => tools['board_post']!.run(
-          {'text': 'should fail'},
-          const ClaudeSdkCall(
-            cwd: 'ssh://user@devbox/srv/repo-wt-adopted/',
-            sessionId: 'unregistered-adopted-sid',
-          ),
+    // Exercise _ensureActiveForAdoptedCall directly via runtimeResolver so
+    // exited scope blocks the adopted member even with bare recorded worktreePath.
+    final boundTools = {
+      for (final t in OrchestratorTools.buildTools(
+        runtimeResolver: (_) => runtime,
+      ))
+        t.name: t,
+    };
+    runtime.exit();
+    await expectLater(
+      () => boundTools['board_post']!.run(
+        {'text': 'should fail'},
+        const ClaudeSdkCall(
+          cwd: 'ssh://user@devbox/srv/repo-wt-adopted/',
+          sessionId: 'unregistered-adopted-sid',
         ),
-        throwsA(
-          isA<OrchestratorGateException>().having(
-            (e) => e.code,
-            'code',
-            'no_orchestrator_runtime',
-          ),
+      ),
+      throwsA(
+        isA<OrchestratorGateException>()
+            .having((e) => e.code, 'code', 'no_orchestrator_runtime')
+            .having(
+              (e) => e.message,
+              'message',
+              'This conversation is no longer part of an active orchestration.',
+            ),
+      ),
+    );
+  });
+
+  test('exited adopted member without worktreePath does not block non-adopted worker in same projectPath', () async {
+    final host = _StubHost();
+    final runtime = OrchestratorRuntime(
+      host: host,
+      boardStore: OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      ),
+      sessionId: 'coord-adopted-null-wt',
+      cwd: 'ssh://user@devbox/srv/coord',
+    );
+    addTearDown(runtime.dispose);
+    runtime.enter();
+
+    await runtime.recordSpawn(
+      name: 'adopted-cross',
+      sessionId: 'adopted-sid-1',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      projectPath: 'ssh://user@devbox/srv/shared',
+      brief: 'Adopted without worktreePath',
+      adopted: true,
+    );
+    await runtime.recordSpawn(
+      name: 'worker-cross',
+      sessionId: 'worker-sid-1',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      projectPath: 'ssh://user@devbox/srv/shared',
+      brief: 'Non-adopted worker in same projectPath',
+    );
+    runtime.exit();
+
+    final boundTools = {
+      for (final t in OrchestratorTools.buildTools(
+        runtimeResolver: (_) => runtime,
+      ))
+        t.name: t,
+    };
+
+    // Unbound/other sessionId at shared projectPath must NOT be misclassified
+    // as the adopted member whose worktreePath is null.
+    final ok = jsonDecode(
+      await boundTools['board_post']!.run(
+        {'text': 'still allowed'},
+        const ClaudeSdkCall(
+          cwd: 'ssh://user@devbox/srv/shared',
+          sessionId: 'other-worker-sid',
         ),
-      );
-    },
-  );
+      ) as String,
+    ) as Map;
+    expect(ok['seq'], greaterThan(0));
+  });
 }
 
 class _NoopTestKernel implements AgentKernel {

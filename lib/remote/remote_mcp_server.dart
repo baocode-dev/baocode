@@ -278,7 +278,9 @@ class RemoteMcpServer {
         }
       }
     } on Object catch (error) {
-      debugPrint('Remote ensureBash failed on $host: ${_sanitizeError(error)}');
+      debugPrint(
+        'Remote ensureBash failed on $host: ${_sanitizeError(error)}',
+      );
     } finally {
       _bashEnsured = true;
     }
@@ -452,15 +454,12 @@ class RemoteMcpServer {
         }
         return null;
       }
-      if (!hasId || (method is String && method.startsWith('notifications/'))) {
+      if (!hasId ||
+          (method is String && method.startsWith('notifications/'))) {
         return null;
       }
       if (method is! String) {
-        return _rpcError(
-          id,
-          -32600,
-          'Invalid Request: method must be a string.',
-        );
+        return _rpcError(id, -32600, 'Invalid Request: method must be a string.');
       }
       if (rawParams != null && rawParams is! Map) {
         return _rpcError(
@@ -589,7 +588,8 @@ class RemoteMcpServer {
             },
             'new_string': {
               'type': 'string',
-              'description': 'The text to put in its place (must differ from `old_string`).',
+              'description':
+                  'The text to put in its place (must differ from `old_string`).',
             },
             'replace_all': {
               'type': 'boolean',
@@ -787,7 +787,10 @@ class RemoteMcpServer {
     }
     final rawRunInBackground = args['run_in_background'];
     if (rawRunInBackground != null && rawRunInBackground is! bool) {
-      return _toolError(id, 'Parameter `run_in_background` must be a boolean.');
+      return _toolError(
+        id,
+        'Parameter `run_in_background` must be a boolean.',
+      );
     }
     final runInBackground = (rawRunInBackground as bool?) ?? false;
     final defaultTimeout = runInBackground
@@ -983,7 +986,10 @@ class RemoteMcpServer {
       return _toolError(id, 'task_id is required');
     }
 
-    final input = <String, Object?>{'task_id': ?taskId, 'shell_id': ?shellId};
+    final input = <String, Object?>{
+      'task_id': ?taskId,
+      'shell_id': ?shellId,
+    };
 
     return _runTracked(
       id: id,
@@ -1108,7 +1114,10 @@ class RemoteMcpServer {
       return _toolError(id, 'Missing required parameter `content`.');
     }
 
-    final input = <String, Object?>{'file_path': rawPath, 'content': content};
+    final input = <String, Object?>{
+      'file_path': rawPath,
+      'content': content,
+    };
 
     return _runFileMutation(
       id: id,
@@ -1178,8 +1187,8 @@ class RemoteMcpServer {
 
       final editPath = _resolveRemotePath(rawPath);
       final callbacks = _callbacks;
+      String? hookDenial;
       if (callbacks != null) {
-        String? hookDenial;
         try {
           hookDenial = await callbacks.beforeEdit(editPath);
         } on Object catch (error) {
@@ -1188,20 +1197,20 @@ class RemoteMcpServer {
             '${_sanitizeError(error)}',
           );
         }
-        if (hookDenial != null && hookDenial.trim().isNotEmpty) {
-          return _errorResult(
-            callId: callId,
-            toolName: toolName,
-            input: input,
-            message: hookDenial.trim(),
-          );
-        }
       }
       if (cancel.isCompleted || _closed) {
         return _cancelledResult(
           callId: callId,
           toolName: toolName,
           input: input,
+        );
+      }
+      if (hookDenial != null && hookDenial.trim().isNotEmpty) {
+        return _errorResult(
+          callId: callId,
+          toolName: toolName,
+          input: input,
+          message: hookDenial.trim(),
         );
       }
 
@@ -1603,20 +1612,22 @@ class RemoteMcpServer {
     'result': result,
   };
 
-  static Map<String, Object?> _rpcError(Object? id, int code, String message) =>
-      {
-        'jsonrpc': '2.0',
-        'id': id,
-        'error': {'code': code, 'message': message},
-      };
+  static Map<String, Object?> _rpcError(
+    Object? id,
+    int code,
+    String message,
+  ) => {
+    'jsonrpc': '2.0',
+    'id': id,
+    'error': {'code': code, 'message': message},
+  };
 
-  static Map<String, Object?> _toolError(Object? id, String message) =>
-      _ok(id, {
-        'content': [
-          {'type': 'text', 'text': message},
-        ],
-        'isError': true,
-      });
+  static Map<String, Object?> _toolError(Object? id, String message) => _ok(id, {
+    'content': [
+      {'type': 'text', 'text': message},
+    ],
+    'isError': true,
+  });
 
   static final _stackFrame = RegExp(r'\n#\d+\s+[\s\S]*$');
   static final _urlQuery = RegExp(

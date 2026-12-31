@@ -1137,10 +1137,10 @@ abstract final class SessionTools {
     /// The project [name] names (its name or folder); the asking agent's
     /// own for none, a project's agent's.
     Project projectNamed(Object? name, ClaudeSdkCall call) {
-      final listed = [
+      final listed = _dedupeProjects([
         for (final project in workspace.sidebarProjects)
           if (!workspace.isAppFolder(project.path)) project,
-      ];
+      ]);
       String theirs() =>
           'Theirs: ${listed.map((project) => '${project.name} (${project.path})').join(', ')}';
       if (name is! String || name.trim().isEmpty) {
@@ -1249,15 +1249,13 @@ abstract final class SessionTools {
           final onlyMine = input['mine'] == true;
           final limit = ((input['limit'] as num?)?.toInt() ?? 20).clamp(1, 100);
           final listedChats = chats(call, includeExternal: includeExternal);
-          Set<String>? matchedProjectPaths;
+          Project? matchedProject;
           if (project != null && project.isNotEmpty) {
-            final seenPaths = <String>{};
-            final candidates = <Project>[
+            final candidates = _dedupeProjects([
               for (final p in workspace.sidebarProjects)
-                if (!workspace.isAppFolder(p.path) && seenPaths.add(p.path)) p,
-              for (final thread in listedChats)
-                if (seenPaths.add(thread.project.path)) thread.project,
-            ];
+                if (!workspace.isAppFolder(p.path)) p,
+              for (final thread in listedChats) thread.project,
+            ]);
             final resolved = _matchProject(
               candidates,
               project,
@@ -1275,14 +1273,16 @@ abstract final class SessionTools {
                 'Theirs: $theirs',
               );
             }
-            matchedProjectPaths = resolved.match == null
-                ? const {}
-                : {resolved.match!.path};
+            matchedProject = resolved.match;
+            if (matchedProject == null) return 'None.';
           }
           final lines = [
             for (final thread in listedChats)
-              if ((matchedProjectPaths == null ||
-                      matchedProjectPaths.contains(thread.project.path)) &&
+              if ((matchedProject == null ||
+                      _sameNormalizedLocation(
+                        thread.project.path,
+                        matchedProject.path,
+                      )) &&
                   (status == 'all' || BotTools.statusOf(thread) == status) &&
                   (query == null ||
                       thread.title.toLowerCase().contains(query)) &&
@@ -2558,7 +2558,7 @@ abstract final class SessionTools {
           final at = agentWorkPathOf(session);
           final bareAt = at == null ? null : RemoteLocation.pathOf(at);
           final rootPath = thread.project.root;
-          final projectPaths = ProjectHost.of(thread.project.path).paths;
+          final projectPaths = RemoteLocation.pathsOf(thread.project.path);
           final inProjectRoot =
               bareAt != null &&
               (projectPaths.equals(bareAt, rootPath) ||
@@ -3213,27 +3213,43 @@ abstract final class SessionTools {
     session.selectModelAndEffort(modelId: model, effortId: effort);
   }
 
+  static List<Project> _dedupeProjects(Iterable<Project> projects) {
+    final result = <Project>[];
+    for (final project in projects) {
+      if (!result.any(
+        (existing) => _sameNormalizedLocation(existing.path, project.path),
+      )) {
+        result.add(project);
+      }
+    }
+    return result;
+  }
+
   static bool _sameNormalizedLocation(String a, String b) {
     if (a == b) return true;
     final hostA = RemoteLocation.hostOf(a);
     final hostB = RemoteLocation.hostOf(b);
     if (hostA != hostB) return false;
-    final paths = ProjectHost.of(a).paths;
+    final paths = RemoteLocation.pathsOf(a);
     return paths.equals(RemoteLocation.pathOf(a), RemoteLocation.pathOf(b));
   }
 
   static bool _sameProjectRoot(Project project, String rawPath) {
     if (RemoteLocation.isRemote(rawPath)) return false;
-    final paths = ProjectHost.of(project.path).paths;
+    final paths = RemoteLocation.pathsOf(project.path);
     return paths.equals(project.root, rawPath);
   }
 
-  /// Resolves [rawName] against [candidates] in priority order:
-  /// 1) exact/normalized `project.path`;
-  /// 2) exact `project.name`;
-  /// 3) same-host `project.root` when [callerCwd] is on a remote host;
-  /// 4) unique bare `project.root` across [candidates] (reporting ambiguity
-  ///    when multiple hosts share the same bare path).
+  /// Resolves [rawName] against [candidates]:
+  /// - When [rawName] is a remote location (`ssh://`/`peer://`), matches
+  ///   normalized `project.path`.
+  /// - When [callerCwd] is remote and [rawName] is bare, prioritizes
+  ///   same-host `project.root`, then exact `project.name`, then unique
+  ///   `project.root` across all candidates (never silently falling back to a
+  ///   local project when multiple hosts/roots match).
+  /// - When [callerCwd] is local (or absent), matches normalized
+  ///   `project.path`, then exact `project.name`, then unique bare
+  ///   `project.root` across [candidates].
   static ({Project? match, List<Project> ambiguous}) _matchProject(
     List<Project> candidates,
     String rawName, {
@@ -3242,21 +3258,15 @@ abstract final class SessionTools {
     final named = rawName.trim();
     if (named.isEmpty) return (match: null, ambiguous: const []);
 
-    final byPath = [
-      for (final project in candidates)
-        if (_sameNormalizedLocation(project.path, named)) project,
-    ];
-    if (byPath.length == 1) return (match: byPath.single, ambiguous: const []);
-    if (byPath.length > 1) return (match: null, ambiguous: byPath);
-
-    final byName = [
-      for (final project in candidates)
-        if (project.name == named) project,
-    ];
-    if (byName.length == 1) return (match: byName.single, ambiguous: const []);
-    if (byName.length > 1) return (match: null, ambiguous: byName);
-
     if (RemoteLocation.isRemote(named)) {
+      final byPath = [
+        for (final project in candidates)
+          if (_sameNormalizedLocation(project.path, named)) project,
+      ];
+      if (byPath.length == 1) {
+        return (match: byPath.single, ambiguous: const []);
+      }
+      if (byPath.length > 1) return (match: null, ambiguous: byPath);
       return (match: null, ambiguous: const []);
     }
 
@@ -3274,7 +3284,41 @@ abstract final class SessionTools {
         return (match: sameHost.single, ambiguous: const []);
       }
       if (sameHost.length > 1) return (match: null, ambiguous: sameHost);
+
+      final byName = [
+        for (final project in candidates)
+          if (project.name == named) project,
+      ];
+      if (byName.length == 1) {
+        return (match: byName.single, ambiguous: const []);
+      }
+      if (byName.length > 1) return (match: null, ambiguous: byName);
+
+      final byRoot = [
+        for (final project in candidates)
+          if (_sameProjectRoot(project, named)) project,
+      ];
+      if (byRoot.length == 1) {
+        return (match: byRoot.single, ambiguous: const []);
+      }
+      if (byRoot.length > 1) return (match: null, ambiguous: byRoot);
+
+      return (match: null, ambiguous: const []);
     }
+
+    final byPath = [
+      for (final project in candidates)
+        if (_sameNormalizedLocation(project.path, named)) project,
+    ];
+    if (byPath.length == 1) return (match: byPath.single, ambiguous: const []);
+    if (byPath.length > 1) return (match: null, ambiguous: byPath);
+
+    final byName = [
+      for (final project in candidates)
+        if (project.name == named) project,
+    ];
+    if (byName.length == 1) return (match: byName.single, ambiguous: const []);
+    if (byName.length > 1) return (match: null, ambiguous: byName);
 
     final byRoot = [
       for (final project in candidates)

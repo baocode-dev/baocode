@@ -2354,6 +2354,132 @@ void main() {
       expect(launches.last.cwd, 'ssh://host-a/workspace');
     });
 
+    test('remote caller bare path is not hijacked by local project and unconnected Windows paths work', () async {
+      const localWs = Project('local-ws', '/workspace');
+      const remoteWs = Project('remote-ws', 'ssh://devbox/workspace');
+      const remoteWsSlash = Project('remote-ws', 'ssh://devbox/workspace/');
+      const winProj = Project('win-app', 'ssh://winbox/C:/Users/me/repo');
+      final workspace = Workspace(
+        kernels: [kernel],
+        projects: [localWs, remoteWs, remoteWsSlash, winProj],
+      );
+      addTearDown(workspace.dispose);
+      SessionTools.register(workspace);
+
+      final localChat = workspace.startAgent(localWs);
+      final remoteChat = workspace.startAgent(remoteWs);
+      final remoteSlashChat = workspace.startAgent(remoteWsSlash);
+      final winChat = workspace.startAgent(winProj);
+      workspace.rename(localChat, 'local ws chat');
+      workspace.rename(remoteChat, 'remote ws chat');
+      workspace.rename(remoteSlashChat, 'remote slash chat');
+      workspace.rename(winChat, 'win repo chat');
+      winChat.session.send(const ComposerMessage(text: 'init win'));
+      await settle(localChat);
+      await settle(remoteChat);
+      await settle(remoteSlashChat);
+      await settle(winChat);
+
+      // Remote caller passing /workspace matches remoteWs (never hijacked by localWs),
+      // and session_list deduplicates remoteWs + remoteWsSlash without false ambiguity.
+      final listRemote = await callAt('session_list', {
+        'project': '/workspace',
+      }, cwd: 'ssh://devbox/workspace');
+      expect(listRemote.isError, isFalse, reason: listRemote.text);
+      expect(listRemote.text, contains('remote ws chat'));
+      expect(listRemote.text, contains('remote slash chat'));
+      expect(listRemote.text, isNot(contains('local ws chat')));
+
+      // Another remote host passing /workspace gets ambiguity (never falls back to localWs).
+      final listOtherRemote = await callAt('session_list', {
+        'project': '/workspace',
+      }, cwd: 'ssh://other/repo');
+      expect(listOtherRemote.isError, isTrue);
+      expect(
+        listOtherRemote.text,
+        allOf(
+          contains('Ambiguous project "/workspace"'),
+          contains('/workspace'),
+          contains('ssh://devbox/workspace'),
+        ),
+      );
+
+      // Local caller passing /workspace still picks localWs directly.
+      final listLocal = await callAt('session_list', {
+        'project': '/workspace',
+      }, cwd: '/local/caller');
+      expect(listLocal.isError, isFalse, reason: listLocal.text);
+      expect(listLocal.text, contains('local ws chat'));
+      expect(listLocal.text, isNot(contains('remote ws chat')));
+
+      // Remote caller spawning with bare /workspace picks remoteWs.
+      final beforeRemote = launches.length;
+      final spawnRemote = await callAt('session_new', {
+        'project': '/workspace',
+        'text': 'work on devbox',
+      }, cwd: 'ssh://devbox/workspace');
+      expect(spawnRemote.isError, isFalse, reason: spawnRemote.text);
+      final remoteWorker = workspace.threads.firstWhere(
+        (t) =>
+            t.project == remoteWs &&
+            !identical(t, remoteChat) &&
+            !identical(t, remoteSlashChat),
+      );
+      await settle(remoteWorker);
+      expect(launches.length, greaterThan(beforeRemote));
+      expect(launches.last.cwd, 'ssh://devbox/workspace');
+
+      // Unconnected Windows remote project matches case-insensitive backslash path
+      // in both session_list and session_new, without lazy SshHosts errors.
+      final listWin = await callAt('session_list', {
+        'project': r'c:\Users\me\repo\',
+      }, cwd: '/local/caller');
+      expect(listWin.isError, isFalse, reason: listWin.text);
+      expect(listWin.text, contains('win repo chat'));
+
+      final beforeWin = launches.length;
+      final spawnWin = await callAt('session_new', {
+        'project': r'c:\Users\me\repo\',
+        'text': 'work on winbox',
+      }, cwd: 'ssh://winbox/C:/Users/me/repo');
+      expect(spawnWin.isError, isFalse, reason: spawnWin.text);
+      final winWorker = workspace.threads.firstWhere(
+        (t) => t.project == winProj && !identical(t, winChat),
+      );
+      await settle(winWorker);
+      expect(launches.length, greaterThan(beforeWin));
+      expect(launches.last.cwd, 'ssh://winbox/C:/Users/me/repo');
+
+      // session_changes treats case/slash-variant path inside Windows remote root as in-root.
+      sessions.last._emit({
+        'type': 'assistant',
+        'message': {
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 't-edit-win',
+              'name': 'Edit',
+              'input': {
+                'file_path': r'c:\Users\me\repo\lib\a.dart',
+                'old_string': 'a',
+                'new_string': 'b',
+              },
+            },
+          ],
+        },
+      });
+      await pumpEventQueue();
+      final winChanges = await callAt(
+        'session_changes',
+        {'session': SessionTools.idOf(winWorker)},
+        from: winChat.id,
+        cwd: winProj.path,
+      );
+      expect(winChanges.isError, isFalse, reason: winChanges.text);
+      expect(winChanges.text, isNot(contains('It last worked at')));
+    });
+
     test('remote _newWorktree keeps ssh:// prefix, displays bare path, and session_merge removes worktree and branch', () async {
       final hasGit = () {
         try {

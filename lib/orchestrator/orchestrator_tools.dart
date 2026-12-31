@@ -416,6 +416,7 @@ abstract final class OrchestratorTools {
     if (normCwd.isNotEmpty && normCwd != normRtCwd) {
       for (final m in runtime.snapshot.members) {
         if (!m.adopted) continue;
+        if (m.worktreePath?.trim().isEmpty ?? true) continue;
         final memberCwd = canonicalizeScopeRoot(
           resolveOrchestratorMemberCwd(m, fallbackCwd: runtime.cwd) ?? '',
         );
@@ -448,7 +449,7 @@ abstract final class OrchestratorTools {
     final normRtCwd = canonicalizeScopeRoot(runtime.cwd ?? '');
     if (normCwd.isNotEmpty && normCwd != normRtCwd) {
       for (final m in runtime.snapshot.members) {
-        if (m.worktreePath == null) continue;
+        if (m.worktreePath?.trim().isEmpty ?? true) continue;
         final memberCwd = canonicalizeScopeRoot(
           resolveOrchestratorMemberCwd(m, fallbackCwd: runtime.cwd) ?? '',
         );
@@ -496,7 +497,7 @@ abstract final class OrchestratorTools {
             final normRtCwd = canonicalizeScopeRoot(rt.cwd ?? '');
             for (final m in rt.snapshot.members) {
               if (m.adopted && !rt.isScopeActive) continue;
-              if (m.worktreePath == null) continue;
+              if (m.worktreePath?.trim().isEmpty ?? true) continue;
               final memberCwd = canonicalizeScopeRoot(
                 resolveOrchestratorMemberCwd(m, fallbackCwd: rt.cwd) ?? '',
               );
