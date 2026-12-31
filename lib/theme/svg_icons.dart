@@ -28,7 +28,7 @@ abstract final class SvgIcons {
   static const image = IconData(0xe007, fontFamily: fontFamily);
 
   /// Swarm / multi-agent orchestration (Material Symbols'
-  /// conversation-outline-rounded).
+  /// partner-exchange).
   static const swarm = IconData(0xe008, fontFamily: fontFamily);
 
   static const _assets = {
@@ -40,7 +40,7 @@ abstract final class SvgIcons {
     0xe005: 'assets/icons/lucide-copy-minus.svg',
     0xe006: 'assets/icons/lucide-copy-plus.svg',
     0xe007: 'assets/icons/image-line.svg',
-    0xe008: 'assets/icons/material-symbols-conversation-outline-rounded.svg',
+    0xe008: 'assets/icons/material-symbols-partner-exchange.svg',
   };
 
   /// [icon]'s SVG, where it is one of these.
