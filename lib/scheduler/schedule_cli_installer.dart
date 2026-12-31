@@ -31,7 +31,10 @@ abstract final class ScheduleCliInstaller {
     await _writeIfChanged(mjsFile, cliScriptSource);
 
     final posixFile = File(p.join(binDir, posixWrapperName));
-    final posixContent = buildPosixWrapper(bunExecutable: bunExecutable);
+    final posixContent = buildPosixWrapper(
+      bunExecutable: bunExecutable,
+      windows: isWindows,
+    );
     final wrotePosix = await _writeIfChanged(posixFile, posixContent);
     if (!isWindows) {
       // Always verify executable mode on first creation or when refreshed.
@@ -70,10 +73,20 @@ abstract final class ScheduleCliInstaller {
 
   /// POSIX shell launcher that prefers BaoCode's managed Bun runtime, then
   /// `BAOCODE_BUN_PATH`, then `bun` or `node` on `PATH`.
+  ///
+  /// On [windows], both runtime paths reach `exec` with `/`: dash and BaoCode
+  /// Bash's `exec` look a name with only `\` up on `PATH` and fail.
   @visibleForTesting
-  static String buildPosixWrapper({String? bunExecutable}) {
-    final trimmed = bunExecutable?.trim() ?? '';
+  static String buildPosixWrapper({
+    String? bunExecutable,
+    bool windows = false,
+  }) {
+    var trimmed = bunExecutable?.trim() ?? '';
+    if (windows) trimmed = trimmed.replaceAll(r'\', '/');
     final escaped = trimmed.replaceAll("'", r"'\''");
+    final override = windows
+        ? r"""$(printf '%s' "$BAOCODE_BUN_PATH" | tr '\\' '/')"""
+        : r'${BAOCODE_BUN_PATH}';
     return '''#!/bin/sh
 set -eu
 unset HTTP_PROXY http_proxy HTTPS_PROXY https_proxy ALL_PROXY all_proxy
@@ -86,7 +99,7 @@ if [ -n "\$BUNDLED_BUN" ] && [ -x "\$BUNDLED_BUN" ]; then
   exec "\$BUNDLED_BUN" "\$SCRIPT" "\$@"
 fi
 if [ -n "\${BAOCODE_BUN_PATH:-}" ] && [ -x "\${BAOCODE_BUN_PATH}" ]; then
-  exec "\${BAOCODE_BUN_PATH}" "\$SCRIPT" "\$@"
+  exec "$override" "\$SCRIPT" "\$@"
 fi
 if command -v bun >/dev/null 2>&1; then
   exec bun "\$SCRIPT" "\$@"
