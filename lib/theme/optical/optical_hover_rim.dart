@@ -437,9 +437,9 @@ class RenderOpticalBox extends RenderProxyBox
   Offset _childOff = Offset.zero;
   Size? _geomSz, _specSz, _restSz, _bgShSz;
   RRect? _clipRR, _rimRR;
-  Path? _openRimPath, _closedRimPath;
-  (Size, double, double, double, BorderRadius)? _openRimKey;
-  (Size, double, BorderRadius)? _closedRimKey;
+  Path? _openRimPath, _openRimPathAlt, _closedRimPath, _closedRimPathAlt;
+  (Size, double, double, double, BorderRadius)? _openRimKey, _openRimKeyAlt;
+  (Size, double, BorderRadius)? _closedRimKey, _closedRimKeyAlt;
   bool _lastUsedQuadArcRimPath = false;
   SpecularMetrics? _metrics;
   Color? _peakC, _midC, _clearC, _washC;
@@ -519,10 +519,10 @@ class RenderOpticalBox extends RenderProxyBox
     _selGlowKey = null;
     _selOutlineKey = null;
     _selArcKey = null;
-    _openRimPath = null;
-    _openRimKey = null;
-    _closedRimPath = null;
-    _closedRimKey = null;
+    _openRimPath = _openRimPathAlt = null;
+    _openRimKey = _openRimKeyAlt = null;
+    _closedRimPath = _closedRimPathAlt = null;
+    _closedRimKey = _closedRimKeyAlt = null;
   }
 
   @override
@@ -1160,10 +1160,10 @@ class RenderOpticalBox extends RenderProxyBox
     if (_geomSz != sz) {
       _geomSz = sz;
       _clipRR = _rimRR = null;
-      _openRimPath = null;
-      _openRimKey = null;
-      _closedRimPath = null;
-      _closedRimKey = null;
+      _openRimPath = _openRimPathAlt = null;
+      _openRimKey = _openRimKeyAlt = null;
+      _closedRimPath = _closedRimPathAlt = null;
+      _closedRimKey = _closedRimKeyAlt = null;
     }
     final rect = Offset.zero & sz;
     final sw = _style?.rimStrokeWidthFor(_dpr) ?? 1.0;
@@ -1173,35 +1173,57 @@ class RenderOpticalBox extends RenderProxyBox
   }
 
   static bool _canOpenTopRim(RRect rr, double gL, double gR) {
-    final s = rr.scaleRadii();
-    return gL >= s.left + s.tlRadiusX && gR <= s.right - s.trRadiusX;
+    final s = _normalizeOpticalRRect(rr);
+    final tlX = s.tlRadiusX > 0 && s.tlRadiusY > 0 ? s.tlRadiusX : 0.0;
+    final trX = s.trRadiusX > 0 && s.trRadiusY > 0 ? s.trRadiusX : 0.0;
+    return gL >= s.left + tlX && gR <= s.right - trX;
   }
 
-  /// Builds a cached clockwise quadratic-Bézier open-top rounded-rect path
-  /// skipping `[gL, gR]`, avoiding both `ClipOp.difference` (Metal stencil
-  /// attachment) and `kConic_Verb` (Skia Metal `HairlineConicOp` bug).
+  /// Builds a 2-slot cached clockwise quadratic-Bézier open-top rounded-rect
+  /// path skipping `[gL, gR]`, avoiding both `ClipOp.difference` (Metal stencil
+  /// attachment), `kConic_Verb` (Skia Metal `HairlineConicOp` bug), and
+  /// same-frame cache thrashing when static rim and specular stroke widths
+  /// differ (e.g. `dpr == 1.0` with `SpecularScale.micro`).
   Path _openRimFor(Size sz, RRect rr, double stroke, double gL, double gR) {
     final key = (sz, stroke, gL, gR, _w.borderRadius);
-    final cached = _openRimPath;
-    if (cached != null && _openRimKey == key) return cached;
+    if (_openRimPath != null && _openRimKey == key) return _openRimPath!;
+    if (_openRimPathAlt != null && _openRimKeyAlt == key) {
+      final path = _openRimPathAlt!;
+      _openRimPathAlt = _openRimPath;
+      _openRimKeyAlt = _openRimKey;
+      _openRimPath = path;
+      _openRimKey = key;
+      return path;
+    }
+    final built = _buildOpticalRRectPath(rr, topGapLeft: gL, topGapRight: gR);
+    _openRimPathAlt = _openRimPath;
+    _openRimKeyAlt = _openRimKey;
+    _openRimPath = built;
     _openRimKey = key;
-    return _openRimPath = _buildOpticalRRectPath(
-      rr,
-      topGapLeft: gL,
-      topGapRight: gR,
-    );
+    return built;
   }
 
-  /// Builds a cached clockwise quadratic-Bézier closed rounded-rect path for
-  /// non-uniform corner radii (e.g. `topLeft: 0` under a flush tab or while
+  /// Builds a 2-slot cached clockwise quadratic-Bézier closed rounded-rect path
+  /// for non-uniform corner radii (e.g. `topLeft: 0` under a flush tab or while
   /// animating `0 <-> 16`), because Skia Ganesh Metal falls back from
   /// `GrRRectOp` to conic `HairlineConicOp` on non-uniform `RRect` strokes.
   Path _closedRimFor(Size sz, RRect rr, double stroke) {
     final key = (sz, stroke, _w.borderRadius);
-    final cached = _closedRimPath;
-    if (cached != null && _closedRimKey == key) return cached;
+    if (_closedRimPath != null && _closedRimKey == key) return _closedRimPath!;
+    if (_closedRimPathAlt != null && _closedRimKeyAlt == key) {
+      final path = _closedRimPathAlt!;
+      _closedRimPathAlt = _closedRimPath;
+      _closedRimKeyAlt = _closedRimKey;
+      _closedRimPath = path;
+      _closedRimKey = key;
+      return path;
+    }
+    final built = _buildOpticalRRectPath(rr);
+    _closedRimPathAlt = _closedRimPath;
+    _closedRimKeyAlt = _closedRimKey;
+    _closedRimPath = built;
     _closedRimKey = key;
-    return _closedRimPath = _buildOpticalRRectPath(rr);
+    return built;
   }
 
   /// Returns a quadratic-arc rim [Path] whenever an open top gap is active or

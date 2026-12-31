@@ -415,6 +415,27 @@ void addOpticalQuarterArc(
   }
 }
 
+/// Normalizes single-axis-zero elliptical corners (`rx <= 0 || ry <= 0`) to
+/// `Radius.zero` before scaling radii to fit [rr], matching Skia's `SkRRect`
+/// semantics where any corner with a non-positive axis degenerates to square.
+RRect _normalizeOpticalRRect(RRect rr) {
+  final tlDeg = (rr.tlRadiusX <= 0) != (rr.tlRadiusY <= 0);
+  final trDeg = (rr.trRadiusX <= 0) != (rr.trRadiusY <= 0);
+  final brDeg = (rr.brRadiusX <= 0) != (rr.brRadiusY <= 0);
+  final blDeg = (rr.blRadiusX <= 0) != (rr.blRadiusY <= 0);
+  if (!tlDeg && !trDeg && !brDeg && !blDeg) return rr.scaleRadii();
+  return RRect.fromLTRBAndCorners(
+    rr.left,
+    rr.top,
+    rr.right,
+    rr.bottom,
+    topLeft: tlDeg ? Radius.zero : rr.tlRadius,
+    topRight: trDeg ? Radius.zero : rr.trRadius,
+    bottomRight: brDeg ? Radius.zero : rr.brRadius,
+    bottomLeft: blDeg ? Radius.zero : rr.blRadius,
+  ).scaleRadii();
+}
+
 /// Builds a clockwise rounded-rectangle [Path] using quadratic Bézier corner
 /// arcs (zero `kConic_Verb`), optionally omitting the flat top segment
 /// `[topGapLeft, topGapRight]` so tabbed islands skip the tab foot without
@@ -424,18 +445,22 @@ Path _buildOpticalRRectPath(
   double? topGapLeft,
   double? topGapRight,
 }) {
-  final s = rr.scaleRadii();
-  final tlX = s.tlRadiusX, tlY = s.tlRadiusY;
-  final trX = s.trRadiusX, trY = s.trRadiusY;
-  final brX = s.brRadiusX, brY = s.brRadiusY;
-  final blX = s.blRadiusX, blY = s.blRadiusY;
+  final s = _normalizeOpticalRRect(rr);
+  final tlX = s.tlRadiusX > 0 && s.tlRadiusY > 0 ? s.tlRadiusX : 0.0;
+  final tlY = tlX > 0 ? s.tlRadiusY : 0.0;
+  final trX = s.trRadiusX > 0 && s.trRadiusY > 0 ? s.trRadiusX : 0.0;
+  final trY = trX > 0 ? s.trRadiusY : 0.0;
+  final brX = s.brRadiusX > 0 && s.brRadiusY > 0 ? s.brRadiusX : 0.0;
+  final brY = brX > 0 ? s.brRadiusY : 0.0;
+  final blX = s.blRadiusX > 0 && s.blRadiusY > 0 ? s.blRadiusX : 0.0;
+  final blY = blX > 0 ? s.blRadiusY : 0.0;
   final openTop = topGapLeft != null && topGapRight != null;
   final startX = openTop ? topGapRight : s.left + tlX;
   final path = Path()..moveTo(startX, s.top);
   if (s.right - trX > startX) {
     path.lineTo(s.right - trX, s.top);
   }
-  if (trX > 0 && trY > 0) {
+  if (trX > 0) {
     addOpticalQuarterArc(
       path,
       s.right - trX,
@@ -450,7 +475,7 @@ Path _buildOpticalRRectPath(
   if (s.bottom - brY > s.top + trY) {
     path.lineTo(s.right, s.bottom - brY);
   }
-  if (brX > 0 && brY > 0) {
+  if (brX > 0) {
     addOpticalQuarterArc(
       path,
       s.right - brX,
@@ -465,7 +490,7 @@ Path _buildOpticalRRectPath(
   if (s.right - brX > s.left + blX) {
     path.lineTo(s.left + blX, s.bottom);
   }
-  if (blX > 0 && blY > 0) {
+  if (blX > 0) {
     addOpticalQuarterArc(
       path,
       s.left + blX,
@@ -480,7 +505,7 @@ Path _buildOpticalRRectPath(
   if (s.bottom - blY > s.top + tlY) {
     path.lineTo(s.left, s.top + tlY);
   }
-  if (tlX > 0 && tlY > 0) {
+  if (tlX > 0) {
     addOpticalQuarterArc(
       path,
       s.left + tlX,
@@ -501,6 +526,17 @@ Path _buildOpticalRRectPath(
   }
   return path;
 }
+
+@visibleForTesting
+Path debugBuildOpticalRRectPath(
+  RRect rr, {
+  double? topGapLeft,
+  double? topGapRight,
+}) => _buildOpticalRRectPath(
+  rr,
+  topGapLeft: topGapLeft,
+  topGapRight: topGapRight,
+);
 
 double _defaultDpr() =>
     ui.PlatformDispatcher.instance.implicitView?.devicePixelRatio ?? 2.0;

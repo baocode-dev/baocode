@@ -337,11 +337,15 @@ class _RunningBorderPainter extends CustomPainter {
   _RRectAngleLut? _lut;
   ui.Shader? _baseSh;
   (double, int, int)? _baseKey;
+  Path? _basePath;
+  RRect? _basePathRr;
 
   void disposeShaders() {
     _disposeShader(_baseSh);
     _baseSh = null;
     _baseKey = null;
+    _basePath = null;
+    _basePathRr = null;
   }
 
   void _drawBaseRim(
@@ -365,7 +369,11 @@ class _RunningBorderPainter extends CustomPainter {
       if (_isUniformCircularRRect(rr)) {
         canvas.drawRRect(rr, _baseP);
       } else {
-        canvas.drawPath(_buildOpticalRRectPath(rr), _baseP);
+        if (_basePath == null || _basePathRr != rr) {
+          _basePathRr = rr;
+          _basePath = _buildOpticalRRectPath(rr);
+        }
+        canvas.drawPath(_basePath!, _baseP);
       }
     } finally {
       _baseP.shader = null;

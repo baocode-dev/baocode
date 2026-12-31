@@ -6475,35 +6475,168 @@ void main() {
       await _mountObsidianTheme(tester);
       final style = ThemeSurfaceStyle.obsidianIndigo;
 
-      // 1. addOpticalQuarterArc matches a 90° quarter-circle arcToPoint
-      //    reference closely across start, midpoint, and end tangents, and
+      // 1. addOpticalQuarterArc matches a 90° quarter-circle within 0.01px
+      //    radially, maintains C1 tangent collinearity across all 3 interior
+      //    segment joins (22.5°, 45°, 67.5°) and exact start/end tangents, and
       //    handles degenerate 0-radius corners cleanly.
-      final arcPath = Path()..moveTo(0, -16);
-      addOpticalQuarterArc(arcPath, 0, 0, 16, 16, -math.pi * 0.5, 16, 0);
-      final refArcPath = Path()
-        ..moveTo(0, -16)
-        ..arcToPoint(const Offset(16, 0), radius: const Radius.circular(16));
-      final metric = arcPath.computeMetrics().single;
-      final refMetric = refArcPath.computeMetrics().single;
-      expect(metric.length, closeTo(refMetric.length, 0.2));
-      for (var i = 0; i <= 16; i++) {
+      //    Sample at 100x scale so SkPathMeasure's fixed 0.5-unit flattening
+      //    error shrinks to <= 0.005px, exposing true Bézier curve accuracy.
+      const scale = 100.0;
+      const r = 16.0;
+      final scaledArc = Path()..moveTo(0, -r * scale);
+      addOpticalQuarterArc(
+        scaledArc,
+        0,
+        0,
+        r * scale,
+        r * scale,
+        -math.pi * 0.5,
+        r * scale,
+        0,
+      );
+      final metric = scaledArc.computeMetrics().single;
+      final idealLen = math.pi * 0.5 * r * scale;
+      expect((metric.length - idealLen).abs() / scale, lessThan(0.01));
+      for (var i = 0; i <= 32; i++) {
         final pos = metric
-            .getTangentForOffset(metric.length * (i / 16))!
+            .getTangentForOffset(metric.length * (i / 32))!
             .position;
-        expect(pos.distance, closeTo(16.0, 0.2));
+        expect(pos.distance / scale, closeTo(r, 0.01));
       }
       final startTan = metric.getTangentForOffset(0)!;
       final endTan = metric.getTangentForOffset(metric.length)!;
-      expect(startTan.position.dx, closeTo(0.0, 1e-4));
-      expect(startTan.position.dy, closeTo(-16.0, 1e-4));
-      expect(endTan.position.dx, closeTo(16.0, 1e-4));
-      expect(endTan.position.dy, closeTo(0.0, 1e-4));
+      expect(startTan.position.dx / scale, closeTo(0.0, 1e-4));
+      expect(startTan.position.dy / scale, closeTo(-r, 1e-4));
+      expect(startTan.vector.dx, closeTo(1.0, 0.01));
+      expect(startTan.vector.dy, closeTo(0.0, 0.01));
+      expect(endTan.position.dx / scale, closeTo(r, 1e-4));
+      expect(endTan.position.dy / scale, closeTo(0.0, 1e-4));
+      expect(endTan.vector.dx, closeTo(0.0, 0.01));
+      expect(endTan.vector.dy, closeTo(1.0, 0.01));
+      // C1 tangent collinearity at all three interior segment joins.
+      for (final k in [1, 2, 3]) {
+        final joinDist = metric.length * (k / 4.0);
+        final before = metric.getTangentForOffset(joinDist - 1.0)!.vector;
+        final after = metric.getTangentForOffset(joinDist + 1.0)!.vector;
+        final dot = before.dx * after.dx + before.dy * after.dy;
+        expect(dot, greaterThan(0.999));
+        final theta = -math.pi * 0.5 + k * (math.pi / 8.0);
+        final idealTx = -math.sin(theta);
+        final idealTy = math.cos(theta);
+        expect(before.dx * idealTx + before.dy * idealTy, greaterThan(0.999));
+        expect(after.dx * idealTx + after.dy * idealTy, greaterThan(0.999));
+      }
       final degPath = Path()..moveTo(0, 0);
       addOpticalQuarterArc(degPath, 0, 0, 0, 16, -math.pi * 0.5, 10, 16);
       expect(
         degPath.computeMetrics().single.length,
         closeTo(math.sqrt(10 * 10 + 16 * 16), 0.01),
       );
+
+      // 1b. Single-axis-zero elliptical radii (e.g. Radius.elliptical(10, 0) /
+      //     Radius.elliptical(0, 10)) degenerate cleanly to square corners
+      //     matching Skia SkRRect semantics — no diagonal slash across the card.
+      final singleZeroRr = RRect.fromLTRBAndCorners(
+        0,
+        0,
+        100,
+        60,
+        topLeft: const Radius.circular(12),
+        topRight: const Radius.elliptical(10, 0),
+        bottomRight: const Radius.elliptical(0, 10),
+        bottomLeft: const Radius.circular(12),
+      );
+      for (final (built, trOffset, brOffset) in [
+        (debugBuildOpticalRRectPath(singleZeroRr), 88.0, 148.0),
+        (
+          debugBuildOpticalRRectPath(
+            singleZeroRr,
+            topGapLeft: 20,
+            topGapRight: 50,
+          ),
+          50.0,
+          110.0,
+        ),
+      ]) {
+        final m = built.computeMetrics().single;
+        final trPos = m.getTangentForOffset(trOffset)!.position;
+        final brPos = m.getTangentForOffset(brOffset)!.position;
+        expect((trPos - const Offset(100, 0)).distance, lessThan(1e-4));
+        expect((brPos - const Offset(100, 60)).distance, lessThan(1e-4));
+        for (var i = 0; i <= 200; i++) {
+          final p = m.getTangentForOffset(m.length * (i / 200))!.position;
+          // In the top-right / bottom-right 10x10 quadrants, every point must
+          // lie strictly on the square boundary (no diagonal slash through
+          // the interior).
+          if (p.dx > 90 && p.dy < 10) {
+            expect(math.min((100 - p.dx).abs(), p.dy.abs()), lessThan(0.05));
+          }
+          if (p.dx > 90 && p.dy > 50) {
+            expect(
+              math.min((100 - p.dx).abs(), (60 - p.dy).abs()),
+              lessThan(0.05),
+            );
+          }
+        }
+      }
+
+      // Pixel-level confirmation: OpticalHoverRim with Radius.elliptical(10, 0)
+      // lights the exact square corner vertex with zero diagonal interior slash.
+      {
+        final shotKey = GlobalKey();
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: MediaQuery(
+              data: const MediaQueryData(devicePixelRatio: 1.0),
+              child: Center(
+                child: RepaintBoundary(
+                  key: shotKey,
+                  child: ColoredBox(
+                    color: const Color(0xFF000000),
+                    child: OpticalHoverRim(
+                      scale: SpecularScale.surface,
+                      isolateRepaints: false,
+                      borderRadius: const BorderRadius.only(
+                        topLeft: Radius.circular(14),
+                        topRight: Radius.elliptical(10, 0),
+                        bottomRight: Radius.elliptical(0, 10),
+                        bottomLeft: Radius.circular(14),
+                      ),
+                      showStaticRim: true,
+                      staticRimTopColor: const Color(0xFFFFFFFF),
+                      staticRimBottomColor: const Color(0xFFFFFFFF),
+                      child: const SizedBox(width: 120, height: 80),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final ro =
+            shotKey.currentContext!.findRenderObject()!
+                as RenderRepaintBoundary;
+        final img = await tester.runAsync(() => ro.toImage(pixelRatio: 1.0));
+        final bd = await tester.runAsync(
+          () => img!.toByteData(format: ui.ImageByteFormat.rawRgba),
+        );
+        final iw = img!.width;
+        img.dispose();
+        final px = bd!.buffer.asUint8List();
+        int luma(int x, int y) {
+          final i = (y * iw + x) * 4;
+          return math.max(px[i], math.max(px[i + 1], px[i + 2]));
+        }
+
+        // Exact square top-right (119, 0) and bottom-right (119, 79) vertices
+        // are lit; interior diagonal midpoints (115, 4) and (115, 75) stay 0.
+        expect(luma(119, 0), greaterThan(150));
+        expect(luma(119, 79), greaterThan(150));
+        expect(luma(115, 4), 0);
+        expect(luma(115, 75), 0);
+      }
 
       // 2. RenderOpticalBox path selection + pixel-level top-right corner
       //    continuity across gap/no-gap, uniform/asymmetric, hover/rest cards.
