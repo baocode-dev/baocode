@@ -41,6 +41,7 @@ class ProcessTreeSnapshot {
     this.rootIsolatedPgids = const {},
     this.posixCommands = const {},
     this.windowsCreationTimes = const {},
+    this.rootWindowsCreationTime,
   });
 
   final int rootPid;
@@ -64,6 +65,11 @@ class ProcessTreeSnapshot {
   /// On Windows, exact 100ns FILETIME creation timestamps of snapshotted
   /// descendants so follow-up cleanup never kills a reused PID.
   final Map<int, int> windowsCreationTimes;
+
+  /// On Windows, exact 100ns FILETIME creation timestamp of [rootPid] at
+  /// snapshot time so terminating the root itself always verifies identity on
+  /// the same Win32 handle.
+  final int? rootWindowsCreationTime;
 
   bool get isEmpty =>
       descendants.isEmpty &&
@@ -129,14 +135,61 @@ parseProcessTableWithCommands(String psOutput) {
 /// - Never includes `pgid <= 1` or `pgid == ownPgid` in any isolated group set.
 /// - Only marks a process group as isolated when `pgid == leaderPid` (proving
 ///   that process leads its own group rather than sharing BaoCode's group).
+/// - On Windows (when [windows] is true, defaulting to [Platform.isWindows],
+///   or whenever [creationTimeOf] is supplied), every BFS hop strictly requires
+///   a readable positive `creationTime` for both parent and child, plus
+///   `child.creationTime >= parent.creationTime` and
+///   `child.creationTime >= root.creationTime` (and `>= minCreationTime` when
+///   supplied). Any unreadable or older child is excluded AND never enqueued,
+///   preventing Windows dead-parent PID reuse (e.g. `smss.exe` -> `wininit.exe`
+///   -> `services.exe` -> `svchost.exe`) from ever entering `descendants`.
 ProcessTreePlan collectProcessTree(
   int rootPid,
   List<ProcessTableEntry> table, {
   int? ownPid,
   int? ownPgid,
   int? knownPgid,
+  bool? windows,
+  int? rootCreationTime,
+  int? minCreationTime,
+  int? Function(int pid)? creationTimeOf,
 }) {
+  const empty = (
+    descendants: <int>[],
+    childIsolatedPgids: <int>{},
+    rootIsolatedPgids: <int>{},
+  );
+  if (rootPid <= 1) return empty;
   final selfPid = ownPid ?? pid;
+  final enforceCreationTime =
+      (windows ?? Platform.isWindows) || creationTimeOf != null;
+  final creationTimeCache = <int, int?>{};
+  int? lookupCreationTime(int targetPid) {
+    if (creationTimeCache.containsKey(targetPid)) {
+      return creationTimeCache[targetPid];
+    }
+    int? value;
+    if (creationTimeOf != null) {
+      value = creationTimeOf(targetPid);
+    } else if (Platform.isWindows) {
+      value = windowsProcessIdentity(targetPid)?.creationTime;
+    }
+    creationTimeCache[targetPid] = value;
+    return value;
+  }
+
+  int? resolvedRootTime;
+  if (enforceCreationTime) {
+    resolvedRootTime = rootCreationTime ?? lookupCreationTime(rootPid);
+    if (resolvedRootTime == null || resolvedRootTime <= 0) {
+      return empty;
+    }
+    if (minCreationTime != null && resolvedRootTime < minCreationTime) {
+      return empty;
+    }
+    creationTimeCache[rootPid] = resolvedRootTime;
+  }
+
   final byPid = <int, ProcessTableEntry>{};
   final childrenByParent = <int, List<int>>{};
   for (final entry in table) {
@@ -153,7 +206,23 @@ ProcessTreePlan collectProcessTree(
     final current = queue[head++];
     final children = childrenByParent[current];
     if (children == null) continue;
+    final parentTime = enforceCreationTime ? creationTimeCache[current] : null;
     for (final child in children) {
+      if (visited.contains(child)) continue;
+      if (enforceCreationTime) {
+        final childTime = lookupCreationTime(child);
+        if (childTime == null ||
+            childTime <= 0 ||
+            parentTime == null ||
+            childTime < parentTime ||
+            childTime < resolvedRootTime! ||
+            (minCreationTime != null && childTime < minCreationTime)) {
+          // Mark visited so another edge cannot re-query or traverse through
+          // an unverified or older process.
+          visited.add(child);
+          continue;
+        }
+      }
       if (visited.add(child)) {
         descendants.add(child);
         queue.add(child);
@@ -575,33 +644,185 @@ bool windowsIsProcessAlive(int targetPid) {
   return _Win32.instance?.isProcessAlive(targetPid) ?? false;
 }
 
-/// Terminates Windows process [targetPid] via `TerminateProcess`. Never
-/// terminates PIDs `<= 1` or the current process.
-bool windowsTerminatePid(int targetPid) {
-  if (!Platform.isWindows || targetPid <= 1 || targetPid == pid) return false;
-  return _Win32.instance?.terminatePid(targetPid) ?? false;
+const Set<String> _windowsProtectedProcessNames = {
+  'csrss.exe',
+  'wininit.exe',
+  'services.exe',
+  'lsass.exe',
+  'smss.exe',
+  'winlogon.exe',
+  'svchost.exe',
+  'sihost.exe',
+  'dwm.exe',
+  'fontdrvhost.exe',
+  'system',
+};
+
+/// Whether [executablePath] names a critical Windows system process that
+/// BaoCode must never terminate.
+bool isProtectedWindowsProcessName(String executablePath) {
+  final trimmed = executablePath.trim();
+  if (trimmed.isEmpty) return false;
+  final sep = trimmed.lastIndexOf(RegExp(r'[\\/]'));
+  final base = (sep >= 0 ? trimmed.substring(sep + 1) : trimmed).toLowerCase();
+  return _windowsProtectedProcessNames.contains(base);
+}
+
+void _logWindowsTerminateBlocked(
+  String message, {
+  void Function(String message)? onBlocked,
+}) {
+  if (onBlocked != null) {
+    onBlocked(message);
+    return;
+  }
+  try {
+    stderr.writeln('[process_tree] refused to terminate $message');
+  } on Object {
+    // stderr may be closed during shutdown.
+  }
+}
+
+/// Evaluates the triple same-handle Windows termination guard before calling
+/// [terminateHandle]:
+/// 1. [expectedCreationTime] must be provided (`> 0`) and equal
+///    [liveCreationTime] read from the same handle.
+/// 2. [isCritical] must be explicitly `false` (`IsProcessCritical` returned
+///    non-critical; `true` or `null`/API failure conservatively refuses).
+/// 3. [executable] read from the same handle must not match a core Windows
+///    system process name.
+bool evaluateWindowsTerminateGuard({
+  required int targetPid,
+  required int? expectedCreationTime,
+  required int? liveCreationTime,
+  required bool? isCritical,
+  required String executable,
+  required bool Function() terminateHandle,
+  void Function(String message)? onBlocked,
+}) {
+  if (targetPid <= 1 || targetPid == pid) return false;
+  if (expectedCreationTime == null || expectedCreationTime <= 0) {
+    _logWindowsTerminateBlocked(
+      'PID $targetPid: missing expectedCreationTime',
+      onBlocked: onBlocked,
+    );
+    return false;
+  }
+  if (liveCreationTime == null || liveCreationTime != expectedCreationTime) {
+    _logWindowsTerminateBlocked(
+      'PID $targetPid: creationTime mismatch '
+      '(expected=$expectedCreationTime, live=$liveCreationTime)',
+      onBlocked: onBlocked,
+    );
+    return false;
+  }
+  if (isCritical == true) {
+    _logWindowsTerminateBlocked(
+      'PID $targetPid ($executable): IsProcessCritical == true',
+      onBlocked: onBlocked,
+    );
+    return false;
+  }
+  if (isCritical == null) {
+    _logWindowsTerminateBlocked(
+      'PID $targetPid ($executable): IsProcessCritical check failed',
+      onBlocked: onBlocked,
+    );
+    return false;
+  }
+  if (isProtectedWindowsProcessName(executable)) {
+    _logWindowsTerminateBlocked(
+      'PID $targetPid ($executable): protected Windows system process',
+      onBlocked: onBlocked,
+    );
+    return false;
+  }
+  return terminateHandle();
+}
+
+/// Terminates Windows process [targetPid] via `TerminateProcess` only after
+/// verifying [expectedCreationTime], `IsProcessCritical`, and the executable
+/// image name on the same Win32 handle. Never terminates PIDs `<= 1`, the
+/// current process, or calls with a missing/invalid [expectedCreationTime].
+bool windowsTerminatePid(
+  int targetPid, {
+  int? expectedCreationTime,
+  void Function(String message)? onBlocked,
+}) {
+  if (targetPid <= 1 || targetPid == pid) return false;
+  if (expectedCreationTime == null || expectedCreationTime <= 0) {
+    _logWindowsTerminateBlocked(
+      'PID $targetPid: missing expectedCreationTime',
+      onBlocked: onBlocked,
+    );
+    return false;
+  }
+  if (!Platform.isWindows) return false;
+  return _Win32.instance?.terminatePid(
+        targetPid,
+        expectedCreationTime: expectedCreationTime,
+        onBlocked: onBlocked,
+      ) ??
+      false;
 }
 
 /// Captures a synchronous [ProcessTreeSnapshot] for [targetPid] on the current
 /// platform.
-ProcessTreeSnapshot snapshotProcessTreeSync(int targetPid, {int? knownPgid}) {
+///
+/// On Windows (when [windows] is true, defaulting to [Platform.isWindows]):
+/// - Fails closed with an empty snapshot if live [targetPid]'s `creationTime`
+///   cannot be queried, or if [expectedCreationTime] is supplied and does not
+///   match the live root process's `creationTime`.
+/// - Enforces monotonic `creationTime` on every BFS hop so dead-parent PID
+///   reuse can never sweep unrelated system trees into `descendants`.
+ProcessTreeSnapshot snapshotProcessTreeSync(
+  int targetPid, {
+  int? knownPgid,
+  int? expectedCreationTime,
+  bool? windows,
+  List<ProcessTableEntry> Function()? windowsListRelations,
+  WindowsProcessIdentity? Function(int pid)? windowsIdentityOf,
+}) {
   if (targetPid <= 1 || targetPid == pid) {
     return ProcessTreeSnapshot(rootPid: targetPid);
   }
-  if (Platform.isWindows) {
-    final table = windowsListProcessRelations();
-    final plan = collectProcessTree(targetPid, table);
-    final creationTimes = <int, int>{};
-    for (final descPid in plan.descendants) {
-      final identity = windowsProcessIdentity(descPid);
-      if (identity != null) {
-        creationTimes[descPid] = identity.creationTime;
-      }
+  if (windows ?? Platform.isWindows) {
+    final lookupIdentity = windowsIdentityOf ?? windowsProcessIdentity;
+    final listRelations = windowsListRelations ?? windowsListProcessRelations;
+    final rootIdentity = lookupIdentity(targetPid);
+    if (rootIdentity == null || rootIdentity.creationTime <= 0) {
+      return ProcessTreeSnapshot(rootPid: targetPid);
     }
+    if (expectedCreationTime != null &&
+        rootIdentity.creationTime != expectedCreationTime) {
+      return ProcessTreeSnapshot(rootPid: targetPid);
+    }
+    final table = listRelations();
+    final identities = <int, WindowsProcessIdentity?>{targetPid: rootIdentity};
+    final plan = collectProcessTree(
+      targetPid,
+      table,
+      windows: true,
+      rootCreationTime: rootIdentity.creationTime,
+      creationTimeOf: (entryPid) {
+        if (identities.containsKey(entryPid)) {
+          return identities[entryPid]?.creationTime;
+        }
+        final identity = lookupIdentity(entryPid);
+        identities[entryPid] = identity;
+        return identity?.creationTime;
+      },
+    );
+    final creationTimes = <int, int>{
+      for (final descPid in plan.descendants)
+        if (identities[descPid] case final identity?)
+          descPid: identity.creationTime,
+    };
     return ProcessTreeSnapshot(
       rootPid: targetPid,
       descendants: plan.descendants,
       windowsCreationTimes: creationTimes,
+      rootWindowsCreationTime: rootIdentity.creationTime,
     );
   }
   try {
@@ -650,11 +871,12 @@ ProcessTreeSnapshot snapshotProcessTreeSync(int targetPid, {int? knownPgid}) {
 }
 
 /// Checks [snapshot] on Windows and terminates any descendant that is still
-/// running with the exact same `creationTime` recorded in the snapshot.
+/// running with the exact same `creationTime` recorded in the snapshot, in
+/// reverse breadth-first order (leaves before parents).
 void reapWindowsSnapshotSurvivors(
   ProcessTreeSnapshot snapshot, {
   WindowsProcessIdentity? Function(int pid)? identityOf,
-  bool Function(int pid)? terminate,
+  bool Function(int pid, {int? expectedCreationTime})? terminate,
 }) {
   final useRealWin32 = identityOf == null && terminate == null;
   if ((useRealWin32 && !Platform.isWindows) || snapshot.descendants.isEmpty) {
@@ -666,10 +888,16 @@ void reapWindowsSnapshotSurvivors(
     final descPid = snapshot.descendants[i];
     if (descPid <= 1 || descPid == pid) continue;
     final expectedTime = snapshot.windowsCreationTimes[descPid];
-    if (expectedTime == null) continue;
+    if (expectedTime == null || expectedTime <= 0) continue;
     final live = lookup(descPid);
     if (live != null && live.creationTime == expectedTime) {
-      kill(descPid);
+      if (isProtectedWindowsProcessName(live.executable)) {
+        _logWindowsTerminateBlocked(
+          'PID $descPid (${live.executable}): protected Windows system process',
+        );
+        continue;
+      }
+      kill(descPid, expectedCreationTime: expectedTime);
     }
   }
 }
@@ -903,6 +1131,7 @@ final class _Win32 {
             Int32 Function(IntPtr, Uint32, Pointer<Uint16>, Pointer<Uint32>),
             int Function(int, int, Pointer<Uint16>, Pointer<Uint32>)
           >('QueryFullProcessImageNameW', isLeaf: true),
+      _isProcessCritical = _lookupIsProcessCritical(kernel32),
       _createToolhelp32Snapshot = kernel32
           .lookupFunction<
             IntPtr Function(Uint32, Uint32),
@@ -953,6 +1182,19 @@ final class _Win32 {
     return _cached;
   }
 
+  static int Function(int, Pointer<Int32>)? _lookupIsProcessCritical(
+    DynamicLibrary kernel32,
+  ) {
+    try {
+      return kernel32.lookupFunction<
+        Int32 Function(IntPtr, Pointer<Int32>),
+        int Function(int, Pointer<Int32>)
+      >('IsProcessCritical', isLeaf: true);
+    } on Object {
+      return null;
+    }
+  }
+
   final int Function() _getProcessHeap;
   final Pointer<Void> Function(int, int, int) _heapAlloc;
   final int Function(int, int, Pointer<Void>) _heapFree;
@@ -971,6 +1213,7 @@ final class _Win32 {
   _getProcessTimes;
   final int Function(int, int, Pointer<Uint16>, Pointer<Uint32>)
   _queryFullProcessImageNameW;
+  final int Function(int, Pointer<Int32>)? _isProcessCritical;
   final int Function(int, int) _createToolhelp32Snapshot;
   final int Function(int, Pointer<_ProcessEntry32W>) _process32FirstW;
   final int Function(int, Pointer<_ProcessEntry32W>) _process32NextW;
@@ -1195,12 +1438,97 @@ final class _Win32 {
     }
   }
 
-  bool terminatePid(int targetPid) {
-    final handle = _openProcess(_processTerminate, 0, targetPid);
+  bool terminatePid(
+    int targetPid, {
+    required int expectedCreationTime,
+    void Function(String message)? onBlocked,
+  }) {
+    // Open a single handle with both PROCESS_TERMINATE and
+    // PROCESS_QUERY_LIMITED_INFORMATION so creationTime, IsProcessCritical, and
+    // executable name checks apply to the exact kernel object we terminate.
+    final handle = _openProcess(
+      _processTerminate | _processQueryLimitedInformation,
+      0,
+      targetPid,
+    );
     if (handle == 0) return false;
+    final heap = _getProcessHeap();
+    final codePtr = _heapAlloc(
+      heap,
+      _heapZeroMemory,
+      sizeOf<Uint32>(),
+    ).cast<Uint32>();
+    final times = _heapAlloc(
+      heap,
+      _heapZeroMemory,
+      4 * sizeOf<_FileTime>(),
+    ).cast<_FileTime>();
+    final criticalPtr = _heapAlloc(
+      heap,
+      _heapZeroMemory,
+      sizeOf<Int32>(),
+    ).cast<Int32>();
+    const maxChars = 4096;
+    final nameBuf = _heapAlloc(
+      heap,
+      _heapZeroMemory,
+      maxChars * sizeOf<Uint16>(),
+    ).cast<Uint16>();
+    final sizePtr = _heapAlloc(
+      heap,
+      _heapZeroMemory,
+      sizeOf<Uint32>(),
+    ).cast<Uint32>();
     try {
-      return _terminateProcess(handle, 1) != 0;
+      if (codePtr == nullptr ||
+          times == nullptr ||
+          criticalPtr == nullptr ||
+          nameBuf == nullptr ||
+          sizePtr == nullptr) {
+        return false;
+      }
+      if (_getExitCodeProcess(handle, codePtr) == 0 ||
+          codePtr.value != _stillActive) {
+        return false;
+      }
+      if (_getProcessTimes(handle, times, times + 1, times + 2, times + 3) ==
+          0) {
+        return false;
+      }
+      final liveCreationTime = times.ref.value;
+      bool? isCritical;
+      if (_isProcessCritical != null) {
+        isCritical = _isProcessCritical(handle, criticalPtr) == 0
+            ? null
+            : criticalPtr.value != 0;
+      } else {
+        // Pre-Windows 8.1 lacks IsProcessCritical; fall back to exact
+        // creationTime verification and the protected system process list.
+        isCritical = false;
+      }
+      sizePtr.value = maxChars;
+      var executable = '';
+      if (_queryFullProcessImageNameW(handle, 0, nameBuf, sizePtr) != 0) {
+        final len = sizePtr.value;
+        if (len > 0 && len < maxChars) {
+          executable = String.fromCharCodes(nameBuf.asTypedList(len));
+        }
+      }
+      return evaluateWindowsTerminateGuard(
+        targetPid: targetPid,
+        expectedCreationTime: expectedCreationTime,
+        liveCreationTime: liveCreationTime,
+        isCritical: isCritical,
+        executable: executable,
+        terminateHandle: () => _terminateProcess(handle, 1) != 0,
+        onBlocked: onBlocked,
+      );
     } finally {
+      if (codePtr != nullptr) _heapFree(heap, 0, codePtr.cast());
+      if (times != nullptr) _heapFree(heap, 0, times.cast());
+      if (criticalPtr != nullptr) _heapFree(heap, 0, criticalPtr.cast());
+      if (nameBuf != nullptr) _heapFree(heap, 0, nameBuf.cast());
+      if (sizePtr != nullptr) _heapFree(heap, 0, sizePtr.cast());
       _closeHandle(handle);
     }
   }

@@ -76,7 +76,11 @@ Future<IdeGitOutput> _runGit(
       environment: _gitEnvironment,
     );
     final childJob = WindowsChildJob.attach(process.pid);
+    int? creationTime;
     if (childJob == null) {
+      creationTime = Platform.isWindows
+          ? windowsProcessIdentity(process.pid)?.creationTime
+          : null;
       trackManagedChildProcess(process.pid);
     }
     try {
@@ -92,7 +96,12 @@ Future<IdeGitOutput> _runGit(
         exitCode = await process.exitCode.timeout(const Duration(seconds: 60));
       } on TimeoutException {
         if (!(childJob?.terminateAndClose() ?? false)) {
-          killProcessTree(process.pid, ProcessSignal.sigkill);
+          killProcessTree(
+            process.pid,
+            ProcessSignal.sigkill,
+            null,
+            creationTime,
+          );
         }
         unawaited(reading.catchError((Object _) => const <void>[]));
         rethrow;
@@ -145,7 +154,11 @@ Future<IdeGitOutput> _runWith(
     environment: {..._gitEnvironment, ...?environment},
   );
   final childJob = WindowsChildJob.attach(process.pid);
+  int? creationTime;
   if (childJob == null) {
+    creationTime = Platform.isWindows
+        ? windowsProcessIdentity(process.pid)?.creationTime
+        : null;
     trackManagedChildProcess(process.pid);
   }
   try {
@@ -163,7 +176,7 @@ Future<IdeGitOutput> _runWith(
       return IdeGitOutput(exitCode, await stdout, await stderr);
     } on TimeoutException {
       if (!(childJob?.terminateAndClose() ?? false)) {
-        killProcessTree(process.pid, ProcessSignal.sigkill);
+        killProcessTree(process.pid, ProcessSignal.sigkill, null, creationTime);
       }
       unawaited(stdout.catchError((Object _) => ''));
       unawaited(stderr.catchError((Object _) => ''));
@@ -188,7 +201,11 @@ Future<IdeGitOutput> _runLimited(
     environment: _gitEnvironment,
   );
   final childJob = WindowsChildJob.attach(process.pid);
+  int? creationTime;
   if (childJob == null) {
+    creationTime = Platform.isWindows
+        ? windowsProcessIdentity(process.pid)?.creationTime
+        : null;
     trackManagedChildProcess(process.pid);
   }
   try {
@@ -212,7 +229,12 @@ Future<IdeGitOutput> _runLimited(
             stdout.add(chunk);
             unawaited(reading.cancel());
             if (!(childJob?.terminateAndClose() ?? false)) {
-              killProcessTree(process.pid);
+              killProcessTree(
+                process.pid,
+                ProcessSignal.sigterm,
+                null,
+                creationTime,
+              );
             }
             more.complete(true);
             return;
@@ -250,7 +272,7 @@ Future<IdeGitOutput> _runLimited(
       );
     } on TimeoutException {
       if (!(childJob?.terminateAndClose() ?? false)) {
-        killProcessTree(process.pid, ProcessSignal.sigkill);
+        killProcessTree(process.pid, ProcessSignal.sigkill, null, creationTime);
       }
       unawaited(reading.cancel());
       unawaited(errors.catchError((Object _) {}));

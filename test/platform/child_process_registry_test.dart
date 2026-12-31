@@ -377,5 +377,74 @@ void main() {
         },
       ]);
     });
+
+    test(
+      'refuses legacy Windows entries missing creationTime even when path '
+      'or recognizes matches, and forwards creationTime to signalWindows',
+      () async {
+        file.writeAsStringSync(
+          jsonEncode([
+            // Missing creationTime completely.
+            {
+              'pid': 201,
+              'parent': 800,
+              'command': r'C:\Program Files\nodejs\node.exe',
+            },
+            // Explicit null creationTime.
+            {
+              'pid': 202,
+              'parent': 800,
+              'command': r'C:\Program Files\nodejs\node.exe',
+              'creationTime': null,
+            },
+            // Zero creationTime.
+            {
+              'pid': 203,
+              'parent': 800,
+              'command': r'C:\Program Files\nodejs\node.exe',
+              'creationTime': 0,
+            },
+            // Valid entry -> reaped via signalWindows with exact creationTime.
+            {
+              'pid': 204,
+              'parent': 800,
+              'command': r'C:\Program Files\nodejs\node.exe',
+              'creationTime': 133000000000000204,
+            },
+          ]),
+        );
+
+        final lookedUp = <int>[];
+        final signaledWithTime = <(int, int?)>[];
+        final legacySignaled = <int>[];
+        final winRegistry = ChildProcessRegistry(
+          file: file,
+          ownPid: 900,
+          isWindows: true,
+          recognizes: (_) => true,
+          windowsLookup: (targetPid) async {
+            lookedUp.add(targetPid);
+            return (
+              pid: targetPid,
+              creationTime: 133000000000000204,
+              executable: r'C:\Program Files\nodejs\node.exe',
+            );
+          },
+          signal: (targetPid) {
+            legacySignaled.add(targetPid);
+            return true;
+          },
+          signalWindows: (targetPid, {creationTime, exited}) {
+            signaledWithTime.add((targetPid, creationTime));
+            return true;
+          },
+        );
+
+        await winRegistry.reaped;
+        expect(lookedUp, [204]);
+        expect(legacySignaled, isEmpty);
+        expect(signaledWithTime, [(204, 133000000000000204)]);
+      },
+    );
   });
 }

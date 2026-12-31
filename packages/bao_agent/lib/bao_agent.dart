@@ -89,6 +89,8 @@ export 'src/util/processes.dart'
         WindowsProcessIdentity,
         caseFoldedEnvironment,
         collectProcessTree,
+        evaluateWindowsTerminateGuard,
+        isProtectedWindowsProcessName,
         killTree,
         parsePosixEtimeSeconds,
         parseProcessTable,

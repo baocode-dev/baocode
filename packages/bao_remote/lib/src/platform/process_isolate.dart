@@ -203,7 +203,13 @@ Future<ProcessResult> _runCommand(
         exitCode = await process.exitCode.timeout(timeout);
       } on TimeoutException {
         if (!(childJob?.terminateAndClose() ?? false)) {
-          unawaited(killTree(process.pid, force: true));
+          unawaited(
+            killTree(
+              process.pid,
+              force: true,
+              exited: process.exitCode.then<void>((_) {}),
+            ),
+          );
         }
         unawaited(stdoutDone.future.catchError((Object _) {}));
         unawaited(stderrDone.future.catchError((Object _) {}));
@@ -279,7 +285,13 @@ Future<ProcessRun> _run(
       timeout,
       onTimeout: () {
         if (!(childJob?.terminateAndClose() ?? false)) {
-          unawaited(killTree(process.pid, force: true));
+          unawaited(
+            killTree(
+              process.pid,
+              force: true,
+              exited: process.exitCode.then<void>((_) {}),
+            ),
+          );
         }
         return -1;
       },

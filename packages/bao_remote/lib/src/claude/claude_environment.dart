@@ -126,7 +126,13 @@ abstract final class ClaudeEnvironment {
       return environment.containsKey('PATH') ? environment : null;
     } on Object {
       if (process != null) {
-        killProcessTree(process.pid, ProcessSignal.sigkill);
+        unawaited(
+          stopProcessTree(
+            process.pid,
+            exited: process.exitCode.then<void>((_) {}),
+            force: true,
+          ),
+        );
       }
       return null;
     }

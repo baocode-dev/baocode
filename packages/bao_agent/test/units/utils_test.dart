@@ -672,10 +672,10 @@ void main() {
   }, skip: Platform.isWindows);
 
   group('killTree Windows exit-timing guards', () {
-    test('completed exited future skips snapshot and taskkill on Windows '
+    test('completed exited future skips snapshot and terminate on Windows '
         'when no initialSnapshot is provided', () async {
       var snapshotCalled = false;
-      var taskkillCalled = false;
+      var terminateCalled = false;
       var reapCalled = false;
 
       await killTree(
@@ -686,8 +686,9 @@ void main() {
           snapshotCalled = true;
           return ProcessTreeSnapshot(rootPid: targetPid);
         },
-        windowsTaskkill: (_) async {
-          taskkillCalled = true;
+        windowsTerminate: (_, {expectedCreationTime}) {
+          terminateCalled = true;
+          return true;
         },
         windowsReapSurvivors: (_) {
           reapCalled = true;
@@ -695,16 +696,16 @@ void main() {
       );
 
       expect(snapshotCalled, isFalse);
-      expect(taskkillCalled, isFalse);
+      expect(terminateCalled, isFalse);
       expect(reapCalled, isFalse);
     });
 
     test(
       'chained completed exited future with pre-exit initialSnapshot skips '
-      'snapshot/taskkill and reaps only matching snapshot survivors',
+      'snapshot/root terminate and reaps only matching snapshot survivors',
       () async {
         var snapshotCalled = false;
-        var taskkillCalled = false;
+        var rootTerminateCalled = false;
         final reaped = <ProcessTreeSnapshot>[];
         final terminated = <int>[];
 
@@ -712,6 +713,7 @@ void main() {
           rootPid: 5000,
           descendants: const [5001, 5002, 5003],
           windowsCreationTimes: const {5001: 111, 5002: 222, 5003: 333},
+          rootWindowsCreationTime: 100,
         );
         // Simulates `process.exitCode.then<void>((_) {})` where the underlying
         // exitCode is already resolved (requiring >1 microtask turn).
@@ -726,8 +728,9 @@ void main() {
             snapshotCalled = true;
             return ProcessTreeSnapshot(rootPid: targetPid);
           },
-          windowsTaskkill: (_) async {
-            taskkillCalled = true;
+          windowsTerminate: (_, {expectedCreationTime}) {
+            rootTerminateCalled = true;
+            return true;
           },
           windowsReapSurvivors: (snapshot) {
             reaped.add(snapshot);
@@ -749,7 +752,8 @@ void main() {
                 // 5003 already exited -> must skip.
                 _ => null,
               },
-              terminate: (targetPid) {
+              terminate: (targetPid, {expectedCreationTime}) {
+                expect(expectedCreationTime, 111);
                 terminated.add(targetPid);
                 return true;
               },
@@ -758,20 +762,21 @@ void main() {
         );
 
         expect(snapshotCalled, isFalse);
-        expect(taskkillCalled, isFalse);
+        expect(rootTerminateCalled, isFalse);
         expect(reaped, [same(preExitSnapshot)]);
         expect(terminated, [5001]);
       },
     );
 
-    test('running process (pending exited future) snapshots, runs taskkill, '
-        'and reaps survivors in order on Windows', () async {
+    test('running process (pending exited future) snapshots, reaps survivors, '
+        'and terminates root with verified creationTime on Windows', () async {
       final events = <String>[];
       final pending = Completer<void>();
       final captured = ProcessTreeSnapshot(
         rootPid: 6000,
         descendants: const [6001],
         windowsCreationTimes: const {6001: 777},
+        rootWindowsCreationTime: 700,
       );
 
       await killTree(
@@ -782,15 +787,40 @@ void main() {
           events.add('snapshot:$targetPid');
           return captured;
         },
-        windowsTaskkill: (targetPid) async {
-          events.add('taskkill:$targetPid');
-        },
         windowsReapSurvivors: (snapshot) {
           events.add('reap:${snapshot.descendants.join(",")}');
         },
+        windowsTerminate: (targetPid, {expectedCreationTime}) {
+          events.add('terminate:$targetPid@$expectedCreationTime');
+          return true;
+        },
       );
 
-      expect(events, ['snapshot:6000', 'taskkill:6000', 'reap:6001']);
+      expect(events, ['snapshot:6000', 'reap:6001', 'terminate:6000@700']);
+
+      // Without a verified root creationTime, root termination fails closed.
+      final unverifiedEvents = <String>[];
+      await killTree(
+        6002,
+        windows: true,
+        exited: pending.future,
+        windowsSnapshot: (targetPid) {
+          unverifiedEvents.add('snapshot:$targetPid');
+          return ProcessTreeSnapshot(
+            rootPid: targetPid,
+            descendants: const [6003],
+            windowsCreationTimes: const {6003: 888},
+          );
+        },
+        windowsReapSurvivors: (snapshot) {
+          unverifiedEvents.add('reap:${snapshot.descendants.join(",")}');
+        },
+        windowsTerminate: (targetPid, {expectedCreationTime}) {
+          unverifiedEvents.add('terminate:$targetPid@$expectedCreationTime');
+          return true;
+        },
+      );
+      expect(unverifiedEvents, ['snapshot:6002', 'reap:6003']);
     });
 
     test('WindowsChildJob terminateAndClose and close are idempotent and '
@@ -854,30 +884,36 @@ void main() {
           windows: true,
           exited: pending.future,
           childJob: jobOk,
-          windowsIsAlive: (_) => false,
+          initialSnapshot: const ProcessTreeSnapshot(
+            rootPid: 8000,
+            descendants: [8001],
+            windowsCreationTimes: {8001: 555},
+            rootWindowsCreationTime: 500,
+          ),
+          windowsIsAlive: (_) => true,
           windowsSnapshot: (pid) {
             events.add('snapshot:$pid');
             return ProcessTreeSnapshot(
               rootPid: pid,
               descendants: const [8001],
               windowsCreationTimes: const {8001: 555},
+              rootWindowsCreationTime: 500,
             );
           },
-          windowsTaskkill: (pid) async => events.add('taskkill:$pid'),
           windowsReapSurvivors: (snap) =>
               events.add('reap:${snap.descendants.join(",")}'),
+          windowsTerminate: (pid, {expectedCreationTime}) {
+            events.add('terminate:$pid@$expectedCreationTime');
+            return true;
+          },
         );
 
-        // Job terminated atomically and process is dead -> taskkill skipped,
-        // snapshot survivor sweep still runs.
-        expect(events, [
-          'snapshot:8000',
-          'job-terminate:303',
-          'job-close:303',
-          'reap:8001',
-        ]);
+        // Job terminated atomically -> skip snapshot, survivor sweep, and
+        // root/descendant terminate calls completely.
+        expect(events, ['job-terminate:303', 'job-close:303']);
 
-        // When job termination fails (or process stays alive), fallback runs.
+        // When job termination fails, fall back to snapshot + verified reap +
+        // verified root termination.
         final fallbackEvents = <String>[];
         final jobFail = WindowsChildJob.forTest(
           rootPid: 8100,
@@ -897,25 +933,34 @@ void main() {
           windowsIsAlive: (_) => true,
           windowsSnapshot: (pid) {
             fallbackEvents.add('snapshot:$pid');
-            return ProcessTreeSnapshot(rootPid: pid);
+            return ProcessTreeSnapshot(
+              rootPid: pid,
+              descendants: const [8101],
+              windowsCreationTimes: const {8101: 601},
+              rootWindowsCreationTime: 600,
+            );
           },
-          windowsTaskkill: (pid) async => fallbackEvents.add('taskkill:$pid'),
-          windowsReapSurvivors: (_) => fallbackEvents.add('reap'),
+          windowsReapSurvivors: (snap) =>
+              fallbackEvents.add('reap:${snap.descendants.join(",")}'),
+          windowsTerminate: (pid, {expectedCreationTime}) {
+            fallbackEvents.add('terminate:$pid@$expectedCreationTime');
+            return true;
+          },
         );
 
         expect(fallbackEvents, [
-          'snapshot:8100',
           'job-terminate:404',
           'job-close:404',
-          'taskkill:8100',
-          'reap',
+          'snapshot:8100',
+          'reap:8101',
+          'terminate:8100@600',
         ]);
 
         // When `exited` resolves asynchronously shortly after
-        // TerminateJobObject (within the 150ms grace window), skip BOTH
-        // windowsIsAlive and taskkill.
+        // TerminateJobObject (within the 150ms grace window), skip snapshot,
+        // reap, windowsIsAlive, and terminate.
         var aliveProbed = false;
-        var taskkillRan = false;
+        var terminateRan = false;
         final asyncExit = Completer<void>();
         final jobAsync = WindowsChildJob.forTest(
           rootPid: 8200,
@@ -939,11 +984,14 @@ void main() {
             return true;
           },
           windowsSnapshot: (pid) => ProcessTreeSnapshot(rootPid: pid),
-          windowsTaskkill: (_) async => taskkillRan = true,
-          windowsReapSurvivors: (_) {},
+          windowsReapSurvivors: (_) => terminateRan = true,
+          windowsTerminate: (_, {expectedCreationTime}) {
+            terminateRan = true;
+            return true;
+          },
         );
         expect(aliveProbed, isFalse);
-        expect(taskkillRan, isFalse);
+        expect(terminateRan, isFalse);
 
         // Invalid PID early-return still terminates & closes the child job.
         var invalidClosed = false;
@@ -957,6 +1005,270 @@ void main() {
         expect(invalidClosed, isTrue);
       },
     );
+
+    test('killTree completed exited future never calls windowsSnapshot '
+        'or windowsTerminate', () async {
+      var snapshotCalled = false;
+      var terminateCalled = false;
+      var reapCalled = false;
+
+      await killTree(
+        42424,
+        windows: true,
+        exited: Future<void>.value(),
+        windowsSnapshot: (targetPid) {
+          snapshotCalled = true;
+          return ProcessTreeSnapshot(rootPid: targetPid);
+        },
+        windowsReapSurvivors: (_) => reapCalled = true,
+        windowsTerminate: (_, {expectedCreationTime}) {
+          terminateCalled = true;
+          return true;
+        },
+      );
+
+      expect(snapshotCalled, isFalse);
+      expect(terminateCalled, isFalse);
+      expect(reapCalled, isFalse);
+    });
+
+    test('#2009 regression: snapshotProcessTreeSync & collectProcessTree '
+        'enforce monotonic creationTime and stop dead-parent smss.exe -> '
+        'wininit -> services -> svchost traversal', () {
+      const table = <ProcessTableEntry>[
+        (pid: 600, ppid: 4, pgid: 0), // child reusing exited smss.exe PID
+        (pid: 700, ppid: 600, pgid: 0), // wininit.exe (boot time)
+        (pid: 1440, ppid: 700, pgid: 0), // services.exe (boot time)
+        (pid: 4404, ppid: 1440, pgid: 0), // svchost.exe (boot time)
+        (pid: 5555, ppid: 4404, pgid: 0), // sihost.exe (boot time)
+        (pid: 25000, ppid: 600, pgid: 0), // real node.exe child
+        (pid: 25001, ppid: 25000, pgid: 0), // real mcp.exe grandchild
+        (pid: 25002, ppid: 25000, pgid: 0), // ACCESS_DENIED child
+        (pid: 25003, ppid: 25002, pgid: 0), // descendant of inaccessible child
+        (pid: 25004, ppid: 25001, pgid: 0), // older than parent 25001
+        (pid: 25005, ppid: 25004, pgid: 0), // child of non-monotonic 25004
+      ];
+      final identities = <int, WindowsProcessIdentity>{
+        600: (pid: 600, creationTime: 10000, executable: r'C:\app\child.exe'),
+        700: (
+          pid: 700,
+          creationTime: 100,
+          executable: r'C:\Windows\System32\wininit.exe',
+        ),
+        1440: (
+          pid: 1440,
+          creationTime: 110,
+          executable: r'C:\Windows\System32\services.exe',
+        ),
+        4404: (
+          pid: 4404,
+          creationTime: 120,
+          executable: r'C:\Windows\System32\svchost.exe',
+        ),
+        5555: (
+          pid: 5555,
+          creationTime: 130,
+          executable: r'C:\Windows\System32\sihost.exe',
+        ),
+        25000: (
+          pid: 25000,
+          creationTime: 10005,
+          executable: r'C:\node\node.exe',
+        ),
+        25001: (
+          pid: 25001,
+          creationTime: 10010,
+          executable: r'C:\node\mcp.exe',
+        ),
+        25003: (
+          pid: 25003,
+          creationTime: 10020,
+          executable: r'C:\node\hidden.exe',
+        ),
+        25004: (
+          pid: 25004,
+          creationTime: 10008,
+          executable: r'C:\other\older.exe',
+        ),
+        25005: (
+          pid: 25005,
+          creationTime: 10050,
+          executable: r'C:\other\child.exe',
+        ),
+      };
+      final queried = <int>[];
+      final snapshot = snapshotProcessTreeSync(
+        600,
+        windows: true,
+        expectedCreationTime: 10000,
+        windowsListRelations: () => table,
+        windowsIdentityOf: (targetPid) {
+          queried.add(targetPid);
+          return identities[targetPid];
+        },
+      );
+
+      expect(snapshot.rootWindowsCreationTime, 10000);
+      expect(snapshot.descendants, [25000, 25001]);
+      expect(snapshot.windowsCreationTimes, {25000: 10005, 25001: 10010});
+      // Never traversed past wininit (700), inaccessible (25002), or older (25004).
+      expect(queried, isNot(contains(1440)));
+      expect(queried, isNot(contains(4404)));
+      expect(queried, isNot(contains(5555)));
+      expect(queried, isNot(contains(25003)));
+      expect(queried, isNot(contains(25005)));
+
+      // Verify reap order is bottom-up and passes exact expectedCreationTime.
+      final killed = <(int, int?)>[];
+      reapWindowsSnapshotSurvivors(
+        snapshot,
+        identityOf: (targetPid) => identities[targetPid],
+        terminate: (targetPid, {expectedCreationTime}) {
+          killed.add((targetPid, expectedCreationTime));
+          return true;
+        },
+      );
+      expect(killed, [(25001, 10010), (25000, 10005)]);
+
+      // Mismatched expectedCreationTime returns empty snapshot without listing.
+      var listed = false;
+      final mismatched = snapshotProcessTreeSync(
+        600,
+        windows: true,
+        expectedCreationTime: 9999,
+        windowsListRelations: () {
+          listed = true;
+          return table;
+        },
+        windowsIdentityOf: (targetPid) => identities[targetPid],
+      );
+      expect(listed, isFalse);
+      expect(mismatched.descendants, isEmpty);
+      expect(mismatched.rootWindowsCreationTime, isNull);
+
+      // Unreadable root identity fails closed without listing.
+      final missingRoot = snapshotProcessTreeSync(
+        600,
+        windows: true,
+        windowsListRelations: () {
+          listed = true;
+          return table;
+        },
+        windowsIdentityOf: (_) => null,
+      );
+      expect(listed, isFalse);
+      expect(missingRoot.descendants, isEmpty);
+      expect(missingRoot.rootWindowsCreationTime, isNull);
+    });
+
+    test('evaluateWindowsTerminateGuard enforces creationTime, '
+        'IsProcessCritical, and protected system process names', () {
+      var terminated = false;
+      final blocked = <String>[];
+
+      bool run({
+        int targetPid = 25000,
+        int? expectedCreationTime = 10005,
+        int? liveCreationTime = 10005,
+        bool? isCritical = false,
+        String executable = r'C:\Program Files\nodejs\node.exe',
+      }) {
+        terminated = false;
+        blocked.clear();
+        return evaluateWindowsTerminateGuard(
+          targetPid: targetPid,
+          expectedCreationTime: expectedCreationTime,
+          liveCreationTime: liveCreationTime,
+          isCritical: isCritical,
+          executable: executable,
+          terminateHandle: () {
+            terminated = true;
+            return true;
+          },
+          onBlocked: blocked.add,
+        );
+      }
+
+      // Allowed: matching creationTime, non-critical, non-system executable.
+      expect(run(), isTrue);
+      expect(terminated, isTrue);
+      expect(blocked, isEmpty);
+
+      // Refused: missing / invalid expectedCreationTime.
+      expect(run(expectedCreationTime: null), isFalse);
+      expect(terminated, isFalse);
+      expect(blocked.single, contains('missing expectedCreationTime'));
+
+      expect(run(expectedCreationTime: 0), isFalse);
+      expect(terminated, isFalse);
+
+      // Refused: mismatched liveCreationTime.
+      expect(run(liveCreationTime: 99999), isFalse);
+      expect(terminated, isFalse);
+      expect(blocked.single, contains('creationTime mismatch'));
+
+      // Refused: IsProcessCritical == true.
+      expect(run(isCritical: true), isFalse);
+      expect(terminated, isFalse);
+      expect(blocked.single, contains('IsProcessCritical'));
+
+      // Refused: IsProcessCritical query failed (null).
+      expect(run(isCritical: null), isFalse);
+      expect(terminated, isFalse);
+      expect(blocked.single, contains('IsProcessCritical check failed'));
+
+      // Refused: protected system process names (case-insensitive full paths).
+      for (final name in const [
+        r'C:\Windows\System32\csrss.exe',
+        r'C:\Windows\System32\WININIT.EXE',
+        r'C:\Windows\System32\services.exe',
+        r'C:\Windows\System32\lsass.exe',
+        r'C:\Windows\System32\smss.exe',
+        r'C:\Windows\System32\winlogon.exe',
+        r'C:\Windows\System32\svchost.exe',
+        r'C:\Windows\System32\sihost.exe',
+        r'C:\Windows\System32\dwm.exe',
+        r'C:\Windows\System32\fontdrvhost.exe',
+        'System',
+      ]) {
+        expect(isProtectedWindowsProcessName(name), isTrue, reason: name);
+        expect(run(executable: name), isFalse, reason: name);
+        expect(terminated, isFalse, reason: name);
+        expect(blocked.single, contains('protected'), reason: name);
+      }
+
+      // windowsTerminatePid itself fails closed without expectedCreationTime.
+      final apiBlocked = <String>[];
+      expect(windowsTerminatePid(25000, onBlocked: apiBlocked.add), isFalse);
+      expect(apiBlocked.single, contains('missing expectedCreationTime'));
+
+      // reapWindowsSnapshotSurvivors also refuses protected executables even
+      // in a forged snapshot.
+      final killed = <int>[];
+      reapWindowsSnapshotSurvivors(
+        const ProcessTreeSnapshot(
+          rootPid: 600,
+          descendants: [4404, 25000],
+          windowsCreationTimes: {4404: 120, 25000: 10005},
+        ),
+        identityOf: (targetPid) => targetPid == 4404
+            ? (
+                pid: 4404,
+                creationTime: 120,
+                executable: r'C:\Windows\System32\svchost.exe',
+              )
+            : (
+                pid: 25000,
+                creationTime: 10005,
+                executable: r'C:\node\node.exe',
+              ),
+        terminate: (targetPid, {expectedCreationTime}) {
+          killed.add(targetPid);
+          return true;
+        },
+      );
+      expect(killed, [25000]);
+    });
   });
 
   test('a conversation told as text: tools, pictures, notes left out', () {

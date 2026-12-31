@@ -73,6 +73,7 @@ class ChildProcessRegistry {
     bool? isWindows,
     this.lookup = psLookup,
     this.signal = _signal,
+    this.signalWindows,
     this.recognizes = _never,
     Future<int?> Function(int pid)? lookupPgid,
     Future<List<ProcessGroupMember>> Function(int pgid)? lookupGroupMembers,
@@ -104,6 +105,8 @@ class ChildProcessRegistry {
   /// Whether a command line is of this kind, for entries without one.
   final bool Function(String command) recognizes;
 
+  final bool Function(int pid, {int? creationTime, Future<void>? exited})?
+  signalWindows;
   final Future<int?> Function(int pid)? _lookupPgid;
   final Future<List<ProcessGroupMember>> Function(int pgid) _lookupGroupMembers;
   final bool Function(int pgid) _signalGroup;
@@ -270,6 +273,10 @@ class ChildProcessRegistry {
         continue;
       }
 
+      // Fail-closed: legacy Windows entries without a valid FILETIME
+      // creationTime can never be distinguished from reused PIDs.
+      if (creationTime == null || creationTime <= 0) continue;
+
       final running = await _windowsLookup(child);
       if (running == null) continue;
       if (!_matchesWindowsEntry(
@@ -279,7 +286,13 @@ class ChildProcessRegistry {
       )) {
         continue;
       }
-      signal(child);
+      if (signalWindows != null) {
+        signalWindows!(child, creationTime: creationTime);
+      } else if (identical(signal, _signal)) {
+        _signal(child, creationTime: creationTime);
+      } else {
+        signal(child);
+      }
     }
   }
 
@@ -288,24 +301,16 @@ class ChildProcessRegistry {
     required String? recordedCommand,
     required int? recordedCreationTime,
   }) {
-    if (recordedCreationTime != null) {
-      if (running.creationTime != recordedCreationTime) return false;
-      if (recordedCommand != null &&
-          recordedCommand.isNotEmpty &&
-          running.executable.isNotEmpty) {
-        return _sameWindowsPath(running.executable, recordedCommand);
-      }
-      return true;
+    if (recordedCreationTime == null || recordedCreationTime <= 0) {
+      return false;
     }
+    if (running.creationTime != recordedCreationTime) return false;
     if (recordedCommand != null &&
         recordedCommand.isNotEmpty &&
         running.executable.isNotEmpty) {
       return _sameWindowsPath(running.executable, recordedCommand);
     }
-    if (running.executable.isNotEmpty) {
-      return recognizes(running.executable);
-    }
-    return false;
+    return true;
   }
 
   static bool _sameWindowsPath(String a, String b) =>
@@ -521,9 +526,14 @@ class ChildProcessRegistry {
   static Future<bool> _defaultIsParentAlive(int parentPid) async =>
       windowsIsProcessAlive(parentPid);
 
-  static bool _signal(int child) {
+  static bool _signal(int child, {int? creationTime, Future<void>? exited}) {
     unawaited(
-      stopProcessTree(child, timeout: const Duration(milliseconds: 1500)),
+      stopProcessTree(
+        child,
+        creationTime: creationTime,
+        exited: exited,
+        timeout: const Duration(milliseconds: 1500),
+      ),
     );
     return true;
   }

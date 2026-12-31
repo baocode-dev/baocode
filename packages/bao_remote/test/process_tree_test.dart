@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:bao_remote/local.dart'
     show
         ProcessTreeSnapshot,
+        WindowsChildJob,
         collectProcessTree,
         isProcessAlive,
         parseDescendantPids,
@@ -14,6 +15,7 @@ import 'package:bao_remote/local.dart'
         planPosixEscalation,
         posixKillProcessGroup,
         posixOwnPgid,
+        snapshotProcessTreeSync,
         stopProcessTree;
 import 'package:test/test.dart';
 
@@ -229,6 +231,136 @@ void main() {
       );
       expect(withMatchingCommand.killRoot, isFalse);
       expect(withMatchingCommand.descendants, [201, 202]);
+    });
+  });
+
+  group('stopProcessTree Windows safety guards', () {
+    test('jobTerminated == true skips snapshot, survivor loop, and terminate '
+        'even when initialSnapshot contains descendants', () async {
+      final events = <String>[];
+      final job = WindowsChildJob.forTest(
+        rootPid: 600,
+        handle: 77,
+        terminateHandle: (h) {
+          events.add('job-terminate:$h');
+          return true;
+        },
+        closeHandle: (h) => events.add('job-close:$h'),
+      );
+      await stopProcessTree(
+        600,
+        windows: true,
+        childJob: job,
+        initialSnapshot: const ProcessTreeSnapshot(
+          rootPid: 600,
+          descendants: [700, 1440, 4404],
+          windowsCreationTimes: {700: 100, 1440: 110, 4404: 120},
+          rootWindowsCreationTime: 10000,
+        ),
+        windowsSnapshot: (targetPid, {expectedCreationTime}) {
+          events.add('snapshot:$targetPid');
+          return ProcessTreeSnapshot(rootPid: targetPid);
+        },
+        windowsReapSurvivors: (_) => events.add('reap'),
+        windowsTerminate: (targetPid, {expectedCreationTime}) {
+          events.add('terminate:$targetPid');
+          return true;
+        },
+        onSignaled: () => events.add('signaled'),
+      );
+      expect(events, ['job-terminate:77', 'job-close:77', 'signaled']);
+    });
+
+    test('fallback without job uses monotonic snapshot and terminates verified '
+        'descendants bottom-up then verified root (#2009)', () async {
+      final events = <String>[];
+      const table = [
+        (pid: 600, ppid: 4, pgid: 0),
+        (pid: 700, ppid: 600, pgid: 0), // wininit
+        (pid: 1440, ppid: 700, pgid: 0), // services
+        (pid: 4404, ppid: 1440, pgid: 0), // svchost
+        (pid: 25000, ppid: 600, pgid: 0), // node
+        (pid: 25001, ppid: 25000, pgid: 0), // mcp
+      ];
+      final ids = {
+        600: (pid: 600, creationTime: 10000, executable: r'C:\app\child.exe'),
+        700: (
+          pid: 700,
+          creationTime: 100,
+          executable: r'C:\Windows\System32\wininit.exe',
+        ),
+        1440: (
+          pid: 1440,
+          creationTime: 110,
+          executable: r'C:\Windows\System32\services.exe',
+        ),
+        4404: (
+          pid: 4404,
+          creationTime: 120,
+          executable: r'C:\Windows\System32\svchost.exe',
+        ),
+        25000: (
+          pid: 25000,
+          creationTime: 10005,
+          executable: r'C:\node\node.exe',
+        ),
+        25001: (
+          pid: 25001,
+          creationTime: 10010,
+          executable: r'C:\node\mcp.exe',
+        ),
+      };
+      await stopProcessTree(
+        600,
+        windows: true,
+        creationTime: 10000,
+        windowsSnapshot: (targetPid, {expectedCreationTime}) =>
+            snapshotProcessTreeSync(
+              targetPid,
+              windows: true,
+              expectedCreationTime: expectedCreationTime,
+              windowsListRelations: () => table,
+              windowsIdentityOf: (p) => ids[p],
+            ),
+        windowsReapSurvivors: (snap) {
+          events.add('reap:${snap.descendants.join(",")}');
+        },
+        windowsTerminate: (targetPid, {expectedCreationTime}) {
+          events.add('terminate:$targetPid@$expectedCreationTime');
+          return true;
+        },
+        onSignaled: () => events.add('signaled'),
+      );
+      expect(events, ['reap:25000,25001', 'terminate:600@10000', 'signaled']);
+    });
+
+    test('completed exited future skips snapshot and root terminate on '
+        'Windows', () async {
+      final events = <String>[];
+      await stopProcessTree(
+        600,
+        windows: true,
+        exited: Future<void>.value(),
+        initialSnapshot: const ProcessTreeSnapshot(
+          rootPid: 600,
+          descendants: [25000],
+          windowsCreationTimes: {25000: 10005},
+          rootWindowsCreationTime: 10000,
+        ),
+        windowsSnapshot: (targetPid, {expectedCreationTime}) {
+          events.add('snapshot:$targetPid');
+          return ProcessTreeSnapshot(rootPid: targetPid);
+        },
+        windowsReapSurvivors: (snap) {
+          events.add('reap:${snap.descendants.join(",")}');
+        },
+        windowsTerminate: (targetPid, {expectedCreationTime}) {
+          events.add('terminate:$targetPid');
+          return true;
+        },
+        onSignaled: () => events.add('signaled'),
+      );
+      expect(events, ['reap:25000', 'signaled']);
     });
   });
 

@@ -857,15 +857,28 @@ class ServerTools {
       switch (how) {
         case 'timeout':
           timedOut = true;
-          await killTree(process.pid, windows: _windows);
+          await killTree(
+            process.pid,
+            windows: _windows,
+            exited: process.exitCode.then<void>((_) {}),
+          );
         case 'cancel':
           interrupted = true;
-          await killTree(process.pid, windows: _windows);
+          await killTree(
+            process.pid,
+            windows: _windows,
+            exited: process.exitCode.then<void>((_) {}),
+          );
       }
       code = await process.exitCode.timeout(
         const Duration(seconds: 5),
         onTimeout: () async {
-          await killTree(process.pid, force: true, windows: _windows);
+          await killTree(
+            process.pid,
+            force: true,
+            windows: _windows,
+            exited: process.exitCode.then<void>((_) {}),
+          );
           return -9;
         },
       );
@@ -1098,7 +1111,11 @@ class ServerTools {
 
     trackManagedChildProcess(process.pid);
     if (session.closed || _disposed || call.isCancelled) {
-      await killTree(process.pid, windows: _windows);
+      await killTree(
+        process.pid,
+        windows: _windows,
+        exited: process.exitCode.then<void>((_) {}),
+      );
       await _closeSinkQuietly(sink);
       _deleteFileQuietly(outputFile);
       return _bashInterrupted(runCwd, shell);
@@ -1329,8 +1346,12 @@ class _ToolSession {
       for (final command in commands)
         command.done.timeout(
           const Duration(seconds: 6),
-          onTimeout: () =>
-              killTree(command.process.pid, force: true, windows: windows),
+          onTimeout: () => killTree(
+            command.process.pid,
+            force: true,
+            windows: windows,
+            exited: command.process.exitCode.then<void>((_) {}),
+          ),
         ),
       for (final task in tasks)
         if (task.isRunning)
@@ -1496,11 +1517,20 @@ class _BackgroundTask {
     return _stopping ??= () async {
       _timeoutTimer?.cancel();
       _timeoutTimer = null;
-      await killTree(process.pid, windows: windows);
+      await killTree(
+        process.pid,
+        windows: windows,
+        exited: process.exitCode.then<void>((_) {}),
+      );
       await process.exitCode.timeout(
         const Duration(seconds: 5),
         onTimeout: () async {
-          await killTree(process.pid, force: true, windows: windows);
+          await killTree(
+            process.pid,
+            force: true,
+            windows: windows,
+            exited: process.exitCode.then<void>((_) {}),
+          );
           return -9;
         },
       );

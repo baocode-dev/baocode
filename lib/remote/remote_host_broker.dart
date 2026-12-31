@@ -898,7 +898,13 @@ final class ProcessBrokerSessionHandle implements RemoteBrokerSessionHandle {
     }
     if (boundSocket == null) {
       if (proc != null) {
-        unawaited(stopProcessTree(proc.pid, force: true));
+        unawaited(
+          stopProcessTree(
+            proc.pid,
+            exited: proc.exitCode.then<void>((_) {}),
+            force: true,
+          ),
+        );
       }
       throw const V3ProtocolException(
         pb.ErrorCode.ERROR_CODE_SERVER_START_FAILED,
@@ -994,7 +1000,11 @@ final class ProcessBrokerSessionHandle implements RemoteBrokerSessionHandle {
     }
     _sockets.clear();
     if (proc != null) {
-      await stopProcessTree(proc.pid, timeout: const Duration(seconds: 2));
+      await stopProcessTree(
+        proc.pid,
+        exited: proc.exitCode.then<void>((_) {}),
+        timeout: const Duration(seconds: 2),
+      );
     }
   }
 }
