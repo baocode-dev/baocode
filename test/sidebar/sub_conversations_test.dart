@@ -130,10 +130,8 @@ Workspace _workspace(List<SessionRecord> kept, Map<String, Object?> state) {
     create: (context) => ClaudeCodeKernel(
       claude,
       context,
-      start: (launch) async => _Resumed(
-        await MockClaudeCodeTransport.start(launch),
-        launch.resume,
-      ),
+      start: (launch) async =>
+          _Resumed(await MockClaudeCodeTransport.start(launch), launch.resume),
       readHistory: (session) async => const [],
     ),
   );
@@ -251,7 +249,10 @@ void main() {
       }
       expect(_Catalog.deleted, isEmpty);
       await _done(tester);
-      expect(_Catalog.deleted, unorderedEquals(['parent', 'w-1', 'w-2', 'w-3']));
+      expect(
+        _Catalog.deleted,
+        unorderedEquals(['parent', 'w-1', 'w-2', 'w-3']),
+      );
       expect(_title('Plain thread'), findsOneWidget);
       await _stopAll(tester, workspace);
     });
@@ -504,126 +505,134 @@ void main() {
     await _stopAll(tester, workspace);
   });
 
-  test('a worker Claude Code\'s catalog hides is read for its parent', () async {
-    TestWidgetsFlutterBinding.ensureInitialized();
-    final temp = await Directory.systemTemp.createTemp('sub_conversations');
-    addTearDown(() => temp.delete(recursive: true));
-    const parentId = '10000000-0000-4000-8000-000000000001';
-    const workerId = '20000000-0000-4000-8000-000000000001';
-    final sessions = Directory('${temp.path}/projects/work')
-      ..createSync(recursive: true);
-    void write(String id, String title, String said) {
-      File('${sessions.path}/$id.jsonl').writeAsStringSync(
-        [
-          {'type': 'custom-title', 'customTitle': title, 'sessionId': id},
-          {
-            'type': 'user',
-            'message': {'role': 'user', 'content': said},
-            'uuid': id,
-            'timestamp': '2026-12-31T00:00:00.000Z',
-            'cwd': temp.path,
-            'sessionId': id,
-          },
-        ].map((line) => '${jsonEncode(line)}\n').join(),
+  test(
+    'a worker Claude Code\'s catalog hides is read for its parent',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final temp = await Directory.systemTemp.createTemp('sub_conversations');
+      addTearDown(() => temp.delete(recursive: true));
+      const parentId = '10000000-0000-4000-8000-000000000001';
+      const workerId = '20000000-0000-4000-8000-000000000001';
+      final sessions = Directory('${temp.path}/projects/work')
+        ..createSync(recursive: true);
+      void write(String id, String title, String said) {
+        File('${sessions.path}/$id.jsonl').writeAsStringSync(
+          [
+            {'type': 'custom-title', 'customTitle': title, 'sessionId': id},
+            {
+              'type': 'user',
+              'message': {'role': 'user', 'content': said},
+              'uuid': id,
+              'timestamp': '2026-12-31T00:00:00.000Z',
+              'cwd': temp.path,
+              'sessionId': id,
+            },
+          ].map((line) => '${jsonEncode(line)}\n').join(),
+        );
+      }
+
+      write(parentId, 'The parent', 'Do the thing.');
+      write(
+        workerId,
+        'tester',
+        'You are tester, a worker in a BaoCode cross-agent orchestration team.',
       );
-    }
+      final storage = ClaudeStorage(
+        configDir: temp.path,
+        cacheFile: '${temp.path}/cache.json',
+      );
+      final listed = [
+        for (final project in await storage.projects())
+          for (final session in project.sessions) session.id,
+      ];
+      expect(listed, [parentId]);
 
-    write(parentId, 'The parent', 'Do the thing.');
-    write(
-      workerId,
-      'tester',
-      'You are tester, a worker in a BaoCode cross-agent orchestration team.',
-    );
-    final storage = ClaudeStorage(
-      configDir: temp.path,
-      cacheFile: '${temp.path}/cache.json',
-    );
-    final listed = [
-      for (final project in await storage.projects())
-        for (final session in project.sessions) session.id,
-    ];
-    expect(listed, [parentId]);
-
-    late final KernelDescriptor claude;
-    claude = KernelDescriptor(
-      id: 'claude-code',
-      label: 'Claude Code',
-      icon: Icons.auto_awesome_rounded,
-      description: '',
-      catalog: storage,
-      create: (context) => ClaudeCodeKernel(
-        claude,
-        context,
-        start: MockClaudeCodeTransport.start,
-      ),
-    );
-    final workspace = Workspace(
-      kernels: [claude],
-      preferences: MemoryPreferenceStore({
-        'sidebar': {
-          'orchestratorWorkers': [workerId],
-          'orchestratorParents': {
-            workerId: parentId,
-            // Noted before the worker's session had an id.
-            'new-abc-1': parentId,
+      late final KernelDescriptor claude;
+      claude = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        catalog: storage,
+        create: (context) => ClaudeCodeKernel(
+          claude,
+          context,
+          start: MockClaudeCodeTransport.start,
+        ),
+      );
+      final workspace = Workspace(
+        kernels: [claude],
+        preferences: MemoryPreferenceStore({
+          'sidebar': {
+            'orchestratorWorkers': [workerId],
+            'orchestratorParents': {
+              workerId: parentId,
+              // Noted before the worker's session had an id.
+              'new-abc-1': parentId,
+            },
           },
-        },
-      }),
-    );
-    addTearDown(workspace.dispose);
-    await workspace.load();
-    for (var i = 0; i < 100; i++) {
-      if (workspace.subConversations().unloaded.isNotEmpty) break;
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
-    final parent = _thread(workspace, parentId);
-    expect(workspace.subConversations().unloaded, {parent: 1});
+        }),
+      );
+      addTearDown(workspace.dispose);
+      await workspace.load();
+      for (var i = 0; i < 100; i++) {
+        if (workspace.subConversations().unloaded.isNotEmpty) break;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      final parent = _thread(workspace, parentId);
+      expect(workspace.subConversations().unloaded, {parent: 1});
 
-    workspace.toggleSubConversations(parent);
-    final worker = workspace.subConversations().loaded[parent]!.single;
-    expect(worker.title, 'tester');
-    expect(worker.record!.cwd, temp.path);
-    expect(worker.project, parent.project);
-    expect(workspace.listsInSidebar(worker), isFalse);
-  });
-
-  test('the phone and the assistants list none of them, unfolded or not', (
-  ) async {
-    TestWidgetsFlutterBinding.ensureInitialized();
-    final workspace = _workspace(_kept(), _state());
-    addTearDown(workspace.dispose);
-    await workspace.load();
-    await pumpEventQueue();
-    workspace.toggleSubConversations(_thread(workspace, 'parent'));
-    final workers = [
-      for (var i = 1; i <= 3; i++) _thread(workspace, 'w-$i'),
-    ];
-    // What the assistants', the scheduler's and the phone's lists ask.
-    for (final worker in workers) {
+      workspace.toggleSubConversations(parent);
+      final worker = workspace.subConversations().loaded[parent]!.single;
+      expect(worker.title, 'tester');
+      expect(worker.record!.cwd, temp.path);
+      expect(worker.project, parent.project);
       expect(workspace.listsInSidebar(worker), isFalse);
-      expect(workspace.isVisibleInSidebar(worker), isFalse);
-    }
+    },
+  );
 
-    final (a, b) = MemoryLinkConnection.pair(
-      a: LinkIdentity.generate().id,
-      b: LinkIdentity.generate().id,
-    );
-    final accepted = LinkPeer.accept(b);
-    final phone = await LinkPeer.connect(a);
-    final bridge = WorkspaceBridge(
-      workspace: workspace,
-      peer: await accepted,
-      device: () =>
-          const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
-    );
-    addTearDown(() async {
-      bridge.dispose();
-      await phone.close();
-    });
-    final listed = {for (final session in bridge.state().sessions) session.id};
-    expect(listed, contains(WorkspaceBridge.idOf(_thread(workspace, 'parent'))));
-    for (final worker in workers) {
-      expect(listed, isNot(contains(WorkspaceBridge.idOf(worker))));
-    }
-  });
+  test(
+    'the phone and the assistants list none of them, unfolded or not',
+    () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final workspace = _workspace(_kept(), _state());
+      addTearDown(workspace.dispose);
+      await workspace.load();
+      await pumpEventQueue();
+      workspace.toggleSubConversations(_thread(workspace, 'parent'));
+      final workers = [for (var i = 1; i <= 3; i++) _thread(workspace, 'w-$i')];
+      // What the assistants', the scheduler's and the phone's lists ask.
+      for (final worker in workers) {
+        expect(workspace.listsInSidebar(worker), isFalse);
+        expect(workspace.isVisibleInSidebar(worker), isFalse);
+      }
+
+      final (a, b) = MemoryLinkConnection.pair(
+        a: LinkIdentity.generate().id,
+        b: LinkIdentity.generate().id,
+      );
+      final accepted = LinkPeer.accept(b);
+      final phone = await LinkPeer.connect(a);
+      final bridge = WorkspaceBridge(
+        workspace: workspace,
+        peer: await accepted,
+        device: () =>
+            const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
+      );
+      addTearDown(() async {
+        bridge.dispose();
+        await phone.close();
+      });
+      final listed = {
+        for (final session in bridge.state().sessions) session.id,
+      };
+      expect(
+        listed,
+        contains(WorkspaceBridge.idOf(_thread(workspace, 'parent'))),
+      );
+      for (final worker in workers) {
+        expect(listed, isNot(contains(WorkspaceBridge.idOf(worker))));
+      }
+    },
+  );
 }
