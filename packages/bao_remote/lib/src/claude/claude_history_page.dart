@@ -17,11 +17,7 @@ bool isJoinedMessage(Object? attachment) => switch (attachment) {
 /// Some of a kept session's conversation, along the branch it ended on:
 /// its last turns, or those before others already read.
 class ClaudeHistoryPage {
-  const ClaudeHistoryPage(
-    this.entries, {
-    this.earlier,
-    this.toolResultTokens,
-  });
+  const ClaudeHistoryPage(this.entries, {this.earlier, this.toolResultTokens});
 
   /// The whole of it: nothing before.
   const ClaudeHistoryPage.whole(this.entries, {this.toolResultTokens})
@@ -64,10 +60,7 @@ class ClaudeHistoryPage {
 
 /// A match found inside an unloaded earlier turn of a session's index.
 class IndexedTurnHit {
-  const IndexedTurnHit({
-    required this.promptUuid,
-    required this.occurrences,
-  });
+  const IndexedTurnHit({required this.promptUuid, required this.occurrences});
 
   /// The `uuid` of the user prompt starting the matching turn (or the
   /// matching row's `uuid` if it precedes the first prompt).

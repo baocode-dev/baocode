@@ -306,10 +306,7 @@ class SessionIndex {
       if (block is! Map<Object?, Object?>) continue;
       if (type == 'assistant') {
         switch (block) {
-          case {
-            'type': 'tool_use' || 'server_tool_use',
-            'id': final String id,
-          }:
+          case {'type': 'tool_use' || 'server_tool_use', 'id': final String id}:
             index.toolUses.add((
               row: row,
               id: id,
@@ -868,11 +865,7 @@ class SessionIndex {
         final toolUses = <IndexedToolUse>[];
         if (json['toolUses'] case final List<Object?> rawUses) {
           for (final item in rawUses) {
-            if (item case [
-              final int row,
-              final String id,
-              final String name,
-            ]) {
+            if (item case [final int row, final String id, final String name]) {
               if (row < 0 || row >= n) return null;
               toolUses.add((row: row, id: id, name: name));
             }
@@ -881,11 +874,7 @@ class SessionIndex {
         final toolResults = <IndexedToolResult>[];
         if (json['toolResults'] case final List<Object?> rawResults) {
           for (final item in rawResults) {
-            if (item case [
-              final int row,
-              final String id,
-              final int tokens,
-            ]) {
+            if (item case [final int row, final String id, final int tokens]) {
               if (row < 0 || row >= n || tokens < 0) return null;
               toolResults.add((row: row, id: id, tokens: tokens));
             }
