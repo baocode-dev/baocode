@@ -16503,4 +16503,42 @@ class AppLocalizationsZh extends AppLocalizations {
   String orchestratorGraphArchiveSection(int count) {
     return '历史归档 · $count';
   }
+
+  @override
+  String get sidebarCardsExpand => '卡片视图';
+
+  @override
+  String get sidebarCardsCollapse => '收起卡片视图';
+
+  @override
+  String get sidebarCardsIdle => '空闲';
+
+  @override
+  String get sidebarCardsSortSmart => '状态优先';
+
+  @override
+  String get sidebarCardsSortRecent => '最近活跃';
+
+  @override
+  String get sidebarCardsActionRespond => '去处理';
+
+  @override
+  String get sidebarCardsActionReviewPlan => '查看方案';
+
+  @override
+  String get sidebarCardsCurrent => '当前';
+
+  @override
+  String get sidebarCardsOpenBeside => '分屏打开';
+
+  @override
+  String get sidebarCardsEmpty => '暂无会话';
+
+  @override
+  String get sidebarCardsResetFilters => '重置筛选';
+
+  @override
+  String sidebarCardsCount(int shown, int total) {
+    return '$shown / $total';
+  }
 }

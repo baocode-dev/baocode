@@ -11029,5 +11029,61 @@
         "type": "int"
       }
     }
+  },
+  "sidebarCardsExpand": "Card view",
+  "@sidebarCardsExpand": {
+    "description": "Tooltip for the sidebar button that smoothly expands sessions into a card wall"
+  },
+  "sidebarCardsCollapse": "Back to sidebar",
+  "@sidebarCardsCollapse": {
+    "description": "Tooltip for the button that collapses the expanded session card wall back to the sidebar"
+  },
+  "sidebarCardsIdle": "Idle",
+  "@sidebarCardsIdle": {
+    "description": "Status filter label for idle conversations in the session card view"
+  },
+  "sidebarCardsSortSmart": "Priority",
+  "@sidebarCardsSortSmart": {
+    "description": "Sort option ranking conversations needing input, running, and unread first"
+  },
+  "sidebarCardsSortRecent": "Recent",
+  "@sidebarCardsSortRecent": {
+    "description": "Sort option ordering conversations by most recent activity"
+  },
+  "sidebarCardsActionRespond": "Respond",
+  "@sidebarCardsActionRespond": {
+    "description": "Call-to-action pill on a session card waiting for user approval or answer"
+  },
+  "sidebarCardsActionReviewPlan": "Review plan",
+  "@sidebarCardsActionReviewPlan": {
+    "description": "Call-to-action pill on a session card whose plan is ready to start"
+  },
+  "sidebarCardsCurrent": "Current",
+  "@sidebarCardsCurrent": {
+    "description": "Badge shown on the currently open conversation card"
+  },
+  "sidebarCardsOpenBeside": "Open beside",
+  "@sidebarCardsOpenBeside": {
+    "description": "Context menu action to open a session card in a split pane beside the current conversation"
+  },
+  "sidebarCardsEmpty": "No conversations yet",
+  "@sidebarCardsEmpty": {
+    "description": "Empty state text when there are no conversations in the session card view"
+  },
+  "sidebarCardsResetFilters": "Reset filters",
+  "@sidebarCardsResetFilters": {
+    "description": "Button label to clear active status, project, tag, and search filters in the session card view"
+  },
+  "sidebarCardsCount": "{shown} / {total}",
+  "@sidebarCardsCount": {
+    "description": "Compact counter showing filtered versus total conversations in the session card view",
+    "placeholders": {
+      "shown": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
   }
 }

@@ -28439,6 +28439,78 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Archived · {count}'**
   String orchestratorGraphArchiveSection(int count);
+
+  /// Tooltip for the sidebar button that smoothly expands sessions into a card wall
+  ///
+  /// In en, this message translates to:
+  /// **'Card view'**
+  String get sidebarCardsExpand;
+
+  /// Tooltip for the button that collapses the expanded session card wall back to the sidebar
+  ///
+  /// In en, this message translates to:
+  /// **'Back to sidebar'**
+  String get sidebarCardsCollapse;
+
+  /// Status filter label for idle conversations in the session card view
+  ///
+  /// In en, this message translates to:
+  /// **'Idle'**
+  String get sidebarCardsIdle;
+
+  /// Sort option ranking conversations needing input, running, and unread first
+  ///
+  /// In en, this message translates to:
+  /// **'Priority'**
+  String get sidebarCardsSortSmart;
+
+  /// Sort option ordering conversations by most recent activity
+  ///
+  /// In en, this message translates to:
+  /// **'Recent'**
+  String get sidebarCardsSortRecent;
+
+  /// Call-to-action pill on a session card waiting for user approval or answer
+  ///
+  /// In en, this message translates to:
+  /// **'Respond'**
+  String get sidebarCardsActionRespond;
+
+  /// Call-to-action pill on a session card whose plan is ready to start
+  ///
+  /// In en, this message translates to:
+  /// **'Review plan'**
+  String get sidebarCardsActionReviewPlan;
+
+  /// Badge shown on the currently open conversation card
+  ///
+  /// In en, this message translates to:
+  /// **'Current'**
+  String get sidebarCardsCurrent;
+
+  /// Context menu action to open a session card in a split pane beside the current conversation
+  ///
+  /// In en, this message translates to:
+  /// **'Open beside'**
+  String get sidebarCardsOpenBeside;
+
+  /// Empty state text when there are no conversations in the session card view
+  ///
+  /// In en, this message translates to:
+  /// **'No conversations yet'**
+  String get sidebarCardsEmpty;
+
+  /// Button label to clear active status, project, tag, and search filters in the session card view
+  ///
+  /// In en, this message translates to:
+  /// **'Reset filters'**
+  String get sidebarCardsResetFilters;
+
+  /// Compact counter showing filtered versus total conversations in the session card view
+  ///
+  /// In en, this message translates to:
+  /// **'{shown} / {total}'**
+  String sidebarCardsCount(int shown, int total);
 }
 
 class _AppLocalizationsDelegate
