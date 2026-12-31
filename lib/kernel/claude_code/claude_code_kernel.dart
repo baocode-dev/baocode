@@ -798,6 +798,22 @@ class ClaudeCodeKernel
   /// says (`interrupt_send_now_v1`).
   bool _sendsNow = false;
 
+  /// Whether a message marked `now` and typed by the user moves what the turn
+  /// waits on to the background, as the version in its init says (2.1.287 on:
+  /// no capability names it).
+  bool _handsOver = false;
+
+  static bool _versionHandsOver(String version) {
+    final match = RegExp(r'^(\d+)\.(\d+)\.(\d+)').firstMatch(version);
+    if (match == null) return false;
+    final major = int.tryParse(match[1]!);
+    final minor = int.tryParse(match[2]!);
+    final patch = int.tryParse(match[3]!);
+    if (major == null || minor == null || patch == null) return false;
+    if (major != 2) return major > 2;
+    return minor != 1 ? minor > 1 : patch >= 287;
+  }
+
   /// Whether a plain `interrupt` stops only the running turn and leaves
   /// background tasks running, as its init says
   /// (`interrupt_spares_background_v1`).
@@ -1438,6 +1454,8 @@ class ClaudeCodeKernel
     _modeSync = null;
     _launchedSdkTools = null;
     _sendsNow = false;
+    _handsOver = false;
+    _cuttingIn.clear();
     _interruptSparesBackground = false;
     _cliWorking = false;
     _releaseWanted = false;
@@ -1832,6 +1850,7 @@ class ClaudeCodeKernel
           mentions: sent.mentions,
           images: sent.images,
           now: sent.now,
+          cutsIn: sent.cutsIn,
           notes: [...sent.notes, ClaudeTranslator.planStartedNote(plan.path)],
         );
       }
@@ -2003,6 +2022,80 @@ class ClaudeCodeKernel
     }
   }
 
+  /// The messages that had the turn running stopped for them.
+  final Set<String> _cuttingIn = {};
+
+  /// Whether [turn] stops the turn running as it is given the CLI (see
+  /// [KernelTurn.cutsIn]). Not while the conversation is compacted, nor while
+  /// another queued has asked already: the CLI takes them up together.
+  bool _cutsIn(KernelTurn turn) =>
+      turn.cutsIn &&
+      _sendsNow &&
+      !_translator.compacting &&
+      _queued.contains(turn.id) &&
+      !_queued.any((id) => id != turn.id && _cuttingIn.contains(id));
+
+  /// Whether [turn], one that would cut in, is instead read at once with the
+  /// calls under way moved to the background rather than stopped. Not while a
+  /// question waits on the user (it would be withdrawn either way: cut in,
+  /// with the note), nor while compacting, nor for a slash command.
+  bool _handsOverTo(KernelTurn turn) =>
+      turn.cutsIn &&
+      _handsOver &&
+      _permissions.isEmpty &&
+      !_translator.compacting &&
+      !turn.text.startsWith('/') &&
+      _queued.contains(turn.id);
+
+  /// Told the model with a message that stops its turn: the CLI alone says
+  /// the user rejected the call under way, and to wait.
+  static const _cutInNote =
+      '<system-reminder>\n'
+      'The user wrote this while you were at work, and the app stopped your '
+      'turn so that you read it at once: they rejected and cancelled nothing. '
+      'Answer it first, then carry on with whatever was left unfinished, '
+      'earlier messages included, unless this one says otherwise. A call cut '
+      'short may have done its work already: check before running it again.\n'
+      '</system-reminder>';
+
+  /// Told the model with a message handed over (see [_handsOverTo]): what it
+  /// cut short, text it was writing say, is otherwise left at that (or only
+  /// promised).
+  static const _handOverNote =
+      '<system-reminder>\n'
+      'The user wrote this while you were at work. Answer it first, then, in '
+      'this same reply, carry on with whatever was left unfinished, earlier '
+      'messages included, unless this one says otherwise: do it rather than '
+      'say you will. A call now in the background is still running, and one '
+      'cut short may have done its work already: check before running either '
+      'again.\n'
+      '</system-reminder>';
+
+  /// How many blocks each message was written as, and the text of its first
+  /// and last (see [_ownBlocks]).
+  final Map<String, ({int blocks, Object? first, Object? last})> _written = {};
+
+  /// The CLI takes up all it queued as one turn, and reads the last back with
+  /// the ones before it in front: without them, each being shown already.
+  Map<String, Object?> _ownBlocks(Map<String, Object?> message) {
+    if (message['isReplay'] != true) return message;
+    final own = _written[message['uuid']];
+    final body = message['message'];
+    if (own == null || body is! Map) return message;
+    final content = body['content'];
+    if (content is! List || content.length <= own.blocks) return message;
+    final start = content.length - own.blocks;
+    Object? textOf(Object? block) => block is Map ? block['text'] : null;
+    if (textOf(content[start]) != own.first ||
+        textOf(content.last) != own.last) {
+      return message;
+    }
+    return {
+      ...message,
+      'message': {...body, 'content': content.sublist(start)},
+    };
+  }
+
   /// Starts the next locally held queued message once the previous turn
   /// completes cleanly.
   void _startNextQueued() {
@@ -2022,14 +2115,49 @@ class ClaudeCodeKernel
     _whenReady(turn.id, (transport) {
       final askEnded = _inAsk && !ask;
       _inAsk = ask;
+      final handOver = _handsOverTo(turn);
+      final cutIn = !handOver && _cutsIn(turn);
       // Queued to go now, with tasks in the background: the CLI's interrupt
       // ends those too, so the CLI stops the turn for it itself, once the
       // call under way is done.
       final spareBackground =
+          !handOver &&
+          !cutIn &&
           turn.now &&
           _queued.contains(turn.id) &&
           _translator.workingInBackground;
       _results.mark(turn.id);
+      final content = [
+        for (final image in turn.images) ...[
+          // Its name, for the model to tell which the text means (and
+          // this client, reading it back).
+          if (image.number case final number?)
+            {'type': 'text', 'text': imageReference(number)},
+          {
+            'type': 'image',
+            'source': {
+              'type': 'base64',
+              'media_type': image.mediaType,
+              'data': base64Encode(image.bytes),
+            },
+          },
+        ],
+        for (final note in turn.notes) {'type': 'text', 'text': note},
+        if (cutIn) {'type': 'text', 'text': _cutInNote},
+        if (handOver) {'type': 'text', 'text': _handOverNote},
+        if (ask)
+          {'type': 'text', 'text': _askNote}
+        else if (askEnded)
+          {'type': 'text', 'text': _askEndedNote},
+        // Last: the CLI takes a message for a command (`/compact`)
+        // only by its last block.
+        if (turn.text.isNotEmpty) {'type': 'text', 'text': turn.text},
+      ];
+      _written[turn.id] = (
+        blocks: content.length,
+        first: content.firstOrNull?['text'],
+        last: content.lastOrNull?['text'],
+      );
       transport.write({
         'type': 'user',
         'uuid': turn.id,
@@ -2038,43 +2166,37 @@ class ClaudeCodeKernel
         // Taken up once the turn before it ends, unless the user would have
         // it folded into the turn running, between its tool calls (the
         // CLI's own default).
-        'priority': spareBackground
+        'priority': handOver || spareBackground
             ? 'now'
             : switch (_queuedMessages) {
                 QueuedMessages.afterTurn => 'later',
                 QueuedMessages.duringTurn => 'next',
               },
-        'message': {
-          'role': 'user',
-          'content': [
-            for (final image in turn.images) ...[
-              // Its name, for the model to tell which the text means (and
-              // this client, reading it back).
-              if (image.number case final number?)
-                {'type': 'text', 'text': imageReference(number)},
-              {
-                'type': 'image',
-                'source': {
-                  'type': 'base64',
-                  'media_type': image.mediaType,
-                  'data': base64Encode(image.bytes),
-                },
-              },
-            ],
-            for (final note in turn.notes) {'type': 'text', 'text': note},
-            if (ask)
-              {'type': 'text', 'text': _askNote}
-            else if (askEnded)
-              {'type': 'text', 'text': _askEndedNote},
-            // Last: the CLI takes a message for a command (`/compact`)
-            // only by its last block.
-            if (turn.text.isNotEmpty) {'type': 'text', 'text': turn.text},
-          ],
-        },
+        // Without it, `now` stops the turn as an interrupt does.
+        if (handOver) 'origin': {'kind': 'human'},
+        'message': {'role': 'user', 'content': content},
       });
-      // Queued behind the turn running: stopped once it is sent, so it is
-      // taken up next, as when the user stops the turn.
-      if (turn.now && _queued.contains(turn.id) && !spareBackground) {
+      if (cutIn) {
+        // The CLI stops the turn itself and takes up all it queued, in the
+        // order sent, the tasks in the background left at work.
+        _cuttingIn.add(turn.id);
+        unawaited(
+          _control!
+              .request('interrupt', {'send_now': true, 'message_uuid': turn.id})
+              .then<void>(
+                (_) {},
+                // Left queued, the next one to ask again.
+                onError: (Object _) {
+                  _cuttingIn.remove(turn.id);
+                },
+              ),
+        );
+      } else if (turn.now &&
+          _queued.contains(turn.id) &&
+          !handOver &&
+          !spareBackground) {
+        // Queued behind the turn running: stopped once it is sent, so it is
+        // taken up next, as when the user stops the turn.
         _cancelTurn();
       }
     });
@@ -2484,6 +2606,7 @@ class ClaudeCodeKernel
           images: turn.images,
           notes: turn.notes,
           now: true,
+          cutsIn: turn.cutsIn,
         );
         _sent[turnId] = nowTurn;
         _write(nowTurn, ask: ask);
@@ -2606,6 +2729,7 @@ class ClaudeCodeKernel
               images: turn.images,
               notes: turn.notes,
               now: id == now,
+              cutsIn: turn.cutsIn,
             ),
           );
         }
@@ -3307,6 +3431,9 @@ class ClaudeCodeKernel
             'interrupt_spares_background_v1',
           );
         }
+        if (message['claude_code_version'] case final String version) {
+          _handsOver = _versionHandsOver(version);
+        }
         if (message.containsKey('effort')) {
           _appliedEffort = message['effort'] as String?;
         }
@@ -3476,7 +3603,7 @@ class ClaudeCodeKernel
             _pendingTaskNotification = false;
           }
         }
-        _translator.translate(message);
+        _translator.translate(_ownBlocks(message));
     }
     if (_releaseWanted && _running && !_busy && !_scheduled.pending) {
       release();
@@ -3709,6 +3836,7 @@ class ClaudeCodeKernel
   void _lifecycle(Map<String, Object?> message) {
     final id = message['command_uuid'] as String?;
     if (id == null) return;
+    _cuttingIn.remove(id);
     switch (message['state']) {
       case 'started':
         _clearCancelWatchdog();

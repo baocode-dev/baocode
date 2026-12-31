@@ -496,6 +496,10 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
 
   Bot? byId(String id) => _bots.where((bot) => bot.id == id).firstOrNull;
 
+  /// Whether [cwd] is a bot's private conversation's folder, not a group's.
+  bool isPrivateChatAt(String cwd) =>
+      botAt(cwd) != null && BotGroups.groupAt(cwd) == null;
+
   /// The bot whose folder [cwd] is: its conversation's, or one of a group
   /// chat's it had before its groups came to it there
   /// ([BotGroups.memberFolder]).

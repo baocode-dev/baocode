@@ -1273,6 +1273,9 @@ class WorkspaceBridge {
     final turnId = session.send(
       _message(thread, params, images),
       now: params['now'] == true,
+      // A bot reads what the user writes it in private at once, whatever
+      // it is at.
+      cutsIn: bots?.isPrivateChatAt(thread.project.path) ?? false,
       from: _from(thread),
       notes: notes,
       fromUser: true,

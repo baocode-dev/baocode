@@ -119,6 +119,9 @@ class ClaudeTranslator {
   /// What the agent is busy with out of sight (see [ActivityReported]).
   KernelActivity? _activity;
 
+  /// Whether the conversation is being compacted.
+  bool get compacting => _activity?.kind == KernelActivityKind.compacting;
+
   void _report(KernelActivity? activity) {
     if (replaying || (activity == null && _activity == null)) return;
     _activity = activity;

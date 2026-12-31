@@ -847,6 +847,7 @@ class KernelTurn {
     this.mentions = const [],
     this.images = const [],
     this.now = false,
+    this.cutsIn = false,
     this.notes = const [],
   });
 
@@ -862,6 +863,12 @@ class KernelTurn {
   /// Taken up at once rather than after the turn running, which is stopped
   /// for it (where a kernel queues messages).
   final bool now;
+
+  /// What the user writes a bot in private: if it is queued behind a turn
+  /// running, the kernel stops that turn for it (or hands it over to the
+  /// background) where it can, sparing tasks in the background. Only takes
+  /// effect while queued; sent while idle it is an ordinary message.
+  final bool cutsIn;
 
   /// Only for kernels that accept images.
   final List<ImageAttachment> images;

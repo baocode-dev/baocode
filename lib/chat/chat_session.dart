@@ -2012,6 +2012,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   String? send(
     ComposerMessage message, {
     bool now = false,
+    bool cutsIn = false,
     OpenEditor? Function()? editor,
     UserPlace? from,
     List<String> notes = const [],
@@ -2034,6 +2035,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return _sendInternal(
       message,
       now: now,
+      cutsIn: cutsIn,
       editor: editor,
       from: from,
       notes: notes,
@@ -2046,6 +2048,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   String? _sendInternal(
     ComposerMessage message, {
     bool now = false,
+    bool cutsIn = false,
     OpenEditor? Function()? editor,
     UserPlace? from,
     List<String> notes = const [],
@@ -2091,6 +2094,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       mentions: message.mentions,
       images: acceptsImages ? message.images : const [],
       now: now,
+      cutsIn: cutsIn,
       notes: [
         ...notes,
         if (fromUser && !isAgentMessage)
