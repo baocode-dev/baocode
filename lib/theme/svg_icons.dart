@@ -27,8 +27,8 @@ abstract final class SvgIcons {
   /// Selection bar's Copy as Image (Remix Icon's image-line).
   static const image = IconData(0xe007, fontFamily: fontFamily);
 
-  /// Swarm / multi-agent orchestration (Material Symbols Light's
-  /// conversation-outline).
+  /// Swarm / multi-agent orchestration (Material Symbols'
+  /// conversation-outline-rounded).
   static const swarm = IconData(0xe008, fontFamily: fontFamily);
 
   static const _assets = {
@@ -40,7 +40,7 @@ abstract final class SvgIcons {
     0xe005: 'assets/icons/lucide-copy-minus.svg',
     0xe006: 'assets/icons/lucide-copy-plus.svg',
     0xe007: 'assets/icons/image-line.svg',
-    0xe008: 'assets/icons/material-symbols-light-conversation-outline.svg',
+    0xe008: 'assets/icons/material-symbols-conversation-outline-rounded.svg',
   };
 
   /// [icon]'s SVG, where it is one of these.
