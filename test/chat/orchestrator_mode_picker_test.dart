@@ -366,6 +366,7 @@ void main() {
       expect(env.kernel.currentModeId, 'agent');
       expect(find.text('Swarm'), findsOneWidget);
       final modePill = find.byType(ComposerPicker).first;
+      expect(tester.widget<ComposerPicker>(modePill).pillAccent, isNull);
       final pillSwarmIcon = find.descendant(
         of: modePill,
         matching: find.byWidgetPredicate(

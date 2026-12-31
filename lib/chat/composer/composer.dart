@@ -2988,7 +2988,6 @@ class ChatComposerState extends State<ChatComposer>
       options: options,
       selected: selectedOption,
       emphasized: true,
-      pillAccent: inOrch ? AppColors.accent : null,
       tooltip: _hovers.mode,
       tapRegionGroupId: widget.tapRegionGroupId,
       focusNode: _focusNode,
