@@ -242,7 +242,15 @@ Future<ClaudeCodeTransport> _startCliWithMcpHub(ClaudeLaunch launch) async {
   }
 }
 
-class _HubLeasedClaudeTransport implements ClaudeCodeTransport {
+@visibleForTesting
+ClaudeCodeTransport hubLeasedTransportForTest(
+  ClaudeCodeTransport inner,
+  HostMcpSessionLease lease, {
+  String? configPath,
+}) => _HubLeasedClaudeTransport(inner, lease, configPath);
+
+class _HubLeasedClaudeTransport
+    implements ClaudeCodeTransport, ReportsPendingSessionId {
   _HubLeasedClaudeTransport(
     this._inner,
     HostMcpSessionLease lease,
@@ -265,6 +273,12 @@ class _HubLeasedClaudeTransport implements ClaudeCodeTransport {
   }
 
   final ClaudeCodeTransport _inner;
+
+  @override
+  String? get pendingSessionId => switch (_inner) {
+    final ReportsPendingSessionId source => source.pendingSessionId,
+    _ => null,
+  };
   final Map<String, String> _hubServerUrls;
   final Set<String> _projectDisabledServers;
   Set<String> _disabledServers;
@@ -569,7 +583,12 @@ Future<ClaudeCodeTransport> _startRemotePlugin(
     }
   }
 
-  final sessionId = launch.resume ?? newUuid();
+  final resumed = launch.resume?.trim();
+  final explicit = launch.sessionId?.trim();
+  final hasResume = resumed != null && resumed.isNotEmpty;
+  final sessionId = hasResume
+      ? resumed
+      : (explicit != null && explicit.isNotEmpty ? explicit : newUuid());
   final scratchDir = await _remoteWorkspaceScratchDir(host, remoteCwd);
   final store = await RemoteSessionStore.open(
     client: client,
@@ -635,7 +654,8 @@ Future<ClaudeCodeTransport> _startRemotePlugin(
   // also derives `strict` from the original `launch`.
   final localLaunch = ClaudeLaunch(
     cwd: scratchDir,
-    resume: launch.resume,
+    resume: hasResume ? resumed : null,
+    sessionId: hasResume ? null : sessionId,
     model: launch.model,
     permissionMode: launch.permissionMode,
     effort: launch.effort,
@@ -1072,8 +1092,9 @@ Future<String> askRemoteHaiku(
 
 /// Claude Code on a remote host, over its server: the same lines as a
 /// local process's ([ProcessTransport]).
-class RemoteClaudeTransport implements ClaudeCodeTransport {
-  RemoteClaudeTransport._(this._process) {
+class RemoteClaudeTransport
+    implements ClaudeCodeTransport, ReportsPendingSessionId {
+  RemoteClaudeTransport._(this._process, {this.pendingSessionId}) {
     _live.add(this);
     _process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
@@ -1091,8 +1112,13 @@ class RemoteClaudeTransport implements ClaudeCodeTransport {
   }
 
   /// A transport over [process], e.g. a fake under test.
-  factory RemoteClaudeTransport.forProcess(RemoteProcess process) =>
-      RemoteClaudeTransport._(process);
+  factory RemoteClaudeTransport.forProcess(
+    RemoteProcess process, {
+    String? pendingSessionId,
+  }) => RemoteClaudeTransport._(
+    process,
+    pendingSessionId: pendingSessionId,
+  );
 
   /// Those running, for the quit confirmation's count and to end them.
   static final Set<RemoteClaudeTransport> _live = {};
@@ -1153,7 +1179,16 @@ class RemoteClaudeTransport implements ClaudeCodeTransport {
           core: core,
         ),
       );
-      return RemoteClaudeTransport._(process);
+      final resumed = started.resume?.trim();
+      final explicit = started.sessionId?.trim();
+      final hasResume = resumed != null && resumed.isNotEmpty;
+      return RemoteClaudeTransport._(
+        process,
+        pendingSessionId:
+            !hasResume && explicit != null && explicit.isNotEmpty
+            ? explicit
+            : null,
+      );
     } on ClaudeDownloadFailed catch (error) {
       throw ClaudeUnavailable(
         'Claude Code could not be installed on '
@@ -1190,6 +1225,9 @@ class RemoteClaudeTransport implements ClaudeCodeTransport {
   }
 
   final RemoteProcess _process;
+
+  @override
+  final String? pendingSessionId;
   final StreamController<Map<String, Object?>> _messages =
       StreamController.broadcast();
   final List<String> _stderr = [];

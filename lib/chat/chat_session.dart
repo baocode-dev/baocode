@@ -530,6 +530,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// The id the kernel keeps this conversation under, once known.
   String? get sessionId => _kernel.sessionId;
 
+  /// Pre-allocated id for a brand-new launch before the backend confirms
+  /// [sessionId]; null once [sessionId] is known or when none is pending.
+  String? get pendingSessionId => switch (_kernel) {
+    final HasPendingSessionId kernel => kernel.pendingSessionId,
+    _ => null,
+  };
+
   /// Whether this session's kernel exposes BaoCode's in-process SDK MCP tools
   /// (e.g. `session_read`).
   bool get exposesSdkTools => switch (_kernel) {

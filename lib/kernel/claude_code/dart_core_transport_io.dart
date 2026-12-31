@@ -19,8 +19,13 @@ import 'core_ripgrep_io.dart';
 /// A session on BaoCode's own core: package:bao_agent's engine in an
 /// isolate of its own, speaking what the CLI speaks on its stdin and
 /// stdout, started as [ClaudeLaunch] would start the CLI.
-class DartCoreTransport implements ClaudeCodeTransport {
-  DartCoreTransport._(this._agent, [this._mcpLease]) {
+class DartCoreTransport
+    implements ClaudeCodeTransport, ReportsPendingSessionId {
+  DartCoreTransport._(
+    this._agent, [
+    this._mcpLease,
+    this.pendingSessionId,
+  ]) {
     _agent.messages.listen(
       _messages.add,
       onDone: () {
@@ -35,6 +40,9 @@ class DartCoreTransport implements ClaudeCodeTransport {
 
   final AgentIsolate _agent;
   HostMcpSessionLease? _mcpLease;
+
+  @override
+  final String? pendingSessionId;
   Future<void>? _pendingHubOp;
   bool _closed = false;
   final StreamController<Map<String, Object?>> _messages =
@@ -79,7 +87,11 @@ class DartCoreTransport implements ClaudeCodeTransport {
       options = options.withHubMcpServers(lease.hubServerConfigs);
     }
     try {
-      return DartCoreTransport._(await AgentIsolate.spawn(options), lease);
+      return DartCoreTransport._(
+        await AgentIsolate.spawn(options),
+        lease,
+        options.resume == null ? options.sessionId : null,
+      );
     } on Object catch (error) {
       if (lease != null) {
         unawaited(lease.dispose().catchError((Object _) {}));
@@ -111,10 +123,12 @@ class DartCoreTransport implements ClaudeCodeTransport {
     // Its commands run in the shell Settings → General → Command Line
     // picks (Windows): BaoCode Bash where installed, unless another.
     environment.addAll(BaoBash.coreEnvironment());
-    final effectiveSessionId =
-        (launch.resume != null && launch.resume!.isNotEmpty)
-        ? launch.resume!
-        : newUuid();
+    final resumed = launch.resume?.trim();
+    final explicit = launch.sessionId?.trim();
+    final hasResume = resumed != null && resumed.isNotEmpty;
+    final effectiveSessionId = hasResume
+        ? resumed
+        : (explicit != null && explicit.isNotEmpty ? explicit : newUuid());
     environment.addAll(
       BuiltinScheduler.environmentOverlay(
         baseEnvironment: environment,
@@ -130,8 +144,8 @@ class DartCoreTransport implements ClaudeCodeTransport {
     ];
     return EngineOptions(
       cwd: launch.cwd,
-      resume: launch.resume,
-      sessionId: launch.resume == null ? effectiveSessionId : null,
+      resume: hasResume ? resumed : null,
+      sessionId: hasResume ? null : effectiveSessionId,
       model: launch.model,
       permissionMode: launch.permissionMode,
       effort: launch.effort,

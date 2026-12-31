@@ -27,8 +27,13 @@ import 'claude_settings_file.dart';
 import 'local_claude_io.dart';
 
 /// Claude Code as a child process, over its stdin and stdout.
-class ProcessTransport implements ClaudeCodeTransport {
-  ProcessTransport._(this._process, {this.executable}) {
+class ProcessTransport
+    implements ClaudeCodeTransport, ReportsPendingSessionId {
+  ProcessTransport._(
+    this._process, {
+    this.executable,
+    this.pendingSessionId,
+  }) {
     _live.add(this);
     if (_process is! IsolateProcess) {
       _childJob = WindowsChildJob.attach(_process.pid);
@@ -266,7 +271,13 @@ class ProcessTransport implements ClaudeCodeTransport {
       );
       // Read as it starts; gone with it.
       unawaited(process.exitCode.then((_) => deleteFiles()));
-      return ProcessTransport._(process, executable: cli.executable);
+      final resumed = started.resume?.trim();
+      final hasResume = resumed != null && resumed.isNotEmpty;
+      return ProcessTransport._(
+        process,
+        executable: cli.executable,
+        pendingSessionId: hasResume ? null : prepared.sessionId,
+      );
     } on ProcessException catch (error) {
       await deleteFiles();
       // Which file: Windows' own words for it leave `%1` in its place.
@@ -294,6 +305,11 @@ class ProcessTransport implements ClaudeCodeTransport {
 
   /// The CLI run, to name in a report of its failing.
   final String? executable;
+
+  /// Pre-allocated session UUID for a brand-new launch when known (e.g. via
+  /// [prepareScheduleLaunch]), before the CLI confirms it in `system/init`.
+  @override
+  final String? pendingSessionId;
 
   final StreamController<Map<String, Object?>> _messages =
       StreamController.broadcast();

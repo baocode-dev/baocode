@@ -155,6 +155,7 @@ class ClaudeCodeKernel
         AcceptsImages,
         ManagesMcpServers,
         ExposesSdkTools,
+        HasPendingSessionId,
         ConfirmsModelSwitch,
         ReportsModelFallback,
         WatchesEdits,
@@ -211,7 +212,9 @@ class ClaudeCodeKernel
     if (_modelRefreshWanted && _remoteHost == null && _builtinOffered) {
       scheduleMicrotask(() => unawaited(refreshBuiltinModels()));
     }
-    _sessionId = _context.resume?.id;
+    final resumed = _context.resume?.id.trim();
+    _sessionId = (resumed != null && resumed.isNotEmpty) ? resumed : null;
+    _sessionPersisted = _sessionId != null;
     final settings = _context.settings;
     _work = _pick(settings[KernelChoiceKind.mode.name], _works, 'agent');
     _approval = _pick(
@@ -429,6 +432,30 @@ class ClaudeCodeKernel
 
   KernelHealth _health = KernelHealth.idle;
   String? _sessionId;
+  String? _pendingSessionId;
+  bool _sessionPersisted = false;
+
+  void _bindSessionId(
+    String rawId, {
+    bool authoritative = false,
+    bool notify = true,
+  }) {
+    final id = rawId.trim();
+    if (id.isEmpty) return;
+    if (authoritative) {
+      _sessionPersisted = true;
+      _pendingSessionId = null;
+      if (_sessionId == id) return;
+      _sessionId = id;
+      if (notify) emitInfoChanged();
+      return;
+    }
+    if (_sessionId != null) return;
+    _sessionId = id;
+    _sessionPersisted = true;
+    _pendingSessionId = null;
+    if (notify) emitInfoChanged();
+  }
   bool _disposed = false;
 
   /// Whether the CLI says it is at work (`session_state_changed`): from a
@@ -942,6 +969,9 @@ class ClaudeCodeKernel
   String? get sessionId => _sessionId;
 
   @override
+  String? get pendingSessionId => _sessionId == null ? _pendingSessionId : null;
+
+  @override
   Future<void> get stopped => _stopped;
   Future<void> _stopped = Future.value();
 
@@ -1095,8 +1125,10 @@ class ClaudeCodeKernel
       final effectiveWorkerName = (workerName != null && workerName.isNotEmpty)
           ? workerName
           : null;
-      final isResumed = _sessionId != null && _sessionId!.isNotEmpty;
+      final isResumed =
+          _sessionPersisted && _sessionId != null && _sessionId!.isNotEmpty;
       _resumedLaunch = isResumed;
+      final launchResume = isResumed ? _sessionId : null;
       if (env != null && custom != null) {
         env = withUsageScopeHeaders(
           env,
@@ -1128,7 +1160,7 @@ class ClaudeCodeKernel
         _launched = ClaudeLaunch(
           cwd: _cwd,
           sdkServers: sdkServers,
-          resume: _sessionId,
+          resume: launchResume,
           model: model,
           // Plan is entered once started.
           permissionMode: _cliMode = _cliApproval,
@@ -1193,6 +1225,16 @@ class ClaudeCodeKernel
         return;
       }
       _transport = transport;
+      if (!isResumed && _sessionId == null) {
+        final pending = switch (transport) {
+          final ReportsPendingSessionId source =>
+            source.pendingSessionId?.trim(),
+          _ => null,
+        };
+        _pendingSessionId = (pending != null && pending.isNotEmpty)
+            ? pending
+            : null;
+      }
       // Share the request merger; custom providers record their calls already.
       _usage = switch (plugin) {
         // Claude-stream plugins (such as Antigravity) bypass the local proxy:
@@ -1435,6 +1477,7 @@ class ClaudeCodeKernel
       transport.close();
     }
     _transport = null;
+    _pendingSessionId = null;
     _modeSync = null;
     _launchedSdkTools = null;
     _sendsNow = false;
@@ -3282,6 +3325,15 @@ class ClaudeCodeKernel
       _reportContext();
     }
     if (message['type'] case 'assistant' || 'user') _scheduled.receive(message);
+    if (_sessionId == null &&
+        (message['type'] == 'user' ||
+            message['type'] == 'assistant' ||
+            message['type'] == 'result' ||
+            message['type'] == 'stream_event')) {
+      if (message['session_id'] case final String sid when sid.isNotEmpty) {
+        _bindSessionId(sid);
+      }
+    }
     switch (message['type']) {
       case ClaudeExit.type:
         _exited(
@@ -3297,7 +3349,9 @@ class ClaudeCodeKernel
           emit(InteractionResolved(nextSeq, id));
         }
       case 'system' when message['subtype'] == 'init':
-        _sessionId = message['session_id'] as String? ?? _sessionId;
+        if (message['session_id'] case final String sid when sid.isNotEmpty) {
+          _bindSessionId(sid, authoritative: true, notify: false);
+        }
         _reportedModel = message['model'] as String?;
         // Started again on the model picked, not on the one in its place.
         if (_reportedModel != _fallback) _fallback = null;

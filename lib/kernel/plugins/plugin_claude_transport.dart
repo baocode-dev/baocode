@@ -276,7 +276,8 @@ final class RemoteWorkspaceConfig {
 /// - stamps every emitted and persisted `assistant` entry with
 ///   `'kernelId': pluginId` so `ClaudeTranslator.kernelIdOf` renders
 ///   `KernelSwitchItem` pills accurately on live switch and history replay.
-class PluginClaudeTransport implements ClaudeCodeTransport {
+class PluginClaudeTransport
+    implements ClaudeCodeTransport, ReportsPendingSessionId {
   PluginClaudeTransport._({
     required this.launch,
     required this.pluginId,
@@ -387,8 +388,12 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     if (store != null) {
       resolvedStore = store;
     } else if (isRemote) {
+      final resumed = launch.resume?.trim();
+      final explicit = launch.sessionId?.trim();
       resolvedStore = SessionStore(
-        sessionId: launch.resume ?? newUuid(),
+        sessionId: (resumed != null && resumed.isNotEmpty)
+            ? resumed
+            : (explicit != null && explicit.isNotEmpty ? explicit : newUuid()),
         cwd: launch.cwd,
       );
     } else {
@@ -445,17 +450,22 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   }) async {
     final base = environment ?? await ClaudeEnvironment.of();
     final merged = {...base, ...ClaudeEnvironment.stateDirectory(base)};
-    final id = launch.resume ?? newUuid();
+    final resumed = launch.resume?.trim();
+    final explicit = launch.sessionId?.trim();
+    final hasResume = resumed != null && resumed.isNotEmpty;
+    final id = hasResume
+        ? resumed
+        : (explicit != null && explicit.isNotEmpty ? explicit : newUuid());
     final paths = AgentPaths.from(merged);
     final file =
-        (launch.resume != null ? paths.findSession(id) : null) ??
+        (hasResume ? paths.findSession(id) : null) ??
         paths.sessionFile(launch.cwd, id);
     final store = SessionStore(
       sessionId: id,
       cwd: launch.cwd,
       file: launch.persist ? file : null,
     );
-    if (launch.resume == null || !File(file).existsSync()) {
+    if (!hasResume || !File(file).existsSync()) {
       return (store: store, pendingFile: null, sync: null);
     }
     final indexDir = ClaudeStorage.indexCacheDir;
@@ -743,6 +753,12 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   bool _closed = false;
 
   String get sessionId => _store.sessionId;
+
+  @override
+  String? get pendingSessionId {
+    final resumed = launch.resume?.trim();
+    return (resumed != null && resumed.isNotEmpty) ? null : _store.sessionId;
+  }
 
   @override
   Stream<Map<String, Object?>> get messages => _out.stream;

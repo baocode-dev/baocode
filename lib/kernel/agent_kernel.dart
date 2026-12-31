@@ -496,6 +496,16 @@ abstract interface class ExposesSdkTools {
   bool get exposesSdkTools;
 }
 
+/// Implemented by an [AgentKernel] that has pre-allocated a session id for a
+/// brand-new launch before the backend confirms [AgentKernel.sessionId].
+///
+/// Kept separate from [AgentKernel.sessionId] so listeners such as titlers
+/// and remote bridges continue to see `null` until the authoritative id
+/// arrives, while [Workspace] can deduplicate disk scans immediately.
+abstract interface class HasPendingSessionId {
+  String? get pendingSessionId;
+}
+
 // --- Sessions ------------------------------------------------------------------
 
 /// A conversation a kernel kept, to list and continue.

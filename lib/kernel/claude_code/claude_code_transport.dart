@@ -29,6 +29,12 @@ abstract interface class ClaudeCodeTransport {
   Future<void> get exited;
 }
 
+/// Optional interface implemented by a [ClaudeCodeTransport] that knows its
+/// pre-allocated session UUID for a brand-new launch before `system/init`.
+abstract interface class ReportsPendingSessionId {
+  String? get pendingSessionId;
+}
+
 /// The message a transport ends with: the process is gone.
 abstract final class ClaudeExit {
   static const type = 'transport_exit';
@@ -442,10 +448,10 @@ class ClaudeLaunch {
       '--autocompact',
       '${tokens > maxAutocompact ? maxAutocompact : tokens}',
     ],
-    if (resume case final id?) ...[
+    if (resume?.trim() case final id? when id.isNotEmpty) ...[
       '--resume',
       id,
-    ] else if (sessionId case final id? when id.isNotEmpty) ...[
+    ] else if (sessionId?.trim() case final id? when id.isNotEmpty) ...[
       '--session-id',
       id,
     ],

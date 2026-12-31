@@ -464,6 +464,7 @@ class AgentThread {
 
   /// What the sidebar shows of it, to tell when that changed.
   _Snapshot get _snapshot => (
+    sessionId: isOpen ? _session?.sessionId?.trim() : record?.id.trim(),
     status: status,
     background: _backgroundKind,
     lastCompletedSeq: _completedSeq,
@@ -482,6 +483,7 @@ class AgentThread {
 }
 
 typedef _Snapshot = ({
+  String? sessionId,
   ThreadStatus status,
   KernelTaskKind? background,
   int lastCompletedSeq,
@@ -1137,11 +1139,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         OrchestratorRuntimeRegistry.isHiddenWorkerSession(session.id)) {
       return;
     }
-    // Listed already, or it is an agent of this run.
+    // Listed already, or it is an agent of this run (confirmed or pending id).
     if (_threads.any(
       (thread) =>
           thread.record?.id == session.id ||
-          (thread.isOpen && thread.session.sessionId == session.id),
+          (thread.isOpen &&
+              (thread.session.sessionId == session.id ||
+                  thread.session.pendingSessionId == session.id)),
     )) {
       return;
     }
@@ -4688,12 +4692,210 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _snapshots[thread] = thread._snapshot;
   }
 
+  /// Busy open shadow threads deferred until they become safely idle.
+  final Map<AgentThread, AgentThread> _deferredShadowConverge = {};
+
+  static bool _canAbsorbOpenShadow(ChatSession session) {
+    if (session.isDisposed) return false;
+    if (session.isStreaming ||
+        session.pendingInteraction != null ||
+        session.canStartPlan) {
+      return false;
+    }
+    if (session.tasks?.isNotEmpty ?? false) return false;
+    if (session.queued.isNotEmpty) return false;
+    final draftContent = session.draft.content;
+    if (draftContent != null && hasNonWhitespace(draftContent)) return false;
+    return true;
+  }
+
+  /// Absorbs any disk-shadow thread on the same machine/remote host whose
+  /// `record.id` matches [thread]'s authoritative live [sessionId]. Returns
+  /// `true` if at least one shadow was merged and removed.
+  bool _absorbShadowThreads(AgentThread thread, String sessionId) {
+    final shadows = <AgentThread>[];
+    for (final other in _threads) {
+      if (identical(other, thread) ||
+          other.project.host != thread.project.host ||
+          other.record?.id != sessionId) {
+        continue;
+      }
+      if (other.isOpen && !_canAbsorbOpenShadow(other.session)) {
+        _deferredShadowConverge[other] = thread;
+        continue;
+      }
+      _deferredShadowConverge.remove(other);
+      shadows.add(other);
+    }
+    if (shadows.isEmpty) return false;
+    final focusedBefore = _selected;
+    var becameArchived = false;
+    var tagsChanged = false;
+    final toDispose = <ChatSession>[];
+    for (final other in shadows) {
+      if (other._named && !thread._named) {
+        thread._title = other._title;
+        thread._named = true;
+        thread._wantsTitle = false;
+        thread._fallbackTitle = null;
+        if (other._manualRenameVersion > thread._manualRenameVersion) {
+          thread._manualRenameVersion = other._manualRenameVersion;
+        }
+        thread.session.rename(other._title);
+      } else if (thread._title.isEmpty && other._title.isNotEmpty) {
+        thread._title = other._title;
+      }
+      if (thread._lastUserMessage == null && other._lastUserMessage != null) {
+        thread._lastUserMessage = other._lastUserMessage;
+      }
+      final wasArchived = thread.archived;
+      final mergedArchived = thread.archived || other.archived;
+      final mergedPinned = !mergedArchived && (thread.pinned || other.pinned);
+      thread.archived = mergedArchived;
+      thread.pinned = mergedPinned;
+      if (!wasArchived && mergedArchived) becameArchived = true;
+      if (other.updatedAt.isAfter(thread.updatedAt)) {
+        thread.updatedAt = other.updatedAt;
+      }
+      if (_draftKeys.remove(other) case final key?) {
+        _draftKeys.putIfAbsent(thread, () => key);
+      }
+      if (_pendingThreadTags.remove(other) case final otherTags?) {
+        final merged = _threadTagLinks.putIfAbsent(sessionId, () => []);
+        for (final tag in otherTags) {
+          if (!merged.contains(tag)) {
+            merged.add(tag);
+            tagsChanged = true;
+          }
+        }
+      }
+      final otherShown = _grid.contains(other);
+      final otherCovered = _grid.isCovered(other);
+      final threadShown = _grid.contains(thread);
+      final threadCovered = _grid.isCovered(thread);
+      if (otherShown) {
+        if (threadShown) {
+          if (threadCovered && identical(_grid.ownerOf(thread), other)) {
+            _grid.forget(thread);
+          }
+          if (_grid.uncover(other) == null) _grid.remove(other);
+          _grid.forget(other);
+        } else {
+          if (threadCovered) _grid.forget(thread);
+          _grid.replace(other, thread);
+        }
+      } else if (otherCovered) {
+        _grid.forget(other);
+      }
+      if (identical(focusedBefore, other)) {
+        _selected = thread;
+      }
+      for (final history in [_agentsBack, _agentsForward]) {
+        for (var i = 0; i < history.length; i++) {
+          if (identical(history[i], other)) history[i] = thread;
+        }
+      }
+      if (_windowAgents.contains(other)) {
+        _windowAgents = {
+          for (final t in _windowAgents)
+            if (identical(t, other)) thread else t,
+        };
+      }
+      for (final folder in [..._ideChats.keys]) {
+        final tabs = _ideChats[folder]!;
+        final at = tabs.indexOf(other);
+        if (at >= 0) {
+          if (tabs.contains(thread)) {
+            tabs.removeAt(at);
+          } else {
+            tabs[at] = thread;
+          }
+        }
+        if (identical(_ideChatShown[folder], other)) {
+          _ideChatShown[folder] = thread;
+        }
+      }
+      for (final key in [..._pendingAsides.keys]) {
+        final entry = _pendingAsides[key]!;
+        if (identical(key, other)) {
+          _pendingAsides.remove(other);
+          if (!identical(entry.parent, thread)) {
+            _pendingAsides.putIfAbsent(thread, () => entry);
+          }
+          continue;
+        }
+        if (identical(entry.parent, other) || identical(entry.from, other)) {
+          final nextParent = identical(entry.parent, other)
+              ? thread
+              : entry.parent;
+          final nextFrom = identical(entry.from, other) ? thread : entry.from;
+          if (!identical(key, nextParent)) {
+            _pendingAsides[key] = (parent: nextParent, from: nextFrom);
+          } else {
+            _pendingAsides.remove(key);
+          }
+        }
+      }
+      _deleting.remove(other);
+      _deferredShadowConverge.remove(other);
+      _deferredShadowConverge.removeWhere((_, owner) => identical(owner, other));
+      _snapshots.remove(other);
+      _turnsRun.remove(other);
+      _ideChatsUnkept.remove(other);
+      _orchestratorWorkerThreads.remove(other);
+      _isolatedModelChoiceThreads.remove(other);
+      _orchestratorParentByThread.remove(other);
+      _workerDirectWatchReady.remove(other);
+      _seenWorkerUserMessageKeys.remove(other);
+      if (identical(_pendingOrchestratorPanelThread, other)) {
+        _pendingOrchestratorPanelThread = thread;
+      }
+      final listener = _listeners.remove(other);
+      if (other.isOpen) {
+        final shadowSession = other.session;
+        if (listener != null) shadowSession.removeListener(listener);
+        toDispose.add(shadowSession);
+      }
+      _threads.remove(other);
+    }
+    if (becameArchived) _leave(thread);
+    if (tagsChanged) _save();
+    for (final session in toDispose) {
+      session
+        ..stop()
+        ..dispose();
+    }
+    return true;
+  }
+
   /// Keeps the sidebar current as the agent works: names a new agent after
   /// its first message, notes what was seen, and notifies only when
   /// something shown changed (not on every streamed character).
   void _sync(AgentThread thread) {
     if (!_threads.contains(thread)) return;
     final session = thread.session;
+    if (_deferredShadowConverge[thread] case final owner?) {
+      if (!_threads.contains(owner) || !owner.isOpen) {
+        _deferredShadowConverge.remove(thread);
+      } else if (_canAbsorbOpenShadow(session)) {
+        final ownerSid = owner.session.sessionId?.trim();
+        if (ownerSid != null && ownerSid.isNotEmpty) {
+          _deferredShadowConverge.remove(thread);
+          if (_absorbShadowThreads(owner, ownerSid)) {
+            _snapshots[owner] = owner._snapshot;
+            notifyListeners();
+          }
+          return;
+        }
+      }
+    }
+    final before = _snapshots[thread];
+    final liveSessionId = thread.isOpen ? session.sessionId?.trim() : null;
+    final absorbed =
+        liveSessionId != null &&
+        liveSessionId.isNotEmpty &&
+        before?.sessionId != liveSessionId &&
+        _absorbShadowThreads(thread, liveSessionId);
     thread._refreshLastUserMessage();
     if (thread.id case final sid? when sid.isNotEmpty) {
       if (_orchestratorWorkerThreads.contains(thread) &&
@@ -4793,9 +4995,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _keepAside(thread);
     // Tagged before its first message gave it an id.
     _keepThreadTags(thread);
-    final before = _snapshots[thread];
     final snapshot = thread._snapshot;
-    if (snapshot == before) return;
+    if (snapshot == before && !absorbed) return;
     var changed = _keepChoices(thread, snapshot);
     // Picked for an agent of the app's own (a bot's), an orchestrator
     // worker, or an isolated thread (e.g. scheduled task): its alone, never
