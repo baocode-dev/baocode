@@ -2267,6 +2267,84 @@ void main() {
       expect(events, ['cancel', 'flush', 'close']);
     });
 
+    test('beforeEdit propagates PreToolUse hook_callback deny reason and returns null when allowed', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-hook-deny-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      late RemoteWorkspaceHostCallbacks hostCb;
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(
+          cwd: temp.path,
+          pluginId: 'demo',
+          permissionMode: 'bypassPermissions',
+          approvesAll: true,
+        ),
+        pluginId: 'demo',
+        label: 'Demo',
+        store: SessionStore(sessionId: 's-hook-deny', cwd: '/srv/repo'),
+        remoteWorkspace: RemoteWorkspaceConfig(
+          host: 'devbox',
+          remoteCwd: '/srv/repo',
+          attachMcp: (cb) {
+            hostCb = cb;
+            return (_) async => null;
+          },
+        ),
+        createKernel: (ctx) => _FakePluginKernel(ctx, onSend: (_, _) async {}),
+      );
+      addTearDown(transport.close);
+
+      var deny = true;
+      final sub = transport.messages.listen((msg) {
+        if (msg['type'] == 'control_request') {
+          final req = msg['request'] as Map<String, Object?>;
+          if (req['subtype'] == 'hook_callback') {
+            transport.write({
+              'type': 'control_response',
+              'response': {
+                'subtype': 'success',
+                'request_id': msg['request_id'],
+                'response': deny
+                    ? {
+                        'hookSpecificOutput': {
+                          'hookEventName': 'PreToolUse',
+                          'permissionDecision': 'deny',
+                          'permissionDecisionReason':
+                              'Blocked edit: locked by worker "backend".',
+                        },
+                      }
+                    : const <String, Object?>{},
+              },
+            });
+          }
+        }
+      });
+      addTearDown(sub.cancel);
+
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'init-hooks',
+        'request': {
+          'subtype': 'initialize',
+          'hooks': {
+            'PreToolUse': [
+              {
+                'matcher': 'Edit|Write',
+                'hookCallbackIds': ['baocode-before-edit'],
+              },
+            ],
+          },
+        },
+      });
+      await pumpEventQueue();
+
+      expect(
+        await hostCb.beforeEdit('/srv/repo/lib/locked.dart'),
+        'Blocked edit: locked by worker "backend".',
+      );
+      deny = false;
+      expect(await hostCb.beforeEdit('/srv/repo/lib/free.dart'), isNull);
+    });
+
     test('synthesizes hidden remote MCP calls (crush) without duplication and closes open text block', () async {
       final temp = Directory.systemTemp.createTempSync('plg-crush-');
       addTearDown(() => temp.deleteSync(recursive: true));

@@ -411,9 +411,15 @@ abstract final class OrchestratorTools {
         );
       }
     }
-    if (call.cwd.isNotEmpty && call.cwd != runtime.cwd) {
+    final normCwd = canonicalizeScopeRoot(call.cwd);
+    final normRtCwd = canonicalizeScopeRoot(runtime.cwd ?? '');
+    if (normCwd.isNotEmpty && normCwd != normRtCwd) {
       for (final m in runtime.snapshot.members) {
-        if (m.adopted && m.worktreePath != null && m.worktreePath == call.cwd) {
+        if (!m.adopted) continue;
+        final memberCwd = canonicalizeScopeRoot(
+          resolveOrchestratorMemberCwd(m, fallbackCwd: runtime.cwd) ?? '',
+        );
+        if (memberCwd.isNotEmpty && memberCwd == normCwd) {
           throw const OrchestratorGateException(
             code: 'no_orchestrator_runtime',
             message: 'This conversation is no longer part of an active orchestration.',
@@ -438,9 +444,15 @@ abstract final class OrchestratorTools {
         return boundName;
       }
     }
-    if (call.cwd.isNotEmpty && call.cwd != runtime.cwd) {
+    final normCwd = canonicalizeScopeRoot(call.cwd);
+    final normRtCwd = canonicalizeScopeRoot(runtime.cwd ?? '');
+    if (normCwd.isNotEmpty && normCwd != normRtCwd) {
       for (final m in runtime.snapshot.members) {
-        if (m.worktreePath != null && m.worktreePath == call.cwd) {
+        if (m.worktreePath == null) continue;
+        final memberCwd = canonicalizeScopeRoot(
+          resolveOrchestratorMemberCwd(m, fallbackCwd: runtime.cwd) ?? '',
+        );
+        if (memberCwd.isNotEmpty && memberCwd == normCwd) {
           return m.name;
         }
       }
@@ -478,13 +490,21 @@ abstract final class OrchestratorTools {
         }
       }
       if (cwd != null && cwd.isNotEmpty) {
-        for (final rt in OrchestratorRuntimeRegistry.allRuntimes) {
-          for (final m in rt.snapshot.members) {
-            if (m.adopted && !rt.isScopeActive) continue;
-            if (m.worktreePath != null &&
-                m.worktreePath == cwd &&
-                m.worktreePath != rt.cwd) {
-              return rt;
+        final normCwd = canonicalizeScopeRoot(cwd);
+        if (normCwd.isNotEmpty) {
+          for (final rt in OrchestratorRuntimeRegistry.allRuntimes) {
+            final normRtCwd = canonicalizeScopeRoot(rt.cwd ?? '');
+            for (final m in rt.snapshot.members) {
+              if (m.adopted && !rt.isScopeActive) continue;
+              if (m.worktreePath == null) continue;
+              final memberCwd = canonicalizeScopeRoot(
+                resolveOrchestratorMemberCwd(m, fallbackCwd: rt.cwd) ?? '',
+              );
+              if (memberCwd.isNotEmpty &&
+                  memberCwd == normCwd &&
+                  memberCwd != normRtCwd) {
+                return rt;
+              }
             }
           }
         }
@@ -498,7 +518,10 @@ abstract final class OrchestratorTools {
     }
     if (workspace != null && cwd != null && cwd.isNotEmpty) {
       final current = workspace.current;
-      if (current != null && current.isOpen && current.project.path == cwd) {
+      if (current != null &&
+          current.isOpen &&
+          canonicalizeScopeRoot(current.project.path) ==
+              canonicalizeScopeRoot(cwd)) {
         final rt = current.session.orchestratorOrNull;
         if (rt != null && (rt.isEnabled || rt.hasActivity)) {
           return rt;

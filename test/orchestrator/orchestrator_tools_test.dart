@@ -1488,6 +1488,78 @@ void main() {
       allOf(contains('Blocked edit'), contains('ssh-locked')),
     );
   });
+
+  test(
+    'normalizes remote worktreePath and trailing slashes in OrchestratorTools',
+    () async {
+      final host = _StubHost();
+      final runtime = OrchestratorRuntime(
+        host: host,
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: 'coord-remote-norm',
+        cwd: 'ssh://user@devbox/srv/repo/',
+      );
+      addTearDown(runtime.dispose);
+      runtime.enter();
+
+      // Legacy member with bare worktreePath (no ssh:// prefix) and adopted member.
+      await runtime.recordSpawn(
+        name: 'wt-legacy',
+        sessionId: '',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        worktreeBranch: 'feat/wt-legacy',
+        worktreePath: '/srv/repo-wt-legacy',
+        projectPath: 'ssh://user@devbox/srv/repo',
+        brief: 'Legacy remote worktree',
+      );
+      await runtime.recordSpawn(
+        name: 'adopted-ssh',
+        sessionId: '',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        worktreePath: '/srv/repo-wt-adopted',
+        projectPath: 'ssh://user@devbox/srv/repo',
+        brief: 'Adopted remote worktree',
+        adopted: true,
+      );
+
+      final tools = {for (final t in OrchestratorTools.buildTools()) t.name: t};
+
+      // Unbound call with prefixed worktree cwd resolves runtime & author from bare record.
+      final posted = jsonDecode(
+        await tools['board_post']!.run(
+          {'text': 'hello from remote wt'},
+          const ClaudeSdkCall(
+            cwd: 'ssh://user@devbox/srv/repo-wt-legacy/',
+            sessionId: 'unregistered-wt-sid',
+          ),
+        ) as String,
+      ) as Map;
+      expect(posted['from'], 'wt-legacy');
+
+      // Adopted member blocked after coordinator exits scope, even when record has bare path.
+      runtime.exit();
+      await expectLater(
+        () => tools['board_post']!.run(
+          {'text': 'should fail'},
+          const ClaudeSdkCall(
+            cwd: 'ssh://user@devbox/srv/repo-wt-adopted/',
+            sessionId: 'unregistered-adopted-sid',
+          ),
+        ),
+        throwsA(
+          isA<OrchestratorGateException>().having(
+            (e) => e.code,
+            'code',
+            'no_orchestrator_runtime',
+          ),
+        ),
+      );
+    },
+  );
 }
 
 class _NoopTestKernel implements AgentKernel {

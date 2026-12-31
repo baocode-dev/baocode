@@ -349,7 +349,7 @@ RemoteWorkspaceHostCallbacks _callbacks({
     bool alwaysAllow,
   })?
   ask,
-  Future<void> Function(String path)? beforeEdit,
+  Future<String?> Function(String path)? beforeEdit,
   Future<void> Function(String path)? afterEdit,
   void Function(RemoteMcpCallStart call)? onStart,
   void Function(RemoteMcpCallResult result)? onFinish,
@@ -360,7 +360,7 @@ RemoteWorkspaceHostCallbacks _callbacks({
       ask ??
       (_, _, {callId, alwaysAllow = true}) async =>
           (allowed: false, allowAlways: false, message: null),
-  beforeEdit: beforeEdit ?? (_) async {},
+  beforeEdit: beforeEdit ?? (_) async => null,
   afterEdit: afterEdit ?? (_) async {},
   onCallStarted: onStart ?? (_) {},
   onCallFinished: onFinish ?? (_) {},
@@ -548,117 +548,126 @@ void main() {
     expect((missing!['error']! as Map)['code'], RpcError.methodNotFound);
   });
 
-  test('Read passes image blocks verbatim and fires side-channel hooks', () async {
-    final client = _FakeToolClient();
-    client.onRead = ({
-      required sessionId,
-      required filePath,
-      cwd,
-      offset,
-      limit,
-      pages,
-      cancel,
-    }) async {
-      expect(sessionId, 's1');
-      expect(filePath, 'logo.png');
-      expect(cwd, '/srv/repo');
-      return (
-        content: [
-          {'type': 'image', 'data': 'iVBORw0KGgo=', 'mimeType': 'image/png'},
-          {'type': 'text', 'text': '[Image: original 400x200]'},
-        ],
-        path: '/srv/repo/logo.png',
-        isError: false,
+  test(
+    'Read passes image blocks verbatim and fires side-channel hooks',
+    () async {
+      final client = _FakeToolClient();
+      client.onRead =
+          ({
+            required sessionId,
+            required filePath,
+            cwd,
+            offset,
+            limit,
+            pages,
+            cancel,
+          }) async {
+            expect(sessionId, 's1');
+            expect(filePath, 'logo.png');
+            expect(cwd, '/srv/repo');
+            return (
+              content: [
+                {
+                  'type': 'image',
+                  'data': 'iVBORw0KGgo=',
+                  'mimeType': 'image/png',
+                },
+                {'type': 'text', 'text': '[Image: original 400x200]'},
+              ],
+              path: '/srv/repo/logo.png',
+              isError: false,
+            );
+          };
+
+      final starts = <RemoteMcpCallStart>[];
+      final finishes = <RemoteMcpCallResult>[];
+      final server = RemoteMcpServer(
+        host: 'devbox',
+        remoteCwd: '/srv/repo',
+        sessionId: 's1',
+        client: client,
       );
-    };
+      addTearDown(server.close);
+      final handle = server.attach(
+        _callbacks(onStart: starts.add, onFinish: finishes.add),
+      );
 
-    final starts = <RemoteMcpCallStart>[];
-    final finishes = <RemoteMcpCallResult>[];
-    final server = RemoteMcpServer(
-      host: 'devbox',
-      remoteCwd: '/srv/repo',
-      sessionId: 's1',
-      client: client,
-    );
-    addTearDown(server.close);
-    final handle = server.attach(
-      _callbacks(onStart: starts.add, onFinish: finishes.add),
-    );
-
-    final resp = await handle({
-      'jsonrpc': '2.0',
-      'id': 10,
-      'method': 'tools/call',
-      'params': {
-        'name': 'Read',
-        'arguments': {'file_path': 'logo.png'},
-        '_meta': {'claudecode/toolUseId': 'tu-read-1'},
-      },
-    });
-    final result = resp!['result']! as Map<String, Object?>;
-    expect(result['isError'], isNull);
-    expect(result['content'], [
-      {'type': 'image', 'data': 'iVBORw0KGgo=', 'mimeType': 'image/png'},
-      {'type': 'text', 'text': '[Image: original 400x200]'},
-    ]);
-    expect(starts.single.callId, 'tu-read-1');
-    expect(starts.single.claudeToolName, 'Read');
-    expect(finishes.single.resolvedPath, '/srv/repo/logo.png');
-  });
+      final resp = await handle({
+        'jsonrpc': '2.0',
+        'id': 10,
+        'method': 'tools/call',
+        'params': {
+          'name': 'Read',
+          'arguments': {'file_path': 'logo.png'},
+          '_meta': {'claudecode/toolUseId': 'tu-read-1'},
+        },
+      });
+      final result = resp!['result']! as Map<String, Object?>;
+      expect(result['isError'], isNull);
+      expect(result['content'], [
+        {'type': 'image', 'data': 'iVBORw0KGgo=', 'mimeType': 'image/png'},
+        {'type': 'text', 'text': '[Image: original 400x200]'},
+      ]);
+      expect(starts.single.callId, 'tu-read-1');
+      expect(starts.single.claudeToolName, 'Read');
+      expect(finishes.single.resolvedPath, '/srv/repo/logo.png');
+    },
+  );
 
   test('Write handles create, overwrite, unread/stale error, hooks, and permissions', () async {
     final client = _FakeToolClient();
     final events = <String>[];
     var writeScenario = 'create';
-    client.onWrite = ({
-      required sessionId,
-      required filePath,
-      required content,
-      cwd,
-      cancel,
-    }) async {
-      events.add('rpc:$filePath');
-      return switch (writeScenario) {
-        'create' => (
-          content: const [
-            {'type': 'text', 'text': 'Made /srv/repo/new.txt'},
-          ],
-          path: '/srv/repo/new.txt',
-          isError: false,
-          created: true,
-          originalFile: null,
-          structuredPatch: const <Map<String, Object?>>[],
-        ),
-        'overwrite' => (
-          content: const [
-            {'type': 'text', 'text': 'Updated /srv/repo/old.txt'},
-          ],
-          path: '/srv/repo/old.txt',
-          isError: false,
-          created: false,
-          originalFile: 'before',
-          structuredPatch: const [
-            {
-              'oldStart': 1,
-              'oldLines': 1,
-              'newStart': 1,
-              'newLines': 1,
-              'lines': ['-before', '+after'],
-            },
-          ],
-        ),
-        _ => (
-          content: const [
-            {'type': 'text', 'text': 'File must be read before writing.'},
-          ],
-          path: '/srv/repo/unread.txt',
-          isError: true,
-          created: false,
-          originalFile: null,
-          structuredPatch: const <Map<String, Object?>>[],
-        ),
-      };
-    };
+    client.onWrite =
+        ({
+          required sessionId,
+          required filePath,
+          required content,
+          cwd,
+          cancel,
+        }) async {
+          events.add('rpc:$filePath');
+          return switch (writeScenario) {
+            'create' => (
+              content: const [
+                {'type': 'text', 'text': 'Made /srv/repo/new.txt'},
+              ],
+              path: '/srv/repo/new.txt',
+              isError: false,
+              created: true,
+              originalFile: null,
+              structuredPatch: const <Map<String, Object?>>[],
+            ),
+            'overwrite' => (
+              content: const [
+                {'type': 'text', 'text': 'Updated /srv/repo/old.txt'},
+              ],
+              path: '/srv/repo/old.txt',
+              isError: false,
+              created: false,
+              originalFile: 'before',
+              structuredPatch: const [
+                {
+                  'oldStart': 1,
+                  'oldLines': 1,
+                  'newStart': 1,
+                  'newLines': 1,
+                  'lines': ['-before', '+after'],
+                },
+              ],
+            ),
+            _ => (
+              content: const [
+                {'type': 'text', 'text': 'File must be read before writing.'},
+              ],
+              path: '/srv/repo/unread.txt',
+              isError: true,
+              created: false,
+              originalFile: null,
+              structuredPatch: const <Map<String, Object?>>[],
+            ),
+          };
+        };
 
     var mode = 'default';
     final prompts = <({String tool, Map<String, Object?> input})>[];
@@ -674,7 +683,10 @@ void main() {
           prompts.add((tool: tool, input: input));
           return (allowed: true, allowAlways: false, message: null);
         },
-        beforeEdit: (p) async => events.add('before:$p'),
+        beforeEdit: (p) async {
+          events.add('before:$p');
+          return null;
+        },
         afterEdit: (p) async => events.add('after:$p'),
         onFinish: finishes.add,
       ),
@@ -781,7 +793,8 @@ void main() {
     }) async => _okBash(cwd: workdir ?? '/srv/repo');
 
     var mode = 'default';
-    final prompts = <({String tool, Map<String, Object?> input, bool always})>[];
+    final prompts =
+        <({String tool, Map<String, Object?> input, bool always})>[];
     var allow = false;
     var allowAlways = false;
     final server = RemoteMcpServer(
@@ -930,39 +943,41 @@ void main() {
 
   test('enforces all 5 permission modes, approvesAll, allowAlways, and arg validation before prompting', () async {
     final client = _FakeToolClient();
-    client.onRead = ({
-      required sessionId,
-      required filePath,
-      cwd,
-      offset,
-      limit,
-      pages,
-      cancel,
-    }) async => (
-      content: [
-        {'type': 'text', 'text': '1\tok'},
-      ],
-      path: '/srv/repo/a.txt',
-      isError: false,
-    );
-    client.onEdit = ({
-      required sessionId,
-      required filePath,
-      required oldString,
-      required newString,
-      cwd,
-      replaceAll = false,
-      cancel,
-    }) async => (
-      content: [
-        {'type': 'text', 'text': 'edited'},
-      ],
-      path: '/srv/repo/a.txt',
-      isError: false,
-      created: false,
-      originalFile: 'old',
-      structuredPatch: const <Map<String, Object?>>[],
-    );
+    client.onRead =
+        ({
+          required sessionId,
+          required filePath,
+          cwd,
+          offset,
+          limit,
+          pages,
+          cancel,
+        }) async => (
+          content: [
+            {'type': 'text', 'text': '1\tok'},
+          ],
+          path: '/srv/repo/a.txt',
+          isError: false,
+        );
+    client.onEdit =
+        ({
+          required sessionId,
+          required filePath,
+          required oldString,
+          required newString,
+          cwd,
+          replaceAll = false,
+          cancel,
+        }) async => (
+          content: [
+            {'type': 'text', 'text': 'edited'},
+          ],
+          path: '/srv/repo/a.txt',
+          isError: false,
+          created: false,
+          originalFile: 'old',
+          structuredPatch: const <Map<String, Object?>>[],
+        );
     client.onBash = ({
       required sessionId,
       required command,
@@ -976,7 +991,8 @@ void main() {
     }) async => _okBash(output: 'ran');
 
     var mode = 'default';
-    final prompts = <({String tool, Map<String, Object?> input, bool always})>[];
+    final prompts =
+        <({String tool, Map<String, Object?> input, bool always})>[];
     var nextDecision = (
       allowed: false,
       allowAlways: false,
@@ -1191,55 +1207,54 @@ void main() {
     var spawnCancelFired = false;
     int? capturedTimeout;
     bool? capturedBg;
-    client.onBash = ({
-      required sessionId,
-      required command,
-      cwd,
-      workdir,
-      overrideCwd = false,
-      timeout,
-      description,
-      runInBackground = false,
-      cancel,
-    }) async {
-      capturedTimeout = timeout;
-      capturedBg = runInBackground;
-      unawaited(cancel?.then((_) => spawnCancelFired = true));
-      await spawnGate.future;
-      return (
-        content: const [
-          {
-            'type': 'text',
-            'text': 'Running task t-1; read /tmp/bao-task-t-1.log',
-          },
-        ],
-        output: 'Running task t-1; read /tmp/bao-task-t-1.log',
-        stdout: '',
-        stderr: '',
-        exitCode: null,
-        timedOut: false,
-        interrupted: false,
-        cwd: '/srv/other', // Must NOT overwrite _trackedCwd!
-        shellKind: 'posix',
-        isError: false,
-        taskId: 't-1',
-        outputFile: '/tmp/bao-task-t-1.log',
-        status: 'running',
-        pid: 999,
-      );
-    };
+    client.onBash =
+        ({
+          required sessionId,
+          required command,
+          cwd,
+          workdir,
+          overrideCwd = false,
+          timeout,
+          description,
+          runInBackground = false,
+          cancel,
+        }) async {
+          capturedTimeout = timeout;
+          capturedBg = runInBackground;
+          unawaited(cancel?.then((_) => spawnCancelFired = true));
+          await spawnGate.future;
+          return (
+            content: const [
+              {
+                'type': 'text',
+                'text': 'Running task t-1; read /tmp/bao-task-t-1.log',
+              },
+            ],
+            output: 'Running task t-1; read /tmp/bao-task-t-1.log',
+            stdout: '',
+            stderr: '',
+            exitCode: null,
+            timedOut: false,
+            interrupted: false,
+            cwd: '/srv/other', // Must NOT overwrite _trackedCwd!
+            shellKind: 'posix',
+            isError: false,
+            taskId: 't-1',
+            outputFile: '/tmp/bao-task-t-1.log',
+            status: 'running',
+            pid: 999,
+          );
+        };
     final stopped = <({String? taskId, String? shellId})>[];
-    client.onTaskStop = ({
-      required sessionId,
-      taskId,
-      shellId,
-      cancel,
-    }) async {
+    client.onTaskStop = ({required sessionId, taskId, shellId, cancel}) async {
       stopped.add((taskId: taskId, shellId: shellId));
       if (taskId == 'done-1') {
         return (
           content: const [
-            {'type': 'text', 'text': 'Task done-1 is not running (it is completed).'},
+            {
+              'type': 'text',
+              'text': 'Task done-1 is not running (it is completed).',
+            },
           ],
           isError: true,
           message: 'Task done-1 is not running (it is completed).',
@@ -1310,19 +1325,17 @@ void main() {
     expect(finishes.last.input['run_in_background'], isTrue);
 
     // Background Bash returning `cwd: '/srv/other'` must NOT mutate _trackedCwd.
-    client.onRead = ({
-      required sessionId,
-      required filePath,
-      cwd,
-      offset,
-      limit,
-      pages,
-      cancel,
-    }) async => (
-      content: const <Map<String, Object?>>[],
-      path: '',
-      isError: false,
-    );
+    client.onRead =
+        ({
+          required sessionId,
+          required filePath,
+          cwd,
+          offset,
+          limit,
+          pages,
+          cancel,
+        }) async =>
+            (content: const <Map<String, Object?>>[], path: '', isError: false);
     await server.handle({
       'jsonrpc': '2.0',
       'id': 11,
@@ -1436,37 +1449,38 @@ void main() {
     final client = _FakeToolClient();
     final events = <String>[];
     var failEdit = false;
-    client.onEdit = ({
-      required sessionId,
-      required filePath,
-      required oldString,
-      required newString,
-      cwd,
-      replaceAll = false,
-      cancel,
-    }) async {
-      events.add('rpc:$filePath');
-      return (
-        content: [
-          {'type': 'text', 'text': failEdit ? 'not found' : 'ok'},
-        ],
-        path: filePath.startsWith('~')
-            ? '/home/dev/notes.txt'
-            : '/srv/repo/src/a.dart',
-        isError: failEdit,
-        created: false,
-        originalFile: 'x',
-        structuredPatch: const [
-          {
-            'oldStart': 1,
-            'oldLines': 1,
-            'newStart': 1,
-            'newLines': 1,
-            'lines': ['-x', '+y'],
-          },
-        ],
-      );
-    };
+    client.onEdit =
+        ({
+          required sessionId,
+          required filePath,
+          required oldString,
+          required newString,
+          cwd,
+          replaceAll = false,
+          cancel,
+        }) async {
+          events.add('rpc:$filePath');
+          return (
+            content: [
+              {'type': 'text', 'text': failEdit ? 'not found' : 'ok'},
+            ],
+            path: filePath.startsWith('~')
+                ? '/home/dev/notes.txt'
+                : '/srv/repo/src/a.dart',
+            isError: failEdit,
+            created: false,
+            originalFile: 'x',
+            structuredPatch: const [
+              {
+                'oldStart': 1,
+                'oldLines': 1,
+                'newStart': 1,
+                'newLines': 1,
+                'lines': ['-x', '+y'],
+              },
+            ],
+          );
+        };
 
     RemoteMcpCallResult? lastFinish;
     final server = RemoteMcpServer(
@@ -1476,7 +1490,10 @@ void main() {
       client: client,
       callbacks: _callbacks(
         mode: () => 'acceptEdits',
-        beforeEdit: (path) async => events.add('before:$path'),
+        beforeEdit: (path) async {
+          events.add('before:$path');
+          return null;
+        },
         afterEdit: (path) async => events.add('after:$path'),
         onFinish: (r) => lastFinish = r,
       ),
@@ -1523,64 +1540,67 @@ void main() {
     expect(lastFinish!.structuredPatch, isNull);
   });
 
-  test('Bash notifies PortForwards for SSH hosts and skips WSL hosts', () async {
-    final client = _FakeToolClient();
-    client.onBash = ({
-      required sessionId,
-      required command,
-      cwd,
-      workdir,
-      overrideCwd = false,
-      timeout,
-      description,
-      runInBackground = false,
-      cancel,
-    }) async => _okBash(output: 'listening on http://localhost:5173');
+  test(
+    'Bash notifies PortForwards for SSH hosts and skips WSL hosts',
+    () async {
+      final client = _FakeToolClient();
+      client.onBash = ({
+        required sessionId,
+        required command,
+        cwd,
+        workdir,
+        overrideCwd = false,
+        timeout,
+        description,
+        runInBackground = false,
+        cancel,
+      }) async => _okBash(output: 'listening on http://localhost:5173');
 
-    final forwards = _RecordingPortForwards();
-    final sshServer = RemoteMcpServer(
-      host: 'devbox',
-      remoteCwd: '/srv/repo',
-      sessionId: 's1',
-      client: client,
-      portForwards: forwards,
-      callbacks: _callbacks(approvesAll: true),
-    );
-    addTearDown(sshServer.close);
-    await sshServer.handle({
-      'jsonrpc': '2.0',
-      'id': 1,
-      'method': 'tools/call',
-      'params': {
-        'name': 'Bash',
-        'arguments': {'command': 'npm run dev'},
-      },
-    });
-    expect(forwards.noticed, [
-      ('devbox', 'listening on http://localhost:5173'),
-    ]);
+      final forwards = _RecordingPortForwards();
+      final sshServer = RemoteMcpServer(
+        host: 'devbox',
+        remoteCwd: '/srv/repo',
+        sessionId: 's1',
+        client: client,
+        portForwards: forwards,
+        callbacks: _callbacks(approvesAll: true),
+      );
+      addTearDown(sshServer.close);
+      await sshServer.handle({
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/call',
+        'params': {
+          'name': 'Bash',
+          'arguments': {'command': 'npm run dev'},
+        },
+      });
+      expect(forwards.noticed, [
+        ('devbox', 'listening on http://localhost:5173'),
+      ]);
 
-    forwards.noticed.clear();
-    final wslServer = RemoteMcpServer(
-      host: 'wsl+Ubuntu',
-      remoteCwd: '/home/dev/repo',
-      sessionId: 's2',
-      client: client,
-      portForwards: forwards,
-      callbacks: _callbacks(approvesAll: true),
-    );
-    addTearDown(wslServer.close);
-    await wslServer.handle({
-      'jsonrpc': '2.0',
-      'id': 2,
-      'method': 'tools/call',
-      'params': {
-        'name': 'Bash',
-        'arguments': {'command': 'npm run dev'},
-      },
-    });
-    expect(forwards.noticed, isEmpty);
-  });
+      forwards.noticed.clear();
+      final wslServer = RemoteMcpServer(
+        host: 'wsl+Ubuntu',
+        remoteCwd: '/home/dev/repo',
+        sessionId: 's2',
+        client: client,
+        portForwards: forwards,
+        callbacks: _callbacks(approvesAll: true),
+      );
+      addTearDown(wslServer.close);
+      await wslServer.handle({
+        'jsonrpc': '2.0',
+        'id': 2,
+        'method': 'tools/call',
+        'params': {
+          'name': 'Bash',
+          'arguments': {'command': 'npm run dev'},
+        },
+      });
+      expect(forwards.noticed, isEmpty);
+    },
+  );
 
   test('Windows ensureRemoteBash deduplicates, downloads + verifies SHA-256 + uploads on needsUpload', () async {
     final prevHttp = HttpOverrides.current;
@@ -1639,11 +1659,7 @@ void main() {
     var ensureCalls = 0;
     var installCalls = 0;
     List<int>? uploadedBytes;
-    client.onEnsureBash = ({
-      allowDownload = true,
-      manifestUrl,
-      cancel,
-    }) async {
+    client.onEnsureBash = ({allowDownload = true, manifestUrl, cancel}) async {
       ensureCalls++;
       await ensureGate.future;
       return (
@@ -1657,32 +1673,32 @@ void main() {
         error: 'offline',
       );
     };
-    client.onInstallBash = ({
-      required version,
-      required sha256,
-      required gzippedBytes,
-      unpackedSize,
-      chunkSize = 1 << 20,
-      onProgress,
-      cancel,
-    }) async {
-      installCalls++;
-      expect(version, '5.3.1');
-      expect(sha256, sha);
-      expect(unpackedSize, exeBytes.length);
-      uploadedBytes = gzippedBytes;
-      return (
-        kind: 'bash',
-        executable:
-            r'C:\Users\dev\.baocode-server\data\tools\bash-exe\5.3.1\bash.exe',
-        source: 'bao-bash',
-        note: 'bao bash note',
-        version: '5.3.1',
-        needsUpload: false,
-        arch: 'x64',
-        error: null,
-      );
-    };
+    client.onInstallBash =
+        ({
+          required version,
+          required sha256,
+          required gzippedBytes,
+          unpackedSize,
+          chunkSize = 1 << 20,
+          onProgress,
+          cancel,
+        }) async {
+          installCalls++;
+          expect(version, '5.3.1');
+          expect(sha256, sha);
+          expect(unpackedSize, exeBytes.length);
+          uploadedBytes = gzippedBytes;
+          return (
+            kind: 'bash',
+            executable: r'C:\Users\dev\.baocode-server\data\tools\bash-exe\5.3.1\bash.exe',
+            source: 'bao-bash',
+            note: 'bao bash note',
+            version: '5.3.1',
+            needsUpload: false,
+            arch: 'x64',
+            error: null,
+          );
+        };
     client.onBash = ({
       required sessionId,
       required command,
@@ -1742,8 +1758,8 @@ void main() {
     serveCorrupt = true;
     final client2 = _FakeToolClient(hello: winHello);
     var installCalls2 = 0;
-    client2.onEnsureBash = ({allowDownload = true, manifestUrl, cancel}) async =>
-        (
+    client2.onEnsureBash =
+        ({allowDownload = true, manifestUrl, cancel}) async => (
           kind: 'powershell',
           executable: 'powershell.exe',
           source: 'powershell',
@@ -1753,18 +1769,19 @@ void main() {
           arch: 'x64',
           error: 'blocked',
         );
-    client2.onInstallBash = ({
-      required version,
-      required sha256,
-      required gzippedBytes,
-      unpackedSize,
-      chunkSize = 1 << 20,
-      onProgress,
-      cancel,
-    }) async {
-      installCalls2++;
-      return null;
-    };
+    client2.onInstallBash =
+        ({
+          required version,
+          required sha256,
+          required gzippedBytes,
+          unpackedSize,
+          chunkSize = 1 << 20,
+          onProgress,
+          cancel,
+        }) async {
+          installCalls2++;
+          return null;
+        };
     final server2 = RemoteMcpServer(
       host: 'winbox',
       remoteCwd: r'C:\repo',
@@ -1783,22 +1800,23 @@ void main() {
     final client = _FakeToolClient();
     final started = Completer<void>();
     var cancelFired = false;
-    client.onBash = ({
-      required sessionId,
-      required command,
-      cwd,
-      workdir,
-      overrideCwd = false,
-      timeout,
-      description,
-      runInBackground = false,
-      cancel,
-    }) async {
-      started.complete();
-      await cancel;
-      cancelFired = true;
-      throw const RpcCancelled();
-    };
+    client.onBash =
+        ({
+          required sessionId,
+          required command,
+          cwd,
+          workdir,
+          overrideCwd = false,
+          timeout,
+          description,
+          runInBackground = false,
+          cancel,
+        }) async {
+          started.complete();
+          await cancel;
+          cancelFired = true;
+          throw const RpcCancelled();
+        };
 
     RemoteMcpCallResult? finished;
     final server = RemoteMcpServer(
@@ -1845,21 +1863,22 @@ void main() {
 
   test('sanitizes errors without throwing or leaking stack traces or secrets', () async {
     final client = _FakeToolClient();
-    client.onRead = ({
-      required sessionId,
-      required filePath,
-      cwd,
-      offset,
-      limit,
-      pages,
-      cancel,
-    }) async {
-      throw StateError(
-        'Request failed with Bearer secret-token-123 and sk-ant-api03-abcdef123456\n'
-        '#0      _FakeToolClient.toolRead (file:///secret/path.dart:42:7)\n'
-        '#1      RemoteMcpServer._callRead (package:baocode/remote/remote_mcp_server.dart:1:1)',
-      );
-    };
+    client.onRead =
+        ({
+          required sessionId,
+          required filePath,
+          cwd,
+          offset,
+          limit,
+          pages,
+          cancel,
+        }) async {
+          throw StateError(
+            'Request failed with Bearer secret-token-123 and sk-ant-api03-abcdef123456\n'
+            '#0      _FakeToolClient.toolRead (file:///secret/path.dart:42:7)\n'
+            '#1      RemoteMcpServer._callRead (package:baocode/remote/remote_mcp_server.dart:1:1)',
+          );
+        };
 
     final server = RemoteMcpServer(
       host: 'devbox',
@@ -1929,24 +1948,25 @@ void main() {
       runInBackground = false,
       cancel,
     }) async => _okBash(cwd: workdir ?? '/srv/repo/packages/sub');
-    client.onEdit = ({
-      required sessionId,
-      required filePath,
-      required oldString,
-      required newString,
-      cwd,
-      replaceAll = false,
-      cancel,
-    }) async => (
-      content: const [
-        {'type': 'text', 'text': 'ok'},
-      ],
-      path: '/srv/repo/packages/real/a.dart',
-      isError: false,
-      created: false,
-      originalFile: 'x',
-      structuredPatch: const <Map<String, Object?>>[],
-    );
+    client.onEdit =
+        ({
+          required sessionId,
+          required filePath,
+          required oldString,
+          required newString,
+          cwd,
+          replaceAll = false,
+          cancel,
+        }) async => (
+          content: const [
+            {'type': 'text', 'text': 'ok'},
+          ],
+          path: '/srv/repo/packages/real/a.dart',
+          isError: false,
+          created: false,
+          originalFile: 'x',
+          structuredPatch: const <Map<String, Object?>>[],
+        );
 
     final starts = <RemoteMcpCallStart>[];
     final finishes = <RemoteMcpCallResult>[];
@@ -1959,7 +1979,10 @@ void main() {
       portForwards: _RecordingPortForwards(),
       callbacks: _callbacks(
         approvesAll: true,
-        beforeEdit: (path) async => edits.add('before:$path'),
+        beforeEdit: (path) async {
+          edits.add('before:$path');
+          return null;
+        },
         afterEdit: (path) async => edits.add('after:$path'),
         onStart: starts.add,
         onFinish: finishes.add,
@@ -2050,24 +2073,25 @@ void main() {
         dataDir: r'C:\Users\dev\.baocode-server\data',
       ),
     );
-    winClient.onEdit = ({
-      required sessionId,
-      required filePath,
-      required oldString,
-      required newString,
-      cwd,
-      replaceAll = false,
-      cancel,
-    }) async => (
-      content: const [
-        {'type': 'text', 'text': 'ok'},
-      ],
-      path: r'C:\other\a.txt',
-      isError: false,
-      created: false,
-      originalFile: 'x',
-      structuredPatch: const <Map<String, Object?>>[],
-    );
+    winClient.onEdit =
+        ({
+          required sessionId,
+          required filePath,
+          required oldString,
+          required newString,
+          cwd,
+          replaceAll = false,
+          cancel,
+        }) async => (
+          content: const [
+            {'type': 'text', 'text': 'ok'},
+          ],
+          path: r'C:\other\a.txt',
+          isError: false,
+          created: false,
+          originalFile: 'x',
+          structuredPatch: const <Map<String, Object?>>[],
+        );
     final winEdits = <String>[];
     final winServer = RemoteMcpServer(
       host: 'winbox',
@@ -2076,7 +2100,10 @@ void main() {
       client: winClient,
       callbacks: _callbacks(
         approvesAll: true,
-        beforeEdit: (path) async => winEdits.add('before:$path'),
+        beforeEdit: (path) async {
+          winEdits.add('before:$path');
+          return null;
+        },
         afterEdit: (path) async => winEdits.add('after:$path'),
       ),
     );
@@ -2100,33 +2127,35 @@ void main() {
   test('notifications/cancelled unblocks pending askPermission, Bash prompt discloses cwd, and errors strip URL credentials/query', () async {
     final client = _FakeToolClient();
     var bashCalled = false;
-    client.onBash = ({
-      required sessionId,
-      required command,
-      cwd,
-      workdir,
-      overrideCwd = false,
-      timeout,
-      description,
-      runInBackground = false,
-      cancel,
-    }) async {
-      bashCalled = true;
-      return null;
-    };
-    client.onRead = ({
-      required sessionId,
-      required filePath,
-      cwd,
-      offset,
-      limit,
-      pages,
-      cancel,
-    }) async {
-      throw const HttpException(
-        'HTTP 403, uri = https://alice:s3cr3t@example.com/file?token=tok123&x=1',
-      );
-    };
+    client.onBash =
+        ({
+          required sessionId,
+          required command,
+          cwd,
+          workdir,
+          overrideCwd = false,
+          timeout,
+          description,
+          runInBackground = false,
+          cancel,
+        }) async {
+          bashCalled = true;
+          return null;
+        };
+    client.onRead =
+        ({
+          required sessionId,
+          required filePath,
+          cwd,
+          offset,
+          limit,
+          pages,
+          cancel,
+        }) async {
+          throw const HttpException(
+            'HTTP 403, uri = https://alice:s3cr3t@example.com/file?token=tok123&x=1',
+          );
+        };
 
     final askStarted = Completer<void>();
     final pendingAsk = Completer<RemotePermissionDecision>();
@@ -2187,7 +2216,8 @@ void main() {
     });
     final errText =
         (((errResp!['result']! as Map)['content']! as List).first
-            as Map)['text']! as String;
+                as Map)['text']!
+            as String;
     expect(errText, isNot(contains('alice')));
     expect(errText, isNot(contains('s3cr3t')));
     expect(errText, isNot(contains('tok123')));
@@ -2214,11 +2244,7 @@ void main() {
           jsonEncode({
             'version': '5.3.1',
             'files': {
-              'x64': {
-                'url': '$baseUrl/big.gz',
-                'size': 16,
-                'sha256': 'a' * 64,
-              },
+              'x64': {'url': '$baseUrl/big.gz', 'size': 16, 'sha256': 'a' * 64},
             },
           }),
         );
@@ -2271,18 +2297,19 @@ void main() {
     var installed = 0;
     final client2 = _FakeToolClient(hello: winHello);
     client2.onEnsureBash = client.onEnsureBash;
-    client2.onInstallBash = ({
-      required version,
-      required sha256,
-      required gzippedBytes,
-      unpackedSize,
-      chunkSize = 1 << 20,
-      onProgress,
-      cancel,
-    }) async {
-      installed++;
-      return null;
-    };
+    client2.onInstallBash =
+        ({
+          required version,
+          required sha256,
+          required gzippedBytes,
+          unpackedSize,
+          chunkSize = 1 << 20,
+          onProgress,
+          cancel,
+        }) async {
+          installed++;
+          return null;
+        };
     final server2 = RemoteMcpServer(
       host: 'winbox',
       remoteCwd: r'C:\repo',
@@ -2310,20 +2337,17 @@ void main() {
     for (final kind in <String?>[null, 'powershell', 'cmd']) {
       final client = _FakeToolClient(hello: winHello);
       if (kind != null) {
-        client.onEnsureBash = ({
-          allowDownload = true,
-          manifestUrl,
-          cancel,
-        }) async => (
-          kind: kind,
-          executable: '$kind.exe',
-          source: kind,
-          note: null,
-          version: null,
-          needsUpload: false,
-          arch: 'x64',
-          error: null,
-        );
+        client.onEnsureBash =
+            ({allowDownload = true, manifestUrl, cancel}) async => (
+              kind: kind,
+              executable: '$kind.exe',
+              source: kind,
+              note: null,
+              version: null,
+              needsUpload: false,
+              arch: 'x64',
+              error: null,
+            );
       }
       client.onBash = ({
         required sessionId,
@@ -2403,51 +2427,49 @@ void main() {
     // Confirmed `bash` shell on Windows allows in-workspace read-only commands
     // and still prompts for outside-workspace paths.
     final bashClient = _FakeToolClient(hello: winHello);
-    bashClient.onEnsureBash = ({
-      allowDownload = true,
-      manifestUrl,
-      cancel,
-    }) async => (
-      kind: 'bash',
-      executable: r'C:\tools\bash.exe',
-      source: 'bao-bash',
-      note: null,
-      version: '5.3.1',
-      needsUpload: false,
-      arch: 'x64',
-      error: null,
-    );
-    bashClient.onBash = ({
-      required sessionId,
-      required command,
-      cwd,
-      workdir,
-      overrideCwd = false,
-      timeout,
-      description,
-      runInBackground = false,
-      cancel,
-    }) async {
-      if (runInBackground) {
-        return (
-          content: const <Map<String, Object?>>[],
-          output: '',
-          stdout: '',
-          stderr: '',
-          exitCode: null,
-          timedOut: false,
-          interrupted: false,
-          cwd: r'C:\repo',
-          shellKind: 'bash',
-          isError: false,
-          taskId: 'bg-9',
-          outputFile: r'C:\Temp\bao-task-bg-9.log',
-          status: 'running',
-          pid: 55,
+    bashClient.onEnsureBash =
+        ({allowDownload = true, manifestUrl, cancel}) async => (
+          kind: 'bash',
+          executable: r'C:\tools\bash.exe',
+          source: 'bao-bash',
+          note: null,
+          version: '5.3.1',
+          needsUpload: false,
+          arch: 'x64',
+          error: null,
         );
-      }
-      return _okBash(cwd: r'C:\repo');
-    };
+    bashClient.onBash =
+        ({
+          required sessionId,
+          required command,
+          cwd,
+          workdir,
+          overrideCwd = false,
+          timeout,
+          description,
+          runInBackground = false,
+          cancel,
+        }) async {
+          if (runInBackground) {
+            return (
+              content: const <Map<String, Object?>>[],
+              output: '',
+              stdout: '',
+              stderr: '',
+              exitCode: null,
+              timedOut: false,
+              interrupted: false,
+              cwd: r'C:\repo',
+              shellKind: 'bash',
+              isError: false,
+              taskId: 'bg-9',
+              outputFile: r'C:\Temp\bao-task-bg-9.log',
+              status: 'running',
+              pid: 55,
+            );
+          }
+          return _okBash(cwd: r'C:\repo');
+        };
     var prompts = 0;
     final finishes = <RemoteMcpCallResult>[];
     final bashServer = RemoteMcpServer(
@@ -2504,5 +2526,115 @@ void main() {
     });
     expect(finishes.last.output, contains('bg-9'));
     expect(finishes.last.output, contains(r'C:\Temp\bao-task-bg-9.log'));
+  });
+
+  test('beforeEdit denial blocks remote Edit and Write without calling remote server or afterEdit', () async {
+    final client = _FakeToolClient();
+    var editCalls = 0;
+    var writeCalls = 0;
+    client.onEdit =
+        ({
+          required sessionId,
+          required filePath,
+          required oldString,
+          required newString,
+          cwd,
+          replaceAll = false,
+          cancel,
+        }) async {
+          editCalls++;
+          return (
+            content: const [
+              {'type': 'text', 'text': 'edited'},
+            ],
+            path: filePath,
+            isError: false,
+            created: false,
+            originalFile: oldString,
+            structuredPatch: const <Map<String, Object?>>[],
+          );
+        };
+    client.onWrite =
+        ({
+          required sessionId,
+          required filePath,
+          required content,
+          cwd,
+          cancel,
+        }) async {
+          writeCalls++;
+          return (
+            content: const [
+              {'type': 'text', 'text': 'written'},
+            ],
+            path: filePath,
+            isError: false,
+            created: true,
+            originalFile: null,
+            structuredPatch: const <Map<String, Object?>>[],
+          );
+        };
+
+    final events = <String>[];
+    final finishes = <RemoteMcpCallResult>[];
+    final server = RemoteMcpServer(
+      host: 'devbox',
+      remoteCwd: '/srv/repo',
+      sessionId: 's-deny',
+      client: client,
+      callbacks: _callbacks(
+        approvesAll: true,
+        beforeEdit: (path) async {
+          events.add('before:$path');
+          return 'Blocked edit to "$path": locked by worker "backend".';
+        },
+        afterEdit: (path) async => events.add('after:$path'),
+        onFinish: finishes.add,
+      ),
+    );
+    addTearDown(server.close);
+
+    final editResp = await server.handle({
+      'jsonrpc': '2.0',
+      'id': 1,
+      'method': 'tools/call',
+      'params': {
+        'name': 'Edit',
+        'arguments': {
+          'file_path': 'lib/locked.dart',
+          'old_string': 'a',
+          'new_string': 'b',
+        },
+      },
+    });
+    final editResult = editResp!['result']! as Map;
+    expect(editResult['isError'], isTrue);
+    expect(
+      ((editResult['content'] as List).first as Map)['text'],
+      contains('locked by worker "backend"'),
+    );
+    expect(editCalls, 0);
+    expect(finishes.last.isError, isTrue);
+
+    final writeResp = await server.handle({
+      'jsonrpc': '2.0',
+      'id': 2,
+      'method': 'tools/call',
+      'params': {
+        'name': 'Write',
+        'arguments': {'file_path': 'lib/locked.dart', 'content': 'new'},
+      },
+    });
+    final writeResult = writeResp!['result']! as Map;
+    expect(writeResult['isError'], isTrue);
+    expect(
+      ((writeResult['content'] as List).first as Map)['text'],
+      contains('locked by worker "backend"'),
+    );
+    expect(writeCalls, 0);
+    expect(events, [
+      'before:/srv/repo/lib/locked.dart',
+      'before:/srv/repo/lib/locked.dart',
+    ]);
   });
 }

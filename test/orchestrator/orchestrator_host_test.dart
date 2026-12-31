@@ -4537,7 +4537,164 @@ void main() {
         );
       },
     );
+
+    test(
+      'replacement handover displays bare remote path while keeping ssh:// cwd',
+      () async {
+        final sentTexts = <String>[];
+        final replacementContexts = <(String, KernelContext)>[];
+
+        final claudeDesc = KernelDescriptor(
+          id: 'claude-code',
+          label: 'Claude Code',
+          icon: Icons.auto_awesome,
+          description: '',
+          create: (ctx) => _RecordingSendKernel(
+            descriptor: claudeDescForTest(),
+            ctx: ctx,
+            onCreated: (c) => replacementContexts.add(('claude-code', c)),
+            onSendText: sentTexts.add,
+          ),
+        );
+        final codexDesc = KernelDescriptor(
+          id: 'codex',
+          label: 'Codex',
+          icon: Icons.code,
+          description: '',
+          create: (ctx) => _RecordingSendKernel(
+            descriptor: codexDescForTest(),
+            ctx: ctx,
+            onCreated: (c) => replacementContexts.add(('codex', c)),
+            onSendText: sentTexts.add,
+          ),
+        );
+
+        const sshProj = Project('repo', 'ssh://user@remote/srv/repo');
+        final ws = Workspace(
+          kernels: [claudeDesc, codexDesc],
+          projects: [sshProj],
+        );
+        addTearDown(ws.dispose);
+        final coordThread = ws.startAgent(sshProj);
+        ws.select(coordThread);
+
+        final host = WorkspaceOrchestratorHost(
+          workspace: ws,
+          coordinatorSessionId: 'coord-handover',
+          cwd: 'ssh://user@remote/srv/repo',
+          stallDelay: const Duration(seconds: 60),
+        );
+        final runtime = OrchestratorRuntime(
+          host: host,
+          boardStore: OrchestratorBoardStore(
+            storage: MemoryOrchestratorBoardStorage(),
+          ),
+          sessionId: 'coord-handover',
+          cwd: 'ssh://user@remote/srv/repo',
+        );
+        addTearDown(runtime.dispose);
+        runtime.enter();
+
+        await runtime.recordSpawn(
+          name: 'ssh-wt',
+          sessionId: 'uuid-handover-1',
+          agent: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          projectPath: 'ssh://user@remote/srv/repo',
+          worktreeBranch: 'feat/handover',
+          worktreePath: 'ssh://user@remote/srv/repo-wt-handover',
+          brief: 'Continue remote feature',
+        );
+
+        await runtime.switchMemberModel(
+          nameOrSession: 'ssh-wt',
+          agent: 'codex',
+          model: 'gpt-5.4-codex',
+          reason: 'rate limit',
+        );
+
+        expect(
+          replacementContexts.last.$2.cwd,
+          'ssh://user@remote/srv/repo-wt-handover',
+        );
+        expect(sentTexts, isNotEmpty);
+        expect(sentTexts.last, contains('in /srv/repo-wt-handover '));
+        expect(sentTexts.last, isNot(contains('ssh://user@remote')));
+      },
+    );
   });
+}
+
+KernelDescriptor claudeDescForTest() => const KernelDescriptor(
+  id: 'claude-code',
+  label: 'Claude Code',
+  icon: Icons.auto_awesome,
+  description: '',
+  create: _throwUnused,
+);
+
+KernelDescriptor codexDescForTest() => const KernelDescriptor(
+  id: 'codex',
+  label: 'Codex',
+  icon: Icons.code,
+  description: '',
+  create: _throwUnused,
+);
+
+AgentKernel _throwUnused(KernelContext _) => throw UnimplementedError();
+
+class _RecordingSendKernel implements AgentKernel {
+  _RecordingSendKernel({
+    required this.descriptor,
+    required KernelContext ctx,
+    required this.onCreated,
+    required this.onSendText,
+  }) {
+    onCreated(ctx);
+  }
+
+  @override
+  final KernelDescriptor descriptor;
+  final void Function(KernelContext) onCreated;
+  final void Function(String) onSendText;
+  final _events = StreamController<KernelEvent>.broadcast();
+
+  @override
+  String? get sessionId => 'rec-sid';
+
+  @override
+  Stream<KernelEvent> get events => _events.stream;
+
+  @override
+  KernelHealth get health => const KernelHealth(KernelHealthStatus.ready);
+
+  @override
+  void send(KernelTurn turn) {
+    onSendText(turn.text);
+  }
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void cancel() {}
+
+  @override
+  void restart() {}
+
+  @override
+  void prepare() {}
+
+  @override
+  void release({bool force = false}) {}
+
+  @override
+  Future<void> get stopped => Future<void>.value();
+
+  @override
+  void dispose() {
+    unawaited(_events.close());
+  }
 }
 
 class _BlockingBoardStorage extends MemoryOrchestratorBoardStorage {

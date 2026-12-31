@@ -11,9 +11,6 @@ import '../chat/composer/composer_embeds.dart'
 import '../ide/git/git_checkout.dart' show ideSanitizeBranchName;
 import '../ide/git/git_model.dart' show ideWorktreeOf;
 import '../ide/git/git_service.dart';
-import '../ide/git/git_service_stub.dart'
-    if (dart.library.io) '../ide/git/git_service_io.dart'
-    as git_platform;
 import '../kernel/agent_kernel.dart'
     show KernelChoiceKind, KernelDescriptor, SessionRecord;
 import '../kernel/claude_code/claude_sdk_tools.dart';
@@ -1156,9 +1153,17 @@ abstract final class SessionTools {
         return own;
       }
       final named = name.trim();
-      return listed.where((project) => project.path == named).firstOrNull ??
-          listed.where((project) => project.name == named).firstOrNull ??
-          (throw ArgumentError('No project "$named". ${theirs()}'));
+      final resolved = _matchProject(listed, named, callerCwd: call.cwd);
+      if (resolved.match case final project?) return project;
+      if (resolved.ambiguous.isNotEmpty) {
+        final matches = resolved.ambiguous
+            .map((project) => '${project.name} (${project.path})')
+            .join(', ');
+        throw ArgumentError(
+          'Ambiguous project "$named" matches: $matches. ${theirs()}',
+        );
+      }
+      throw ArgumentError('No project "$named". ${theirs()}');
     }
 
     String titled(Map<String, Object?> input, String? _) =>
@@ -1237,17 +1242,47 @@ abstract final class SessionTools {
           final bridge = orchestratorBridge;
           final inOrchestration =
               bridge != null && bridge.isOrchestratorMember(call.sessionId);
-          final project = input['project'] as String?;
+          final project = (input['project'] as String?)?.trim();
           final status = input['status'] as String? ?? 'all';
           final query = (input['query'] as String?)?.toLowerCase();
           final yours = mine(call);
           final onlyMine = input['mine'] == true;
           final limit = ((input['limit'] as num?)?.toInt() ?? 20).clamp(1, 100);
+          final listedChats = chats(call, includeExternal: includeExternal);
+          Set<String>? matchedProjectPaths;
+          if (project != null && project.isNotEmpty) {
+            final seenPaths = <String>{};
+            final candidates = <Project>[
+              for (final p in workspace.sidebarProjects)
+                if (!workspace.isAppFolder(p.path) && seenPaths.add(p.path)) p,
+              for (final thread in listedChats)
+                if (seenPaths.add(thread.project.path)) thread.project,
+            ];
+            final resolved = _matchProject(
+              candidates,
+              project,
+              callerCwd: call.cwd,
+            );
+            if (resolved.ambiguous.isNotEmpty) {
+              final matches = resolved.ambiguous
+                  .map((p) => '${p.name} (${p.path})')
+                  .join(', ');
+              final theirs = candidates
+                  .map((p) => '${p.name} (${p.path})')
+                  .join(', ');
+              throw ArgumentError(
+                'Ambiguous project "$project" matches: $matches. '
+                'Theirs: $theirs',
+              );
+            }
+            matchedProjectPaths = resolved.match == null
+                ? const {}
+                : {resolved.match!.path};
+          }
           final lines = [
-            for (final thread in chats(call, includeExternal: includeExternal))
-              if ((project == null ||
-                      thread.project.name == project ||
-                      thread.project.path == project) &&
+            for (final thread in listedChats)
+              if ((matchedProjectPaths == null ||
+                      matchedProjectPaths.contains(thread.project.path)) &&
                   (status == 'all' || BotTools.statusOf(thread) == status) &&
                   (query == null ||
                       thread.title.toLowerCase().contains(query)) &&
@@ -1475,7 +1510,7 @@ abstract final class SessionTools {
                   (plan.worktreeBranch == null ||
                       plan.worktreeBranch!.trim().isEmpty)) {
                 tempPlainReservation = _fileLocks.reserve(
-                  rootPath: project.root,
+                  rootPath: project.path,
                   filesOwned: plan.filesOwned,
                   ownerLabel: plan.assignedName,
                 );
@@ -1505,7 +1540,7 @@ abstract final class SessionTools {
                   }
                 }
                 final effectiveRoot =
-                    worktree?.path ?? forkedRecord?.cwd ?? project.root;
+                    worktree?.path ?? forkedRecord?.cwd ?? project.path;
                 if (plan.filesOwned.isNotEmpty) {
                   if (tempPlainReservation != null &&
                       SessionFileLocks.normalizeRoot(effectiveRoot) !=
@@ -1573,9 +1608,9 @@ abstract final class SessionTools {
                   final handAsGoal = _isGoalCommand(text);
                   final worktreeNote = switch (worktree) {
                     (:final path, :final branch) =>
-                      'Work in $path (branch $branch, a worktree made for this '
-                          'task): read and edit the files and run the commands '
-                          'there.',
+                      'Work in ${RemoteLocation.pathOf(path)} (branch $branch, '
+                          'a worktree made for this task): read and edit the '
+                          'files and run the commands there.',
                     null => null,
                   };
                   _hand(
@@ -1595,7 +1630,8 @@ abstract final class SessionTools {
                           null => '',
                         }}.',
                     if (worktree case (:final path, :final branch))
-                      'It works in $path, on the new branch $branch.',
+                      'It works in ${RemoteLocation.pathOf(path)}, on the new '
+                          'branch $branch.',
                     if (forkedRecord != null)
                       'Forked context from caller conversation.',
                     if (handAsGoal)
@@ -1711,7 +1747,7 @@ abstract final class SessionTools {
 
           SessionFileLockReservation? reservation;
           if (filesOwned.isNotEmpty && requestedWorktree == null) {
-            final preCheckRoot = project.root;
+            final preCheckRoot = project.path;
             final orchConflict = bridge?.validateOwnershipClaim(
               cwd: preCheckRoot,
               filesOwned: filesOwned,
@@ -1759,7 +1795,7 @@ abstract final class SessionTools {
                 }
               }
               final effectiveRoot =
-                  worktree?.path ?? forkedRecord?.cwd ?? project.root;
+                  worktree?.path ?? forkedRecord?.cwd ?? project.path;
               if (filesOwned.isNotEmpty &&
                   reservation != null &&
                   SessionFileLocks.normalizeRoot(effectiveRoot) !=
@@ -1849,9 +1885,9 @@ abstract final class SessionTools {
                 final handAsGoal = _isGoalCommand(text);
                 final worktreeNote = switch (worktree) {
                   (:final path, :final branch) =>
-                    'Work in $path (branch $branch, a worktree made for this '
-                        'task): read and edit the files and run the commands '
-                        'there.',
+                    'Work in ${RemoteLocation.pathOf(path)} (branch $branch, '
+                        'a worktree made for this task): read and edit the '
+                        'files and run the commands there.',
                   null => null,
                 };
                 if (lockCommitted) {
@@ -1876,7 +1912,8 @@ abstract final class SessionTools {
                         null => '',
                       }}.',
                   if (worktree case (:final path, :final branch))
-                    'It works in $path, on the new branch $branch.',
+                    'It works in ${RemoteLocation.pathOf(path)}, on the new '
+                        'branch $branch.',
                   if (forkedRecord != null)
                     'Forked context from caller conversation.',
                   if (handAsGoal)
@@ -2519,6 +2556,13 @@ abstract final class SessionTools {
             ...pending.keys,
           };
           final at = agentWorkPathOf(session);
+          final bareAt = at == null ? null : RemoteLocation.pathOf(at);
+          final rootPath = thread.project.root;
+          final projectPaths = ProjectHost.of(thread.project.path).paths;
+          final inProjectRoot =
+              bareAt != null &&
+              (projectPaths.equals(bareAt, rootPath) ||
+                  projectPaths.isWithin(rootPath, bareAt));
           return [
             if (edited.isEmpty)
               'It edited no files.'
@@ -2530,8 +2574,7 @@ abstract final class SessionTools {
                   null => path,
                 },
             ],
-            if (at != null && !at.startsWith(thread.project.root))
-              'It last worked at $at.',
+            if (bareAt != null && !inProjectRoot) 'It last worked at $bareAt.',
           ].join('\n');
         },
         required: ['session'],
@@ -2600,7 +2643,11 @@ abstract final class SessionTools {
                     : thread.record?.cwd) ??
                 agentWorkPathOf(await _opened(thread));
             if (candidatePath != null && candidatePath.isNotEmpty) {
-              final wt = ideWorktreeOf(candidatePath, worktrees, host.paths);
+              final wt = ideWorktreeOf(
+                RemoteLocation.pathOf(candidatePath),
+                worktrees,
+                host.paths,
+              );
               if (wt != null && !wt.main) {
                 worktreePath ??= wt.path;
                 branch = wt.branch;
@@ -2614,18 +2661,22 @@ abstract final class SessionTools {
             );
           }
           final trimmedBranch = branch.trim();
+          final bareWorktreePath =
+              (worktreePath != null && worktreePath.isNotEmpty)
+              ? RemoteLocation.pathOf(worktreePath)
+              : null;
           var worktreeClean = true;
-          if (worktreePath != null && worktreePath.isNotEmpty) {
+          if (bareWorktreePath != null && bareWorktreePath.isNotEmpty) {
             final wtGit = switch (host) {
-              final SshHost h => remoteGitService(h, worktreePath),
-              _ => IdeGitService(worktreePath),
+              final SshHost h => remoteGitService(h, bareWorktreePath),
+              _ => IdeGitService(bareWorktreePath),
             };
             final status = await wtGit.status();
             if (status != null && status.resources.isNotEmpty) {
               worktreeClean = false;
               if (!force) {
                 throw StateError(
-                  'Worktree $worktreePath (branch $trimmedBranch) has '
+                  'Worktree $bareWorktreePath (branch $trimmedBranch) has '
                   '${status.resources.length} uncommitted change(s). Commit '
                   'them before merging, or pass force: true to merge '
                   'committed history only.',
@@ -2635,25 +2686,17 @@ abstract final class SessionTools {
           }
           await git.merge(trimmedBranch);
           var removedWorktree = false;
-          if (worktreePath != null &&
-              worktreePath.isNotEmpty &&
-              worktreeClean &&
-              host is! SshHost) {
+          if (bareWorktreePath != null &&
+              bareWorktreePath.isNotEmpty &&
+              worktreeClean) {
             try {
-              final removed = await git_platform.runGit([
-                'worktree',
-                'remove',
-                '--',
-                worktreePath,
-              ], workingDirectory: project.root);
-              if (removed.exitCode == 0) {
-                removedWorktree = true;
-                _worktrees.remove(thread);
-                try {
-                  await git.deleteBranch(trimmedBranch);
-                } on Object {
-                  // Best-effort branch cleanup after successful merge.
-                }
+              await git.removeWorktree(bareWorktreePath);
+              removedWorktree = true;
+              _worktrees.remove(thread);
+              try {
+                await git.deleteBranch(trimmedBranch);
+              } on Object {
+                // Best-effort branch cleanup after successful merge.
               }
             } on Object {
               // Keep the successful merge even if worktree removal fails.
@@ -2668,7 +2711,7 @@ abstract final class SessionTools {
           }
           return [
             'Merged $label (branch $trimmedBranch) into ${project.name}.',
-            if (removedWorktree) 'Removed worktree $worktreePath.',
+            if (removedWorktree) 'Removed worktree $bareWorktreePath.',
           ].join(' ');
         },
         required: ['session'],
@@ -3170,6 +3213,79 @@ abstract final class SessionTools {
     session.selectModelAndEffort(modelId: model, effortId: effort);
   }
 
+  static bool _sameNormalizedLocation(String a, String b) {
+    if (a == b) return true;
+    final hostA = RemoteLocation.hostOf(a);
+    final hostB = RemoteLocation.hostOf(b);
+    if (hostA != hostB) return false;
+    final paths = ProjectHost.of(a).paths;
+    return paths.equals(RemoteLocation.pathOf(a), RemoteLocation.pathOf(b));
+  }
+
+  static bool _sameProjectRoot(Project project, String rawPath) {
+    if (RemoteLocation.isRemote(rawPath)) return false;
+    final paths = ProjectHost.of(project.path).paths;
+    return paths.equals(project.root, rawPath);
+  }
+
+  /// Resolves [rawName] against [candidates] in priority order:
+  /// 1) exact/normalized `project.path`;
+  /// 2) exact `project.name`;
+  /// 3) same-host `project.root` when [callerCwd] is on a remote host;
+  /// 4) unique bare `project.root` across [candidates] (reporting ambiguity
+  ///    when multiple hosts share the same bare path).
+  static ({Project? match, List<Project> ambiguous}) _matchProject(
+    List<Project> candidates,
+    String rawName, {
+    String? callerCwd,
+  }) {
+    final named = rawName.trim();
+    if (named.isEmpty) return (match: null, ambiguous: const []);
+
+    final byPath = [
+      for (final project in candidates)
+        if (_sameNormalizedLocation(project.path, named)) project,
+    ];
+    if (byPath.length == 1) return (match: byPath.single, ambiguous: const []);
+    if (byPath.length > 1) return (match: null, ambiguous: byPath);
+
+    final byName = [
+      for (final project in candidates)
+        if (project.name == named) project,
+    ];
+    if (byName.length == 1) return (match: byName.single, ambiguous: const []);
+    if (byName.length > 1) return (match: null, ambiguous: byName);
+
+    if (RemoteLocation.isRemote(named)) {
+      return (match: null, ambiguous: const []);
+    }
+
+    final callerHost = callerCwd != null
+        ? RemoteLocation.hostOf(callerCwd)
+        : null;
+    if (callerHost != null && callerHost.isNotEmpty) {
+      final sameHost = [
+        for (final project in candidates)
+          if (RemoteLocation.hostOf(project.path) == callerHost &&
+              _sameProjectRoot(project, named))
+            project,
+      ];
+      if (sameHost.length == 1) {
+        return (match: sameHost.single, ambiguous: const []);
+      }
+      if (sameHost.length > 1) return (match: null, ambiguous: sameHost);
+    }
+
+    final byRoot = [
+      for (final project in candidates)
+        if (_sameProjectRoot(project, named)) project,
+    ];
+    if (byRoot.length == 1) return (match: byRoot.single, ambiguous: const []);
+    if (byRoot.length > 1) return (match: null, ambiguous: byRoot);
+
+    return (match: null, ambiguous: const []);
+  }
+
   /// A worktree of [project]'s repository on a new [branch], beside its
   /// folder, as the branch bar's New Worktree… makes them.
   static Future<({String path, String branch})> _newWorktree(
@@ -3201,7 +3317,10 @@ abstract final class SessionTools {
       paths: host.paths,
     );
     await git.addWorktree(path, newBranch: name);
-    return (path: path, branch: name);
+    final location = host is SshHost
+        ? RemoteLocation.of(host.host, path)
+        : path;
+    return (path: location, branch: name);
   }
 
   /// [thread]'s conversation, its history read.

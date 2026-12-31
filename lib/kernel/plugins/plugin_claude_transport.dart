@@ -195,8 +195,9 @@ final class RemoteWorkspaceHostCallbacks {
   })
   askPermission;
 
-  /// Fires the host `PreToolUse` edit hook for [remotePath].
-  final Future<void> Function(String remotePath) beforeEdit;
+  /// Fires the host `PreToolUse` edit hook for [remotePath]. Returns a denial
+  /// reason when blocked, or `null` to proceed.
+  final Future<String?> Function(String remotePath) beforeEdit;
 
   /// Fires the host `PostToolUse` edit hook for [remotePath].
   final Future<void> Function(String remotePath) afterEdit;
@@ -1816,9 +1817,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
   }
 
-  Future<void> _notifyEditHook(String eventName, String filePath) async {
+  Future<String?> _notifyEditHook(String eventName, String filePath) async {
     final hooks = _hooks[eventName];
-    if (hooks is! List || hooks.isEmpty || _closed) return;
+    if (hooks is! List || hooks.isEmpty || _closed) return null;
     for (final raw in hooks) {
       if (raw is! Map) continue;
       final ids = raw['hookCallbackIds'];
@@ -1826,7 +1827,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       for (final callbackId in ids) {
         if (callbackId is! String || callbackId.isEmpty) continue;
         try {
-          await _requestHostControl('hook_callback', {
+          final reply = await _requestHostControl('hook_callback', {
             'callback_id': callbackId,
             'input': {
               'hook_event_name': eventName,
@@ -1834,11 +1835,22 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
               'tool_input': {'file_path': filePath},
             },
           }, const Duration(seconds: 5));
+          if (eventName == 'PreToolUse') {
+            final output = reply['hookSpecificOutput'];
+            if (output is Map && output['permissionDecision'] == 'deny') {
+              final rawReason = output['permissionDecisionReason'];
+              final reason = rawReason is String ? rawReason.trim() : '';
+              return reason.isNotEmpty
+                  ? reason
+                  : 'Blocked edit to "$filePath" by PreToolUse hook.';
+            }
+          }
         } on Object {
           // Never block plugin edits on hook errors.
         }
       }
     }
+    return null;
   }
 
   void _onPluginInfoChanged() {
@@ -6175,13 +6187,17 @@ class _PendingInteraction {
 class _EditWatchBridge implements EditWatch {
   const _EditWatchBridge(this._notify);
 
-  final Future<void> Function(String eventName, String path) _notify;
+  final Future<String?> Function(String eventName, String path) _notify;
 
   @override
-  Future<void> beforeEdit(String path) => _notify('PreToolUse', path);
+  Future<void> beforeEdit(String path) async {
+    await _notify('PreToolUse', path);
+  }
 
   @override
-  Future<void> afterEdit(String path) => _notify('PostToolUse', path);
+  Future<void> afterEdit(String path) async {
+    await _notify('PostToolUse', path);
+  }
 }
 
 /// Resolves only the latest plugin sync marker (`kernel-session` or legacy

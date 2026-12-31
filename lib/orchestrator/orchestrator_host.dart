@@ -23,6 +23,7 @@ import '../models/model_display_name.dart'
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
 import '../platform/event_log.dart';
+import '../remote/remote_location.dart';
 import '../workspace/orchestrator_session_bridge.dart'
     show OrchestratorAgentModels, OrchestratorModelEntry;
 import '../workspace/session_tools.dart';
@@ -3330,12 +3331,13 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       worktreePath: member.worktreePath,
     );
 
+    final displayCwd = RemoteLocation.pathOf(workerCwd);
     final headSeq = _runtime?.snapshot.head ?? 0;
     final buf = StringBuffer()
       ..writeln(
         reason != null && reason.isNotEmpty
-            ? 'Handover for "${member.name}" ($reason). Continue unfinished work in $workerCwd without repeating completed edits.'
-            : 'Model switched for "${member.name}". Continue your work in $workerCwd without repeating completed edits.',
+            ? 'Handover for "${member.name}" ($reason). Continue unfinished work in $displayCwd without repeating completed edits.'
+            : 'Model switched for "${member.name}". Continue your work in $displayCwd without repeating completed edits.',
       );
     if (member.brief.isNotEmpty) {
       buf.writeln('Original task: ${member.brief}');

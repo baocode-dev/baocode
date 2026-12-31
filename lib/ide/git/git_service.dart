@@ -1192,6 +1192,15 @@ class IdeGitService {
     );
   }
 
+  /// Removes the working tree at [path] (`git worktree remove -- <path>`).
+  Future<void> removeWorktree(String path) async {
+    await _requireRoot();
+    _check(
+      await _git(['worktree', 'remove', '--', path]),
+      'Cannot remove the worktree.',
+    );
+  }
+
   /// The branches, local and remote, that have [commit]
   /// (`git branch -a --contains`): a remote's HEAD left out. Asked of
   /// for-each-ref, as `git branch --format` needs Git 2.13 (#735).

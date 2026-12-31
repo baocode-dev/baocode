@@ -540,4 +540,32 @@ void main() {
     ]);
     expect(await File(a).readAsString(), 'both\n');
   }, skip: hasGit ? false : 'Git is not installed');
+
+  test(
+    'addWorktree and removeWorktree create and remove a linked worktree',
+    () async {
+      final service = IdeGitService(root);
+      final wtPath = p.join(p.dirname(root), '${p.basename(root)}-wt-remove');
+      addTearDown(() {
+        if (Directory(wtPath).existsSync()) {
+          Directory(wtPath).deleteSync(recursive: true);
+        }
+      });
+      await service.addWorktree(wtPath, newBranch: 'feat/remove-wt');
+      expect(Directory(wtPath).existsSync(), isTrue);
+      final before = await service.worktrees();
+      expect(
+        before.any(
+          (w) => !w.main && w.branch == 'feat/remove-wt' && w.path == wtPath,
+        ),
+        isTrue,
+      );
+
+      await service.removeWorktree(wtPath);
+      expect(Directory(wtPath).existsSync(), isFalse);
+      final after = await service.worktrees();
+      expect(after.any((w) => w.branch == 'feat/remove-wt'), isFalse);
+    },
+    skip: hasGit ? false : 'Git is not installed',
+  );
 }
