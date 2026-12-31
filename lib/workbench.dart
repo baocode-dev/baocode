@@ -143,6 +143,7 @@ import 'settings/pages/upstream_import_dialog.dart';
 import 'settings/settings_dialog.dart';
 import 'settings/shell_command_actions.dart';
 import 'sidebar/sidebar.dart';
+import 'sidebar/sidebar_session_cards.dart';
 import 'theme/code_font.dart';
 import 'theme/codicons.dart';
 import 'icons/project_icon_view.dart';
@@ -2355,6 +2356,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       _customizeKey.currentState?.show(kind);
     }
     setState(() {
+      _sessionCardsOpen = false;
       _customizing = true;
       _stashing = false;
       _pluginsOpen = false;
@@ -2369,6 +2371,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _closeDrawer();
     _pluginsKey.currentState?.selectPlugin(pluginId);
     setState(() {
+      _sessionCardsOpen = false;
       _pluginsOpen = true;
       _customizing = false;
       _stashing = false;
@@ -2382,6 +2385,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (_effectiveScheduler == null) return;
     _closeDrawer();
     setState(() {
+      _sessionCardsOpen = false;
       _schedulesOpen = true;
       _pluginsOpen = false;
       _customizing = false;
@@ -2457,6 +2461,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _closeDrawer();
     if (id != null) _stashKey.currentState?.show(id);
     setState(() {
+      _sessionCardsOpen = false;
       _stashing = true;
       _customizing = false;
       _pluginsOpen = false;
@@ -3928,10 +3933,72 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     }
   }
 
+  bool _sessionCardsOpen = false;
+
+  void _toggleSessionCards() {
+    setState(() {
+      _sessionCardsOpen = !_sessionCardsOpen;
+      if (_sessionCardsOpen && _drawerOpen) {
+        _drawerOpen = false;
+        _drawerClosing = false;
+      }
+    });
+  }
+
+  void _closeSessionCards() {
+    if (!_sessionCardsOpen) return;
+    setState(() => _sessionCardsOpen = false);
+  }
+
+  Widget _buildSessionCardsOverlay({required double collapsedWidth}) {
+    final agent = _agentThread;
+    return SessionCardsExpandOverlay(
+      open: _sessionCardsOpen,
+      collapsedWidth: collapsedWidth,
+      atRight: _sidebarAtRight,
+      workspace: _workspace,
+      current: agent ?? _workspace.current,
+      onClose: _closeSessionCards,
+      onSelect: (thread) {
+        if (agent != null) {
+          _showInWindow(thread);
+        } else {
+          _closeCustomize();
+          _workspace.select(thread);
+        }
+        _closeSessionCards();
+      },
+      onOpenBeside: agent != null
+          ? null
+          : (thread) {
+              _closeCustomize();
+              final target = _workspace.current;
+              if (target != null && !identical(target, thread)) {
+                _workspace.openBeside(thread, target, PaneSide.right);
+              } else {
+                _workspace.select(thread);
+              }
+              _closeSessionCards();
+            },
+      onNewAgent: agent == null
+          ? (project) {
+              _closeCustomize();
+              _workspace.create(project: project);
+            }
+          : (project) => _showInWindow(
+              _workspace.newWindowAgent((project ?? agent.project).path),
+            ),
+    );
+  }
+
   /// Toggle Sidebar. Docked where it had given way to the side panel, or
   /// with no room for the two, it stays and the panel gives way (see
   /// [_sidePanelLast]).
   void _toggle() {
+    if (_sessionCardsOpen) {
+      _closeSessionCards();
+      return;
+    }
     setState(() {
       if (_narrow) {
         _drawerClosing = _drawerOpen;
@@ -4334,7 +4401,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     // seam between them.
     final bodyStack = Stack(
       fit: StackFit.expand,
-      children: [row, if (_dragging) _resizeCursorLayer],
+      children: [
+        row,
+        _buildSessionCardsOverlay(
+          collapsedWidth: _sidebarDocked ? _shownWidth : 0,
+        ),
+        if (_dragging) _resizeCursorLayer,
+      ],
     );
     if (WindowControls.drawsHeader) return bodyStack;
     return ColoredBox(
@@ -4456,6 +4529,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                 )
               : null,
         ),
+        _buildSessionCardsOverlay(collapsedWidth: _shownWidth),
         if (_dragging) _resizeCursorLayer,
       ],
     );
@@ -4504,6 +4578,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       surface: onWindow ? Colors.transparent : null,
       atRight: _sidebarAtRight,
       showTopBar: false,
+      onToggleCards: _toggleSessionCards,
+      cardsOpen: _sessionCardsOpen,
       workspace: _workspace,
       current: agent,
       onSelect: agent == null ? null : _showInWindow,

@@ -4720,5 +4720,17 @@
   "orchestratorGraphOverview": "Tổng quan",
   "orchestratorGraphFocus": "Tập trung",
   "orchestratorGraphReset": "Đặt lại",
-  "orchestratorGraphArchiveSection": "Đã lưu trữ · {count}"
+  "orchestratorGraphArchiveSection": "Đã lưu trữ · {count}",
+  "sidebarCardsExpand": "Dạng thẻ",
+  "sidebarCardsCollapse": "Thu gọn dạng thẻ",
+  "sidebarCardsIdle": "Nhàn rỗi",
+  "sidebarCardsSortSmart": "Ưu tiên",
+  "sidebarCardsSortRecent": "Gần đây",
+  "sidebarCardsActionRespond": "Phản hồi",
+  "sidebarCardsActionReviewPlan": "Xem kế hoạch",
+  "sidebarCardsCurrent": "Hiện tại",
+  "sidebarCardsOpenBeside": "Mở song song",
+  "sidebarCardsEmpty": "Chưa có cuộc trò chuyện",
+  "sidebarCardsResetFilters": "Đặt lại bộ lọc",
+  "sidebarCardsCount": "{shown} / {total}"
 }

@@ -4729,5 +4729,17 @@
   "orchestratorGraphOverview": "全景",
   "orchestratorGraphFocus": "聚焦",
   "orchestratorGraphReset": "复位",
-  "orchestratorGraphArchiveSection": "历史归档 · {count}"
+  "orchestratorGraphArchiveSection": "历史归档 · {count}",
+  "sidebarCardsExpand": "卡片视图",
+  "sidebarCardsCollapse": "收起卡片视图",
+  "sidebarCardsIdle": "空闲",
+  "sidebarCardsSortSmart": "状态优先",
+  "sidebarCardsSortRecent": "最近活跃",
+  "sidebarCardsActionRespond": "去处理",
+  "sidebarCardsActionReviewPlan": "查看方案",
+  "sidebarCardsCurrent": "当前",
+  "sidebarCardsOpenBeside": "分屏打开",
+  "sidebarCardsEmpty": "暂无会话",
+  "sidebarCardsResetFilters": "重置筛选",
+  "sidebarCardsCount": "{shown} / {total}"
 }

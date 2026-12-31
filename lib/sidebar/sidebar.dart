@@ -62,6 +62,7 @@ import '../workspace/workspace.dart';
 import '../workspace/workspace_dialog.dart';
 import 'sidebar_attention.dart';
 import 'sidebar_menu.dart';
+import 'sidebar_session_cards.dart' show sidebarCardsToggleButtonKey;
 import 'sidebar_times.dart';
 import 'thread_tag_picker.dart';
 import 'thread_tag_view.dart';
@@ -342,7 +343,15 @@ class Sidebar extends StatefulWidget {
     this.surface,
     this.atRight = false,
     this.showTopBar = true,
+    this.onToggleCards,
+    this.cardsOpen = false,
   });
+
+  /// Toggles the smoothly-expanded bento session cards view; hidden when null.
+  final VoidCallback? onToggleCards;
+
+  /// Whether the expanded session cards view is currently open.
+  final bool cardsOpen;
 
   /// Under it: [AppColors.sidebarSurface] by default; none where the
   /// window's own color is under it already.
@@ -1790,6 +1799,28 @@ class _SidebarState extends State<Sidebar>
               compact: true,
             ),
           ),
+          if (widget.onToggleCards case final toggleCards?)
+            GiveWay(
+              Padding(
+                padding: const EdgeInsets.only(right: 2),
+                child: AnimatedRotation(
+                  turns: widget.cardsOpen ? 0.125 : 0.0,
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  child: SidebarIconButton(
+                    key: sidebarCardsToggleButtonKey,
+                    icon: Icons.grid_view_rounded,
+                    tooltip: widget.cardsOpen
+                        ? context.l10n.sidebarCardsCollapse
+                        : context.l10n.sidebarCardsExpand,
+                    size: 20,
+                    iconSize: 13.5,
+                    color: widget.cardsOpen ? AppColors.accent : null,
+                    onTap: toggleCards,
+                  ),
+                ),
+              ),
+            ),
           GiveWay(collapseAll ?? const SizedBox.shrink()),
           GiveWay(
             _buildGroupingMenu(compact: false),

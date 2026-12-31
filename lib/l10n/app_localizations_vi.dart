@@ -17515,4 +17515,42 @@ class AppLocalizationsVi extends AppLocalizations {
   String orchestratorGraphArchiveSection(int count) {
     return 'Đã lưu trữ · $count';
   }
+
+  @override
+  String get sidebarCardsExpand => 'Dạng thẻ';
+
+  @override
+  String get sidebarCardsCollapse => 'Thu gọn dạng thẻ';
+
+  @override
+  String get sidebarCardsIdle => 'Nhàn rỗi';
+
+  @override
+  String get sidebarCardsSortSmart => 'Ưu tiên';
+
+  @override
+  String get sidebarCardsSortRecent => 'Gần đây';
+
+  @override
+  String get sidebarCardsActionRespond => 'Phản hồi';
+
+  @override
+  String get sidebarCardsActionReviewPlan => 'Xem kế hoạch';
+
+  @override
+  String get sidebarCardsCurrent => 'Hiện tại';
+
+  @override
+  String get sidebarCardsOpenBeside => 'Mở song song';
+
+  @override
+  String get sidebarCardsEmpty => 'Chưa có cuộc trò chuyện';
+
+  @override
+  String get sidebarCardsResetFilters => 'Đặt lại bộ lọc';
+
+  @override
+  String sidebarCardsCount(int shown, int total) {
+    return '$shown / $total';
+  }
 }

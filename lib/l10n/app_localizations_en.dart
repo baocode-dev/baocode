@@ -17526,4 +17526,42 @@ class AppLocalizationsEn extends AppLocalizations {
   String orchestratorGraphArchiveSection(int count) {
     return 'Archived · $count';
   }
+
+  @override
+  String get sidebarCardsExpand => 'Card view';
+
+  @override
+  String get sidebarCardsCollapse => 'Back to sidebar';
+
+  @override
+  String get sidebarCardsIdle => 'Idle';
+
+  @override
+  String get sidebarCardsSortSmart => 'Priority';
+
+  @override
+  String get sidebarCardsSortRecent => 'Recent';
+
+  @override
+  String get sidebarCardsActionRespond => 'Respond';
+
+  @override
+  String get sidebarCardsActionReviewPlan => 'Review plan';
+
+  @override
+  String get sidebarCardsCurrent => 'Current';
+
+  @override
+  String get sidebarCardsOpenBeside => 'Open beside';
+
+  @override
+  String get sidebarCardsEmpty => 'No conversations yet';
+
+  @override
+  String get sidebarCardsResetFilters => 'Reset filters';
+
+  @override
+  String sidebarCardsCount(int shown, int total) {
+    return '$shown / $total';
+  }
 }
