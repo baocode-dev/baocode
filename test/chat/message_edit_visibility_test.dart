@@ -1,25 +1,124 @@
 import 'package:bao_markdown/bao_markdown.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:baocode/chat/chat_find.dart';
 import 'package:baocode/chat/chat_history_view.dart';
+import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/composer/composer.dart';
 import 'package:baocode/chat/composer/composer_controller.dart';
+import 'package:baocode/chat/composer/composer_embeds.dart';
 import 'package:baocode/chat/user_message_style.dart';
+import 'package:baocode/chat/widgets/assistant_text.dart';
 import 'package:baocode/chat/widgets/user_message_bubble.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/theme/app_theme.dart';
+import 'package:baocode/theme/theme_optical_widgets.dart';
+import 'package:baocode/theme/theme_surface_style.dart';
 import 'package:baocode/theme/ui_zoom.dart';
+import 'package:baocode/theme/workbench_theme.dart';
 
 import '../kernel_test.dart' show FakeCli;
 
 const _message = 'Edit this interrupted message';
+
+final _tinyPng = Uint8List.fromList(const [
+  0x89,
+  0x50,
+  0x4E,
+  0x47,
+  0x0D,
+  0x0A,
+  0x1A,
+  0x0A,
+  0x00,
+  0x00,
+  0x00,
+  0x0D,
+  0x49,
+  0x48,
+  0x44,
+  0x52,
+  0x00,
+  0x00,
+  0x00,
+  0x01,
+  0x00,
+  0x00,
+  0x00,
+  0x01,
+  0x08,
+  0x02,
+  0x00,
+  0x00,
+  0x00,
+  0x90,
+  0x77,
+  0x53,
+  0xDE,
+  0x00,
+  0x00,
+  0x00,
+  0x0C,
+  0x49,
+  0x44,
+  0x41,
+  0x54,
+  0x08,
+  0xD7,
+  0x63,
+  0xF8,
+  0xCF,
+  0xC0,
+  0x00,
+  0x00,
+  0x03,
+  0x01,
+  0x01,
+  0x00,
+  0x18,
+  0xDD,
+  0x8D,
+  0xB0,
+  0x00,
+  0x00,
+  0x00,
+  0x00,
+  0x49,
+  0x45,
+  0x4E,
+  0x44,
+  0xAE,
+  0x42,
+  0x60,
+  0x82,
+]);
+
+int _countLayersOfType<T extends Layer>(Layer? root) {
+  var count = 0;
+  void visit(Layer? layer) {
+    if (layer == null) return;
+    if (layer is T) count++;
+    if (layer is ContainerLayer) {
+      for (
+        var child = layer.firstChild;
+        child != null;
+        child = child.nextSibling
+      ) {
+        visit(child);
+      }
+    }
+  }
+
+  visit(root);
+  return count;
+}
 
 Finder _bubble() => find.descendant(
   of: find.byType(SuperListView),
@@ -188,10 +287,7 @@ void main() {
       final hidden = before.top + editor.height + bottomInset - history.bottom;
       expect(hidden, greaterThan(0));
       expect(_position(tester).pixels - offset, closeTo(hidden, 0.5));
-      expect(
-        editor.bottom,
-        closeTo(history.bottom - bottomInset, 0.5),
-      );
+      expect(editor.bottom, closeTo(history.bottom - bottomInset, 0.5));
       expect(
         tester
             .widget<AnimatedOpacity>(
@@ -460,4 +556,368 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     }, variant: platforms);
   }
+
+  testWidgets(
+    'first bubble edit with image chip avoids ClipPath and shadow-atlas baking '
+    'during morph and matches second edit smoothly',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 720);
+      tester.view.devicePixelRatio = 2;
+      addTearDown(tester.view.reset);
+
+      final previousStyle = UserMessageStyle.current.value;
+      UserMessageStyle.current.value = UserMessageStyle.bubble;
+      addTearDown(() => UserMessageStyle.current.value = previousStyle);
+
+      final previousThemes = WorkbenchThemeService.instance;
+      final themes = WorkbenchThemeService()..restore(setting: 'Bao Dark');
+      WorkbenchThemeService.instance = themes;
+      addTearDown(() {
+        debugClearOpticalShadowCache(flush: true);
+        WorkbenchThemeService.instance = previousThemes;
+        themes.dispose();
+      });
+      await themes.initialize();
+      await themes.setColorTheme(ThemeSettingDefaults.colorThemeObsidianIndigo);
+      expect(ThemeSurfaceStyle.current, same(ThemeSurfaceStyle.obsidianIndigo));
+
+      final cli = FakeCli();
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (context) =>
+            ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: ChatScreen(session: session, embedded: true),
+        ),
+      );
+      await tester.pump();
+
+      const textWithImage = '这个待办在超多文件的工作区内性能超级差 [Image #28] 派人对着已有基础设施优化';
+      session.send(
+        ComposerMessage(
+          text: textWithImage,
+          images: [
+            ImageAttachment(
+              bytes: _tinyPng,
+              mediaType: 'image/png',
+              number: 28,
+            ),
+          ],
+        ),
+        fromUser: true,
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      cli.push({
+        'type': 'assistant',
+        'message': {
+          'id': 'reply-image',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': '已查明卡顿根因。'},
+          ],
+        },
+      });
+      await tester.pump();
+      session.stop();
+      await tester.pumpAndSettle();
+
+      // Unfocus the dock composer first so its idle shadow is already painted
+      // (matching a user reading history before clicking a bubble to edit).
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      final shadowBeforeEdit = debugOpticalShadowCacheStats();
+
+      Future<List<double>> openAndRecordProgress({
+        required bool checkCold,
+      }) async {
+        final target = find.descendant(
+          of: find.byType(SuperListView),
+          matching: find.byWidgetPredicate(
+            (w) => w is UserMessageBubble && w.text == textWithImage,
+          ),
+        );
+        expect(target, findsOneWidget);
+        await tester.tap(
+          find.descendant(
+            of: target,
+            matching: find.textContaining('这个待办', findRichText: true),
+          ),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump();
+
+        final morphFinder = find.descendant(
+          of: find.byType(ChatHistoryView),
+          matching: find.byType(UserMessageEditMorph),
+        );
+        expect(morphFinder, findsOneWidget);
+
+        final samples = <double>[];
+        for (var i = 0; i < 6; i++) {
+          await tester.pump(const Duration(milliseconds: 32));
+          final morph = tester.widget<UserMessageEditMorph>(morphFinder);
+          samples.add(morph.progress);
+          if (i == 0 && checkCold) {
+            expect(morph.progress, greaterThan(0));
+            expect(morph.progress, lessThan(1));
+            // Analytic ClipRRect only: never push a custom ClipPathLayer.
+            final rootLayer = tester.binding.renderViews.first.debugLayer;
+            expect(_countLayersOfType<ClipPathLayer>(rootLayer), 0);
+            // Morphing editor isolates repaints and suppresses clipped shadows.
+            final composer = tester.widget<ChatComposer>(_editor());
+            expect(composer.suppressShadows, isTrue);
+            final boundary = tester.widget<OpticalRepaintBoundary>(
+              find
+                  .ancestor(
+                    of: _editor(),
+                    matching: find.byType(OpticalRepaintBoundary),
+                  )
+                  .first,
+            );
+            expect(boundary.enabled, isTrue);
+            // No new shadow-atlas textures baked mid-morph.
+            final shadowMidMorph = debugOpticalShadowCacheStats();
+            expect(shadowMidMorph.sizedEntries, shadowBeforeEdit.sizedEntries);
+            expect(shadowMidMorph.sliceEntries, shadowBeforeEdit.sliceEntries);
+            expect(
+              find.descendant(
+                of: _editor(),
+                matching: find.byType(ComposerImageChip),
+              ),
+              findsOneWidget,
+            );
+          }
+        }
+        await tester.pumpAndSettle();
+        expect(tester.widget<UserMessageEditMorph>(morphFinder).progress, 1);
+        // Once settled, temporary boundary is released and shadows return.
+        expect(tester.widget<ChatComposer>(_editor()).suppressShadows, isFalse);
+        final settledBoundary = tester.widget<OpticalRepaintBoundary>(
+          find
+              .ancestor(
+                of: _editor(),
+                matching: find.byType(OpticalRepaintBoundary),
+              )
+              .first,
+        );
+        expect(settledBoundary.enabled, isFalse);
+        return samples;
+      }
+
+      final firstCurve = await openAndRecordProgress(checkCold: true);
+
+      // Cancel and re-open: first and second transitions follow the same curve.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(_editor(), findsNothing);
+
+      final secondCurve = await openAndRecordProgress(checkCold: false);
+      expect(secondCurve.length, firstCurve.length);
+      for (var i = 0; i < firstCurve.length; i++) {
+        expect(secondCurve[i], closeTo(firstCurve[i], 1e-6));
+      }
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('cold first-frame hitch does not eat the reveal animation', (
+    tester,
+  ) async {
+    await _stopped(tester, UserMessageStyle.bubble, partialReply: true);
+    await tester.tap(
+      find.descendant(
+        of: _bubble(),
+        matching: find.text(_message, findRichText: true),
+      ),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+
+    final morphFinder = find.descendant(
+      of: find.byType(ChatHistoryView),
+      matching: find.byType(UserMessageEditMorph),
+    );
+    expect(morphFinder, findsOneWidget);
+
+    // Simulate a 120ms cold frame 1 stall (would otherwise jump easeOutCubic
+    // straight to ~91% on frame 2).
+    await tester.pump(const Duration(milliseconds: 120));
+    final afterStall = tester
+        .widget<UserMessageEditMorph>(morphFinder)
+        .progress;
+    expect(afterStall, greaterThan(0));
+    expect(afterStall, lessThan(0.35));
+
+    // Subsequent 16ms frames still glide monotonically through the rest.
+    var prev = afterStall;
+    var smoothFrames = 0;
+    for (var i = 0; i < 16; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      final now = tester.widget<UserMessageEditMorph>(morphFinder).progress;
+      expect(now, greaterThanOrEqualTo(prev));
+      if (now > prev && now < 1) smoothFrames++;
+      prev = now;
+    }
+    expect(smoothFrames, greaterThanOrEqualTo(8));
+    expect(prev, 1);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'entering, growing, and cancelling message edit does not rebuild sibling '
+    'history items',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final previousStyle = UserMessageStyle.current.value;
+      UserMessageStyle.current.value = UserMessageStyle.bubble;
+      addTearDown(() => UserMessageStyle.current.value = previousStyle);
+
+      final cli = FakeCli();
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (context) =>
+            ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: ChatScreen(session: session, embedded: true),
+        ),
+      );
+      await tester.pump();
+
+      const firstPrompt = 'First untouched user message';
+      const secondPrompt = 'Second edited user message';
+      session.send(const ComposerMessage(text: firstPrompt), fromUser: true);
+      await tester.pump(const Duration(milliseconds: 50));
+      cli.push({
+        'type': 'assistant',
+        'message': {
+          'id': 'reply-1',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': 'First assistant reply.'},
+          ],
+        },
+      });
+      await tester.pump();
+      session.stop();
+      await tester.pumpAndSettle();
+
+      session.send(const ComposerMessage(text: secondPrompt), fromUser: true);
+      await tester.pump(const Duration(milliseconds: 50));
+      cli.push({
+        'type': 'assistant',
+        'message': {
+          'id': 'reply-2',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': 'Second assistant reply.'},
+          ],
+        },
+      });
+      await tester.pump();
+      session.stop();
+      await tester.pumpAndSettle();
+
+      final siblingBubbles = find.descendant(
+        of: find.byType(SuperListView),
+        matching: find.byWidgetPredicate(
+          (w) => w is UserMessageBubble && w.text == firstPrompt,
+        ),
+      );
+      expect(siblingBubbles, findsOneWidget);
+      expect(find.byType(AssistantText), findsNWidgets(2));
+
+      var historyRebuilds = 0;
+      var siblingBubbleRebuilds = 0;
+      var assistantTextRebuilds = 0;
+      final previousCallback = debugOnRebuildDirtyWidget;
+      debugOnRebuildDirtyWidget = (element, builtOnce) {
+        previousCallback?.call(element, builtOnce);
+        if (!builtOnce) return;
+        final widget = element.widget;
+        if (widget is ChatHistoryView) {
+          historyRebuilds++;
+        } else if (widget is UserMessageBubble && widget.text == firstPrompt) {
+          siblingBubbleRebuilds++;
+        } else if (widget is AssistantText) {
+          assistantTextRebuilds++;
+        }
+      };
+      addTearDown(() => debugOnRebuildDirtyWidget = previousCallback);
+
+      final secondBubble = find.descendant(
+        of: find.byType(SuperListView),
+        matching: find.byWidgetPredicate(
+          (w) => w is UserMessageBubble && w.text == secondPrompt,
+        ),
+      );
+      await tester.tap(
+        find.descendant(
+          of: secondBubble,
+          matching: find.text(secondPrompt, findRichText: true),
+        ),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      expect(_editor(), findsOneWidget);
+
+      // Grow the editor across multiple lines to trigger _setEditorHeight.
+      final editor = find.descendant(
+        of: _editor(),
+        matching: find.byType(MarkdownEditor),
+      );
+      final controller =
+          tester.widget<MarkdownEditor>(editor).controller
+              as ComposerController;
+      controller.replace(
+        controller.length,
+        controller.length,
+        '\nLine two\nLine three\nLine four',
+      );
+      await tester.pumpAndSettle();
+
+      // Revert and close cleanly.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(_editor(), findsNothing);
+
+      expect(historyRebuilds, 0);
+      expect(siblingBubbleRebuilds, 0);
+      expect(assistantTextRebuilds, 0);
+
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 }

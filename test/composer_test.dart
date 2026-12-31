@@ -1795,6 +1795,38 @@ void main() {
       expect(controller.selection.textInside(controller.text), 'hello world');
     });
 
+    testWidgets(
+      'inline edit composer mounts directly in focused state without a '
+      'redundant post-focus rebuild',
+      (tester) async {
+        final session = await pumpScreen(tester);
+        const index = 8; // 第 2 轮
+        await reveal(tester, '第 2 轮');
+
+        var editComposerBuilds = 0;
+        final previousCallback = debugOnRebuildDirtyWidget;
+        debugOnRebuildDirtyWidget = (element, builtOnce) {
+          previousCallback?.call(element, builtOnce);
+          final widget = element.widget;
+          if (widget is ChatComposer && widget.onSubmit != null) {
+            editComposerBuilds++;
+          }
+        };
+        addTearDown(() => debugOnRebuildDirtyWidget = previousCallback);
+
+        await tester.tap(bubble('第 2 轮'));
+        await tester.pump();
+        // One build for initial mount (already focused); post-frame focus
+        // acquisition must not trigger a second full ChatComposer rebuild.
+        expect(editComposerBuilds, 1);
+        expect(
+          tester.widget<MarkdownEditor>(editorInHistory()).focusNode!.hasFocus,
+          isTrue,
+        );
+        expect(session.editing?.index, index);
+      },
+    );
+
     testWidgets('dragging across a message selects instead of editing', (
       tester,
     ) async {
