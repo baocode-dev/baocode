@@ -1374,9 +1374,18 @@ class _MessageShape extends OutlinedBorder {
     ];
     final path = Path()
       ..moveTo(left + r, top)
-      ..lineTo(body - r, top)
-      ..arcToPoint(Offset(body, top + r), radius: Radius.circular(r))
-      ..lineTo(body, bottom - 16);
+      ..lineTo(body - r, top);
+    addOpticalQuarterArc(
+      path,
+      body - r,
+      top + r,
+      r,
+      r,
+      -math.pi * 0.5,
+      body,
+      top + r,
+    );
+    path.lineTo(body, bottom - 16);
     for (var i = 0; i < corner.length; i += 3) {
       path.cubicTo(
         corner[i].dx,
@@ -1387,12 +1396,20 @@ class _MessageShape extends OutlinedBorder {
         corner[i + 2].dy,
       );
     }
-    return path
-      ..lineTo(left + r, bottom)
-      ..arcToPoint(Offset(left, bottom - r), radius: Radius.circular(r))
-      ..lineTo(left, top + r)
-      ..arcToPoint(Offset(left + r, top), radius: Radius.circular(r))
-      ..close();
+    path.lineTo(left + r, bottom);
+    addOpticalQuarterArc(
+      path,
+      left + r,
+      bottom - r,
+      r,
+      r,
+      math.pi * 0.5,
+      left,
+      bottom - r,
+    );
+    path.lineTo(left, top + r);
+    addOpticalQuarterArc(path, left + r, top + r, r, r, math.pi, left + r, top);
+    return path..close();
   }
 
   @override

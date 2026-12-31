@@ -362,7 +362,11 @@ class _RunningBorderPainter extends CustomPainter {
       ..strokeWidth = sw
       ..shader = _baseSh;
     try {
-      canvas.drawRRect(rr, _baseP);
+      if (_isUniformCircularRRect(rr)) {
+        canvas.drawRRect(rr, _baseP);
+      } else {
+        canvas.drawPath(_buildOpticalRRectPath(rr), _baseP);
+      }
     } finally {
       _baseP.shader = null;
     }

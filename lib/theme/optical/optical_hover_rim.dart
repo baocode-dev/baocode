@@ -437,8 +437,10 @@ class RenderOpticalBox extends RenderProxyBox
   Offset _childOff = Offset.zero;
   Size? _geomSz, _specSz, _restSz, _bgShSz;
   RRect? _clipRR, _rimRR;
-  Path? _openRimPath;
-  (Size, double, double, double)? _openRimKey;
+  Path? _openRimPath, _closedRimPath;
+  (Size, double, double, double, BorderRadius)? _openRimKey;
+  (Size, double, BorderRadius)? _closedRimKey;
+  bool _lastUsedQuadArcRimPath = false;
   SpecularMetrics? _metrics;
   Color? _peakC, _midC, _clearC, _washC;
   ui.Shader? _restSh, _rimSh, _topHLSh, _inlineHLSh, _bgSh;
@@ -452,6 +454,8 @@ class RenderOpticalBox extends RenderProxyBox
   (double, double, int)? _selArcKey;
 
   Gradient? get targetGradient => _targetGrad;
+  @visibleForTesting
+  bool get debugLastUsedQuadArcRimPath => _lastUsedQuadArcRimPath;
   bool get _trackHover => _style != null && _w.enabled && _sync == null;
   double get targetPressScale =>
       (_style != null &&
@@ -517,6 +521,8 @@ class RenderOpticalBox extends RenderProxyBox
     _selArcKey = null;
     _openRimPath = null;
     _openRimKey = null;
+    _closedRimPath = null;
+    _closedRimKey = null;
   }
 
   @override
@@ -1156,6 +1162,8 @@ class RenderOpticalBox extends RenderProxyBox
       _clipRR = _rimRR = null;
       _openRimPath = null;
       _openRimKey = null;
+      _closedRimPath = null;
+      _closedRimKey = null;
     }
     final rect = Offset.zero & sz;
     final sw = _style?.rimStrokeWidthFor(_dpr) ?? 1.0;
@@ -1164,55 +1172,53 @@ class RenderOpticalBox extends RenderProxyBox
         : (_clipRR ??= _rrectFor(rect, _w.borderRadius, _w.shape, 0));
   }
 
-  static bool _canOpenTopRim(RRect rr, double gL, double gR) =>
-      gL >= rr.left + rr.tlRadiusX && gR <= rr.right - rr.trRadiusX;
+  static bool _canOpenTopRim(RRect rr, double gL, double gR) {
+    final s = rr.scaleRadii();
+    return gL >= s.left + s.tlRadiusX && gR <= s.right - s.trRadiusX;
+  }
 
-  /// Builds a single clockwise open-top rounded-rect path that skips the flat
-  /// top segment `[gL, gR]`, avoiding `ClipOp.difference` (which forces a
-  /// Metal stencil attachment on the main window render pass).
+  /// Builds a cached clockwise quadratic-Bézier open-top rounded-rect path
+  /// skipping `[gL, gR]`, avoiding both `ClipOp.difference` (Metal stencil
+  /// attachment) and `kConic_Verb` (Skia Metal `HairlineConicOp` bug).
   Path _openRimFor(Size sz, RRect rr, double stroke, double gL, double gR) {
-    final key = (sz, stroke, gL, gR);
+    final key = (sz, stroke, gL, gR, _w.borderRadius);
     final cached = _openRimPath;
     if (cached != null && _openRimKey == key) return cached;
-    final tlX = rr.tlRadiusX, tlY = rr.tlRadiusY;
-    final trX = rr.trRadiusX, trY = rr.trRadiusY;
-    final brX = rr.brRadiusX, brY = rr.brRadiusY;
-    final blX = rr.blRadiusX, blY = rr.blRadiusY;
-    final path = Path()
-      ..moveTo(gR, rr.top)
-      ..lineTo(rr.right - trX, rr.top);
-    if (trX > 0 || trY > 0) {
-      path.arcToPoint(
-        Offset(rr.right, rr.top + trY),
-        radius: Radius.elliptical(trX, trY),
-      );
-    }
-    path.lineTo(rr.right, rr.bottom - brY);
-    if (brX > 0 || brY > 0) {
-      path.arcToPoint(
-        Offset(rr.right - brX, rr.bottom),
-        radius: Radius.elliptical(brX, brY),
-      );
-    }
-    path.lineTo(rr.left + blX, rr.bottom);
-    if (blX > 0 || blY > 0) {
-      path.arcToPoint(
-        Offset(rr.left, rr.bottom - blY),
-        radius: Radius.elliptical(blX, blY),
-      );
-    }
-    path.lineTo(rr.left, rr.top + tlY);
-    if (tlX > 0 || tlY > 0) {
-      path.arcToPoint(
-        Offset(rr.left + tlX, rr.top),
-        radius: Radius.elliptical(tlX, tlY),
-      );
-    }
-    if (gL > rr.left + tlX) {
-      path.lineTo(gL, rr.top);
-    }
     _openRimKey = key;
-    return _openRimPath = path;
+    return _openRimPath = _buildOpticalRRectPath(
+      rr,
+      topGapLeft: gL,
+      topGapRight: gR,
+    );
+  }
+
+  /// Builds a cached clockwise quadratic-Bézier closed rounded-rect path for
+  /// non-uniform corner radii (e.g. `topLeft: 0` under a flush tab or while
+  /// animating `0 <-> 16`), because Skia Ganesh Metal falls back from
+  /// `GrRRectOp` to conic `HairlineConicOp` on non-uniform `RRect` strokes.
+  Path _closedRimFor(Size sz, RRect rr, double stroke) {
+    final key = (sz, stroke, _w.borderRadius);
+    final cached = _closedRimPath;
+    if (cached != null && _closedRimKey == key) return cached;
+    _closedRimKey = key;
+    return _closedRimPath = _buildOpticalRRectPath(rr);
+  }
+
+  /// Returns a quadratic-arc rim [Path] whenever an open top gap is active or
+  /// [rr] has non-uniform corners; returns `null` for uniform circular closed
+  /// [RRect]s so they stay on Skia's fast analytic `GrRRectOp` path.
+  Path? _rimPathFor(Size sz, RRect rr, double stroke, double? gL, double? gR) {
+    if (rr.isEmpty) return null;
+    if (gL != null && gR != null) {
+      _lastUsedQuadArcRimPath = true;
+      return _openRimFor(sz, rr, stroke, gL, gR);
+    }
+    if (_w.shape != BoxShape.circle && !_isUniformCircularRRect(rr)) {
+      _lastUsedQuadArcRimPath = true;
+      return _closedRimFor(sz, rr, stroke);
+    }
+    _lastUsedQuadArcRimPath = false;
+    return null;
   }
 
   void _strokeCached(
@@ -1220,14 +1226,15 @@ class RenderOpticalBox extends RenderProxyBox
     RRect rr,
     ui.Shader sh, [
     double sw = 1,
-    Path? openPath,
+    Path? rimPath,
   ]) {
+    if (rr.isEmpty) return;
     _strokeP
       ..strokeWidth = sw
       ..shader = sh;
     try {
-      openPath != null
-          ? c.drawPath(openPath, _strokeP)
+      rimPath != null
+          ? c.drawPath(rimPath, _strokeP)
           : c.drawRRect(rr, _strokeP);
     } finally {
       _strokeP.shader = null;
@@ -1256,14 +1263,18 @@ class RenderOpticalBox extends RenderProxyBox
     RRect rr,
     ui.Shader sh, [
     double sw = 1,
-    Path? openPath,
+    Path? rimPath,
   ]) {
+    if (rr.isEmpty) {
+      _disposeShader(sh);
+      return;
+    }
     _strokeP.strokeWidth = sw;
     _withShader(
       _strokeP,
       sh,
-      () => openPath != null
-          ? c.drawPath(openPath, _strokeP)
+      () => rimPath != null
+          ? c.drawPath(rimPath, _strokeP)
           : c.drawRRect(rr, _strokeP),
     );
   }
@@ -1388,10 +1399,14 @@ class RenderOpticalBox extends RenderProxyBox
         );
       }
       final rimRR = _geom(sz, true);
-      final openPath = openGap
-          ? _openRimFor(sz, rimRR, rimStroke, gapLeft!, gapRight!)
-          : null;
-      _strokeCached(c, rimRR, _rimSh!, rimStroke, openPath);
+      final rimPath = _rimPathFor(
+        sz,
+        rimRR,
+        rimStroke,
+        openGap ? gapLeft : null,
+        openGap ? gapRight : null,
+      );
+      _strokeCached(c, rimRR, _rimSh!, rimStroke, rimPath);
     }
     if ((bits & 4) != 0 && (bits & 2) == 0 && !circle && sz.width > 12) {
       final core = w.innerTopHighlightColor ?? s.innerTopHighlightColor;
@@ -1527,7 +1542,14 @@ class RenderOpticalBox extends RenderProxyBox
           s.selectedOutlineBottom,
         ]);
       }
-      _strokeCached(c, _geom(sz, true), _selOutlineSh!, rimStroke);
+      final selRR = _geom(sz, true);
+      _strokeCached(
+        c,
+        selRR,
+        _selOutlineSh!,
+        rimStroke,
+        _rimPathFor(sz, selRR, rimStroke, null, null),
+      );
       final cy = sz.height * 0.5, sy = math.max(sz.height * 0.92, 18.0) / 28.0;
       final arcW = s.selectedArcStrokeWidth;
       final arcKey = (cy, sy, s.selectedArcColors.first.toARGB32());
@@ -1658,12 +1680,17 @@ class RenderOpticalBox extends RenderProxyBox
     final brr = specStroke == rimStroke
         ? _geom(sz, true)
         : _rrectFor(Offset.zero & sz, _w.borderRadius, _w.shape, specStroke);
-    final openPath =
+    final useOpenGap =
         openGapLeft != null &&
-            openGapRight != null &&
-            _canOpenTopRim(brr, openGapLeft, openGapRight)
-        ? _openRimFor(sz, brr, specStroke, openGapLeft, openGapRight)
-        : null;
+        openGapRight != null &&
+        _canOpenTopRim(brr, openGapLeft, openGapRight);
+    final rimPath = _rimPathFor(
+      sz,
+      brr,
+      specStroke,
+      useOpenGap ? openGapLeft : null,
+      useOpenGap ? openGapRight : null,
+    );
     if (m.restRimAlpha > 0) {
       if (_restSh == null ||
           _restSz != sz ||
@@ -1677,7 +1704,7 @@ class RenderOpticalBox extends RenderProxyBox
         _restCols[1] = _a(const Color(0xFFFFFFFF), m.restRimAlpha * 0.35 * op);
         _restSh = _vSh(sz.height, _restCols);
       }
-      _strokeCached(canvas, brr, _restSh!, specStroke, openPath);
+      _strokeCached(canvas, brr, _restSh!, specStroke, rimPath);
     }
     _specCols[0] = _a(_peakC!, m.peakAlpha * op);
     _specCols[1] = _a(_midC!, m.midAlpha * op);
@@ -1687,7 +1714,7 @@ class RenderOpticalBox extends RenderProxyBox
       brr,
       _rSh(cur, m.radius, _specCols, const [0.0, 0.42, 0.74, 1.0]),
       specStroke,
-      openPath,
+      rimPath,
     );
   }
 }
