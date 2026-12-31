@@ -7,6 +7,13 @@ Future<Map<String, TodoLocalVerifyResult>?> verifyLocalTodoFiles(
   required int maxBytes,
 }) async => null;
 
+Future<Map<String, TodoLocalVerifyResult>?> scanLocalTodoFiles(
+  List<String> paths, {
+  required List<String> tags,
+  required int maxMatchesPerFile,
+  required int maxBytes,
+}) async => null;
+
 Future<TodoLocalVerifyResult?> scanLocalTodoFile(
   String path, {
   required List<String> tags,

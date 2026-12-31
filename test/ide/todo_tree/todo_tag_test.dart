@@ -176,27 +176,39 @@ FIXME: update python docstring
         'final TODO_COUNT = 1;',
         'final FOO_TODO = 2;',
         '// Note that prose is ignored',
+        '//\u00A0TODO: non-breaking space matches neither searchPattern nor matchText',
         'const x = "hello";',
       ];
       for (final line in negatives) {
         expect(re.hasMatch(line), isFalse, reason: 'should reject: $line');
       }
+      // Verify NBSP parity between searchPattern and matchText.
+      expect(matcher.matchText('//\u00A0TODO: nbsp'), isEmpty);
     });
 
-    test('mayNeedBlockCommentContext returns false for explicit comments and true only for bare tag lines', () {
+    test('mayNeedBlockCommentContext flags bare lines and leading-star lines (including *TODO:)', () {
       expect(matcher.mayNeedBlockCommentContext('// TODO: explicit'), isFalse);
-      expect(matcher.mayNeedBlockCommentContext(' * FIXME: starred'), isFalse);
       expect(matcher.mayNeedBlockCommentContext('# BUG: hash'), isFalse);
       expect(
         matcher.mayNeedBlockCommentContext('code(); // TODO: trailing'),
         isFalse,
       );
+      expect(matcher.mayNeedBlockCommentContext(' */ TODO: close'), isFalse);
       expect(matcher.mayNeedBlockCommentContext('  final todo = 1;'), isFalse);
       expect(matcher.mayNeedBlockCommentContext('  TODO: bare block'), isTrue);
       expect(
         matcher.mayNeedBlockCommentContext('  todo(a): bare lower'),
         isTrue,
       );
+      expect(
+        matcher.mayNeedBlockCommentContext(' *TODO: no-space star'),
+        isTrue,
+      );
+      expect(
+        matcher.mayNeedBlockCommentContext('**FIXME: multi-star no-space'),
+        isTrue,
+      );
+      expect(matcher.mayNeedBlockCommentContext(' * FIXME: starred'), isTrue);
       expect(matcher.mayNeedBlockCommentContext('  FIXME: closed */'), isTrue);
       expect(matcher.mayNeedBlockCommentContext('  NOTE: closed -->'), isTrue);
     });

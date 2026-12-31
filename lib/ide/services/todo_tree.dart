@@ -36,6 +36,7 @@ class TodoTreeService
     controller.addListener(_onControllerChanged);
     layout.addListener(_syncVisibility);
     config.addListener(_syncConfig);
+    _syncLimits();
     _syncConfig();
     _syncVisibility();
   }
@@ -55,6 +56,13 @@ class TodoTreeService
   bool get _isRemote => workspace.files is IdeHostFiles;
   bool get _isLocal => isLocalFileService(workspace.files);
 
+  static const _localMaxVerifyFilesPerScan = 512;
+  static const _remoteMaxVerifyFilesPerScan = 48;
+  static const _localMaxWatchedFolders = 64;
+  static const _remoteMaxWatchedFolders = 16;
+  static const _localMaxConcurrentReads = 8;
+  static const _remoteMaxConcurrentReads = 4;
+
   late final TodoTreeController controller = TodoTreeController(
     engine: (root, query) => switch (workspace) {
       final IdeWorkspace ws when ws.isMultiRoot => _searchMultiRoot(
@@ -69,6 +77,7 @@ class TodoTreeService
     read: (path) async =>
         _openFileDocument(path)?.text ?? workspace.files.read(path),
     verifyFiles: _verifyBatch,
+    scanFiles: _scanBatchFiles,
     scanFile: _scanSingleFile,
     listDirectory: _listDirectory,
     statFile: _statFile,
@@ -76,11 +85,31 @@ class TodoTreeService
     root: workspace.root,
     roots: workspace.roots,
     tags: config.todoTags,
-    // Keep SSH remote channels and huge workspaces protected from burst RPCs.
-    maxVerifyFilesPerScan: _isRemote ? 48 : 256,
-    maxWatchedFolders: _isRemote ? 16 : 64,
-    maxConcurrentReads: _isRemote ? 4 : 8,
+    maxVerifyFilesPerScan: _isRemote
+        ? _remoteMaxVerifyFilesPerScan
+        : _localMaxVerifyFilesPerScan,
+    maxWatchedFolders: _isRemote
+        ? _remoteMaxWatchedFolders
+        : _localMaxWatchedFolders,
+    maxConcurrentReads: _isRemote
+        ? _remoteMaxConcurrentReads
+        : _localMaxConcurrentReads,
   );
+
+  void _syncLimits() {
+    final remote = _isRemote;
+    controller.updateLimits(
+      maxVerifyFilesPerScan: remote
+          ? _remoteMaxVerifyFilesPerScan
+          : _localMaxVerifyFilesPerScan,
+      maxWatchedFolders: remote
+          ? _remoteMaxWatchedFolders
+          : _localMaxWatchedFolders,
+      maxConcurrentReads: remote
+          ? _remoteMaxConcurrentReads
+          : _localMaxConcurrentReads,
+    );
+  }
 
   IdeWorkspace? _trackedWorkspace;
   final Map<String, DocumentSnapshot> _trackedOpenSnapshots = {};
@@ -148,6 +177,46 @@ class TodoTreeService
     }
     if (diskPaths.isNotEmpty) {
       final diskResults = await verifyLocalTodoFiles(
+        diskPaths,
+        tags: tags,
+        maxMatchesPerFile: maxMatchesPerFile,
+        maxBytes: maxBytes,
+      );
+      if (diskResults != null) out.addAll(diskResults);
+    }
+    return out.isEmpty ? null : out;
+  }
+
+  /// Off-isolate batch scan for incremental multi-file updates: open editor
+  /// buffers are matched in memory and unopened local disk files are scanned in
+  /// a single background isolate run.
+  Future<Map<String, TodoLocalVerifyResult>?> _scanBatchFiles(
+    List<String> paths, {
+    required List<String> tags,
+    required int maxMatchesPerFile,
+    required int maxBytes,
+  }) async {
+    final out = <String, TodoLocalVerifyResult>{};
+    final diskPaths = <String>[];
+    TodoCommentMatcher? openMatcher;
+    for (final path in paths) {
+      final open = _openFileDocument(path);
+      if (open != null) {
+        final text = open.text;
+        if (text.length > maxBytes) {
+          out[path] = const TodoLocalVerifyResult.skipped();
+        } else {
+          openMatcher ??= TodoCommentMatcher(tags);
+          out[path] = TodoLocalVerifyResult.matched(
+            openMatcher.matchText(text, maxMatches: maxMatchesPerFile),
+          );
+        }
+      } else if (_isLocal) {
+        diskPaths.add(path);
+      }
+    }
+    if (diskPaths.isNotEmpty) {
+      final diskResults = await scanLocalTodoFiles(
         diskPaths,
         tags: tags,
         maxMatchesPerFile: maxMatchesPerFile,
@@ -303,6 +372,7 @@ class TodoTreeService
   /// open editors on ordinary tab switches or active-editor updates.
   void workspaceChanged() {
     final ws = workspace;
+    _syncLimits();
     final scopeChanged =
         !identical(_trackedWorkspace, ws) ||
         controller.root != ws.root ||

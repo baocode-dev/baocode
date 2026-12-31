@@ -668,6 +668,15 @@ typedef TodoBatchVerifier =
       required int maxBytes,
     });
 
+/// Callback that scans a batch of files off the UI isolate in a single isolate
+/// run during incremental refresh.
+typedef TodoBatchScanner = Future<Map<String, TodoLocalVerifyResult>?> Function(
+  List<String> paths, {
+  required List<String> tags,
+  required int maxMatchesPerFile,
+  required int maxBytes,
+});
+
 /// Callback that scans one file off the UI isolate during incremental refresh.
 typedef TodoFileScanner = Future<TodoLocalVerifyResult?> Function(
   String path, {
@@ -690,6 +699,7 @@ class TodoTreeController extends ChangeNotifier {
     this.engine = ideSearchText,
     this.read,
     this.verifyFiles,
+    this.scanFiles,
     this.scanFile,
     this.listDirectory,
     this.statFile,
@@ -703,17 +713,20 @@ class TodoTreeController extends ChangeNotifier {
     this.watchDebounce = const Duration(milliseconds: 450),
     this.streamFlushInterval = const Duration(milliseconds: 100),
     this.maxVerifyFileBytes = 1024 * 1024,
-    this.maxVerifyFilesPerScan = 256,
-    this.maxWatchedFolders = 64,
+    int maxVerifyFilesPerScan = 512,
+    int maxWatchedFolders = 64,
     this.maxIncrementalRefreshFiles = 40,
     this.maxIncrementalWatchDirs = 8,
-    this.maxConcurrentReads = 8,
+    int maxConcurrentReads = 8,
   }) : _root = root,
        _roots = List<String>.unmodifiable(roots),
        _hasScope = root.isNotEmpty || roots.isNotEmpty,
        _tags = normalizeTodoTags(tags),
        _matcher = TodoCommentMatcher(tags),
-       _excludes = normalizeTodoExcludes(excludes) {
+       _excludes = normalizeTodoExcludes(excludes),
+       _maxVerifyFilesPerScan = math.max(1, maxVerifyFilesPerScan),
+       _maxWatchedFolders = math.max(1, maxWatchedFolders),
+       _maxConcurrentReads = math.max(1, maxConcurrentReads) {
     _rebuildRootSpecs();
   }
 
@@ -723,9 +736,12 @@ class TodoTreeController extends ChangeNotifier {
   /// falling back to disk) for incremental refresh on edit/save.
   final Future<String> Function(String path)? read;
 
-  /// Optional off-isolate batch verifier for bare multiline block-comment
-  /// candidates during workspace scans.
+  /// Optional off-isolate batch verifier for files that may contain multiline
+  /// block comments or docstrings during workspace scans.
   final TodoBatchVerifier? verifyFiles;
+
+  /// Optional off-isolate batch scanner for incremental multi-file refreshes.
+  final TodoBatchScanner? scanFiles;
 
   /// Optional off-isolate single-file scanner for incremental watch/edit
   /// updates without touching `LocalFiles._snapshots`.
@@ -758,10 +774,12 @@ class TodoTreeController extends ChangeNotifier {
 
   /// Upper bound on secondary file verifications per scan so noisy workspaces
   /// (e.g. thousands of files with bare `note:`) cannot stall scanning or SSH.
-  final int maxVerifyFilesPerScan;
+  int _maxVerifyFilesPerScan;
+  int get maxVerifyFilesPerScan => _maxVerifyFilesPerScan;
 
   /// Maximum directories watched simultaneously while the sidebar is visible.
-  final int maxWatchedFolders;
+  int _maxWatchedFolders;
+  int get maxWatchedFolders => _maxWatchedFolders;
 
   /// Maximum dirty files refreshed incrementally before coalescing into a
   /// single background workspace rescan.
@@ -772,7 +790,34 @@ class TodoTreeController extends ChangeNotifier {
   final int maxIncrementalWatchDirs;
 
   /// Maximum concurrent single-file reads when using [read] fallback.
-  final int maxConcurrentReads;
+  int _maxConcurrentReads;
+  int get maxConcurrentReads => _maxConcurrentReads;
+
+  /// Updates scan/watch throttling limits dynamically (e.g. when switching a
+  /// reused workbench controller between local and remote SSH workspaces).
+  void updateLimits({
+    int? maxVerifyFilesPerScan,
+    int? maxWatchedFolders,
+    int? maxConcurrentReads,
+  }) {
+    if (maxVerifyFilesPerScan != null && maxVerifyFilesPerScan > 0) {
+      _maxVerifyFilesPerScan = maxVerifyFilesPerScan;
+    }
+    var watchLimitShrank = false;
+    if (maxWatchedFolders != null && maxWatchedFolders > 0) {
+      if (maxWatchedFolders < _maxWatchedFolders) watchLimitShrank = true;
+      _maxWatchedFolders = maxWatchedFolders;
+    }
+    if (maxConcurrentReads != null && maxConcurrentReads > 0) {
+      _maxConcurrentReads = maxConcurrentReads;
+    }
+    if (watchLimitShrank &&
+        _visible &&
+        !_disposed &&
+        _watches.length > _maxWatchedFolders) {
+      _syncWatches();
+    }
+  }
 
   List<String> _tags;
   TodoCommentMatcher _matcher;
@@ -860,8 +905,11 @@ class TodoTreeController extends ChangeNotifier {
 
   final Map<String, StreamSubscription<void>> _watches = {};
   final Map<String, Set<String>> _knownSubdirs = {};
+  final Map<String, Set<String>> _knownFiles = {};
   final Map<String, Object?> _fileStamps = {};
   final Set<String> _dirtyWatchDirs = {};
+  final Set<String> _hiddenWatchedDirs = {};
+  bool _watchesPausedWhileHidden = false;
   Timer? _watchSetupTimer;
   Timer? _watchRescanTimer;
   bool _disposed = false;
@@ -1117,23 +1165,38 @@ class TodoTreeController extends ChangeNotifier {
 
   /// Tracks whether the Todo Tree sidebar is currently visible.
   ///
-  /// Lazily triggers the first scan (or catches up on stale/dirty changes)
-  /// only when shown. Hiding immediately cancels any in-flight scan and tears
-  /// down directory watches so hidden panels consume zero CPU/I/O.
+  /// Lazily triggers the first scan (or catches up on stale/dirty/external
+  /// changes) only when shown. Hiding immediately cancels any in-flight scan
+  /// and tears down directory watches so hidden panels consume zero CPU/I/O,
+  /// while remembering watched folders so re-showing never misses external
+  /// disk changes that happened while hidden.
   void setVisible(bool value) {
     if (_visible == value) return;
     _visible = value;
     if (!_visible) {
-      final wasScanning = _scanning;
-      if (wasScanning) {
+      if (_scanning) {
         _staleWorkspace = true;
         cancel();
+      }
+      if (_dirtyWatchDirs.isNotEmpty) {
+        _staleWorkspace = true;
+        _dirtyWatchDirs.clear();
+      }
+      if (_hasScanned && watch != null) {
+        if (_watches.isNotEmpty) {
+          _hiddenWatchedDirs
+            ..clear()
+            ..addAll(_watches.keys);
+          _watchesPausedWhileHidden = true;
+        } else if (_watchSetupTimer != null) {
+          // Watches had not attached yet before hiding; rescan when shown.
+          _staleWorkspace = true;
+        }
       }
       _fileRefreshTimer?.cancel();
       _fileRefreshTimer = null;
       _watchRescanTimer?.cancel();
       _watchRescanTimer = null;
-      _dirtyWatchDirs.clear();
       _clearWatches();
       return;
     }
@@ -1141,7 +1204,32 @@ class TodoTreeController extends ChangeNotifier {
     if (!_hasScope) return;
     if (!_hasScanned || _staleWorkspace) {
       _staleWorkspace = false;
+      _watchesPausedWhileHidden = false;
+      _hiddenWatchedDirs.clear();
       scan(_root, roots: _roots);
+      return;
+    }
+    if (_watchesPausedWhileHidden) {
+      _watchesPausedWhileHidden = false;
+      final pausedDirs = [..._hiddenWatchedDirs];
+      _hiddenWatchedDirs.clear();
+      if (listDirectory == null ||
+          pausedDirs.isEmpty ||
+          pausedDirs.length > maxIncrementalWatchDirs) {
+        _dirtyFiles.clear();
+        scan(_root, roots: _roots);
+        return;
+      }
+      if (_dirtyFiles.isNotEmpty) {
+        if (_dirtyFiles.length > maxIncrementalRefreshFiles) {
+          _dirtyFiles.clear();
+          scan(_root, roots: _roots);
+          return;
+        }
+        _scheduleDirtyFileFlush();
+      }
+      _scheduleWatchSetup();
+      unawaited(_checkWatchedDirs(pausedDirs));
       return;
     }
     if (_dirtyFiles.isNotEmpty) {
@@ -1170,9 +1258,12 @@ class TodoTreeController extends ChangeNotifier {
     cancel();
     _clearWatches();
     _knownSubdirs.clear();
+    _knownFiles.clear();
     _fileStamps.clear();
     _dirtyFiles.clear();
     _dirtyWatchDirs.clear();
+    _hiddenWatchedDirs.clear();
+    _watchesPausedWhileHidden = false;
     _fileRefreshTimer?.cancel();
     _fileRefreshTimer = null;
     _watchRescanTimer?.cancel();
@@ -1258,12 +1349,15 @@ class TodoTreeController extends ChangeNotifier {
     _streamDirty = false;
     _dirtyFiles.clear();
     _dirtyWatchDirs.clear();
+    _hiddenWatchedDirs.clear();
+    _watchesPausedWhileHidden = false;
     _fileRefreshTimer?.cancel();
     _fileRefreshTimer = null;
     _watchRescanTimer?.cancel();
     _watchRescanTimer = null;
     _clearWatches();
     _knownSubdirs.clear();
+    _knownFiles.clear();
     _fileStamps.clear();
 
     _clearAllItems();
@@ -1296,13 +1390,20 @@ class TodoTreeController extends ChangeNotifier {
 
     final pendingVerifyQueue = Queue<_PendingVerifyFile>();
     final fallbackReadQueue = Queue<_PendingVerifyFile>();
-    var activeVerifications = 0;
+    var activeBatches = 0;
+    var activeReads = 0;
     var verifiedCount = 0;
+    var regularVerifiedCount = 0;
     var streamDone = false;
     var totalMatched = 0;
     const verifyBatchSize = 24;
     const maxConcurrentBatches = 2;
     const verifyCoalesceDelay = Duration(milliseconds: 20);
+    final totalVerifyBudget = _maxVerifyFilesPerScan;
+    final reservedHighRisk = totalVerifyBudget <= 1
+        ? 0
+        : math.max(1, totalVerifyBudget ~/ 4);
+    final regularVerifyBudget = totalVerifyBudget - reservedHighRisk;
 
     void cancelBatchTimer() {
       _verifyCoalesceTimer?.cancel();
@@ -1322,7 +1423,8 @@ class TodoTreeController extends ChangeNotifier {
         return;
       }
       if (!streamDone ||
-          activeVerifications > 0 ||
+          activeBatches > 0 ||
+          activeReads > 0 ||
           pendingVerifyQueue.isNotEmpty ||
           fallbackReadQueue.isNotEmpty ||
           _verifyCoalesceTimer != null) {
@@ -1374,8 +1476,10 @@ class TodoTreeController extends ChangeNotifier {
       _scheduleStreamFlush();
     }
 
+    late Future<void> Function() pumpBatchVerify;
+
     Future<void> pumpReaderVerify() async {
-      while (activeVerifications < maxConcurrentReads &&
+      while (activeReads < _maxConcurrentReads &&
           fallbackReadQueue.isNotEmpty &&
           !_disposed &&
           generation == _generation) {
@@ -1388,7 +1492,7 @@ class TodoTreeController extends ChangeNotifier {
           break;
         }
         final entry = fallbackReadQueue.removeFirst();
-        activeVerifications++;
+        activeReads++;
         unawaited(() async {
           try {
             final text = await reader!(entry.path);
@@ -1413,11 +1517,15 @@ class TodoTreeController extends ChangeNotifier {
             if (_disposed || generation != _generation) return;
             recordParsed(entry.path, entry.directItems);
           } finally {
-            activeVerifications--;
+            activeReads--;
             if (!_disposed && generation == _generation) {
               if (fallbackReadQueue.isNotEmpty) {
                 unawaited(pumpReaderVerify());
-              } else {
+              }
+              if (pendingVerifyQueue.isNotEmpty) {
+                unawaited(pumpBatchVerify());
+              }
+              if (fallbackReadQueue.isEmpty && pendingVerifyQueue.isEmpty) {
                 maybeFinish();
               }
             }
@@ -1427,9 +1535,9 @@ class TodoTreeController extends ChangeNotifier {
       maybeFinish();
     }
 
-    Future<void> pumpBatchVerify() async {
+    pumpBatchVerify = () async {
       cancelBatchTimer();
-      while (activeVerifications < maxConcurrentBatches &&
+      while (activeBatches < maxConcurrentBatches &&
           pendingVerifyQueue.isNotEmpty &&
           !_disposed &&
           generation == _generation) {
@@ -1447,7 +1555,7 @@ class TodoTreeController extends ChangeNotifier {
           batch.add(pendingVerifyQueue.removeFirst());
         }
         if (batch.isEmpty) break;
-        activeVerifications++;
+        activeBatches++;
         unawaited(() async {
           try {
             final left = maxResults - totalMatched;
@@ -1470,13 +1578,17 @@ class TodoTreeController extends ChangeNotifier {
               final res = results?[entry.path];
               if (res == null) {
                 if (reader != null) {
-                  fallbackReadQueue.add(entry);
+                  if (entry.highRisk) {
+                    fallbackReadQueue.addFirst(entry);
+                  } else {
+                    fallbackReadQueue.addLast(entry);
+                  }
                 } else {
                   recordParsed(entry.path, entry.directItems);
                 }
                 continue;
               }
-              if (res.missing) continue;
+              if (res.missing || res.binary) continue;
               if (res.skipped || !res.hasBlockComment) {
                 recordParsed(entry.path, entry.directItems);
                 continue;
@@ -1489,14 +1601,15 @@ class TodoTreeController extends ChangeNotifier {
               recordParsed(entry.path, entry.directItems);
             }
           } finally {
-            activeVerifications--;
+            activeBatches--;
             if (!_disposed && generation == _generation) {
               if (fallbackReadQueue.isNotEmpty) {
                 unawaited(pumpReaderVerify());
               }
               if (pendingVerifyQueue.isNotEmpty) {
                 unawaited(pumpBatchVerify());
-              } else {
+              }
+              if (fallbackReadQueue.isEmpty && pendingVerifyQueue.isEmpty) {
                 maybeFinish();
               }
             }
@@ -1504,7 +1617,7 @@ class TodoTreeController extends ChangeNotifier {
         }());
       }
       maybeFinish();
-    }
+    };
 
     void scheduleBatchVerify() {
       if (pendingVerifyQueue.length >= verifyBatchSize || streamDone) {
@@ -1531,26 +1644,44 @@ class TodoTreeController extends ChangeNotifier {
               maybeFinish();
               break;
             }
-            final (:directItems, :needsBlockVerify) = _analyzeSearchMatches(
+            final (:directItems, :hasUnresolvedOrBare) = _analyzeSearchMatches(
               path,
               matches,
             );
-            final shouldVerify =
-                needsBlockVerify &&
-                hasVerifier &&
-                verifiedCount < maxVerifyFilesPerScan &&
-                !_isBlockCommentImpossibleExtension(path);
+            // Formats without block comments / multiline docstrings can safely
+            // trust single-line [matchLine] results with zero secondary reads.
+            // Languages that support block comments or triple-quoted strings
+            // are verified off-isolate via [matchText] so nested comments
+            // (`/* // TODO */`, `""" // TODO """`) and continuation lines
+            // (` *TODO:`) stay 100% consistent with editor highlights, while
+            // reserving a dedicated quota slice for high-risk bare hits.
+            final canTrustDirect = _isBlockCommentImpossibleExtension(path);
+            final withinBudget = hasUnresolvedOrBare
+                ? verifiedCount < totalVerifyBudget
+                : (regularVerifiedCount < regularVerifyBudget &&
+                      verifiedCount < totalVerifyBudget);
+            final shouldVerify = !canTrustDirect && hasVerifier && withinBudget;
             if (shouldVerify) {
               verifiedCount++;
+              if (!hasUnresolvedOrBare) regularVerifiedCount++;
               final pending = _PendingVerifyFile(
                 path: path,
                 directItems: directItems,
+                highRisk: hasUnresolvedOrBare,
               );
               if (batchVerifier != null) {
-                pendingVerifyQueue.add(pending);
+                if (hasUnresolvedOrBare) {
+                  pendingVerifyQueue.addFirst(pending);
+                } else {
+                  pendingVerifyQueue.addLast(pending);
+                }
                 scheduleBatchVerify();
               } else {
-                fallbackReadQueue.add(pending);
+                if (hasUnresolvedOrBare) {
+                  fallbackReadQueue.addFirst(pending);
+                } else {
+                  fallbackReadQueue.addLast(pending);
+                }
                 unawaited(pumpReaderVerify());
               }
             } else {
@@ -1564,6 +1695,8 @@ class TodoTreeController extends ChangeNotifier {
             cancelBatchTimer();
             if (batchVerifier != null && pendingVerifyQueue.isNotEmpty) {
               unawaited(pumpBatchVerify());
+            } else if (fallbackReadQueue.isNotEmpty) {
+              unawaited(pumpReaderVerify());
             } else {
               maybeFinish();
             }
@@ -1587,6 +1720,8 @@ class TodoTreeController extends ChangeNotifier {
         cancelBatchTimer();
         if (batchVerifier != null && pendingVerifyQueue.isNotEmpty) {
           unawaited(pumpBatchVerify());
+        } else if (fallbackReadQueue.isNotEmpty) {
+          unawaited(pumpReaderVerify());
         } else {
           maybeFinish();
         }
@@ -1594,17 +1729,16 @@ class TodoTreeController extends ChangeNotifier {
     );
   }
 
-  /// Classifies raw engine matches in a single pass without reading the file:
-  /// explicit comments are parsed immediately via [TodoCommentMatcher.matchLine],
-  /// and [needsBlockVerify] is true only when at least one hit is a bare
-  /// indented tag that could live inside an un-starred block comment/docstring.
-  ({List<TodoItem> directItems, bool needsBlockVerify}) _analyzeSearchMatches(
-    String path,
-    List<IdeTextMatch> rawMatches,
-  ) {
+  /// Classifies raw engine matches in a single pass: explicit comments are
+  /// parsed via [TodoCommentMatcher.matchLine], and [hasUnresolvedOrBare] is
+  /// true whenever any search-matched line either failed standalone [matchLine]
+  /// (e.g. ` *TODO:` or bare un-starred block continuation) or satisfies
+  /// [TodoCommentMatcher.mayNeedBlockCommentContext].
+  ({List<TodoItem> directItems, bool hasUnresolvedOrBare})
+  _analyzeSearchMatches(String path, List<IdeTextMatch> rawMatches) {
     final seenLines = <int>{};
     final items = <TodoItem>[];
-    var needsBlockVerify = false;
+    var hasUnresolvedOrBare = false;
     for (final raw in rawMatches) {
       if (!seenLines.add(raw.line)) continue;
       final lineText = raw.text;
@@ -1624,12 +1758,15 @@ class TodoTreeController extends ChangeNotifier {
             ),
           );
         }
+      } else {
+        hasUnresolvedOrBare = true;
       }
-      if (!needsBlockVerify && _matcher.mayNeedBlockCommentContext(lineText)) {
-        needsBlockVerify = true;
+      if (!hasUnresolvedOrBare &&
+          _matcher.mayNeedBlockCommentContext(lineText)) {
+        hasUnresolvedOrBare = true;
       }
     }
-    return (directItems: items, needsBlockVerify: needsBlockVerify);
+    return (directItems: items, hasUnresolvedOrBare: hasUnresolvedOrBare);
   }
 
   List<TodoItem> _toTodoItems(String path, List<TodoCommentMatch> matches) => [
@@ -1652,7 +1789,11 @@ class TodoTreeController extends ChangeNotifier {
   /// up to [maxIncrementalRefreshFiles] dirty paths for fast catch-up on
   /// re-open instead of forcing a full workspace rescan.
   void refreshFiles(Iterable<String> paths) {
-    if (_disposed || !_hasScanned || (read == null && scanFile == null)) return;
+    if (_disposed ||
+        !_hasScanned ||
+        (read == null && scanFiles == null && scanFile == null)) {
+      return;
+    }
     final before = _dirtyFiles.length;
     for (final path in paths) {
       if (path.isEmpty) continue;
@@ -1680,7 +1821,11 @@ class TodoTreeController extends ChangeNotifier {
 
   Future<void> _flushDirtyFiles() async {
     _fileRefreshTimer = null;
-    if ((read == null && scanFile == null) || _disposed || !_hasScanned) return;
+    if ((read == null && scanFiles == null && scanFile == null) ||
+        _disposed ||
+        !_hasScanned) {
+      return;
+    }
     final paths = [..._dirtyFiles];
     _dirtyFiles.clear();
     if (paths.isEmpty) return;
@@ -1699,12 +1844,13 @@ class TodoTreeController extends ChangeNotifier {
   Future<void> _refreshPathsIncremental(List<String> paths) async {
     final generation = _generation;
     final reader = read;
-    final scanner = scanFile;
+    final batchScanner = scanFiles;
+    final singleScanner = scanFile;
     final statter = statFile;
     var changed = false;
 
+    final activePaths = <String>[];
     for (final path in paths) {
-      if (_disposed || generation != _generation) return;
       if (_isExcludedPath(path)) {
         if (_itemsByFile.containsKey(path)) {
           _removeFileItems(path);
@@ -1712,32 +1858,73 @@ class TodoTreeController extends ChangeNotifier {
         }
         continue;
       }
+      activePaths.add(path);
+    }
+
+    // Sample file stamps BEFORE reading contents so concurrent edits during a
+    // read never pair stale content with a newer stamp.
+    final beforeStamps = <String, Object?>{};
+    if (statter != null) {
+      for (final path in activePaths) {
+        beforeStamps[path] = await statter(path);
+        if (_disposed || generation != _generation) return;
+      }
+    }
+
+    Map<String, TodoLocalVerifyResult>? batchResults;
+    if (batchScanner != null && activePaths.isNotEmpty) {
+      try {
+        batchResults = await batchScanner(
+          activePaths,
+          tags: _tags,
+          maxMatchesPerFile: maxResults,
+          maxBytes: maxVerifyFileBytes,
+        );
+      } catch (_) {
+        batchResults = null;
+      }
+      if (_disposed || generation != _generation) return;
+    }
+
+    for (final path in activePaths) {
+      if (_disposed || generation != _generation) return;
       List<TodoItem>? updated;
-      if (scanner != null) {
+      TodoLocalVerifyResult? res = batchResults?[path];
+      if (res == null && batchScanner == null && singleScanner != null) {
         try {
-          final res = await scanner(
+          res = await singleScanner(
             path,
             tags: _tags,
             maxMatches: maxResults,
             maxBytes: maxVerifyFileBytes,
           );
-          if (res != null) {
-            if (res.missing) {
-              updated = const [];
-            } else if (!res.skipped) {
-              updated = _toTodoItems(path, res.matches);
-            } else {
-              continue;
-            }
-          }
         } catch (_) {
-          // Fall through to [reader] if available.
+          res = null;
+        }
+        if (_disposed || generation != _generation) return;
+      }
+
+      if (res != null) {
+        if (res.missing || res.binary) {
+          updated = const [];
+        } else if (!res.skipped) {
+          updated = _toTodoItems(path, res.matches);
         }
       }
+
+      // Fall back to [reader] when off-isolate scanning was unavailable or
+      // skipped (e.g. >1MB open buffer or transient read error).
       if (updated == null && reader != null) {
         try {
           final text = await reader(path);
-          if (text.length > maxVerifyFileBytes) continue;
+          if (_disposed || generation != _generation) return;
+          if (text.length > maxVerifyFileBytes) {
+            if (_itemsByFile.containsKey(path)) {
+              _removeFileItems(path);
+              changed = true;
+            }
+            continue;
+          }
           final matches = _matcher.matchText(text, maxMatches: maxResults);
           updated = _toTodoItems(path, matches);
         } on IdeFileNotFoundException {
@@ -1752,12 +1939,13 @@ class TodoTreeController extends ChangeNotifier {
       if (_disposed || generation != _generation) return;
 
       if (statter != null) {
-        final stamp = await statter(path);
+        final afterStamp = await statter(path);
         if (_disposed || generation != _generation) return;
-        if (stamp == null) {
-          _fileStamps.remove(path);
+        final beforeStamp = beforeStamps[path];
+        if (beforeStamp != null && beforeStamp == afterStamp) {
+          _fileStamps[path] = afterStamp;
         } else {
-          _fileStamps[path] = stamp;
+          _fileStamps.remove(path);
         }
       }
 
@@ -1822,12 +2010,12 @@ class TodoTreeController extends ChangeNotifier {
     if (watch == null || _disposed || !_visible) return;
     final desired = <String>{};
     for (final root in _roots.isNotEmpty ? _roots : [_root]) {
-      if (root.isNotEmpty && desired.length < maxWatchedFolders) {
+      if (root.isNotEmpty && desired.length < _maxWatchedFolders) {
         desired.add(root);
       }
     }
     for (final path in _itemsByFile.keys) {
-      if (desired.length >= maxWatchedFolders) break;
+      if (desired.length >= _maxWatchedFolders) break;
       final dir = _dirname(path);
       if (dir.isNotEmpty) desired.add(dir);
     }
@@ -1835,6 +2023,7 @@ class TodoTreeController extends ChangeNotifier {
       if (!desired.contains(dir)) {
         unawaited(_watches.remove(dir)!.cancel());
         _knownSubdirs.remove(dir);
+        _knownFiles.remove(dir);
       }
     }
     final lister = listDirectory;
@@ -1844,7 +2033,8 @@ class TodoTreeController extends ChangeNotifier {
       _watches[dir] = watch(
         dir,
       ).listen((_) => _onWatchedDirectoryChanged(dir), onError: (Object _) {});
-      if (lister != null && !_knownSubdirs.containsKey(dir)) {
+      if (lister != null &&
+          (!_knownSubdirs.containsKey(dir) || !_knownFiles.containsKey(dir))) {
         unawaited(
           lister(dir).then((listing) {
             if (_disposed ||
@@ -1859,6 +2049,10 @@ class TodoTreeController extends ChangeNotifier {
                 if (e.isDirectory &&
                     !_isExcludedPath(e.path, isDirectory: true))
                   e.path,
+            };
+            _knownFiles[dir] = {
+              for (final e in listing.entries)
+                if (!e.isDirectory && !_isExcludedPath(e.path)) e.path,
             };
           }),
         );
@@ -1891,7 +2085,50 @@ class TodoTreeController extends ChangeNotifier {
     final dirs = [..._dirtyWatchDirs];
     _dirtyWatchDirs.clear();
     if (dirs.isEmpty) return;
+    await _checkWatchedDirs(dirs);
+  }
 
+  static bool _isSameOrUnder(String path, String dir) {
+    if (path == dir) return true;
+    final windows = isWindowsPath(path) || isWindowsPath(dir);
+    final pNorm = windows ? path.toLowerCase() : path;
+    final dNorm = windows ? dir.toLowerCase() : dir;
+    if (pNorm == dNorm) return true;
+    if (pNorm.length <= dNorm.length || !pNorm.startsWith(dNorm)) return false;
+    final sep = pNorm.codeUnitAt(dNorm.length);
+    return sep == 0x2F || sep == 0x5C;
+  }
+
+  /// Drops every tracked file, watch, and cached directory baseline under
+  /// [dir] (inclusive). Returns whether any Todo item was removed.
+  bool _removeSubtree(String dir) {
+    var removedAny = false;
+    for (final path in _itemsByFile.keys.toList()) {
+      if (_isSameOrUnder(path, dir)) {
+        _removeFileItems(path);
+        removedAny = true;
+      }
+    }
+    if (_selected case TodoTreeItemSelection(:final item)
+        when _isSameOrUnder(item.path, dir)) {
+      _selected = null;
+    } else if (_selected case TodoTreeGroupSelection(:final groupId)
+        when _groupMode == TodoGroupMode.byFile &&
+            _isSameOrUnder(groupId, dir)) {
+      _selected = null;
+    }
+    for (final watched in _watches.keys.toList()) {
+      if (_isSameOrUnder(watched, dir)) {
+        unawaited(_watches.remove(watched)!.cancel());
+      }
+    }
+    _knownSubdirs.removeWhere((k, _) => _isSameOrUnder(k, dir));
+    _knownFiles.removeWhere((k, _) => _isSameOrUnder(k, dir));
+    return removedAny;
+  }
+
+  Future<void> _checkWatchedDirs(List<String> dirs) async {
+    if (_disposed || !_visible || !_hasScanned || _scanning) return;
     final lister = listDirectory;
     if (lister == null || dirs.length > maxIncrementalWatchDirs) {
       scan(_root, roots: _roots);
@@ -1900,6 +2137,7 @@ class TodoTreeController extends ChangeNotifier {
 
     final generation = _generation;
     final statter = statFile;
+    final nowMicros = DateTime.now().microsecondsSinceEpoch;
     final watermarkMicros = _lastScanStartedAt == null
         ? null
         : _lastScanStartedAt!.microsecondsSinceEpoch - 2000000;
@@ -1915,15 +2153,7 @@ class TodoTreeController extends ChangeNotifier {
         return;
       }
       if (!listing.exists) {
-        for (final path in _itemsByFile.keys.toList()) {
-          if (_dirname(path) == dir ||
-              path.startsWith('$dir/') ||
-              path.startsWith('$dir\\')) {
-            _removeFileItems(path);
-            removedAny = true;
-          }
-        }
-        _knownSubdirs.remove(dir);
+        if (_removeSubtree(dir)) removedAny = true;
         continue;
       }
 
@@ -1940,7 +2170,18 @@ class TodoTreeController extends ChangeNotifier {
       }
 
       final prevSubdirs = _knownSubdirs[dir];
-      if (prevSubdirs != null) {
+      if (prevSubdirs == null) {
+        _knownSubdirs[dir] = currentSubdirs;
+        if (currentSubdirs.isNotEmpty) {
+          // Baseline had not finished initializing before this event arrived;
+          // conservatively rescan so a newly created subdirectory is not missed.
+          scan(_root, roots: _roots);
+          return;
+        }
+      } else {
+        for (final removed in prevSubdirs.difference(currentSubdirs)) {
+          if (_removeSubtree(removed)) removedAny = true;
+        }
         final hasNewSubdir = currentSubdirs.any(
           (d) => !prevSubdirs.contains(d),
         );
@@ -1949,9 +2190,10 @@ class TodoTreeController extends ChangeNotifier {
           scan(_root, roots: _roots);
           return;
         }
-      } else {
-        _knownSubdirs[dir] = currentSubdirs;
       }
+
+      final prevFiles = _knownFiles[dir];
+      _knownFiles[dir] = currentFiles;
 
       // Drop tracked files that disappeared from this directory.
       for (final tracked in _itemsByFile.keys.toList()) {
@@ -1970,29 +2212,38 @@ class TodoTreeController extends ChangeNotifier {
         continue;
       }
 
-      // Inspect lightweight stamps to touch only files modified since the last
-      // scan or since their last incremental check.
+      // Inspect lightweight stamps to touch only newly added, hot (< 2s), or
+      // modified files. New paths not in [prevFiles] are never skipped by the
+      // mtime watermark (handles `mv` / `cp -p` / `git checkout` old mtimes).
       for (final filePath in currentFiles) {
-        final stamp = await statter(filePath);
-        if (_disposed || generation != _generation || !_visible) return;
-        if (stamp == null) continue;
-        final prevStamp = _fileStamps[filePath];
-        if (prevStamp != null) {
-          if (prevStamp == stamp) continue;
-          _fileStamps[filePath] = stamp;
+        if (prevFiles != null && !prevFiles.contains(filePath)) {
           changedFiles.add(filePath);
           continue;
         }
-        // Uncached file: compare its mtime against scan start watermark.
+        final stamp = await statter(filePath);
+        if (_disposed || generation != _generation || !_visible) return;
+        if (stamp == null) continue;
         final modifiedMicros = switch (stamp) {
           (final int mtime, int _) => mtime,
           _ => null,
         };
-        _fileStamps[filePath] = stamp;
-        if (watermarkMicros == null ||
+        final isHot =
+            modifiedMicros != null &&
+            (nowMicros - modifiedMicros).abs() < 2000000;
+        final prevStamp = _fileStamps[filePath];
+        if (prevStamp != null) {
+          if (!isHot && prevStamp == stamp) continue;
+          changedFiles.add(filePath);
+          continue;
+        }
+        if (isHot ||
+            prevFiles == null ||
+            watermarkMicros == null ||
             modifiedMicros == null ||
             modifiedMicros >= watermarkMicros) {
           changedFiles.add(filePath);
+        } else {
+          _fileStamps[filePath] = stamp;
         }
       }
     }
@@ -2321,8 +2572,13 @@ class TodoTreeController extends ChangeNotifier {
 }
 
 class _PendingVerifyFile {
-  const _PendingVerifyFile({required this.path, required this.directItems});
+  const _PendingVerifyFile({
+    required this.path,
+    required this.directItems,
+    required this.highRisk,
+  });
 
   final String path;
   final List<TodoItem> directItems;
+  final bool highRisk;
 }

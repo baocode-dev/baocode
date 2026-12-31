@@ -32,6 +32,26 @@ Future<Map<String, TodoLocalVerifyResult>?> verifyLocalTodoFiles(
   );
 }
 
+Future<Map<String, TodoLocalVerifyResult>?> scanLocalTodoFiles(
+  List<String> paths, {
+  required List<String> tags,
+  required int maxMatchesPerFile,
+  required int maxBytes,
+}) {
+  if (paths.isEmpty) return Future.value(const {});
+  final copyPaths = List<String>.unmodifiable(paths);
+  final copyTags = List<String>.unmodifiable(tags);
+  return Isolate.run(
+    () => _verifyBatchSync(
+      copyPaths,
+      copyTags,
+      maxMatchesPerFile: maxMatchesPerFile,
+      maxBytes: maxBytes,
+      requireBlockDelimiter: false,
+    ),
+  );
+}
+
 Future<TodoLocalVerifyResult?> scanLocalTodoFile(
   String path, {
   required List<String> tags,
@@ -95,6 +115,10 @@ Map<String, TodoLocalVerifyResult> _verifyBatchSync(
       out[path] = const TodoLocalVerifyResult.missing();
       continue;
     }
+    if (readResult.binary) {
+      out[path] = const TodoLocalVerifyResult.binary();
+      continue;
+    }
     if (readResult.skipped || readResult.text == null) {
       out[path] = const TodoLocalVerifyResult.skipped();
       continue;
@@ -111,7 +135,7 @@ Map<String, TodoLocalVerifyResult> _verifyBatchSync(
   return out;
 }
 
-({bool missing, bool skipped, String? text}) _readTextSync(
+({bool missing, bool binary, bool skipped, String? text}) _readTextSync(
   String path, {
   required int maxBytes,
 }) {
@@ -119,26 +143,31 @@ Map<String, TodoLocalVerifyResult> _verifyBatchSync(
   try {
     file = File(path).openSync();
   } on PathNotFoundException {
-    return (missing: true, skipped: false, text: null);
+    return (missing: true, binary: false, skipped: false, text: null);
   } on FileSystemException {
-    return (missing: false, skipped: true, text: null);
+    return (missing: false, binary: false, skipped: true, text: null);
   }
   try {
     final length = file.lengthSync();
-    if (length == 0) return (missing: false, skipped: false, text: '');
-    if (length > maxBytes) return (missing: false, skipped: true, text: null);
+    if (length == 0) {
+      return (missing: false, binary: false, skipped: false, text: '');
+    }
+    if (length > maxBytes) {
+      return (missing: false, binary: false, skipped: true, text: null);
+    }
     final buffer = Uint8List(length);
     var end = _readInto(file, buffer, 0, min(length, _headBytes));
     if (_utf16(buffer, end) case final bigEndian?) {
       end += _readInto(file, buffer, end, length);
       return (
         missing: false,
+        binary: false,
         skipped: false,
         text: _decodeUtf16(buffer, end, bigEndian: bigEndian),
       );
     }
     if (_indexOfNul(buffer, 0, end) >= 0) {
-      return (missing: false, skipped: true, text: null);
+      return (missing: false, binary: true, skipped: false, text: null);
     }
     final head = end;
     end += _readInto(file, buffer, end, length);
@@ -148,9 +177,9 @@ Map<String, TodoLocalVerifyResult> _verifyBatchSync(
     final text = checkUtf8(view).valid
         ? utf8.decode(view, allowMalformed: true)
         : decodeTextBytes(view).text;
-    return (missing: false, skipped: false, text: text);
+    return (missing: false, binary: false, skipped: false, text: text);
   } on FileSystemException {
-    return (missing: false, skipped: true, text: null);
+    return (missing: false, binary: false, skipped: true, text: null);
   } finally {
     file.closeSync();
   }

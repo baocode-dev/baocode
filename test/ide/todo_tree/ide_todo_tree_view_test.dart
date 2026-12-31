@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:bao_editor/monaco/flutter/editor_document_model.dart';
 import 'package:bao_editor/monaco/flutter/editor_surface.dart';
 import 'package:bao_editor/monaco/flutter/editor_surface_controller.dart';
+import 'package:baocode/ide/file_service.dart';
 import 'package:baocode/ide/ide_code_editor.dart';
 import 'package:baocode/ide/ide_explorer.dart';
 import 'package:baocode/ide/ide_workspace.dart';
@@ -666,6 +668,62 @@ void main() {
       expect(scans, 1);
       expect(notifications, 0);
     });
+
+    test('dynamically updates remote/local throttling limits when workspace switches between local and SSH IdeHostFiles', () {
+      final localWs = IdeWorkspace(
+        testRoot,
+        files: TreeFiles({inRoot('a.dart'): '// TODO: local\n'}),
+      );
+      final remoteWs = IdeWorkspace(
+        '/remote/repo',
+        files: _FakeRemoteHostFiles({
+          '/remote/repo/a.dart': '// TODO: remote\n',
+        }),
+      );
+      var currentWs = localWs;
+
+      final host = FakeWorkbenchHost();
+      final layout = LayoutService(host: host, layout: () => currentWs.layout)
+        ..attach(currentWs.layout);
+      final config = ConfigurationService(settings: () => null);
+      final storage = WorkbenchStorage();
+      final service = TodoTreeService(
+        host: host,
+        layout: layout,
+        config: config,
+        workspace: () => currentWs,
+        textSearch: () =>
+            (root, query) =>
+                Stream.value(const IdeTextSearchComplete(limitHit: false)),
+        storage: storage,
+      );
+      addTearDown(() {
+        service.dispose();
+        layout.dispose();
+        config.dispose();
+        localWs.dispose();
+        remoteWs.dispose();
+      });
+
+      // Initially local workspace limits.
+      expect(service.controller.maxVerifyFilesPerScan, 512);
+      expect(service.controller.maxWatchedFolders, 64);
+      expect(service.controller.maxConcurrentReads, 8);
+
+      // Switching to remote SSH IdeHostFiles tightens limits immediately.
+      currentWs = remoteWs;
+      service.workspaceChanged();
+      expect(service.controller.maxVerifyFilesPerScan, 48);
+      expect(service.controller.maxWatchedFolders, 16);
+      expect(service.controller.maxConcurrentReads, 4);
+
+      // Switching back to local restores local limits.
+      currentWs = localWs;
+      service.workspaceChanged();
+      expect(service.controller.maxVerifyFilesPerScan, 512);
+      expect(service.controller.maxWatchedFolders, 64);
+      expect(service.controller.maxConcurrentReads, 8);
+    });
   });
 
   group('IdeTodoTreeView performance & TickerMode visibility', () {
@@ -805,4 +863,22 @@ void main() {
       },
     );
   });
+}
+
+class _FakeRemoteHostFiles extends TreeFiles implements IdeHostFiles {
+  _FakeRemoteHostFiles(super.contents);
+
+  @override
+  Future<Uint8List> readBytes(String path) async => Uint8List(0);
+
+  @override
+  Stream<void> watchDirectory(String directory) => const Stream.empty();
+
+  @override
+  Future<IdeFileListing> listProject(String root, {int limit = 50000}) async =>
+      IdeFileListing(contents.keys.toList());
+
+  @override
+  Stream<Object> searchText(String root, IdeTextQuery query) =>
+      Stream.value(const IdeTextSearchComplete(limitHit: false));
 }

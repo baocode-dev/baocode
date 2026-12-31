@@ -24,26 +24,43 @@ Future<void> _waitUntil(
 
 void main() {
   group('TodoTreeController large-workspace performance & lifecycle', () {
-    test('explicit comments incur zero secondary reads and skip non-block extensions', () async {
-      var readCalls = 0;
-      final readPaths = <String>[];
+    test('skips secondary reads for non-block extensions, verifies block-capable files off-isolate with zero nested false positives, and matches no-space *TODO continuations', () async {
+      final diskContents = <String, String>{
+        '/repo/lib/a.dart':
+            '  // TODO: explicit line comment\n  /* FIXME: inline block */\n',
+        '/repo/lib/star_nospace.dart': '/*\n *TODO: no-space star continuation\n**FIXME: double-star continuation\n*/\n',
+        '/repo/lib/nested_block.dart':
+            '/*\n// TODO: nested inside block comment\n*/\n',
+        '/repo/scripts/doc_nested.py': '"""\n// TODO: sample inside docstring\n# TODO: hash inside docstring\n * TODO: bullet inside docstring\n"""\n',
+        '/repo/lib/block.dart': '/*\n  TODO: un-starred block line\n*/\n',
+      };
+      var fallbackReads = 0;
+      final verifiedPaths = <String>[];
 
       final controller = TodoTreeController(
         engine: (root, query) => Stream.fromIterable(const [
-          IdeFileMatches('/repo/lib/a.dart', [
-            IdeTextMatch(1, 0, 7, '  // TODO: explicit line comment'),
-            IdeTextMatch(5, 0, 8, '  /* FIXME: inline block */'),
-          ]),
-          IdeFileMatches('/repo/lib/b.dart', [
-            IdeTextMatch(3, 0, 7, ' * BUG: starred block line'),
-          ]),
           IdeFileMatches('/repo/config/app.yaml', [
-            // Bare `note:` in YAML cannot be inside /* ... */ or """ ... """.
             IdeTextMatch(2, 0, 5, '  note: yaml key should not trigger read'),
           ]),
           IdeFileMatches('/repo/scripts/build.sh', [
             IdeTextMatch(0, 0, 6, '# HACK: shell explicit'),
             IdeTextMatch(4, 0, 5, '  note: bare line in shell'),
+          ]),
+          IdeFileMatches('/repo/lib/a.dart', [
+            IdeTextMatch(0, 0, 7, '  // TODO: explicit line comment'),
+            IdeTextMatch(1, 0, 8, '  /* FIXME: inline block */'),
+          ]),
+          IdeFileMatches('/repo/lib/star_nospace.dart', [
+            IdeTextMatch(1, 0, 7, ' *TODO: no-space star continuation'),
+            IdeTextMatch(2, 0, 8, '**FIXME: double-star continuation'),
+          ]),
+          IdeFileMatches('/repo/lib/nested_block.dart', [
+            IdeTextMatch(1, 0, 7, '// TODO: nested inside block comment'),
+          ]),
+          IdeFileMatches('/repo/scripts/doc_nested.py', [
+            IdeTextMatch(1, 0, 7, '// TODO: sample inside docstring'),
+            IdeTextMatch(2, 0, 7, '# TODO: hash inside docstring'),
+            IdeTextMatch(3, 0, 7, ' * TODO: bullet inside docstring'),
           ]),
           IdeFileMatches('/repo/lib/block.dart', [
             IdeTextMatch(1, 0, 5, '  TODO: un-starred block line'),
@@ -51,12 +68,108 @@ void main() {
           IdeTextSearchComplete(limitHit: false),
         ]),
         read: (path) async {
-          readCalls++;
+          fallbackReads++;
+          return diskContents[path] ?? '';
+        },
+        verifyFiles:
+            (
+              paths, {
+              required tags,
+              required maxMatchesPerFile,
+              required maxBytes,
+            }) async {
+              verifiedPaths.addAll(paths);
+              final matcher = TodoCommentMatcher(tags);
+              return {
+                for (final path in paths)
+                  path: () {
+                    final text = diskContents[path];
+                    if (text == null) {
+                      return const TodoLocalVerifyResult.missing();
+                    }
+                    if (!TodoCommentMatcher.hasBlockCommentDelimiter(text)) {
+                      return const TodoLocalVerifyResult.noBlockComment();
+                    }
+                    return TodoLocalVerifyResult.matched(
+                      matcher.matchText(text, maxMatches: maxMatchesPerFile),
+                    );
+                  }(),
+              };
+            },
+      );
+      addTearDown(controller.dispose);
+
+      controller.setVisible(true);
+      controller.setScope('/repo');
+      await _waitUntil(() => controller.hasScanned && !controller.scanning);
+
+      // Non-block formats (.yaml, .sh) never triggered off-isolate verification.
+      expect(verifiedPaths, isNot(contains('/repo/config/app.yaml')));
+      expect(verifiedPaths, isNot(contains('/repo/scripts/build.sh')));
+      // Off-isolate verifier handled all block-capable files with 0 fallback reads.
+      expect(fallbackReads, 0);
+
+      // Nested comments inside /* ... */ and """ ... """ produce zero false positives.
+      expect(
+        controller.itemsByFile.containsKey('/repo/lib/nested_block.dart'),
+        isFalse,
+      );
+      expect(
+        controller.itemsByFile.containsKey('/repo/scripts/doc_nested.py'),
+        isFalse,
+      );
+      expect(
+        controller.itemsByFile.containsKey('/repo/config/app.yaml'),
+        isFalse,
+      );
+
+      // No-space `*TODO:` / `**FIXME:` continuations are accurately discovered.
+      expect(
+        controller.itemsByFile['/repo/lib/star_nospace.dart']
+            ?.map((i) => (i.tag, i.line, i.text))
+            .toList(),
+        [
+          ('TODO', 1, 'no-space star continuation'),
+          ('FIXME', 2, 'double-star continuation'),
+        ],
+      );
+      expect(
+        controller.itemsByFile['/repo/lib/block.dart']?.single.text,
+        'un-starred block line',
+      );
+      expect(
+        controller.itemsByFile['/repo/scripts/build.sh']?.single.tag,
+        'HACK',
+      );
+      expect(controller.totalCount, 6);
+    });
+
+    test('high-risk bare hits retain reserved verification budget even after many explicit hits', () async {
+      final readPaths = <String>[];
+      final controller = TodoTreeController(
+        maxVerifyFilesPerScan: 8, // 6 regular + 2 reserved high-risk
+        engine: (root, query) => Stream.fromIterable([
+          for (var i = 0; i < 10; i++)
+            IdeFileMatches('/repo/lib/explicit_$i.dart', [
+              IdeTextMatch(0, 0, 7, '// TODO: explicit $i'),
+            ]),
+          const IdeFileMatches('/repo/lib/bare_real.dart', [
+            IdeTextMatch(1, 0, 5, '  TODO: inside block'),
+          ]),
+          const IdeFileMatches('/repo/lib/bare_fake.dart', [
+            IdeTextMatch(1, 0, 5, '  note: dart named arg'),
+          ]),
+          const IdeTextSearchComplete(limitHit: false),
+        ]),
+        read: (path) async {
           readPaths.add(path);
-          if (path == '/repo/lib/block.dart') {
-            return '/*\n  TODO: un-starred block line\n*/\n';
+          if (path == '/repo/lib/bare_real.dart') {
+            return '/*\n  TODO: inside block\n*/\n';
           }
-          return '';
+          if (path == '/repo/lib/bare_fake.dart') {
+            return 'void f() { g(note: 1); }\n';
+          }
+          return '// TODO: explicit\n';
         },
       );
       addTearDown(controller.dispose);
@@ -65,21 +178,109 @@ void main() {
       controller.setScope('/repo');
       await _waitUntil(() => controller.hasScanned && !controller.scanning);
 
-      // Only the single file with a bare line in a block-comment-capable
-      // language triggered a secondary verification read.
-      expect(readCalls, 1);
-      expect(readPaths, ['/repo/lib/block.dart']);
-      expect(controller.totalCount, 5);
-      expect(controller.fileCount, 4);
+      // Total reads strictly capped at 8, and both high-risk bare files were
+      // verified using the reserved quota slice.
+      expect(readPaths.length, 8);
+      expect(readPaths, contains('/repo/lib/bare_real.dart'));
+      expect(readPaths, contains('/repo/lib/bare_fake.dart'));
       expect(
-        controller.itemsByFile.containsKey('/repo/config/app.yaml'),
+        controller.itemsByFile.containsKey('/repo/lib/bare_real.dart'),
+        isTrue,
+      );
+      expect(
+        controller.itemsByFile.containsKey('/repo/lib/bare_fake.dart'),
         isFalse,
       );
+      // Explicit hits past the verification budget degrade gracefully to directItems.
+      expect(controller.fileCount, 11);
     });
 
-    test('hiding cancels in-flight scan and tears down watches, then catches up when shown again', () async {
+    test('P0 regression: SSH/Web verifyFiles returning null with multi-batch fallback reads never deadlocks scanning', () async {
+      // Simulate SSH / Web: verifyFiles is wired (as in TodoTreeService) and
+      // returns null so entries fall back to bounded concurrent `read` calls.
+      // Emit > 24 files across two chunks while the first batch's reads are
+      // still pending so both queues are simultaneously active.
+      final stream = StreamController<Object>();
+      final readCompleters = <String, Completer<String>>{};
+      var batchCalls = 0;
+
+      final controller = TodoTreeController(
+        maxConcurrentReads: 4,
+        engine: (root, query) => stream.stream,
+        verifyFiles:
+            (
+              paths, {
+              required tags,
+              required maxMatchesPerFile,
+              required maxBytes,
+            }) async {
+              batchCalls++;
+              return null; // Force fallbackReadQueue (remote SSH / Web path).
+            },
+        read: (path) {
+          final c = Completer<String>();
+          readCompleters[path] = c;
+          return c.future;
+        },
+      );
+      addTearDown(() async {
+        controller.dispose();
+        await stream.close();
+      });
+
+      controller.setVisible(true);
+      controller.setScope('/ssh/repo');
+
+      // Batch 1 (24 files -> fills pendingVerifyQueue to verifyBatchSize and
+      // flushes into fallbackReadQueue, occupying all 4 activeReads slots).
+      for (var i = 0; i < 24; i++) {
+        stream.add(
+          IdeFileMatches('/ssh/repo/f_$i.dart', [
+            IdeTextMatch(1, 0, 7, '  TODO: remote $i'),
+          ]),
+        );
+      }
+      await _waitUntil(() => readCompleters.length == 4);
+
+      // Batch 2 arrives and stream completes while Batch 1 reads are still in flight.
+      for (var i = 24; i < 36; i++) {
+        stream.add(
+          IdeFileMatches('/ssh/repo/f_$i.dart', [
+            IdeTextMatch(1, 0, 7, '  TODO: remote $i'),
+          ]),
+        );
+      }
+      stream.add(const IdeTextSearchComplete(limitHit: false));
+
+      // Drain all reads as they become active; must NEVER deadlock.
+      var completed = 0;
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (controller.scanning) {
+        if (DateTime.now().isAfter(deadline)) {
+          fail(
+            'Deadlock detected: scanning stuck true after completing $completed/36 reads (batches=$batchCalls)',
+          );
+        }
+        for (final entry in readCompleters.entries.toList()) {
+          if (!entry.value.isCompleted) {
+            final idx = entry.key.split('_').last.split('.').first;
+            entry.value.complete('/*\n  TODO: remote $idx\n*/\n');
+            completed++;
+          }
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+
+      expect(controller.scanning, isFalse);
+      expect(completed, 36);
+      expect(controller.fileCount, 36);
+      expect(controller.totalCount, 36);
+    });
+
+    test('hiding cancels in-flight scan, preserves pending watch dirtiness, tears down watches, and catches up on external changes when shown again', () async {
       final firstStream = StreamController<Object>();
       final secondStream = StreamController<Object>();
+      final thirdStream = StreamController<Object>();
       var firstCancelled = false;
       firstStream.onCancel = () => firstCancelled = true;
       var scans = 0;
@@ -90,7 +291,11 @@ void main() {
       final controller = TodoTreeController(
         engine: (root, query) {
           scans++;
-          return scans == 1 ? firstStream.stream : secondStream.stream;
+          return switch (scans) {
+            1 => firstStream.stream,
+            2 => secondStream.stream,
+            _ => thirdStream.stream,
+          };
         },
         watch: (dir) {
           final sc = StreamController<void>.broadcast(
@@ -100,11 +305,13 @@ void main() {
           watchControllers[dir] = sc;
           return sc.stream;
         },
+        watchDebounce: const Duration(milliseconds: 500),
       );
       addTearDown(() async {
         controller.dispose();
         await firstStream.close();
         await secondStream.close();
+        await thirdStream.close();
         for (final c in watchControllers.values) {
           await c.close();
         }
@@ -120,29 +327,120 @@ void main() {
       expect(firstCancelled, isTrue);
       expect(controller.scanning, isFalse);
 
-      // Showing again automatically resumes a clean scan because the previous
-      // scan was aborted before finishing.
+      // Showing again automatically resumes a clean scan.
       controller.setVisible(true);
       expect(scans, 2);
-      expect(controller.scanning, isTrue);
-
       secondStream.add(
         const IdeFileMatches('/repo/lib/app.dart', [
-          IdeTextMatch(0, 0, 7, '// TODO: done'),
+          IdeTextMatch(0, 0, 7, '// TODO: before hide'),
         ]),
       );
       secondStream.add(const IdeTextSearchComplete(limitHit: false));
       await _waitUntil(() => !controller.scanning);
 
-      // Wait for watch setup, then hide and confirm all watches are released.
+      // Wait for watches to attach, emit a watch event (still inside 500ms
+      // debounce window), then hide immediately before debounce fires.
       await _waitUntil(() => activeWatches.isNotEmpty);
+      watchControllers['/repo']?.add(null);
       controller.setVisible(false);
       await _waitUntil(() => activeWatches.isEmpty);
 
-      // Re-showing a cleanly scanned workspace does NOT trigger a redundant
-      // full rescan when nothing changed while hidden.
+      // Re-showing MUST catch up (neither swallowing the pending watch event
+      // nor staying blind to external disk edits while watches were down).
       controller.setVisible(true);
-      expect(scans, 2);
+      expect(scans, 3);
+      thirdStream.add(
+        const IdeFileMatches('/repo/lib/app.dart', [
+          IdeTextMatch(0, 0, 7, '// TODO: updated externally while hidden'),
+        ]),
+      );
+      thirdStream.add(const IdeTextSearchComplete(limitHit: false));
+      await _waitUntil(() => !controller.scanning);
+      expect(
+        controller.itemsByFile['/repo/lib/app.dart']?.single.text,
+        'updated externally while hidden',
+      );
+    });
+
+    test('hiding then editing/adding old-mtime file on disk updates cleanly on re-show via lightweight incremental dir check without full rescan', () async {
+      final temp = await Directory.systemTemp.createTemp('baocode_todo_hide_');
+      addTearDown(() async {
+        if (temp.existsSync()) await temp.delete(recursive: true);
+      });
+
+      Future<File> writeFile(String rel, String content) async {
+        final file = File(p.join(temp.path, rel));
+        await file.parent.create(recursive: true);
+        return file.writeAsString(content);
+      }
+
+      final aFile = await writeFile('lib/a.dart', '// TODO: before hide\n');
+      final watchStreams = <String, StreamController<void>>{};
+      final activeWatches = <String>{};
+      var fullScans = 0;
+
+      final controller = TodoTreeController(
+        engine: (root, query) {
+          fullScans++;
+          return ideSearchText(root, query);
+        },
+        verifyFiles: verifyLocalTodoFiles,
+        scanFiles: scanLocalTodoFiles,
+        listDirectory: listLocalTodoDirectory,
+        statFile: fileStamp,
+        watch: (dir) {
+          final sc = watchStreams[dir] ??= StreamController<void>.broadcast(
+            onListen: () => activeWatches.add(dir),
+            onCancel: () => activeWatches.remove(dir),
+          );
+          return sc.stream;
+        },
+        watchDebounce: const Duration(milliseconds: 30),
+      );
+      addTearDown(() async {
+        controller.dispose();
+        for (final c in watchStreams.values) {
+          await c.close();
+        }
+      });
+
+      controller.setVisible(true);
+      controller.setScope(temp.path);
+      await _waitUntil(() => controller.hasScanned && !controller.scanning);
+      expect(fullScans, 1);
+      expect(controller.totalCount, 1);
+
+      final libDir = p.join(temp.path, 'lib');
+      await _waitUntil(() => activeWatches.contains(libDir));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // Hide: all watches are released.
+      controller.setVisible(false);
+      await _waitUntil(() => activeWatches.isEmpty);
+
+      // While hidden, externally modify a.dart AND drop a brand-new file with
+      // an OLD mtime (simulating `mv` / `cp -p` / `git checkout`).
+      await aFile.writeAsString('// TODO: modified while hidden\n');
+      final oldMtimeFile = await writeFile(
+        'lib/restored.dart',
+        '// FIXME: restored with old mtime\n',
+      );
+      await oldMtimeFile.setLastModified(
+        DateTime.now().subtract(const Duration(days: 3)),
+      );
+
+      // Show again: incremental check catches both without full workspace rescan.
+      controller.setVisible(true);
+      await _waitUntil(() => controller.totalCount == 2);
+      expect(fullScans, 1);
+      expect(
+        controller.itemsByFile[aFile.path]?.single.text,
+        'modified while hidden',
+      );
+      expect(
+        controller.itemsByFile[oldMtimeFile.path]?.single.text,
+        'restored with old mtime',
+      );
     });
 
     test('coalesces streaming notifications for 1,200 files / 6,000 todos and cancels engine at maxResults', () async {
@@ -165,7 +463,6 @@ void main() {
       controller.setVisible(true);
       controller.setScope('/mega');
 
-      // Stream 1,200 files x 5 items = 6,000 items across several chunks.
       for (var f = 0; f < 1200; f++) {
         if (streamCancelled) break;
         stream.add(
@@ -181,12 +478,10 @@ void main() {
 
       await _waitUntil(() => !controller.scanning);
 
-      // Underlying engine stream was cancelled immediately upon reaching cap.
       expect(streamCancelled, isTrue);
       expect(controller.limitHit, isTrue);
       expect(controller.totalCount, 5000);
       expect(controller.fileCount, 1000);
-      // Coalesced notifications stay orders of magnitude below 1,000 files.
       expect(notifications, lessThanOrEqualTo(10));
     });
 
@@ -234,13 +529,11 @@ void main() {
       streams[0].add(const IdeTextSearchComplete(limitHit: false));
       await _waitUntil(() => verifyCompleters.length == 1);
 
-      // Trigger rapid refresh and then scope switch before old verifier finishes.
       controller.scan('/repo-1');
       controller.setScope('/repo-2');
       expect(cancelled[0], isTrue);
       expect(cancelled[1], isTrue);
 
-      // Complete the stale verifier from repo-1 after repo-2 started.
       verifyCompleters[0].complete({
         '/repo-1/a.dart': const TodoLocalVerifyResult.matched([
           TodoCommentMatch(
@@ -260,6 +553,10 @@ void main() {
         ]),
       );
       streams[2].add(const IdeTextSearchComplete(limitHit: false));
+      await _waitUntil(() => verifyCompleters.length == 2);
+      verifyCompleters[1].complete({
+        '/repo-2/fresh.dart': const TodoLocalVerifyResult.noBlockComment(),
+      });
       await _waitUntil(() => !controller.scanning);
 
       expect(controller.itemsByFile.keys, ['/repo-2/fresh.dart']);
@@ -293,8 +590,6 @@ void main() {
         controller.setScope('/repo');
         await _waitUntil(() => controller.hasScanned && !controller.scanning);
 
-        // Minified line dropped; oversized file skipped full re-parse while
-        // keeping its explicit fast-path match.
         expect(
           controller.itemsByFile.containsKey('/repo/dist/bundle.min.js'),
           isFalse,
@@ -307,7 +602,7 @@ void main() {
       },
     );
 
-    test('single-directory watch updates incrementally without full rescan, while watch storm coalesces into one rescan', () async {
+    test('single-directory watch updates incrementally, clears ghost todos on deleted subdir, and coalesces watch storm into one rescan', () async {
       final temp = await Directory.systemTemp.createTemp('baocode_todo_watch_');
       addTearDown(() async {
         if (temp.existsSync()) await temp.delete(recursive: true);
@@ -322,10 +617,15 @@ void main() {
       final aFile = await writeFile('lib/a.dart', '// TODO: initial a\n');
       await writeFile('lib/untouched.dart', 'void untouched() {}\n');
       await writeFile('other/b.dart', '// FIXME: initial b\n');
+      await writeFile(
+        'sub/nested/ghost.dart',
+        '// BUG: inside removable dir\n',
+      );
 
       var fullScans = 0;
-      var singleScans = 0;
+      var batchScans = 0;
       final watchStreams = <String, StreamController<void>>{};
+      final activeWatches = <String>{};
 
       final controller = TodoTreeController(
         engine: (root, query) {
@@ -333,20 +633,30 @@ void main() {
           return ideSearchText(root, query);
         },
         verifyFiles: verifyLocalTodoFiles,
-        scanFile:
-            (path, {required tags, required maxMatches, required maxBytes}) {
-              singleScans++;
-              return scanLocalTodoFile(
-                path,
+        scanFiles:
+            (
+              paths, {
+              required tags,
+              required maxMatchesPerFile,
+              required maxBytes,
+            }) {
+              batchScans++;
+              return scanLocalTodoFiles(
+                paths,
                 tags: tags,
-                maxMatches: maxMatches,
+                maxMatchesPerFile: maxMatchesPerFile,
                 maxBytes: maxBytes,
               );
             },
         listDirectory: listLocalTodoDirectory,
         statFile: fileStamp,
-        watch: (dir) =>
-            (watchStreams[dir] ??= StreamController<void>.broadcast()).stream,
+        watch: (dir) {
+          final sc = watchStreams[dir] ??= StreamController<void>.broadcast(
+            onListen: () => activeWatches.add(dir),
+            onCancel: () => activeWatches.remove(dir),
+          );
+          return sc.stream;
+        },
         watchDebounce: const Duration(milliseconds: 30),
         maxIncrementalWatchDirs: 2,
       );
@@ -361,24 +671,39 @@ void main() {
       controller.setScope(temp.path);
       await _waitUntil(() => controller.hasScanned && !controller.scanning);
       expect(fullScans, 1);
-      expect(controller.totalCount, 2);
+      expect(controller.totalCount, 3);
 
-      // Wait for watches and initial subdir snapshots to attach.
       final libDir = p.join(temp.path, 'lib');
-      await _waitUntil(() => watchStreams.containsKey(libDir));
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      final subNestedDir = p.join(temp.path, 'sub', 'nested');
+      await _waitUntil(
+        () =>
+            activeWatches.contains(libDir) &&
+            activeWatches.contains(subNestedDir),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 40));
 
       // Modify a.dart externally and fire directory watch for `lib` only.
-      await Future<void>.delayed(const Duration(milliseconds: 20));
       await aFile.writeAsString('// TODO: updated a\n// HACK: added in a\n');
       watchStreams[libDir]!.add(null);
-
-      await _waitUntil(() => controller.totalCount == 3);
-      // Handled incrementally: zero full workspace rescan!
+      await _waitUntil(() => controller.totalCount == 4);
       expect(fullScans, 1);
-      expect(singleScans, greaterThanOrEqualTo(1));
+      expect(batchScans, greaterThanOrEqualTo(1));
 
-      // Deleting a file in watched dir drops it without full rescan.
+      // Delete the whole `sub/` directory and fire ONLY parent root watch ->
+      // ghost todos under `sub/nested/ghost.dart` and its watch must be purged!
+      await Directory(p.join(temp.path, 'sub')).delete(recursive: true);
+      watchStreams[temp.path]!.add(null);
+      await _waitUntil(() => controller.totalCount == 3);
+      expect(fullScans, 1);
+      expect(
+        controller.itemsByFile.containsKey(
+          p.join(temp.path, 'sub', 'nested', 'ghost.dart'),
+        ),
+        isFalse,
+      );
+      expect(activeWatches.contains(subNestedDir), isFalse);
+
+      // Deleting a direct file in watched dir drops it without full rescan.
       await aFile.delete();
       watchStreams[libDir]!.add(null);
       await _waitUntil(() => controller.totalCount == 1);
@@ -394,6 +719,138 @@ void main() {
       watchStreams[otherDir]?.add(null);
       await _waitUntil(() => fullScans == 2 && !controller.scanning);
       expect(controller.totalCount, 2);
+    });
+
+    test('conservatively rescans when watch fires before async subdir baseline initializes', () async {
+      var fullScans = 0;
+      final watchStreams = <String, StreamController<void>>{};
+      final initListCompleter =
+          Completer<({bool exists, List<TodoDirEntry> entries})?>();
+      var listCalls = 0;
+
+      final controller = TodoTreeController(
+        engine: (root, query) {
+          fullScans++;
+          return Stream.fromIterable(const [
+            IdeFileMatches('/repo/a.dart', [
+              IdeTextMatch(0, 0, 7, '// TODO: root'),
+            ]),
+            IdeTextSearchComplete(limitHit: false),
+          ]);
+        },
+        listDirectory: (dir) {
+          listCalls++;
+          // First call is async baseline initialization (hold it pending).
+          if (listCalls == 1) return initListCompleter.future;
+          // Second call is watch flush seeing a newly created subdirectory.
+          return Future.value((
+            exists: true,
+            entries: const [
+              TodoDirEntry(path: '/repo/a.dart', isDirectory: false),
+              TodoDirEntry(path: '/repo/new_sub', isDirectory: true),
+            ],
+          ));
+        },
+        watch: (dir) =>
+            (watchStreams[dir] ??= StreamController<void>.broadcast()).stream,
+        watchDebounce: const Duration(milliseconds: 20),
+      );
+      addTearDown(() async {
+        controller.dispose();
+        if (!initListCompleter.isCompleted) initListCompleter.complete(null);
+        for (final c in watchStreams.values) {
+          await c.close();
+        }
+      });
+
+      controller.setVisible(true);
+      controller.setScope('/repo');
+      await _waitUntil(() => !controller.scanning);
+      await _waitUntil(() => watchStreams.containsKey('/repo'));
+
+      // Fire watch BEFORE baseline initListCompleter completes.
+      watchStreams['/repo']!.add(null);
+      await _waitUntil(() => fullScans == 2 && !controller.scanning);
+      expect(fullScans, 2);
+    });
+
+    test('P2 regressions: batch scanFiles coalesces multi-file refresh, binary clears old todos, and stamp race does not cache stale stamp', () async {
+      var batchScanCalls = 0;
+      var lastBatchSize = 0;
+      var fileText = '// TODO: v1\n';
+      var currentStamp = (1000000, 12);
+      var readCount = 0;
+
+      final controller = TodoTreeController(
+        engine: (root, query) => Stream.fromIterable(const [
+          IdeFileMatches('/repo/a.dart', [
+            IdeTextMatch(0, 0, 7, '// TODO: v1'),
+          ]),
+          IdeFileMatches('/repo/b.dart', [
+            IdeTextMatch(0, 0, 7, '// TODO: b1'),
+          ]),
+          IdeTextSearchComplete(limitHit: false),
+        ]),
+        scanFiles:
+            (
+              paths, {
+              required tags,
+              required maxMatchesPerFile,
+              required maxBytes,
+            }) async {
+              batchScanCalls++;
+              lastBatchSize = paths.length;
+              final out = <String, TodoLocalVerifyResult>{};
+              for (final path in paths) {
+                if (path == '/repo/b.dart') {
+                  // File turned binary -> old todo must be removed.
+                  out[path] = const TodoLocalVerifyResult.binary();
+                } else {
+                  readCount++;
+                  final text = fileText;
+                  // Simulate concurrent edit during read on first refresh.
+                  if (readCount == 1) {
+                    currentStamp = (2000000, 12);
+                    fileText = '// TODO: v2\n';
+                  }
+                  out[path] = TodoLocalVerifyResult.matched(
+                    TodoCommentMatcher(tags).matchText(text),
+                  );
+                }
+              }
+              return out;
+            },
+        statFile: (path) async => currentStamp,
+        listDirectory: (dir) async => (
+          exists: true,
+          entries: const [
+            TodoDirEntry(path: '/repo/a.dart', isDirectory: false),
+          ],
+        ),
+        watch: (dir) => const Stream.empty(),
+        refreshDebounce: const Duration(milliseconds: 20),
+      );
+      addTearDown(controller.dispose);
+
+      controller.setVisible(true);
+      controller.setScope('/repo');
+      await _waitUntil(() => !controller.scanning);
+      expect(controller.totalCount, 2);
+
+      // Multi-file refresh coalesces into a single batch scanFiles call.
+      controller.refreshFiles(['/repo/a.dart', '/repo/b.dart']);
+      await _waitUntil(() => batchScanCalls == 1);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(lastBatchSize, 2);
+      // Binary file b.dart had its old todo removed cleanly.
+      expect(controller.itemsByFile.containsKey('/repo/b.dart'), isFalse);
+      // Because a.dart changed mid-read, its stamp was NOT cached; a subsequent
+      // refresh picks up v2 without being skipped.
+      controller.refreshFiles(['/repo/a.dart']);
+      await _waitUntil(
+        () => controller.itemsByFile['/repo/a.dart']?.single.text == 'v2',
+      );
+      expect(controller.itemsByFile['/repo/a.dart']?.single.text, 'v2');
     });
 
     test('hidden small refreshFiles catch up incrementally on show without full rescan; huge batch rescans once', () async {
@@ -428,7 +885,7 @@ void main() {
       controller.setScope('/repo');
       await _waitUntil(() => !controller.scanning);
       expect(scans, 1);
-      expect(readCount, 0);
+      final readsAfterInitial = readCount;
 
       // Hide panel, edit 1 file while hidden -> must not read or rescan yet.
       controller.setVisible(false);
@@ -436,13 +893,13 @@ void main() {
       controller.refreshFiles(['/repo/a.dart']);
       await Future<void>.delayed(const Duration(milliseconds: 60));
       expect(scans, 1);
-      expect(readCount, 0);
+      expect(readCount, readsAfterInitial);
 
       // Show panel -> catches up incrementally on a.dart without full rescan.
       controller.setVisible(true);
       await _waitUntil(() => controller.totalCount == 3);
       expect(scans, 1);
-      expect(readCount, 1);
+      expect(readCount, readsAfterInitial + 1);
 
       // Massive burst (> maxIncrementalRefreshFiles) coalesces to one rescan.
       controller.refreshFiles([for (var i = 0; i < 10; i++) '/repo/f$i.dart']);
@@ -486,7 +943,6 @@ void main() {
       expect(controller.visibleItemCount, 10000);
       expect(controller.anyExpanded, isTrue);
 
-      // Random access at start, middle, and end matches exact group/item order.
       final firstGroup = rows[0] as TodoTreeGroupRow;
       expect(firstGroup.label, 'file_0000.dart');
       expect(firstGroup.count, 5);
@@ -495,17 +951,14 @@ void main() {
       final lastItem = rows[11999] as TodoTreeItemRow;
       expect(lastItem.item.text, contains('task 1999-4'));
 
-      // Selection & group index lookup work accurately across 12,000 rows.
       controller.select(lastItem);
       expect(controller.selectedIndex, 11999);
       expect(controller.groupRowIndex(lastItem.groupId), 11994);
 
-      // Collapsing one group drops only its 5 children without re-sorting.
       controller.toggleGroup(firstGroup.id);
       expect(controller.rows.length, 11995);
       expect(controller.selectedIndex, 11994);
 
-      // Incremental forward filter narrows cleanly.
       controller.filter = 'tag_';
       expect(controller.visibleItemCount, 10000);
       controller.filter = 'tag_19';
@@ -515,14 +968,12 @@ void main() {
       expect(controller.visibleGroupCount, 1);
       expect(controller.visibleItemCount, 1);
 
-      // Group by tag aggregates cleanly on large dataset.
       controller.filter = '';
       controller.groupMode = TodoGroupMode.byTag;
-      expect(controller.visibleGroupCount, 2); // TODO & FIXME
+      expect(controller.visibleGroupCount, 2);
       expect(controller.visibleItemCount, 10000);
       expect(controller.rows.length, 10002);
 
-      // Collapse all -> only 2 tag headers remain.
       controller.collapseAll();
       expect(controller.anyExpanded, isFalse);
       expect(controller.rows.length, 2);

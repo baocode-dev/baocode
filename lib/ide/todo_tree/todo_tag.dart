@@ -282,18 +282,28 @@ class TodoCommentMatcher {
       text.contains('"""') ||
       text.contains("'''");
 
-  /// Whether [lineText] starts (after optional indentation) with a bare tag
-  /// that can only be validated with multiline block-comment context.
-  ///
-  /// Lines starting with explicit comment syntax (`//`, `#`, `*`, `/*`, `--`,
-  /// `<!--`, `;`, `%`, `"""`, `'''`) or code tokens return `false` in O(1),
-  /// allowing workspace scans to skip re-reading files whose hits are already
-  /// resolved by [matchLine].
+  /// Whether [lineText] starts (after optional indentation, and optional
+  /// leading `*+` block-comment continuation stars such as ` *TODO:`) with a
+  /// tag that can only be validated with multiline block-comment context.
   bool mayNeedBlockCommentContext(String lineText) {
     final len = lineText.length;
     if (len == 0 || len > maxLineLength) return false;
-    final leading = _skipSpaces(lineText, 0, len);
+    var leading = _skipSpaces(lineText, 0, len);
     if (leading >= len) return false;
+    // Handle block-comment continuation lines with leading stars and no space
+    // after them (e.g. ` *TODO: fix`, `**FIXME: ...`), while rejecting `*/`.
+    if (lineText.codeUnitAt(leading) == 0x2A /* * */ ) {
+      var afterStars = leading;
+      while (afterStars < len && lineText.codeUnitAt(afterStars) == 0x2A) {
+        afterStars++;
+      }
+      if (afterStars < len &&
+          lineText.codeUnitAt(afterStars) == 0x2F /* / */ ) {
+        return false;
+      }
+      leading = _skipSpaces(lineText, afterStars, len);
+      if (leading >= len) return false;
+    }
     // Quick ASCII letter check: valid tags always start with A-Z / a-z.
     final first = lineText.codeUnitAt(leading);
     final isAsciiLetter =
