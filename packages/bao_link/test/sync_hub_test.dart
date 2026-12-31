@@ -848,6 +848,54 @@ void main() {
       },
     );
 
+    test(
+      'appendAndPublishBoardEvent preserves existing sessionId in catalog',
+      () {
+        final hub = SyncHub(nowMs: () => 3000);
+        hub.catalog.upsertBoard(
+          const CatalogBoardSummary(
+            boardKey: 'bd-sid',
+            sessionId: 'sess-coord-9',
+            title: 'Initial',
+            headSeq: 1,
+            updatedAtMs: 2900,
+          ),
+        );
+
+        hub.appendAndPublishBoardEvent(
+          boardKey: 'bd-sid',
+          type: OrchestratorEventType.title,
+          payload: {'title': 'Renamed'},
+        );
+        expect(hub.catalog.boards['bd-sid']?.sessionId, 'sess-coord-9');
+        expect(hub.catalog.boards['bd-sid']?.title, 'Renamed');
+        expect(hub.catalog.boards['bd-sid']?.active, isTrue);
+
+        hub.appendAndPublishBoardEvent(
+          boardKey: 'bd-sid',
+          type: OrchestratorEventType.post,
+          payload: {'from': 'worker', 'text': 'hello'},
+        );
+        expect(hub.catalog.boards['bd-sid']?.sessionId, 'sess-coord-9');
+        expect(hub.catalog.boards['bd-sid']?.title, 'Renamed');
+
+        hub.appendAndPublishBoardEvent(
+          boardKey: 'bd-sid',
+          type: OrchestratorEventType.close,
+        );
+        expect(hub.catalog.boards['bd-sid']?.sessionId, 'sess-coord-9');
+        expect(hub.catalog.boards['bd-sid']?.active, isFalse);
+
+        // Unknown board without a prior catalog entry defaults to empty string.
+        hub.appendAndPublishBoardEvent(
+          boardKey: 'bd-new',
+          type: OrchestratorEventType.post,
+          payload: {'text': 'first'},
+        );
+        expect(hub.catalog.boards['bd-new']?.sessionId, '');
+      },
+    );
+
     test('silences away peers, ignores ephemeral presence, and sends one catch-up on resume', () {
       final hub = SyncHub(nowMs: () => 2000);
       final livePackets = <SyncEnvelopePacket>[];

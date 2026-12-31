@@ -879,12 +879,14 @@ class SyncHub {
       clientOpId: clientOpId,
       tsMs: tsMs,
     );
+    final existing = catalog.boards[boardKey];
     final catalogOp = catalog.upsertBoard(
       CatalogBoardSummary(
         boardKey: boardKey,
+        sessionId: existing?.sessionId ?? '',
         title: type == OrchestratorEventType.title
             ? (payload['title'] as String? ?? '')
-            : (catalog.boards[boardKey]?.title ?? ''),
+            : (existing?.title ?? ''),
         headSeq: event.seq,
         updatedAtMs: event.tsMs,
         active: type != OrchestratorEventType.close,
