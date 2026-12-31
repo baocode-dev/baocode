@@ -19,6 +19,7 @@ import 'package:baocode/usage/usage_prices.dart';
 import 'package:baocode/usage/usage_query.dart';
 import 'package:baocode/usage/usage_record.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Future<void> _pump(WidgetTester tester, Widget child) => tester.pumpWidget(
@@ -173,6 +174,40 @@ void main() {
     final last = tester.getRect(find.text('92.72k tokens'));
     expect(last.top, greaterThan(first.bottom - 1));
   });
+
+  testWidgets(
+    'duration stat omits clock icon in both live and finished footers',
+    (tester) async {
+      List<String> svgAssets() => [
+        for (final svg in tester.widgetList<SvgPicture>(
+          find.byType(SvgPicture),
+        ))
+          if (svg.bytesLoader case final SvgAssetLoader loader)
+            loader.assetName,
+      ];
+
+      await _pump(
+        tester,
+        TurnFooter(
+          live: const TurnOutput(tokens: 84, estimatedTokensPerSecond: 5.4),
+          since: DateTime.now().subtract(const Duration(seconds: 18)),
+        ),
+      );
+      expect(svgAssets(), isNot(contains('assets/icons/lucide-clock.svg')));
+      expect(svgAssets(), contains('assets/icons/lucide-zap.svg'));
+      expect(svgAssets(), contains('assets/icons/lucide-arrow-down.svg'));
+
+      await _pump(
+        tester,
+        const TurnFooter(
+          worked: Duration(seconds: 18),
+          usage: TurnUsage(outputTokens: 84, tokensPerSecond: 5.4),
+        ),
+      );
+      expect(svgAssets(), isNot(contains('assets/icons/lucide-clock.svg')));
+      expect(svgAssets(), contains('assets/icons/lucide-zap.svg'));
+    },
+  );
 
   testWidgets(
     'TurnFooter prefers UsageCost and hides CLI \$0.00 when unpriced',

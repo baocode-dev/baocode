@@ -19,4 +19,21 @@ void main() {
     );
     expect(tester.getSize(find.byType(SvgPicture)), const Size(16, 16));
   });
+
+  testWidgets(
+    'swarm icon uses Lucide circle asset for consistent visual scale',
+    (tester) async {
+      expect(
+        SvgIcons.assetOf(SvgIcons.swarm),
+        'assets/icons/lucide-circle.svg',
+      );
+      await tester.pumpWidget(
+        const Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(child: AppIcon(SvgIcons.swarm, size: 16)),
+        ),
+      );
+      expect(tester.getSize(find.byType(SvgPicture)), const Size(16, 16));
+    },
+  );
 }

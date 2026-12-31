@@ -161,7 +161,9 @@ void main() {
     expect(detailRect.left - modelRect.right, closeTo(6, 0.5));
   });
 
-  testWidgets('a command task row shows no model either', (tester) async {
+  testWidgets('a command task row shows no model and uses default UI font', (
+    tester,
+  ) async {
     await pumpStrip(tester, [
       task(description: 'Run the tests', kind: KernelTaskKind.command),
     ]);
@@ -171,6 +173,14 @@ void main() {
       ),
       findsNothing,
     );
+    final shimmer = tester.widget<ShimmerText>(
+      find.ancestor(
+        of: find.text('Run the tests'),
+        matching: find.byType(ShimmerText),
+      ),
+    );
+    expect(shimmer.style?.fontFamily, isNull);
+    expect(shimmer.style?.fontFamilyFallback, isNull);
   });
 
   testWidgets('running command/task/handed labels render with ShimmerText while '

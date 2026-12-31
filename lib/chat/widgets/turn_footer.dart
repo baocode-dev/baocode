@@ -24,7 +24,6 @@ import '../selection/chat_selection.dart';
 
 /// Lucide's icons the footer uses.
 const _zapIcon = 'assets/icons/lucide-zap.svg';
-const _clockIcon = 'assets/icons/lucide-clock.svg';
 const _arrowDownIcon = 'assets/icons/lucide-arrow-down.svg';
 const _forkIcon = 'assets/icons/lucide-split.svg';
 
@@ -254,7 +253,6 @@ class TurnFooter extends StatelessWidget {
     return [
       if (worked case final worked?)
         _Stat(
-          icon: _clockIcon,
           text: AgentStep.formatDuration(worked, l10n: l10n),
           hint: l10n.turnDurationHint,
         ),
@@ -333,7 +331,6 @@ class _LiveStatsState extends State<_LiveStats> {
     return TurnFooter._line([
       if (since != null)
         _Stat(
-          icon: _clockIcon,
           text: AgentStep.formatDuration(
             _nonNegative(DateTime.now().difference(since)),
             l10n: l10n,

@@ -719,15 +719,7 @@ class _TaskRow extends StatelessWidget {
                     task.description,
                     ellipsis: false,
                     padding: EdgeInsets.zero,
-                    style: TextStyle(
-                      fontFamily: task.kind == KernelTaskKind.command
-                          ? AppFonts.mono
-                          : null,
-                      fontFamilyFallback: task.kind == KernelTaskKind.command
-                          ? AppFonts.monoFallbacks
-                          : null,
-                      fontSize: DockBar.fontSize,
-                    ),
+                    style: const TextStyle(fontSize: DockBar.fontSize),
                   ),
                 ),
                 // At most half of it, the description having the rest.
