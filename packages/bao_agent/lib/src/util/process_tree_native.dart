@@ -800,6 +800,12 @@ ProcessTreeSnapshot snapshotProcessTreeSync(
       return ProcessTreeSnapshot(rootPid: targetPid);
     }
     final table = listRelations();
+    // With no recorded creation time only a child of this process is taken: an
+    // exited child's PID may be a stranger's by now (#2009).
+    if (expectedCreationTime == null &&
+        !table.any((e) => e.pid == targetPid && e.ppid == pid)) {
+      return ProcessTreeSnapshot(rootPid: targetPid);
+    }
     final identities = <int, WindowsProcessIdentity?>{targetPid: rootIdentity};
     final plan = collectProcessTree(
       targetPid,

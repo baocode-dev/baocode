@@ -21,9 +21,11 @@ import '../platform/process_tree.dart';
 ///    session matching the same `(serverId, cwd)` whose session is currently
 ///    unlinked (`linked == false`) is terminated with its entire process tree
 ///    so the new server starts cleanly with zero memory/lock contention.
-/// 3. Before signaling any PID from disk, its live command line is verified
-///    against the recorded executable/command so a reused OS PID is never
-///    signaled by mistake.
+/// 3. Before signaling any PID from disk, its live identity is verified
+///    (Win32 `creationTime` on Windows; command line on POSIX) so a reused
+///    OS PID is never signaled by mistake. Legacy Windows entries without a
+///    recorded `creationTime` are left untouched while alive and pruned once
+///    the PID exits.
 class RemoteLspRegistry {
   RemoteLspRegistry({
     required this.file,
@@ -32,18 +34,27 @@ class RemoteLspRegistry {
     void Function(String message)? log,
     Future<bool> Function(int pid)? isAlive,
     Future<String?> Function(int pid)? commandOf,
-    Future<void> Function(int pid)? stopTree,
+    int? Function(int pid)? creationTimeOf,
+    Future<void> Function(int pid, {int? creationTime})? stopTree,
+    bool? windows,
   }) : daemonPid = daemonPid ?? pid,
        _log = log ?? ((_) {}),
+       _windows = windows ?? Platform.isWindows,
        _isAlive =
-           isAlive ?? ((targetPid) => isProcessAlive(targetPid, useIsolate: false)),
+           isAlive ??
+           ((targetPid) => isProcessAlive(targetPid, useIsolate: false)),
        _commandOf =
            commandOf ??
            ((targetPid) => processCommandLine(targetPid, useIsolate: false)),
+       _creationTimeOf =
+           creationTimeOf ??
+           ((targetPid) => windowsProcessIdentity(targetPid)?.creationTime),
        _stopTree =
            stopTree ??
-           ((targetPid) => stopProcessTree(
+           ((targetPid, {int? creationTime}) => stopProcessTree(
              targetPid,
+             creationTime: creationTime,
+             windows: windows,
              timeout: const Duration(milliseconds: 1500),
              useIsolate: false,
            ));
@@ -52,9 +63,11 @@ class RemoteLspRegistry {
   final String sessionId;
   final int daemonPid;
   final void Function(String message) _log;
+  final bool _windows;
   final Future<bool> Function(int pid) _isAlive;
   final Future<String?> Function(int pid) _commandOf;
-  final Future<void> Function(int pid) _stopTree;
+  final int? Function(int pid) _creationTimeOf;
+  final Future<void> Function(int pid, {int? creationTime}) _stopTree;
 
   bool _linked = true;
   bool _hasWritten = false;
@@ -96,6 +109,7 @@ class RemoteLspRegistry {
     required String executable,
   }) {
     _ownPids.add(processPid);
+    final creationTime = _windows ? _creationTimeOf(processPid) : null;
     return _run(() async {
       final state = await _read();
       final command = await _commandOf(processPid) ?? executable;
@@ -108,6 +122,8 @@ class RemoteLspRegistry {
         'cwd': _normalizePath(cwd),
         'executable': p.basename(executable),
         'command': command,
+        if (creationTime != null && creationTime > 0)
+          'creationTime': creationTime,
         'startedAt': DateTime.now().millisecondsSinceEpoch,
       });
       state.sessions[sessionId] = {
@@ -167,10 +183,7 @@ class RemoteLspRegistry {
 
   /// Reaps any dead-daemon orphans AND any LSP process matching
   /// `(serverId, cwd)` owned by another currently-unlinked session.
-  Future<int> reapConflicting({
-    required String serverId,
-    required String cwd,
-  }) {
+  Future<int> reapConflicting({required String serverId, required String cwd}) {
     if (!file.existsSync()) return Future.value(0);
     return _run(() async {
       if (!file.existsSync()) return 0;
@@ -221,9 +234,7 @@ class RemoteLspRegistry {
       final entryPid = entry['pid'];
       final entryDaemon = entry['daemonPid'];
       final entrySession = entry['sessionId'];
-      if (entryPid is! int ||
-          entryDaemon is! int ||
-          entrySession is! String) {
+      if (entryPid is! int || entryDaemon is! int || entrySession is! String) {
         state.dirty = true;
         continue;
       }
@@ -234,7 +245,6 @@ class RemoteLspRegistry {
       final ownerAlive = await daemonAlive(entryDaemon);
       if (!ownerAlive) {
         toStop.add(entry);
-        state.dirty = true;
         continue;
       }
       final sessionInfo = state.sessions[entrySession];
@@ -246,25 +256,48 @@ class RemoteLspRegistry {
           entry['cwd'] == conflictCwd;
       if (sameTarget && !ownerLinked) {
         toStop.add(entry);
-        state.dirty = true;
         continue;
       }
       kept.add(entry);
     }
-    state.processes
-      ..clear()
-      ..addAll(kept);
 
     for (final entry in toStop) {
       final targetPid = entry['pid']! as int;
-      if (!await _matchesRecordedProcess(entry, targetPid)) continue;
+      int? creationTime;
+      if (_windows) {
+        final raw = entry['creationTime'];
+        creationTime = raw is int && raw > 0 ? raw : null;
+        if (creationTime == null) {
+          if (await _isAlive(targetPid)) {
+            _log(
+              'skipping legacy Windows LSP ${entry['serverId']} '
+              '(pid=$targetPid) without creationTime',
+            );
+            kept.add(entry);
+            continue;
+          }
+          state.dirty = true;
+          continue;
+        }
+        state.dirty = true;
+        if (!await _isAlive(targetPid) ||
+            _creationTimeOf(targetPid) != creationTime) {
+          continue;
+        }
+      } else {
+        state.dirty = true;
+        if (!await _matchesRecordedProcess(entry, targetPid)) continue;
+      }
       _log(
         'reaping stale LSP ${entry['serverId']} (pid=$targetPid, '
         'session=${entry['sessionId']}, cwd=${entry['cwd']})',
       );
-      await _stopTree(targetPid);
+      await _stopTree(targetPid, creationTime: creationTime);
       reaped++;
     }
+    state.processes
+      ..clear()
+      ..addAll(kept);
     return reaped;
   }
 
@@ -273,7 +306,6 @@ class RemoteLspRegistry {
     int targetPid,
   ) async {
     if (!await _isAlive(targetPid)) return false;
-    if (Platform.isWindows) return true;
     final liveCommand = await _commandOf(targetPid);
     if (liveCommand == null || liveCommand.isEmpty) return false;
     final recordedCommand = entry['command'];
@@ -324,10 +356,7 @@ class RemoteLspRegistry {
         '${file.path}.$daemonPid.${DateTime.now().microsecondsSinceEpoch}.tmp',
       );
       await temp.writeAsString(
-        jsonEncode({
-          'sessions': state.sessions,
-          'processes': state.processes,
-        }),
+        jsonEncode({'sessions': state.sessions, 'processes': state.processes}),
         flush: true,
       );
       if (Platform.isWindows && await file.exists()) {
