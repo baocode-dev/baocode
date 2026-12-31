@@ -761,6 +761,11 @@ void Win32Window::RequestResync(const char* reason, bool from_stall) {
       return;
     }
   }
+  if (resync_pending_ && from_stall) {
+    // Do not disturb an already-pending resync (especially a genuine resize or
+    // display-change request) or reset its generation / retry counter.
+    return;
+  }
   ++resync_gen_;
   if (!resync_pending_) {
     const RECT client = GetClientArea();
@@ -769,7 +774,7 @@ void Win32Window::RequestResync(const char* reason, bool from_stall) {
                reason != nullptr ? reason : "unknown");
     resync_pending_ = true;
     resync_from_stall_ = from_stall;
-  } else if (!from_stall) {
+  } else {
     // Upgrade a pending stall resync so a later cancelResync cannot drop a
     // genuine resize/display-change request.
     resync_from_stall_ = false;
@@ -813,6 +818,20 @@ void Win32Window::CancelResync(const char* reason) {
   ++resync_gen_;
   if (window_handle_ != nullptr) {
     ::KillTimer(window_handle_, kResyncTimer);
+  }
+  // If cancelled during the retry gap while a prior timed-out attempt left
+  // child_content_ 1-2 px short, restore it immediately. Re-entrant calls
+  // inside MoveContent() are handled once MoveContent() returns.
+  if (content_move_depth_ == 0 && child_content_ != nullptr &&
+      window_handle_ != nullptr && ::IsWindow(child_content_)) {
+    const RECT client = GetClientArea();
+    RECT content = {};
+    if (WidthOf(client) > 0 && HeightOf(client) > 0 &&
+        ::GetClientRect(child_content_, &content) &&
+        (WidthOf(content) != WidthOf(client) ||
+         HeightOf(content) != HeightOf(client))) {
+      MoveContent(client);
+    }
   }
   LogContent("%p: resync cancelled (%s)", window_handle_,
              reason != nullptr ? reason : "unknown");

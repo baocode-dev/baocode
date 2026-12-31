@@ -158,16 +158,17 @@ bool StartSnapshot(const char* reason, const wchar_t* kind,
   if (writing->exchange(true)) {
     return false;
   }
+  const ULONGLONG now_locked = Now();
   if (has_reported->load()) {
     const ULONGLONG last = last_report->load();
-    if (now >= last && now - last < kReportCooldownMilliseconds) {
+    if (now_locked < last || now_locked - last < kReportCooldownMilliseconds) {
       writing->store(false);
       return false;
     }
   }
   const bool prev_has = has_reported->load();
   const ULONGLONG prev_last = last_report->load();
-  last_report->store(now);
+  last_report->store(now_locked);
   has_reported->store(true);
   auto request = std::make_unique<SnapshotRequest>(SnapshotRequest{
       (reason != nullptr && reason[0] != '\0') ? reason : fallback_reason,
@@ -197,11 +198,12 @@ DWORD WINAPI Watch(LPVOID) {
   for (;;) {
     ::Sleep(1000);
     const ULONGLONG now = Now();
-    const bool resumed = now - last_round > kWatchGapMilliseconds;
+    const bool resumed =
+        now >= last_round && now - last_round > kWatchGapMilliseconds;
     last_round = now;
     const ULONGLONG ended = g_loop_ended.load();
     if (ended != 0) {
-      if (now - ended >= kExitMilliseconds) {
+      if (now >= ended && now - ended >= kExitMilliseconds) {
         WriteOwnReport("Still running 10 s after the message loop ended.");
         return 0;
       }
