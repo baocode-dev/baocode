@@ -1704,6 +1704,8 @@ class V3WorkspaceService {
     LinkMethods.send,
     LinkMethods.edit,
     LinkMethods.rewindPlan,
+    LinkMethods.rewind,
+    LinkMethods.fork,
     LinkMethods.stop,
     LinkMethods.cancelQueued,
     LinkMethods.sendQueuedNow,

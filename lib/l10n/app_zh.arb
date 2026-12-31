@@ -4729,5 +4729,6 @@
   "orchestratorGraphOverview": "全景",
   "orchestratorGraphFocus": "聚焦",
   "orchestratorGraphReset": "复位",
-  "orchestratorGraphArchiveSection": "历史归档 · {count}"
+  "orchestratorGraphArchiveSection": "历史归档 · {count}",
+  "composerDropToRecall": "松手撤回并编辑"
 }

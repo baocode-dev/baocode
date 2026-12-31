@@ -81,6 +81,22 @@ abstract final class LinkMethods {
   /// desktop before it: nothing is asked, the files are left.
   static const rewindPlan = 'rewindPlan';
 
+  /// `{"session", "index", "revertFiles"?}`: rewinds the conversation to
+  /// before the user's message at `index` without resending it, as the
+  /// desktop's recall/rewind of a message: everything from it on is
+  /// discarded. With `revertFiles`, what the agent did to the files from it
+  /// on is put back first (see [rewindPlan]); without, the files are left.
+  /// Answered with `{"rewound": bool}`. `notFound` where there is no user
+  /// message there; `unsupported` where the agent cannot go back; `unknown`
+  /// from a desktop before it.
+  static const rewind = 'rewind';
+
+  /// `{"session"}`: forks the conversation into a new session with its history
+  /// copied. Answered with `{"session": String}` (the forked session's id).
+  /// `notFound` where no such session exists; `unsupported` where the agent
+  /// cannot be forked; `unknown` from a desktop before it.
+  static const fork = 'fork';
+
   /// `{"session"}`: stops the turn under way.
   static const stop = 'stop';
 

@@ -687,6 +687,32 @@ void main() {
         throwsA(isA<LinkRemoteException>()),
       );
     });
+
+    test('rewind truncates without resending and rejects non-user rows', () async {
+      await open(3);
+      expect(
+        await bridge.handle(LinkMethods.rewind, {'session': id, 'index': 1}),
+        {'rewound': true},
+      );
+      expect(
+        bridge.handle(LinkMethods.rewind, {'session': id, 'index': 0}),
+        throwsA(isA<LinkRemoteException>()),
+      );
+    });
+
+    test('fork reports unsupported when the session cannot fork', () async {
+      await open(3);
+      expect(
+        bridge.handle(LinkMethods.fork, {'session': id}),
+        throwsA(
+          isA<LinkRemoteException>().having(
+            (e) => e.code,
+            'code',
+            LinkErrors.unsupported,
+          ),
+        ),
+      );
+    });
   });
 
   group('image', () {

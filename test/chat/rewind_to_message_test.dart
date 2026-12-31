@@ -1632,6 +1632,74 @@ void main() {
         semanticsHandle.dispose();
       }
     });
+
+    testWidgets(
+      'dragging the latest sent message into the composer recalls it directly without confirmation',
+      (tester) async {
+        final (:session, :cli) = await _pumpChat(tester);
+        await _sendTwoTurns(tester, session, cli);
+        expect(_said(session), ['first prompt', 'second prompt']);
+
+        final bubbleCenter = tester.getCenter(
+          find
+              .ancestor(
+                of: find.text('second prompt'),
+                matching: find.byType(UserMessageBubble),
+              )
+              .first,
+        );
+        final composerCenter = tester.getCenter(find.byType(ChatComposer));
+
+        final drag = await tester.startGesture(bubbleCenter);
+        await tester.pump(const Duration(milliseconds: 260));
+        await drag.moveTo(composerCenter);
+        await tester.pump();
+        expect(find.text('Release to recall and edit'), findsOneWidget);
+
+        await drag.up();
+        await tester.pumpAndSettle();
+
+        expect(find.text('Rewind to this message?'), findsNothing);
+        expect(_said(session), ['first prompt']);
+        expect(_composerText(tester), contains('second prompt'));
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
+
+    testWidgets(
+      'dragging an earlier message into the composer still asks for confirmation',
+      (tester) async {
+        final (:session, :cli) = await _pumpChat(tester);
+        await _sendTwoTurns(tester, session, cli);
+
+        final bubbleCenter = tester.getCenter(
+          find
+              .ancestor(
+                of: find.text('first prompt'),
+                matching: find.byType(UserMessageBubble),
+              )
+              .first,
+        );
+        final composerCenter = tester.getCenter(find.byType(ChatComposer));
+
+        final drag = await tester.startGesture(bubbleCenter);
+        await tester.pump(const Duration(milliseconds: 260));
+        await drag.moveTo(composerCenter);
+        await tester.pump();
+        expect(find.text('Release to recall and edit'), findsOneWidget);
+
+        await drag.up();
+        await tester.pumpAndSettle();
+
+        expect(find.text('Rewind to this message?'), findsOneWidget);
+        await tester.tap(find.text('Rewind to here'));
+        await tester.pumpAndSettle();
+
+        expect(_said(session), isEmpty);
+        expect(_composerText(tester), contains('first prompt'));
+        await tester.pumpWidget(const SizedBox());
+      },
+    );
   });
 }
 

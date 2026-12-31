@@ -28439,6 +28439,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Archived · {count}'**
   String orchestratorGraphArchiveSection(int count);
+
+  /// Hint shown over the chat composer when dragging a sent or queued message onto it to recall and edit
+  ///
+  /// In en, this message translates to:
+  /// **'Release to recall and edit'**
+  String get composerDropToRecall;
 }
 
 class _AppLocalizationsDelegate

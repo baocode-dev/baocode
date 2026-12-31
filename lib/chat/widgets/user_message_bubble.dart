@@ -24,6 +24,7 @@ import '../chat_models.dart';
 import '../composer/composer_embeds.dart';
 import '../composer/composer_files.dart'
     show codeAppendix, hasMoreNewlinesThan, splitCodeAppendix;
+import '../composer/message_recall_drag.dart';
 import '../side_panel/file_link_menu.dart';
 import '../user_message_style.dart';
 import 'assistant_text.dart';
@@ -56,6 +57,7 @@ class UserMessageBubble extends StatefulWidget {
     this.images = const [],
     this.onEdit,
     this.onRewind,
+    this.recallDragData,
   });
 
   final String text;
@@ -65,6 +67,10 @@ class UserMessageBubble extends StatefulWidget {
   /// Goes back to before this message without sending it; no button when
   /// null (the conversation cannot rewind).
   final VoidCallback? onRewind;
+
+  /// When set, the bubble (after a brief hold) and its rewind button can be
+  /// dragged directly into the composer to recall and edit the message.
+  final MessageRecallDragData? recallDragData;
 
   /// Its corners; what answers it is inset this much at either side.
   static const radius = 8.0;
@@ -252,6 +258,7 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
   bool _bubbleHover = false;
   bool _actionHover = false;
   bool _showRewind = false;
+  bool _dragging = false;
 
   bool get _hovered => _bubbleHover || _actionHover;
 
@@ -326,19 +333,43 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
   Widget _build(BuildContext context, UserMessageStyle style) {
     final fitted = style == UserMessageStyle.bubble;
     final onRewind = widget.onRewind;
+    final recallDragData = widget.recallDragData;
     final snapshot = MarkdownSnapshotScope.active(context);
-    final showRewindAction = !snapshot && onRewind != null && _showRewind;
+    final showRewindAction =
+        !snapshot && onRewind != null && _showRewind && !_dragging;
     final message = _buildBubble(
       context,
       fitted: fitted,
       reserveStickyRewind: !fitted && !snapshot && onRewind != null,
     );
+    Widget draggableMessage = message;
+    if (!snapshot && recallDragData != null) {
+      draggableMessage = LongPressDraggable<MessageRecallDragData>(
+        data: recallDragData,
+        delay: const Duration(milliseconds: 200),
+        dragAnchorStrategy: pointerDragAnchorStrategy,
+        hapticFeedbackOnStart: false,
+        onDragStarted: () {
+          _pressedAt = null;
+          if (mounted) setState(() => _dragging = true);
+        },
+        onDragEnd: (_) {
+          if (mounted) setState(() => _dragging = false);
+        },
+        onDraggableCanceled: (_, _) {
+          if (mounted) setState(() => _dragging = false);
+        },
+        feedback: MessageRecallDragFeedback(data: recallDragData),
+        childWhenDragging: Opacity(opacity: 0.32, child: message),
+        child: message,
+      );
+    }
     if (onRewind == null) {
       return Align(
         alignment: Alignment.centerRight,
         child: _WidthFactor(
           maxWidthFactor: fitted ? _fittedWidth : 1,
-          child: message,
+          child: draggableMessage,
         ),
       );
     }
@@ -349,9 +380,37 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
       child: MouseRegion(
         onEnter: (_) => _setBubbleHover(true),
         onExit: (_) => _setBubbleHover(false),
-        child: message,
+        child: draggableMessage,
       ),
     );
+    Widget rewindButton = _RewindCircleButton(
+      visible: _hovered && !_dragging && !snapshot,
+      tooltip: context.l10n.chatRewindToMessage,
+      onTap: onRewind,
+      onHidden: _handleRewindHidden,
+    );
+    if (recallDragData != null) {
+      rewindButton = Draggable<MessageRecallDragData>(
+        data: recallDragData,
+        dragAnchorStrategy: pointerDragAnchorStrategy,
+        onDragStarted: () {
+          _pressedAt = null;
+          if (mounted) setState(() => _dragging = true);
+        },
+        onDragEnd: (_) {
+          if (mounted) setState(() => _dragging = false);
+        },
+        onDraggableCanceled: (_, _) {
+          if (mounted) setState(() => _dragging = false);
+        },
+        feedback: MessageRecallDragFeedback(data: recallDragData),
+        childWhenDragging: const SizedBox(
+          width: _RewindCircleButton.size,
+          height: _RewindCircleButton.size,
+        ),
+        child: rewindButton,
+      );
+    }
     // Layer the floating rewind circle outside the bubble's pointer listener
     // so clicks never leak into onEdit or text selection, and keep the Stack's
     // size equal to the bubble so UserMessageBubble.frameIn stays exact.
@@ -373,12 +432,7 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
               child: MouseRegion(
                 onEnter: (_) => _setActionHover(true),
                 onExit: (_) => _setActionHover(false),
-                child: _RewindCircleButton(
-                  visible: _hovered && !snapshot,
-                  tooltip: context.l10n.chatRewindToMessage,
-                  onTap: onRewind,
-                  onHidden: _handleRewindHidden,
-                ),
+                child: rewindButton,
               ),
             ),
           ),

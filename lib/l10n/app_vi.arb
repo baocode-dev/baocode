@@ -4720,5 +4720,6 @@
   "orchestratorGraphOverview": "Tổng quan",
   "orchestratorGraphFocus": "Tập trung",
   "orchestratorGraphReset": "Đặt lại",
-  "orchestratorGraphArchiveSection": "Đã lưu trữ · {count}"
+  "orchestratorGraphArchiveSection": "Đã lưu trữ · {count}",
+  "composerDropToRecall": "Thả để thu hồi và chỉnh sửa"
 }

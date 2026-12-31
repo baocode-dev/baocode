@@ -17515,4 +17515,7 @@ class AppLocalizationsVi extends AppLocalizations {
   String orchestratorGraphArchiveSection(int count) {
     return 'Đã lưu trữ · $count';
   }
+
+  @override
+  String get composerDropToRecall => 'Thả để thu hồi và chỉnh sửa';
 }

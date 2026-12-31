@@ -9,6 +9,7 @@ import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
 import '../../theme/ui_zoom.dart';
 import '../chat_models.dart';
+import '../composer/message_recall_drag.dart';
 import '../widgets/hover_builder.dart';
 import 'panel_card.dart' show DockRadius;
 
@@ -192,6 +193,15 @@ class _QueuePanelState extends State<QueuePanel> {
                       message: messages[i].$2,
                       isStreaming: widget.isStreaming,
                       expanded: _expanded.contains(messages[i].$1),
+                      reorderable: messages.length > 1,
+                      recallDragData: widget.stateKey == null
+                          ? null
+                          : MessageRecallDragData(
+                              session: widget.stateKey!,
+                              preview: messages[i].$2.text,
+                              imageCount: messages[i].$2.images.length,
+                              onRecall: () => widget.onEdit(messages[i].$1),
+                            ),
                       onToggle: () => _toggle(messages[i].$1),
                       onEdit: () => widget.onEdit(messages[i].$1),
                       onSendNow: () => widget.onSendNow(messages[i].$1),
@@ -284,6 +294,8 @@ class _QueuedRow extends StatelessWidget {
     required this.message,
     required this.isStreaming,
     required this.expanded,
+    required this.reorderable,
+    this.recallDragData,
     required this.onToggle,
     required this.onEdit,
     required this.onSendNow,
@@ -297,6 +309,8 @@ class _QueuedRow extends StatelessWidget {
   final UserMessageItem message;
   final bool isStreaming;
   final bool expanded;
+  final bool reorderable;
+  final MessageRecallDragData? recallDragData;
   final VoidCallback onToggle;
   final VoidCallback onEdit;
   final VoidCallback onSendNow;
@@ -439,11 +453,23 @@ class _QueuedRow extends StatelessWidget {
                     tooltip: held ? l10n.queuedUnhold : l10n.queuedHold,
                     onTap: () => setHeld(!held),
                   ),
-                _Action(
-                  icon: Codicons.edit,
-                  tooltip: l10n.queuedEdit,
-                  onTap: onEdit,
-                ),
+                if (recallDragData case final dragData? when reorderable)
+                  Draggable<MessageRecallDragData>(
+                    data: dragData,
+                    dragAnchorStrategy: pointerDragAnchorStrategy,
+                    feedback: MessageRecallDragFeedback(data: dragData),
+                    child: _Action(
+                      icon: Codicons.edit,
+                      tooltip: l10n.queuedEdit,
+                      onTap: onEdit,
+                    ),
+                  )
+                else
+                  _Action(
+                    icon: Codicons.edit,
+                    tooltip: l10n.queuedEdit,
+                    onTap: onEdit,
+                  ),
                 _Action(
                   icon: Codicons.arrowUp,
                   tooltip: isStreaming ? l10n.queuedSendNow : l10n.queuedSend,
@@ -463,15 +489,28 @@ class _QueuedRow extends StatelessWidget {
     return UiZoom(scale: zoom, child: row);
   }
 
-  /// Drags the row at once with a mouse; after a long press with a finger,
-  /// where dragging would otherwise scroll the list.
-  Widget _draggable(BuildContext context, Widget child) => switch (Theme.of(
-    context,
-  ).platform) {
-    TargetPlatform.iOS || TargetPlatform.android || TargetPlatform.fuchsia =>
-      ReorderableDelayedDragStartListener(index: index, child: child),
-    _ => ReorderableDragStartListener(index: index, child: child),
-  };
+  /// Drags the row to reorder when multiple messages are queued; when there is
+  /// only one queued message, dragging it pulls it straight down into the
+  /// composer to recall and edit.
+  Widget _draggable(BuildContext context, Widget child) {
+    if (!reorderable) {
+      if (recallDragData case final dragData?) {
+        return Draggable<MessageRecallDragData>(
+          data: dragData,
+          dragAnchorStrategy: pointerDragAnchorStrategy,
+          feedback: MessageRecallDragFeedback(data: dragData),
+          childWhenDragging: Opacity(opacity: 0.35, child: child),
+          child: child,
+        );
+      }
+      return child;
+    }
+    return switch (Theme.of(context).platform) {
+      TargetPlatform.iOS || TargetPlatform.android || TargetPlatform.fuchsia =>
+        ReorderableDelayedDragStartListener(index: index, child: child),
+      _ => ReorderableDragStartListener(index: index, child: child),
+    };
+  }
 }
 
 class _HeldBadge extends StatelessWidget {

@@ -17526,4 +17526,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String orchestratorGraphArchiveSection(int count) {
     return 'Archived · $count';
   }
+
+  @override
+  String get composerDropToRecall => 'Release to recall and edit';
 }

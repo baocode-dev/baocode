@@ -1436,6 +1436,35 @@ class WorkspaceBridge {
           ],
           'setting': RewindFilesSetting.current().name,
         };
+      case LinkMethods.rewind:
+        final thread = _thread(params['session']);
+        final requireIndex = _editTarget(thread, params);
+        final revertFiles = params['revertFiles'] == true;
+        if (revertFiles) {
+          await thread.session.ensureReview();
+        }
+        final index = requireIndex();
+        final message = await thread.session.rewindToMessage(
+          index,
+          rewindFiles: revertFiles,
+        );
+        return {'rewound': message != null};
+      case LinkMethods.fork:
+        final thread = _thread(params['session']);
+        if (thread.id == null || (thread.isOpen && !thread.session.canFork)) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'This agent cannot be forked',
+          );
+        }
+        final forked = await workspace.fork(thread);
+        if (forked == null) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'This agent cannot be forked',
+          );
+        }
+        return {'session': idOf(forked)};
       case LinkMethods.stop:
         final session = _thread(params['session']).session;
         if (session.runningOrchestratorMemberCount > 0 &&
