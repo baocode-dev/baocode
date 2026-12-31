@@ -152,7 +152,16 @@ class PosixPty {
         master,
         pid,
         counts.address,
-      ));
+      )).catchError((Object error, StackTrace stack) {
+        receive.close();
+        libc.free(counts.cast());
+        libc.kill(-pid, _Constants.sigkill);
+        libc.kill(pid, _Constants.sigkill);
+        final status = arena.allocate(4).cast<Int32>();
+        while (libc.waitpid(pid, status, 0) < 0 &&
+            libc.errnoValue == _Constants.eintr) {}
+        Error.throwWithStackTrace(error, stack);
+      });
       return PosixPty._(pid, master, receive, counts);
     } on Object {
       if (master >= 0) libc.close(master);
@@ -270,25 +279,69 @@ class PosixPty {
   }
 }
 
-/// The helper isolate: the output until the terminal closes, then the exit
-/// code.
+/// The helper isolate: the output until the terminal closes or the child
+/// exits, then the exit code.
 void _watch((SendPort, int, int, int) arguments) {
   final (port, master, pid, countsAddress) = arguments;
   final counts = Pointer<Int64>.fromAddress(countsAddress);
   final libc = _Libc.instance;
   const size = 64 * 1024;
   final buffer = libc.malloc(size).cast<Uint8>();
+  final pfd = libc.malloc(8);
+  pfd.cast<Int32>()[0] = master;
+  pfd.cast<Int16>()[2] = _Constants.pollIn;
+  final status = libc.malloc(4).cast<Int32>()..value = 0;
+  var reaped = false;
+  var code = 0;
+  var postExit = 0;
+  final reapClock = Stopwatch()..start();
+
+  bool reap({int flags = _Constants.wnohang, int minMs = 0}) {
+    if (reaped || (minMs > 0 && reapClock.elapsedMilliseconds < minMs)) {
+      return reaped;
+    }
+    reapClock.reset();
+    while (true) {
+      final r = libc.waitpid(pid, status, flags);
+      if (r == 0) return false;
+      if (r < 0 && libc.errnoValue == _Constants.eintr) continue;
+      if (r == pid) {
+        final signal = status.value & 0x7f;
+        code = signal == 0 ? (status.value >> 8) & 0xff : 128 + signal;
+      }
+      return reaped = true;
+    }
+  }
+
   try {
     while (true) {
       // Read as far as allowed ([PosixPty.allow]), then waiting for more.
       var room = counts[0] - counts[1];
       while (room <= 0) {
+        reap(minMs: 50);
         sleep(const Duration(milliseconds: 5));
         room = counts[0] - counts[1];
       }
-      final count = libc.read(master, buffer.cast(), room < size ? room : size);
+      reap(minMs: 200);
+      if (reaped && postExit >= size) break;
+      pfd.cast<Int16>()[3] = 0;
+      final ready = libc.poll(pfd, 1, reaped ? 0 : 50);
+      if (ready < 0) {
+        if (libc.errnoValue != _Constants.eintr) break;
+        reap(minMs: 50);
+        continue;
+      }
+      if (ready == 0) {
+        if (reaped) break;
+        reap();
+        continue;
+      }
+      if ((pfd.cast<Int16>()[3] & _Constants.pollIn) == 0) break;
+      final cap = reaped ? (size - postExit) : size;
+      final count = libc.read(master, buffer.cast(), room < cap ? room : cap);
       if (count > 0) {
         counts[1] += count;
+        if (reaped) postExit += count;
         port.send(
           TransferableTypedData.fromList([
             Uint8List.fromList(buffer.asTypedList(count)),
@@ -300,19 +353,10 @@ void _watch((SendPort, int, int, int) arguments) {
       // EIO once every process holding the other end is gone.
       break;
     }
+    reap(flags: 0);
   } finally {
     libc.free(buffer.cast());
-  }
-  final status = libc.malloc(4).cast<Int32>();
-  var code = 0;
-  try {
-    while (libc.waitpid(pid, status, 0) < 0) {
-      if (libc.errnoValue != _Constants.eintr) break;
-    }
-    final value = status.value;
-    final signal = value & 0x7f;
-    code = signal == 0 ? (value >> 8) & 0xff : 128 + signal;
-  } finally {
+    libc.free(pfd);
     libc.free(status.cast());
   }
   port.send(code);
@@ -374,6 +418,9 @@ abstract final class _Constants {
   static final spawnSetsid = _mac ? 0x0400 : 0x80;
   static const eintr = 4;
   static final eagain = _mac ? 35 : 11;
+  static const sigkill = 9;
+  static const wnohang = 1;
+  static const pollIn = 0x0001;
 }
 
 typedef _IntInt = int Function(int);
@@ -503,6 +550,15 @@ class _Libc {
             Int32 Function(Int32, Pointer<Int32>, Int32),
             int Function(int, Pointer<Int32>, int)
           >('waitpid'),
+      poll = Platform.isMacOS
+          ? lib.lookupFunction<
+              Int32 Function(Pointer<Void>, Uint32, Int32),
+              int Function(Pointer<Void>, int, int)
+            >('poll')
+          : lib.lookupFunction<
+              Int32 Function(Pointer<Void>, UnsignedLong, Int32),
+              int Function(Pointer<Void>, int, int)
+            >('poll'),
       malloc = lib
           .lookupFunction<
             Pointer<Void> Function(IntPtr),
@@ -553,6 +609,7 @@ class _Libc {
   final int Function(int, int, Pointer<Void>) ioctl;
   final int Function(int, int) kill;
   final int Function(int, Pointer<Int32>, int) waitpid;
+  final int Function(Pointer<Void>, int, int) poll;
   final Pointer<Void> Function(int) malloc;
   final void Function(Pointer<Void>) free;
   final Pointer<Int32> Function() _errnoLocation;
