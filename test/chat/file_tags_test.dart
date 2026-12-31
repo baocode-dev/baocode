@@ -212,6 +212,7 @@ void main() {
     await pump(tester, report);
     final scope = tester.widget<FileOpenScope>(find.byType(FileOpenScope));
     expect(scope.openerOf('/p/out/report.html')?.id, webPageOpener.id);
+    expect(scope.openerOf('/p/out/diagram.svg')?.id, webPageOpener.id);
     await tester.tapAt(
       tester.getCenter(find.byType(FileIcon)) + const Offset(30, 0),
     );

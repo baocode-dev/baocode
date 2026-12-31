@@ -1,10 +1,13 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../ide/file_views.dart';
 import '../../ide/ide_code_diff.dart';
 import '../../l10n/l10n.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/codicons.dart';
 import '../../theme/material_file_icons.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../chat_models.dart';
@@ -42,35 +45,103 @@ class EditStep extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ValueListenableBuilder(
     valueListenable: EditDetail.current,
-    builder: (context, detail, _) => switch (detail) {
-      EditDetail.card => _card(
-        context,
-        counts: true,
-        maxHeight: maxCardHeight,
-        // The lines start right under the name.
-        padding: EdgeInsets.zero,
-      ),
-      EditDetail.compact => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          StepHeader(
-            verb: context.l10n.toolEdited,
-            object: item.fileName,
-            expanded: expanded,
-            onToggle: onToggle,
-            trailing: _Counts(item),
-          ),
-          if (expanded)
-            _card(
+    builder: (context, detail, _) {
+      final files = FileOpenScope.maybeOf(context);
+      final path = files?.resolve(item.path);
+      final openDiff = _openDiffOf(files, path);
+      final opener = path == null ? null : files!.openerOf(path);
+      return switch (detail) {
+        EditDetail.card => _card(
+          context,
+          counts: true,
+          maxHeight: maxCardHeight,
+          // The lines start right under the name.
+          padding: EdgeInsets.zero,
+          onOpen: openDiff,
+        ),
+        EditDetail.compact => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _compactHeader(
               context,
-              counts: false,
-              maxHeight: CodeCitationCard.maxCodeHeight,
-              padding: EdgeInsets.zero,
+              path: path,
+              opener: opener,
+              onOpenDiff: openDiff,
             ),
-        ],
-      ),
+            if (expanded)
+              _card(
+                context,
+                counts: false,
+                maxHeight: CodeCitationCard.maxCodeHeight,
+                padding: EdgeInsets.zero,
+                onOpen: openDiff,
+                onCollapse: onToggle,
+              ),
+          ],
+        ),
+      };
     },
   );
+
+  VoidCallback? _openDiffOf(FileOpenScope? files, String? path) {
+    if (files == null || path == null) return null;
+    final first = item.firstChangedLine;
+    return () => files.onOpen(
+      FileOpenRequest(
+        path,
+        diff: true,
+        range: first == null ? null : FileLineRange(first),
+      ),
+    );
+  }
+
+  Widget _compactHeader(
+    BuildContext context, {
+    required String? path,
+    required FileOpener? opener,
+    required VoidCallback? onOpenDiff,
+  }) {
+    final header = StepHeader(
+      verb: context.l10n.toolEdited,
+      object: item.fileName,
+      expanded: expanded,
+      onToggle: onToggle,
+      trailing: _Counts(item),
+    );
+    final snapshot = MarkdownSnapshotScope.active(context);
+    final VoidCallback? onOpen = opener != null && path != null
+        ? () => unawaited(opener.open(path))
+        : onOpenDiff;
+    if (onOpen == null || snapshot) return header;
+    final l10n = context.l10n;
+    return HoverBuilder(
+      builder: (context, hovered) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(child: header),
+          ChatUnselectable(
+            child: Visibility.maintain(
+              visible: hovered,
+              child: Container(
+                // Keeps hover alive across the gap between header and button.
+                color: Colors.transparent,
+                padding: const EdgeInsets.only(left: 4),
+                child: CodeBlockIconButton(
+                  icon: opener != null
+                      ? Codicons.linkExternal
+                      : Codicons.goToFile,
+                  tooltip: opener != null
+                      ? opener.label(context)
+                      : l10n.sidePanelOpenDiff,
+                  onTap: onOpen,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
   /// The file's name over its diff; its [counts] at the right when the
   /// card stands alone.
@@ -79,29 +150,19 @@ class EditStep extends StatelessWidget {
     required bool counts,
     required double maxHeight,
     required EdgeInsetsGeometry padding,
-  }) {
-    final files = FileOpenScope.maybeOf(context);
-    final path = files?.resolve(item.path);
-    final first = item.firstChangedLine;
-    return _Card(
+    VoidCallback? onOpen,
+    VoidCallback? onCollapse,
+  }) => _Card(
+    item: item,
+    maxHeight: maxHeight,
+    padding: padding,
+    header: _FileHeader(
       item: item,
-      maxHeight: maxHeight,
-      padding: padding,
-      header: _FileHeader(
-        item: item,
-        counts: counts,
-        onOpen: path == null
-            ? null
-            : () => files!.onOpen(
-                FileOpenRequest(
-                  path,
-                  diff: true,
-                  range: first == null ? null : FileLineRange(first),
-                ),
-              ),
-      ),
-    );
-  }
+      counts: counts,
+      onOpen: onOpen,
+      onCollapse: onCollapse,
+    ),
+  );
 }
 
 /// The file's [header] over its diff, scrolling past [maxHeight], with
@@ -305,13 +366,20 @@ class _Counts extends StatelessWidget {
 
 /// The edited file's icon and name over its diff, its counts at the right
 /// when [counts]: a click shows its changes where the chat's files open,
-/// when they do.
+/// when they do. When [onCollapse] is provided, a persistent collapse button
+/// sits at the right edge of the header.
 class _FileHeader extends StatelessWidget {
-  const _FileHeader({required this.item, this.counts = false, this.onOpen});
+  const _FileHeader({
+    required this.item,
+    this.counts = false,
+    this.onOpen,
+    this.onCollapse,
+  });
 
   final CodeDiffItem item;
   final bool counts;
   final VoidCallback? onOpen;
+  final VoidCallback? onCollapse;
 
   /// How tall it is: its name's line and room round it, as tall as a code
   /// block's title.
@@ -321,45 +389,70 @@ class _FileHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final onOpen = this.onOpen;
-    Widget row(bool hovered) {
-      final hover = AppColors.hover;
-      return Container(
-        height: heightOf(context),
-        // Faintly lit while hovered, as a code card's title.
-        color: hovered ? hover.withValues(alpha: hover.a * 0.6) : null,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        child: Row(
-          children: [
-            FileIcon(item.fileName, size: 15),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Text(
-                item.fileName,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: AppColors.text, fontSize: 12.5),
-              ),
+    final snapshot = MarkdownSnapshotScope.active(context);
+    final onCollapse = snapshot ? null : this.onCollapse;
+    final l10n = context.l10n;
+    final hover = AppColors.hover;
+
+    Widget fileContent = Row(
+      children: [
+        FileIcon(item.fileName, size: 15),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            item.fileName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(color: AppColors.text, fontSize: 12.5),
+          ),
+        ),
+        if (counts) ...[const SizedBox(width: 8), _Counts(item)],
+      ],
+    );
+
+    if (onOpen != null) {
+      fileContent = Semantics(
+        button: true,
+        label: l10n.sidePanelOpenDiff,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onOpen,
+            child: Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: fileContent,
             ),
-            if (counts) ...[const SizedBox(width: 8), _Counts(item)],
-          ],
+          ),
         ),
       );
     }
 
-    if (onOpen == null) return ChatUnselectable(child: row(false));
-    return ChatUnselectable(
-      child: Semantics(
-        button: true,
-        label: context.l10n.sidePanelOpenDiff,
-        child: HoverBuilder(
-          cursor: SystemMouseCursors.click,
-          builder: (context, hovered) => GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onOpen,
-            child: row(hovered),
-          ),
-        ),
+    Widget bar(bool hovered) => Container(
+      height: heightOf(context),
+      // Faintly lit while hovered, as a code card's title.
+      color: hovered && onOpen != null
+          ? hover.withValues(alpha: hover.a * 0.6)
+          : null,
+      padding: EdgeInsets.fromLTRB(12, 0, onCollapse != null ? 6 : 12, 0),
+      child: Row(
+        children: [
+          Expanded(child: fileContent),
+          if (onCollapse != null) ...[
+            const SizedBox(width: 6),
+            CodeBlockIconButton(
+              icon: Codicons.chevronUp,
+              tooltip: l10n.cmdListCollapse,
+              onTap: onCollapse,
+            ),
+          ],
+        ],
       ),
+    );
+
+    if (onOpen == null) return ChatUnselectable(child: bar(false));
+    return ChatUnselectable(
+      child: HoverBuilder(builder: (context, hovered) => bar(hovered)),
     );
   }
 }
