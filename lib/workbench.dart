@@ -142,6 +142,7 @@ import 'settings/pages/models_page.dart';
 import 'settings/pages/upstream_import_dialog.dart';
 import 'settings/settings_dialog.dart';
 import 'settings/shell_command_actions.dart';
+import 'sidebar/deleted_note.dart';
 import 'sidebar/sidebar.dart';
 import 'theme/code_font.dart';
 import 'theme/codicons.dart';
@@ -3691,7 +3692,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final l10n = context.l10n;
     showUndoToast(
       context,
-      l10n.sidebarAgentDeleted(thread.localizedTitle(l10n)),
+      deletedNote(l10n, _workspace, [thread]),
       onUndo: _workspace.deleteLater([thread]),
       shown: Workspace.deleteDelay,
     );

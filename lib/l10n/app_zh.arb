@@ -633,6 +633,7 @@
   "sidebarRemoveFromList": "从列表移除",
   "sidebarAgentDeleted": "已删除「{title}」",
   "sidebarAgentsDeleted": "已删除 {count} 个智能体",
+  "sidebarDeletedWithSubs": "连带 {count} 个子对话：{message}",
   "sidebarProjectRemoved": "已从列表移除「{name}」",
   "sidebarWorkspaceDeleted": "已删除工作区「{name}」",
   "sidebarDropToPin": "拖到这里置顶",

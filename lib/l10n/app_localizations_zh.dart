@@ -2118,6 +2118,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String sidebarDeletedWithSubs(int count, String message) {
+    return '连带 $count 个子对话：$message';
+  }
+
+  @override
   String sidebarProjectRemoved(String name) {
     return '已从列表移除「$name」';
   }

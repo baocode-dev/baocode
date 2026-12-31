@@ -633,6 +633,7 @@
   "sidebarRemoveFromList": "Xóa khỏi danh sách",
   "sidebarAgentDeleted": "Đã xóa “{title}”",
   "sidebarAgentsDeleted": "{count, plural, =1{Đã xóa 1 agent} other{Đã xóa {count} agent}}",
+  "sidebarDeletedWithSubs": "{count, plural, =1{Kèm 1 cuộc trò chuyện con: {message}} other{Kèm {count} cuộc trò chuyện con: {message}}}",
   "sidebarProjectRemoved": "Đã loại “{name}” khỏi danh sách",
   "sidebarWorkspaceDeleted": "Đã xóa không gian làm việc “{name}”",
   "sidebarDropToPin": "Thả vào đây để ghim",

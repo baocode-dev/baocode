@@ -1181,6 +1181,18 @@
       }
     }
   },
+  "sidebarDeletedWithSubs": "{count, plural, =1{With 1 sub-conversation: {message}} other{With {count} sub-conversations: {message}}}",
+  "@sidebarDeletedWithSubs": {
+    "description": "The note once agents are deleted, when sub-conversations go with them; {message} is the note otherwise.",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "message": {
+        "type": "String"
+      }
+    }
+  },
   "sidebarProjectRemoved": "Removed “{name}” from the list",
   "@sidebarProjectRemoved": {
     "placeholders": {

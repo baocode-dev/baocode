@@ -2008,6 +2008,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     // One of each session: a revived worker may be a second thread of it.
     final subs = <Object, AgentThread>{};
     for (final thread in _threads) {
+      // About to be deleted, it shows no more, as in [threads].
+      if (_deleting.contains(thread)) continue;
       if (!_isSubConversation(thread) || !_listsRow(thread)) continue;
       final key = thread.id ?? thread;
       if (subs[key]?.isOpen ?? false) continue;
@@ -2019,7 +2021,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       if (!identical(root, thread)) (loaded[root] ??= []).add(thread);
     }
     final unloaded = <AgentThread, int>{};
-    for (final (_, parentId: _, :root) in _unloadedWorkers(byId)) {
+    for (final (_, root) in _unloadedWorkers(byId)) {
       unloaded.update(root, (count) => count + 1, ifAbsent: () => 1);
     }
     return (loaded: loaded, unloaded: unloaded);
@@ -2069,7 +2071,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   /// Of [_keptWorkers], those with no thread yet whose parent is there, each
   /// with the conversation it is listed under.
-  Iterable<(String, {String parentId, AgentThread root})> _unloadedWorkers(
+  Iterable<(String, AgentThread)> _unloadedWorkers(
     Map<String, AgentThread> byId,
   ) sync* {
     for (final MapEntry(key: id, value: worker) in _keptWorkers.entries) {
@@ -2082,21 +2084,23 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       final parentId = _orchestratorParentBySessionId[id];
       if (parentId == null) continue;
       if (byId[parentId] case final parent?) {
-        yield (id, parentId: parentId, root: _rootOf(parent, byId));
+        yield (id, _rootOf(parent, byId));
       }
     }
   }
 
-  /// Makes threads of the workers kept under [root], to be listed; opened,
-  /// they are as one opened from a session link is.
-  void _loadSubConversations(AgentThread root) {
-    final workers = [
-      for (final (id, :parentId, root: under) in _unloadedWorkers(
-        _threadsById(),
-      ))
-        if (identical(under, root)) (_keptWorkers[id]!, parentId),
-    ]..sort((a, b) => a.$1.session.updatedAt.compareTo(b.$1.session.updatedAt));
-    for (final (worker, parentId) in workers) {
+  /// Makes threads of the workers kept under [root], to be listed.
+  void _loadSubConversations(AgentThread root) => _loadKept([
+    for (final (id, under) in _unloadedWorkers(_threadsById()))
+      if (identical(under, root)) id,
+  ]);
+
+  /// Makes threads of the kept workers [ids]; opened, they are as one opened
+  /// from a session link is.
+  void _loadKept(List<String> ids) {
+    final workers = [for (final id in ids) _keptWorkers[id]!]
+      ..sort((a, b) => a.session.updatedAt.compareTo(b.session.updatedAt));
+    for (final worker in workers) {
       final session = worker.session;
       ensureOrchestratorWorkerThread(
         worker.project,
@@ -2106,11 +2110,53 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             (session.title.isEmpty ? l10n().agentImageUntitled : session.title),
         kernel: worker.kernel,
         cwd: session.cwd,
-        parentSessionId: parentId,
+        parentSessionId: _orchestratorParentBySessionId[session.id],
         kept: session,
         notify: false,
       );
     }
+  }
+
+  /// [threads] and all that goes when they are deleted: their asides and the
+  /// workers their agents started, theirs too. Workers kept from before this
+  /// run are made threads of first, so that it comes to the same whether
+  /// their parent was unfolded or not.
+  Set<AgentThread> _deletedWith(Iterable<AgentThread> threads) {
+    final selected = <AgentThread>{};
+    var next = threads.toList();
+    while (next.isNotEmpty) {
+      selected.addAll(next);
+      final ids = {
+        for (final thread in next) ...[?thread.id, ?thread.record?.id],
+      };
+      if (_keptWorkers.isNotEmpty) {
+        final byId = _threadsById();
+        _loadKept([
+          for (final id in _keptWorkers.keys)
+            if (!byId.containsKey(id) &&
+                !_removed.contains(id) &&
+                ids.contains(_orchestratorParentBySessionId[id]))
+              id,
+        ]);
+      }
+      final asides = asidesByParent;
+      next = {
+        for (final thread in next) ...?asides[thread],
+        for (final thread in _threads)
+          if (isOrchestratorWorkerThread(thread) &&
+              ids.contains(orchestratorParentSessionIdOfThread(thread)))
+            thread,
+      }.where((thread) => !selected.contains(thread)).toList();
+    }
+    return selected;
+  }
+
+  /// How many conversations besides [threads] go when they are deleted.
+  int deletedAlong(Iterable<AgentThread> threads) {
+    final own = threads.toSet();
+    return _deletedWith(own)
+        .where((t) => !own.contains(t) && !_deleting.contains(t))
+        .length;
   }
 
   /// The sidebar's key for the group of [path]'s project.
@@ -3077,11 +3123,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// Deletes [threads], stopping them and removing their catalog records.
   void deleteAll(Iterable<AgentThread> threads) {
     // Their asides and owned hidden workers with them.
-    final selected = {
-      ...threads,
-      for (final t in threads) ...asidesOf(t),
-      for (final t in threads) ..._hiddenWorkersOf(t),
-    };
+    final selected = _deletedWith(threads);
     var changed = false;
     for (final thread in selected) {
       changed = _delete(thread, leave: false, save: false) || changed;
@@ -3130,11 +3172,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// nothing of them changes (nor if the app quits first), but they are
   /// not in [threads], so not on the sidebar nor the phone, nor in a pane.
   VoidCallback deleteLater(Iterable<AgentThread> threads) {
-    final selected = {
-      ...threads,
-      for (final t in threads) ...asidesOf(t),
-      for (final t in threads) ..._hiddenWorkersOf(t),
-    }..removeWhere((t) => !_threads.contains(t) || _deleting.contains(t));
+    final selected = _deletedWith(threads)
+      ..removeWhere((t) => !_threads.contains(t) || _deleting.contains(t));
     if (selected.isEmpty) return () {};
     _deleting.addAll(selected);
     _leaveMany(selected);
@@ -6570,14 +6609,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// the session its kernel kept (deleting it again does nothing).
   void delete(AgentThread thread) {
     // Its asides and owned hidden workers with it.
-    final asides = asidesOf(thread);
-    final workers = _hiddenWorkersOf(thread);
+    final selected = _deletedWith([thread]);
     if (!_delete(thread)) return;
-    for (final aside in asides) {
-      _delete(aside);
-    }
-    for (final worker in workers) {
-      _delete(worker);
+    for (final other in selected) {
+      if (!identical(other, thread)) _delete(other);
     }
     notifyListeners();
   }

@@ -3898,6 +3898,12 @@ abstract class AppLocalizations {
   /// **'{count, plural, =1{Deleted 1 agent} other{Deleted {count} agents}}'**
   String sidebarAgentsDeleted(int count);
 
+  /// The note once agents are deleted, when sub-conversations go with them; {message} is the note otherwise.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{With 1 sub-conversation: {message}} other{With {count} sub-conversations: {message}}}'**
+  String sidebarDeletedWithSubs(int count, String message);
+
   /// No description provided for @sidebarProjectRemoved.
   ///
   /// In en, this message translates to:

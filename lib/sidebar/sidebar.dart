@@ -66,6 +66,7 @@ import 'sidebar_times.dart';
 import 'thread_tag_picker.dart';
 import 'thread_tag_view.dart';
 import '../theme/svg_icons.dart';
+import 'deleted_note.dart';
 
 enum SidebarGrouping {
   folders('Folder tree', Icons.folder_open_outlined),
@@ -4042,12 +4043,9 @@ class _SidebarState extends State<Sidebar>
   void _delete(List<AgentThread> threads) {
     if (threads.isEmpty) return;
     final l10n = context.l10n;
-    final message = threads.length == 1
-        ? l10n.sidebarAgentDeleted(threads.single.localizedTitle(l10n))
-        : l10n.sidebarAgentsDeleted(threads.length);
     showUndoToast(
       context,
-      message,
+      deletedNote(l10n, _workspace, threads),
       onUndo: _workspace.deleteLater(threads),
       shown: Workspace.deleteDelay,
     );

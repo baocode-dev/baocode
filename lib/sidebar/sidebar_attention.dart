@@ -23,6 +23,7 @@ import '../theme/theme_surface_style.dart';
 import '../theme/thickness_border.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/workspace.dart';
+import 'deleted_note.dart';
 import 'sidebar.dart' show SidebarIconButton, StatusIndicator, relativeTime;
 import 'thread_tag_view.dart';
 
@@ -435,7 +436,7 @@ class _SidebarAttentionButtonState extends State<SidebarAttentionButton> {
     final l10n = context.l10n;
     showUndoToast(
       context,
-      l10n.sidebarAgentDeleted(thread.localizedTitle(l10n)),
+      deletedNote(l10n, widget.workspace, [thread]),
       onUndo: widget.workspace.deleteLater([thread]),
       shown: Workspace.deleteDelay,
       tapRegionGroupId: _tapRegion,

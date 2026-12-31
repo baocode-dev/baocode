@@ -2222,6 +2222,17 @@ class AppLocalizationsVi extends AppLocalizations {
   }
 
   @override
+  String sidebarDeletedWithSubs(int count, String message) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Kèm $count cuộc trò chuyện con: $message',
+      one: 'Kèm 1 cuộc trò chuyện con: $message',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String sidebarProjectRemoved(String name) {
     return 'Đã loại “$name” khỏi danh sách';
   }

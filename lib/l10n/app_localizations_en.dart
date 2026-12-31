@@ -2188,6 +2188,17 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String sidebarDeletedWithSubs(int count, String message) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'With $count sub-conversations: $message',
+      one: 'With 1 sub-conversation: $message',
+    );
+    return '$_temp0';
+  }
+
+  @override
   String sidebarProjectRemoved(String name) {
     return 'Removed “$name” from the list';
   }
