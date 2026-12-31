@@ -11,7 +11,11 @@ import 'package:bao_proto/bao_proto.dart' as pb;
 import 'package:bao_remote/client.dart'
     show MuxProtocol, RemoteProtocol, RemoteTarget, TcpMuxClient;
 import 'package:bao_remote/local.dart'
-    show IsolateProcess, runCommandOnProcessIsolate, stopProcessTree;
+    show
+        IsolateProcess,
+        runCommandOnProcessIsolate,
+        stopProcessTree,
+        windowsProcessIdentity;
 import 'package:bao_remote/server.dart' show ServerSession;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
@@ -807,6 +811,7 @@ final class ProcessBrokerSessionHandle implements RemoteBrokerSessionHandle {
     required this.muxToken,
     required this._socketPath,
     required this._process,
+    this._processCreationTime,
   });
 
   @override
@@ -830,6 +835,7 @@ final class ProcessBrokerSessionHandle implements RemoteBrokerSessionHandle {
 
   final String _socketPath;
   final Process? _process;
+  final int? _processCreationTime;
   final Set<Socket> _sockets = {};
   bool _closed = false;
 
@@ -859,6 +865,7 @@ final class ProcessBrokerSessionHandle implements RemoteBrokerSessionHandle {
     );
 
     Process? proc;
+    int? procCreationTime;
     if (!resume) {
       await Directory(dataDir).create(recursive: true);
       await Directory(runDir).create(recursive: true);
@@ -877,6 +884,9 @@ final class ProcessBrokerSessionHandle implements RemoteBrokerSessionHandle {
         mode: ProcessStartMode.detachedWithStdio,
         attachChildJob: false,
       );
+      if (Platform.isWindows) {
+        procCreationTime = windowsProcessIdentity(proc.pid)?.creationTime;
+      }
       // Drain child stdout/stderr continuously to prevent pipe-buffer deadlock.
       unawaited(proc.stdout.drain<void>().catchError((Object _) {}));
       unawaited(proc.stderr.drain<void>().catchError((Object _) {}));
@@ -898,10 +908,12 @@ final class ProcessBrokerSessionHandle implements RemoteBrokerSessionHandle {
     }
     if (boundSocket == null) {
       if (proc != null) {
+        // Never pass `proc.exitCode` for `ProcessStartMode.detachedWithStdio`:
+        // it fails with UnsupportedError.
         unawaited(
           stopProcessTree(
             proc.pid,
-            exited: proc.exitCode.then<void>((_) {}),
+            creationTime: procCreationTime,
             force: true,
           ),
         );
@@ -937,6 +949,7 @@ final class ProcessBrokerSessionHandle implements RemoteBrokerSessionHandle {
       muxToken: muxToken,
       socketPath: boundSocket,
       process: proc,
+      processCreationTime: procCreationTime,
     );
   }
 
@@ -1000,9 +1013,11 @@ final class ProcessBrokerSessionHandle implements RemoteBrokerSessionHandle {
     }
     _sockets.clear();
     if (proc != null) {
+      // Never pass `proc.exitCode` for `ProcessStartMode.detachedWithStdio`:
+      // it fails with UnsupportedError.
       await stopProcessTree(
         proc.pid,
-        exited: proc.exitCode.then<void>((_) {}),
+        creationTime: _processCreationTime,
         timeout: const Duration(seconds: 2),
       );
     }

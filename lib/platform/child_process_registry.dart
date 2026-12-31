@@ -288,7 +288,7 @@ class ChildProcessRegistry {
       }
       if (signalWindows != null) {
         signalWindows!(child, creationTime: creationTime);
-      } else if (identical(signal, _signal)) {
+      } else if (signal == _signal) {
         _signal(child, creationTime: creationTime);
       } else {
         signal(child);

@@ -62,6 +62,7 @@ List<int> parseDescendantPids(int rootPid, String psOutput, {int? ownPid}) =>
       rootPid,
       parseProcessTable(psOutput),
       ownPid: ownPid,
+      windows: false,
     ).descendants;
 
 /// Synchronously finds all descendant PIDs of [rootPid] on POSIX or Windows.
@@ -124,7 +125,7 @@ Future<List<int>> descendantPids(int rootPid, {bool useIsolate = true}) async {
     ).descendants;
   }
   final read = await _readPosixTable(useIsolate: useIsolate);
-  return collectProcessTree(rootPid, read.table).descendants;
+  return collectProcessTree(rootPid, read.table, windows: false).descendants;
 }
 
 /// Asynchronously captures a [ProcessTreeSnapshot] for [targetPid] before
@@ -153,6 +154,7 @@ Future<ProcessTreeSnapshot> snapshotProcessTree(
     read.table,
     ownPgid: ownPgid,
     knownPgid: livePgid,
+    windows: false,
   );
   final posixCommands = <int, String>{
     targetPid: ?read.commands[targetPid],
@@ -305,17 +307,27 @@ Future<void> stopProcessTree(
   final isWindows = windows ?? Platform.isWindows;
   var preSnapshot = initialSnapshot;
   var alreadyExited = false;
+  var exitedUnsupported = false;
   if (exited != null) {
     unawaited(
       exited.then<void>(
         (_) => alreadyExited = true,
-        onError: (Object _) => alreadyExited = true,
+        onError: (Object error) {
+          // `IsolateProcess.exitCode` fails with UnsupportedError for
+          // `ProcessStartMode.detachedWithStdio`; never treat that as exited.
+          if (error is UnsupportedError) {
+            exitedUnsupported = true;
+          } else {
+            alreadyExited = true;
+          }
+        },
       ),
     );
     // Drain pending microtasks so an already-completed [exited] immediately
     // skips live PID snapshotting and prevents signaling a reused PID.
     await Future<void>.delayed(Duration.zero);
   }
+  final effectiveExited = exitedUnsupported ? null : exited;
   if (gracefulClose != null && !force) {
     if (!alreadyExited) {
       preSnapshot ??= isWindows
@@ -340,7 +352,7 @@ Future<void> stopProcessTree(
     if (!alreadyExited) {
       alreadyExited = await _waitForExit(
         targetPid,
-        exited: exited,
+        exited: effectiveExited,
         timeout: gracefulTimeout ?? timeout,
         useIsolate: useIsolate,
       );
@@ -354,48 +366,85 @@ Future<void> stopProcessTree(
   }
 
   if (isWindows) {
+    void reapSnapshot(ProcessTreeSnapshot snap) {
+      if (windowsReapSurvivors != null) {
+        windowsReapSurvivors(snap);
+      } else if (windowsTerminate != null) {
+        reapWindowsSnapshotSurvivors(snap, terminate: windowsTerminate);
+      } else {
+        reapWindowsSnapshotSurvivors(snap);
+      }
+    }
+
+    // Reuse preSnapshot if present; otherwise capture at most one monotonic
+    // snapshot BEFORE terminating the job so any grandchild spawned during the
+    // Process.start -> Job.attach window can still be reaped precisely by
+    // (pid, expectedCreationTime) after TerminateJobObject without ever
+    // re-scanning or invoking taskkill.
+    final hasJobControl = childJob != null || terminateJob != null;
+    final expectedForLive =
+        creationTime ?? preSnapshot?.rootWindowsCreationTime;
+    final ProcessTreeSnapshot? preJobSnapshot;
+    if (preSnapshot != null) {
+      preJobSnapshot = preSnapshot;
+    } else if (hasJobControl && !alreadyExited) {
+      preJobSnapshot = windowsSnapshot != null
+          ? windowsSnapshot(targetPid, expectedCreationTime: expectedForLive)
+          : snapshotProcessTreeSync(
+              targetPid,
+              expectedCreationTime: expectedForLive,
+              windows: true,
+            );
+    } else {
+      preJobSnapshot = null;
+    }
+
     final jobTerminated =
         (childJob?.terminateAndClose() ?? false) ||
         (terminateJob != null && await terminateJob());
     if (jobTerminated) {
-      // `TerminateJobObject` atomically destroys the entire tree in kernel
-      // space (no `BREAKAWAY_OK`). Skip snapshot traversal, `taskkill /T`, and
-      // any per-descendant termination loop completely.
-      if (!alreadyExited && exited != null) {
+      if (!alreadyExited && effectiveExited != null) {
         alreadyExited = await _waitForExit(
           targetPid,
-          exited: exited,
+          exited: effectiveExited,
           timeout: const Duration(milliseconds: 150),
           useIsolate: useIsolate,
         );
       }
+      if (preJobSnapshot != null && preJobSnapshot.descendants.isNotEmpty) {
+        reapSnapshot(preJobSnapshot);
+      }
       onSignaled?.call();
-      if (!alreadyExited && exited != null) {
-        await exited.timeout(timeout, onTimeout: () {});
+      if (!alreadyExited && effectiveExited != null) {
+        await effectiveExited.timeout(timeout, onTimeout: () {});
       }
       return;
     }
 
-    final liveSnapshot = alreadyExited
-        ? ProcessTreeSnapshot(
-            rootPid: targetPid,
-            rootWindowsCreationTime: creationTime,
-          )
-        : (windowsSnapshot != null
-              ? windowsSnapshot(targetPid, expectedCreationTime: creationTime)
-              : snapshotProcessTreeSync(
-                  targetPid,
-                  expectedCreationTime: creationTime,
-                  windows: true,
-                ));
-    final merged = _mergeSnapshots(targetPid, preSnapshot, liveSnapshot);
-    if (windowsReapSurvivors != null) {
-      windowsReapSurvivors(merged);
-    } else if (windowsTerminate != null) {
-      reapWindowsSnapshotSurvivors(merged, terminate: windowsTerminate);
+    // Inherit preSnapshot's rootWindowsCreationTime and fail closed when a
+    // preSnapshot exists without any verified root creationTime so a recycled
+    // PID can never be snapshotted or killed.
+    final ProcessTreeSnapshot liveSnapshot;
+    if (alreadyExited ||
+        (preSnapshot != null &&
+            (expectedForLive == null || expectedForLive <= 0))) {
+      liveSnapshot = ProcessTreeSnapshot(
+        rootPid: targetPid,
+        rootWindowsCreationTime: expectedForLive,
+      );
+    } else if (preJobSnapshot != null && preSnapshot == null) {
+      liveSnapshot = preJobSnapshot;
     } else {
-      reapWindowsSnapshotSurvivors(merged);
+      liveSnapshot = windowsSnapshot != null
+          ? windowsSnapshot(targetPid, expectedCreationTime: expectedForLive)
+          : snapshotProcessTreeSync(
+              targetPid,
+              expectedCreationTime: expectedForLive,
+              windows: true,
+            );
     }
+    final merged = _mergeSnapshots(targetPid, preSnapshot, liveSnapshot);
+    reapSnapshot(merged);
     if (!alreadyExited) {
       final expectedRootTime =
           creationTime ??
@@ -413,8 +462,8 @@ Future<void> stopProcessTree(
       }
     }
     onSignaled?.call();
-    if (!alreadyExited && exited != null) {
-      await exited.timeout(timeout, onTimeout: () {});
+    if (!alreadyExited && effectiveExited != null) {
+      await effectiveExited.timeout(timeout, onTimeout: () {});
     }
     return;
   }
@@ -507,8 +556,8 @@ Future<void> stopProcessTree(
   }
 
   if (force) {
-    if (!alreadyExited && exited != null) {
-      await exited.timeout(timeout, onTimeout: () {});
+    if (!alreadyExited && effectiveExited != null) {
+      await effectiveExited.timeout(timeout, onTimeout: () {});
     }
     return;
   }
@@ -517,7 +566,7 @@ Future<void> stopProcessTree(
       ? true
       : await _waitForExit(
           targetPid,
-          exited: exited,
+          exited: effectiveExited,
           timeout: timeout,
           useIsolate: useIsolate,
         );
@@ -566,8 +615,8 @@ Future<void> stopProcessTree(
   if (escalation.killRoot) {
     posixKillPid(targetPid, ProcessSignal.sigkill);
   }
-  if (!rootExited && exited != null) {
-    await exited.timeout(timeout, onTimeout: () {});
+  if (!rootExited && effectiveExited != null) {
+    await effectiveExited.timeout(timeout, onTimeout: () {});
   }
 }
 
@@ -628,6 +677,8 @@ Future<bool> _waitForExit(
       return true;
     } on TimeoutException {
       return false;
+    } on UnsupportedError {
+      // Fall through to live process probing for detachedWithStdio processes.
     }
   }
   final deadline = DateTime.now().add(timeout);

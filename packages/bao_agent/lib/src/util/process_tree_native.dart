@@ -293,6 +293,7 @@ PosixEscalationPlan planPosixEscalation({
           ownPid: selfPid,
           ownPgid: ownPgid,
           knownPgid: knownPgid,
+          windows: false,
         );
 
   bool sameCommandIfKnown(int target) {
@@ -359,6 +360,7 @@ PosixEscalationPlan planPosixEscalation({
       liveTable,
       ownPid: selfPid,
       ownPgid: ownPgid,
+      windows: false,
     );
     for (final d in subPlan.descendants) {
       if (escalatedSeen.add(d)) escalatedDescendants.add(d);
@@ -840,6 +842,7 @@ ProcessTreeSnapshot snapshotProcessTreeSync(
       parsed.table,
       ownPgid: ownPgid,
       knownPgid: livePgid,
+      windows: false,
     );
     final posixCommands = <int, String>{
       targetPid: ?parsed.commands[targetPid],
@@ -1418,7 +1421,15 @@ final class _Win32 {
       }
       sizePtr.value = maxChars;
       var executable = '';
-      if (_queryFullProcessImageNameW(handle, 0, nameBuf, sizePtr) != 0) {
+      // Retry with PROCESS_NAME_NATIVE (1) if Win32 path lookup (0) fails so
+      // protected system processes are still blocked by basename.
+      var gotName =
+          _queryFullProcessImageNameW(handle, 0, nameBuf, sizePtr) != 0;
+      if (!gotName) {
+        sizePtr.value = maxChars;
+        gotName = _queryFullProcessImageNameW(handle, 1, nameBuf, sizePtr) != 0;
+      }
+      if (gotName) {
         final len = sizePtr.value;
         if (len > 0 && len < maxChars) {
           executable = String.fromCharCodes(nameBuf.asTypedList(len));
@@ -1508,7 +1519,15 @@ final class _Win32 {
       }
       sizePtr.value = maxChars;
       var executable = '';
-      if (_queryFullProcessImageNameW(handle, 0, nameBuf, sizePtr) != 0) {
+      // Retry with PROCESS_NAME_NATIVE (1) if Win32 path lookup (0) fails so
+      // protected system processes are still blocked by basename.
+      var gotName =
+          _queryFullProcessImageNameW(handle, 0, nameBuf, sizePtr) != 0;
+      if (!gotName) {
+        sizePtr.value = maxChars;
+        gotName = _queryFullProcessImageNameW(handle, 1, nameBuf, sizePtr) != 0;
+      }
+      if (gotName) {
         final len = sizePtr.value;
         if (len > 0 && len < maxChars) {
           executable = String.fromCharCodes(nameBuf.asTypedList(len));

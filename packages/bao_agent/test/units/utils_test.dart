@@ -863,148 +863,178 @@ void main() {
       expect(closedOnly, [202]);
     });
 
-    test(
-      'killTree on Windows terminates WindowsChildJob first and skips '
-      'taskkill when process exits cleanly, falling back on failure',
-      () async {
-        final events = <String>[];
-        final pending = Completer<void>();
-        final jobOk = WindowsChildJob.forTest(
+    test('killTree on Windows terminates WindowsChildJob first and skips '
+        'taskkill when process exits cleanly, falling back on failure', () async {
+      final events = <String>[];
+      final pending = Completer<void>();
+      final jobOk = WindowsChildJob.forTest(
+        rootPid: 8000,
+        handle: 303,
+        terminateHandle: (h) {
+          events.add('job-terminate:$h');
+          return true;
+        },
+        closeHandle: (h) => events.add('job-close:$h'),
+      );
+
+      await killTree(
+        8000,
+        windows: true,
+        exited: pending.future,
+        childJob: jobOk,
+        initialSnapshot: const ProcessTreeSnapshot(
           rootPid: 8000,
-          handle: 303,
-          terminateHandle: (h) {
-            events.add('job-terminate:$h');
-            return true;
-          },
-          closeHandle: (h) => events.add('job-close:$h'),
-        );
-
-        await killTree(
-          8000,
-          windows: true,
-          exited: pending.future,
-          childJob: jobOk,
-          initialSnapshot: const ProcessTreeSnapshot(
-            rootPid: 8000,
-            descendants: [8001],
-            windowsCreationTimes: {8001: 555},
+          descendants: [8001],
+          windowsCreationTimes: {8001: 555},
+          rootWindowsCreationTime: 500,
+        ),
+        windowsSnapshot: (pid) {
+          events.add('snapshot:$pid');
+          return ProcessTreeSnapshot(
+            rootPid: pid,
+            descendants: const [8001],
+            windowsCreationTimes: const {8001: 555},
             rootWindowsCreationTime: 500,
-          ),
-          windowsIsAlive: (_) => true,
-          windowsSnapshot: (pid) {
-            events.add('snapshot:$pid');
-            return ProcessTreeSnapshot(
-              rootPid: pid,
-              descendants: const [8001],
-              windowsCreationTimes: const {8001: 555},
-              rootWindowsCreationTime: 500,
-            );
-          },
-          windowsReapSurvivors: (snap) =>
-              events.add('reap:${snap.descendants.join(",")}'),
-          windowsTerminate: (pid, {expectedCreationTime}) {
-            events.add('terminate:$pid@$expectedCreationTime');
-            return true;
-          },
-        );
+          );
+        },
+        windowsReapSurvivors: (snap) =>
+            events.add('reap:${snap.descendants.join(",")}'),
+        windowsTerminate: (pid, {expectedCreationTime}) {
+          events.add('terminate:$pid@$expectedCreationTime');
+          return true;
+        },
+      );
 
-        // Job terminated atomically -> skip snapshot, survivor sweep, and
-        // root/descendant terminate calls completely.
-        expect(events, ['job-terminate:303', 'job-close:303']);
+      // Job terminated atomically -> reuse initialSnapshot with NO second
+      // snapshot and NO root terminate, while precisely sweeping pre-job
+      // verified descendants (e.g. escaped Process.start -> Job.attach).
+      expect(events, ['job-terminate:303', 'job-close:303', 'reap:8001']);
 
-        // When job termination fails, fall back to snapshot + verified reap +
-        // verified root termination.
-        final fallbackEvents = <String>[];
-        final jobFail = WindowsChildJob.forTest(
-          rootPid: 8100,
-          handle: 404,
-          terminateHandle: (h) {
-            fallbackEvents.add('job-terminate:$h');
-            return false;
-          },
-          closeHandle: (h) => fallbackEvents.add('job-close:$h'),
-        );
+      // When no initialSnapshot is provided, take one snapshot BEFORE
+      // terminating the job, never re-scan after, and sweep only if non-empty.
+      final preJobEvents = <String>[];
+      final jobPre = WindowsChildJob.forTest(
+        rootPid: 8050,
+        handle: 353,
+        terminateHandle: (h) {
+          preJobEvents.add('job-terminate:$h');
+          return true;
+        },
+        closeHandle: (h) => preJobEvents.add('job-close:$h'),
+      );
+      await killTree(
+        8050,
+        windows: true,
+        exited: pending.future,
+        childJob: jobPre,
+        windowsSnapshot: (pid) {
+          preJobEvents.add('snapshot:$pid');
+          return ProcessTreeSnapshot(
+            rootPid: pid,
+            descendants: const [8051],
+            windowsCreationTimes: const {8051: 560},
+            rootWindowsCreationTime: 550,
+          );
+        },
+        windowsReapSurvivors: (snap) =>
+            preJobEvents.add('reap:${snap.descendants.join(",")}'),
+        windowsTerminate: (pid, {expectedCreationTime}) {
+          preJobEvents.add('terminate:$pid@$expectedCreationTime');
+          return true;
+        },
+      );
+      expect(preJobEvents, [
+        'snapshot:8050',
+        'job-terminate:353',
+        'job-close:353',
+        'reap:8051',
+      ]);
 
-        await killTree(
-          8100,
-          windows: true,
-          exited: pending.future,
-          childJob: jobFail,
-          windowsIsAlive: (_) => true,
-          windowsSnapshot: (pid) {
-            fallbackEvents.add('snapshot:$pid');
-            return ProcessTreeSnapshot(
-              rootPid: pid,
-              descendants: const [8101],
-              windowsCreationTimes: const {8101: 601},
-              rootWindowsCreationTime: 600,
-            );
-          },
-          windowsReapSurvivors: (snap) =>
-              fallbackEvents.add('reap:${snap.descendants.join(",")}'),
-          windowsTerminate: (pid, {expectedCreationTime}) {
-            fallbackEvents.add('terminate:$pid@$expectedCreationTime');
-            return true;
-          },
-        );
+      // When job termination fails, fall back to preJobSnapshot + verified
+      // reap + verified root termination (no duplicate snapshot).
+      final fallbackEvents = <String>[];
+      final jobFail = WindowsChildJob.forTest(
+        rootPid: 8100,
+        handle: 404,
+        terminateHandle: (h) {
+          fallbackEvents.add('job-terminate:$h');
+          return false;
+        },
+        closeHandle: (h) => fallbackEvents.add('job-close:$h'),
+      );
 
-        expect(fallbackEvents, [
-          'job-terminate:404',
-          'job-close:404',
-          'snapshot:8100',
-          'reap:8101',
-          'terminate:8100@600',
-        ]);
+      await killTree(
+        8100,
+        windows: true,
+        exited: pending.future,
+        childJob: jobFail,
+        windowsSnapshot: (pid) {
+          fallbackEvents.add('snapshot:$pid');
+          return ProcessTreeSnapshot(
+            rootPid: pid,
+            descendants: const [8101],
+            windowsCreationTimes: const {8101: 601},
+            rootWindowsCreationTime: 600,
+          );
+        },
+        windowsReapSurvivors: (snap) =>
+            fallbackEvents.add('reap:${snap.descendants.join(",")}'),
+        windowsTerminate: (pid, {expectedCreationTime}) {
+          fallbackEvents.add('terminate:$pid@$expectedCreationTime');
+          return true;
+        },
+      );
 
-        // When `exited` resolves asynchronously shortly after
-        // TerminateJobObject (within the 150ms grace window), skip snapshot,
-        // reap, windowsIsAlive, and terminate.
-        var aliveProbed = false;
-        var terminateRan = false;
-        final asyncExit = Completer<void>();
-        final jobAsync = WindowsChildJob.forTest(
-          rootPid: 8200,
-          handle: 505,
-          terminateHandle: (_) {
-            Future<void>.delayed(
-              const Duration(milliseconds: 10),
-              asyncExit.complete,
-            );
-            return true;
-          },
-          closeHandle: (_) {},
-        );
-        await killTree(
-          8200,
-          windows: true,
-          exited: asyncExit.future,
-          childJob: jobAsync,
-          windowsIsAlive: (_) {
-            aliveProbed = true;
-            return true;
-          },
-          windowsSnapshot: (pid) => ProcessTreeSnapshot(rootPid: pid),
-          windowsReapSurvivors: (_) => terminateRan = true,
-          windowsTerminate: (_, {expectedCreationTime}) {
-            terminateRan = true;
-            return true;
-          },
-        );
-        expect(aliveProbed, isFalse);
-        expect(terminateRan, isFalse);
+      expect(fallbackEvents, [
+        'snapshot:8100',
+        'job-terminate:404',
+        'job-close:404',
+        'reap:8101',
+        'terminate:8100@600',
+      ]);
 
-        // Invalid PID early-return still terminates & closes the child job.
-        var invalidClosed = false;
-        final jobInvalid = WindowsChildJob.forTest(
-          rootPid: 0,
-          handle: 606,
-          terminateHandle: (_) => true,
-          closeHandle: (_) => invalidClosed = true,
-        );
-        await killTree(0, windows: true, childJob: jobInvalid);
-        expect(invalidClosed, isTrue);
-      },
-    );
+      // When `exited` resolves asynchronously shortly after
+      // TerminateJobObject (within the 150ms grace window), no second
+      // snapshot, reap (empty descendants), or terminate runs.
+      var terminateRan = false;
+      final asyncExit = Completer<void>();
+      final jobAsync = WindowsChildJob.forTest(
+        rootPid: 8200,
+        handle: 505,
+        terminateHandle: (_) {
+          Future<void>.delayed(
+            const Duration(milliseconds: 10),
+            asyncExit.complete,
+          );
+          return true;
+        },
+        closeHandle: (_) {},
+      );
+      await killTree(
+        8200,
+        windows: true,
+        exited: asyncExit.future,
+        childJob: jobAsync,
+        windowsSnapshot: (pid) => ProcessTreeSnapshot(rootPid: pid),
+        windowsReapSurvivors: (_) => terminateRan = true,
+        windowsTerminate: (_, {expectedCreationTime}) {
+          terminateRan = true;
+          return true;
+        },
+      );
+      expect(terminateRan, isFalse);
+
+      // Invalid PID early-return still terminates & closes the child job.
+      var invalidClosed = false;
+      final jobInvalid = WindowsChildJob.forTest(
+        rootPid: 0,
+        handle: 606,
+        terminateHandle: (_) => true,
+        closeHandle: (_) => invalidClosed = true,
+      );
+      await killTree(0, windows: true, childJob: jobInvalid);
+      expect(invalidClosed, isTrue);
+    });
 
     test('killTree completed exited future never calls windowsSnapshot '
         'or windowsTerminate', () async {
@@ -1032,6 +1062,32 @@ void main() {
       expect(reapCalled, isFalse);
     });
 
+    test('UnsupportedError from detached exitCode does not skip termination '
+        'in killTree', () async {
+      final events = <String>[];
+      await killTree(
+        9001,
+        windows: true,
+        creationTime: 12345,
+        exited: Future<void>.error(
+          UnsupportedError('Cannot get exitCode of detached process'),
+        ),
+        windowsSnapshot: (targetPid) {
+          events.add('snapshot:$targetPid');
+          return ProcessTreeSnapshot(
+            rootPid: targetPid,
+            rootWindowsCreationTime: 12345,
+          );
+        },
+        windowsReapSurvivors: (_) => events.add('reap'),
+        windowsTerminate: (targetPid, {expectedCreationTime}) {
+          events.add('terminate:$targetPid@$expectedCreationTime');
+          return true;
+        },
+      );
+      expect(events, ['snapshot:9001', 'reap', 'terminate:9001@12345']);
+    });
+
     test('#2009 regression: snapshotProcessTreeSync & collectProcessTree '
         'enforce monotonic creationTime and stop dead-parent smss.exe -> '
         'wininit -> services -> svchost traversal', () {
@@ -1043,6 +1099,7 @@ void main() {
         (pid: 5555, ppid: 4404, pgid: 0), // sihost.exe (boot time)
         (pid: 25000, ppid: 600, pgid: 0), // real node.exe child
         (pid: 25001, ppid: 25000, pgid: 0), // real mcp.exe grandchild
+        (pid: 25006, ppid: 25001, pgid: 0), // same 100ns tick child (allowed)
         (pid: 25002, ppid: 25000, pgid: 0), // ACCESS_DENIED child
         (pid: 25003, ppid: 25002, pgid: 0), // descendant of inaccessible child
         (pid: 25004, ppid: 25001, pgid: 0), // older than parent 25001
@@ -1080,6 +1137,11 @@ void main() {
           creationTime: 10010,
           executable: r'C:\node\mcp.exe',
         ),
+        25006: (
+          pid: 25006,
+          creationTime: 10010,
+          executable: r'C:\node\same-tick.exe',
+        ),
         25003: (
           pid: 25003,
           creationTime: 10020,
@@ -1109,8 +1171,12 @@ void main() {
       );
 
       expect(snapshot.rootWindowsCreationTime, 10000);
-      expect(snapshot.descendants, [25000, 25001]);
-      expect(snapshot.windowsCreationTimes, {25000: 10005, 25001: 10010});
+      expect(snapshot.descendants, [25000, 25001, 25006]);
+      expect(snapshot.windowsCreationTimes, {
+        25000: 10005,
+        25001: 10010,
+        25006: 10010,
+      });
       // Never traversed past wininit (700), inaccessible (25002), or older (25004).
       expect(queried, isNot(contains(1440)));
       expect(queried, isNot(contains(4404)));
@@ -1128,7 +1194,7 @@ void main() {
           return true;
         },
       );
-      expect(killed, [(25001, 10010), (25000, 10005)]);
+      expect(killed, [(25006, 10010), (25001, 10010), (25000, 10005)]);
 
       // Mismatched expectedCreationTime returns empty snapshot without listing.
       var listed = false;

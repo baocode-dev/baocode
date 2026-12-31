@@ -39,6 +39,7 @@ void main() {
         table,
         ownPid: 100,
         ownPgid: 100,
+        windows: false,
       );
       expect(isolatedPlan.descendants, [201, 202, 203]);
       expect(isolatedPlan.rootIsolatedPgids, {200});
@@ -50,6 +51,7 @@ void main() {
         table,
         ownPid: 100,
         ownPgid: 100,
+        windows: false,
       );
       expect(sharedPlan.descendants, [301]);
       expect(sharedPlan.rootIsolatedPgids, isEmpty);
@@ -70,6 +72,7 @@ void main() {
         ownPid: 500,
         ownPgid: 500,
         knownPgid: 500,
+        windows: false,
       );
       expect(plan.rootIsolatedPgids, isEmpty);
     });
@@ -235,8 +238,8 @@ void main() {
   });
 
   group('stopProcessTree Windows safety guards', () {
-    test('jobTerminated == true skips snapshot, survivor loop, and terminate '
-        'even when initialSnapshot contains descendants', () async {
+    test('jobTerminated == true never re-snapshots or terminates root, but '
+        'precisely sweeps pre-job verified descendants', () async {
       final events = <String>[];
       final job = WindowsChildJob.forTest(
         rootPid: 600,
@@ -253,22 +256,142 @@ void main() {
         childJob: job,
         initialSnapshot: const ProcessTreeSnapshot(
           rootPid: 600,
-          descendants: [700, 1440, 4404],
-          windowsCreationTimes: {700: 100, 1440: 110, 4404: 120},
+          descendants: [25000],
+          windowsCreationTimes: {25000: 10005},
           rootWindowsCreationTime: 10000,
         ),
         windowsSnapshot: (targetPid, {expectedCreationTime}) {
           events.add('snapshot:$targetPid');
           return ProcessTreeSnapshot(rootPid: targetPid);
         },
-        windowsReapSurvivors: (_) => events.add('reap'),
+        windowsReapSurvivors: (snap) =>
+            events.add('reap:${snap.descendants.join(",")}'),
         windowsTerminate: (targetPid, {expectedCreationTime}) {
           events.add('terminate:$targetPid');
           return true;
         },
         onSignaled: () => events.add('signaled'),
       );
-      expect(events, ['job-terminate:77', 'job-close:77', 'signaled']);
+      expect(events, [
+        'job-terminate:77',
+        'job-close:77',
+        'reap:25000',
+        'signaled',
+      ]);
+
+      // Empty initialSnapshot skips reap too.
+      final emptyEvents = <String>[];
+      final jobEmpty = WindowsChildJob.forTest(
+        rootPid: 601,
+        handle: 78,
+        terminateHandle: (h) {
+          emptyEvents.add('job-terminate:$h');
+          return true;
+        },
+        closeHandle: (h) => emptyEvents.add('job-close:$h'),
+      );
+      await stopProcessTree(
+        601,
+        windows: true,
+        childJob: jobEmpty,
+        initialSnapshot: const ProcessTreeSnapshot(
+          rootPid: 601,
+          rootWindowsCreationTime: 10001,
+        ),
+        windowsSnapshot: (targetPid, {expectedCreationTime}) {
+          emptyEvents.add('snapshot:$targetPid');
+          return ProcessTreeSnapshot(rootPid: targetPid);
+        },
+        windowsReapSurvivors: (_) => emptyEvents.add('reap'),
+        windowsTerminate: (targetPid, {expectedCreationTime}) {
+          emptyEvents.add('terminate:$targetPid');
+          return true;
+        },
+        onSignaled: () => emptyEvents.add('signaled'),
+      );
+      expect(emptyEvents, ['job-terminate:78', 'job-close:78', 'signaled']);
+    });
+
+    test('liveSnapshot inherits preSnapshot.rootWindowsCreationTime and fails '
+        'closed when preSnapshot lacks creationTime', () async {
+      final seenExpected = <int?>[];
+      await stopProcessTree(
+        700,
+        windows: true,
+        initialSnapshot: const ProcessTreeSnapshot(
+          rootPid: 700,
+          descendants: [701],
+          windowsCreationTimes: {701: 2005},
+          rootWindowsCreationTime: 2000,
+        ),
+        windowsSnapshot: (targetPid, {expectedCreationTime}) {
+          seenExpected.add(expectedCreationTime);
+          return ProcessTreeSnapshot(
+            rootPid: targetPid,
+            rootWindowsCreationTime: expectedCreationTime,
+          );
+        },
+        windowsReapSurvivors: (_) {},
+        windowsTerminate: (_, {expectedCreationTime}) => true,
+      );
+      expect(seenExpected, [2000]);
+
+      // When preSnapshot has no rootWindowsCreationTime and caller didn't pass
+      // creationTime, fail closed without calling windowsSnapshot or terminate.
+      var snapshotted = false;
+      var terminated = false;
+      await stopProcessTree(
+        702,
+        windows: true,
+        initialSnapshot: const ProcessTreeSnapshot(
+          rootPid: 702,
+          descendants: [703],
+          windowsCreationTimes: {703: 3005},
+        ),
+        windowsSnapshot: (targetPid, {expectedCreationTime}) {
+          snapshotted = true;
+          return ProcessTreeSnapshot(rootPid: targetPid);
+        },
+        windowsReapSurvivors: (_) {},
+        windowsTerminate: (_, {expectedCreationTime}) {
+          terminated = true;
+          return true;
+        },
+      );
+      expect(snapshotted, isFalse);
+      expect(terminated, isFalse);
+    });
+
+    test('UnsupportedError from detached exitCode does not skip termination '
+        'or throw in stopProcessTree', () async {
+      final events = <String>[];
+      await stopProcessTree(
+        800,
+        windows: true,
+        creationTime: 4000,
+        exited: Future<void>.error(
+          UnsupportedError('Cannot get exitCode of detached process'),
+        ),
+        windowsSnapshot: (targetPid, {expectedCreationTime}) {
+          events.add('snapshot:$targetPid@$expectedCreationTime');
+          return ProcessTreeSnapshot(
+            rootPid: targetPid,
+            rootWindowsCreationTime: expectedCreationTime,
+          );
+        },
+        windowsReapSurvivors: (_) => events.add('reap'),
+        windowsTerminate: (targetPid, {expectedCreationTime}) {
+          events.add('terminate:$targetPid@$expectedCreationTime');
+          return true;
+        },
+        onSignaled: () => events.add('signaled'),
+      );
+      expect(events, [
+        'snapshot:800@4000',
+        'reap',
+        'terminate:800@4000',
+        'signaled',
+      ]);
     });
 
     test('fallback without job uses monotonic snapshot and terminates verified '

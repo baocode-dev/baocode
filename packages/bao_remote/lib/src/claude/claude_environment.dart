@@ -103,6 +103,7 @@ abstract final class ClaudeEnvironment {
   ) async {
     const marker = '__BAOCODE_ENV__';
     Process? process;
+    int? creationTime;
     try {
       process = await IsolateProcess.start(
         shell,
@@ -114,6 +115,9 @@ abstract final class ClaudeEnvironment {
         mode: ProcessStartMode.detachedWithStdio,
         attachChildJob: false,
       );
+      if (Platform.isWindows) {
+        creationTime = windowsProcessIdentity(process.pid)?.creationTime;
+      }
       // Nothing to read: an rc file that asks something is told so at once.
       unawaited(process.stdin.close().catchError((_) {}));
       unawaited(process.stderr.drain<void>().catchError((_) {}));
@@ -126,12 +130,10 @@ abstract final class ClaudeEnvironment {
       return environment.containsKey('PATH') ? environment : null;
     } on Object {
       if (process != null) {
+        // Never pass `process.exitCode` for `ProcessStartMode.detachedWithStdio`:
+        // it fails with UnsupportedError.
         unawaited(
-          stopProcessTree(
-            process.pid,
-            exited: process.exitCode.then<void>((_) {}),
-            force: true,
-          ),
+          stopProcessTree(process.pid, creationTime: creationTime, force: true),
         );
       }
       return null;
