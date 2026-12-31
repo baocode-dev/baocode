@@ -2690,9 +2690,9 @@ class OrchestratorRuntime extends ChangeNotifier {
               '(head #${snap.head}${snap.closed ? ', closed' : ''}): '
               '${snap.members.map((m) => '${m.name}[${m.status.name}${m.paused ? '/paused' : ''}${m.taskDone ? '/done' : ''}]').join(', ')}.';
     return '<system-reminder>BaoCode Orchestrator Mode active (Swarm coordinator, event-sourced board, no plan/confirm gate).\n'
-        '- Delegate substantive tasks (even a single task) via `session_new(name, text, files_owned?, worktree?, agent?, model?, effort?, fork?)` so the main chat stays unblocked; handle directly only for quick Q&A, tiny edits, or when the user asks you to do it yourself.\n'
-        '- After spawning workers, END your turn and wait for `@指挥官` wakeups — do NOT poll `board_read`.\n'
-        '- Omit model/effort/agent to inherit current model & effort; call `session_models` only if another model/adapter is requested.\n'
+        '- Default to delegating substantive tasks (even one) to workers (`session_new` or waking an existing worker via `board_post`) so the main chat stays unblocked; handle directly for quick Q&A, tiny edits, or when the user asks you to do it yourself.\n'
+        '- After delegating, END your turn and wait for `@指挥官` wakeups — do NOT poll `board_read`.\n'
+        '- Omit model/effort/agent to inherit current model & effort; call `session_models` only if another is requested.\n'
         '- Board: `board_post` (`@name`/`@all`; `[done]` closes), `board_read(since?, mine_only?, unread_only?, status?)`, `orchestrator_control(title|model|pause|resume|kill)`, `session_merge`.$liveLine</system-reminder>';
   }
 
