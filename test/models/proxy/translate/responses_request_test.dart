@@ -769,4 +769,381 @@ void main() {
       }
     });
   });
+
+  group('defer_loading and tool_reference', () {
+    Map<String, Object?> tool(
+      String name, {
+      bool deferred = false,
+      bool cacheControl = false,
+    }) => {
+      'name': name,
+      'description': 'Tool $name',
+      'input_schema': {
+        'type': 'object',
+        'properties': {
+          'q': {'type': 'string'},
+        },
+      },
+      if (deferred) 'defer_loading': true,
+      if (cacheControl) 'cache_control': {'type': 'ephemeral'},
+    };
+
+    test('first turn omits deferred tools and placeholder without leaking '
+        'defer_loading or cache_control', () {
+      final out = convert(
+        jsonEncode({
+          'model': 'gpt-5',
+          'messages': [
+            {'role': 'user', 'content': 'find tools'},
+          ],
+          'tools': [
+            tool('DeferredToolPlaceholder'),
+            tool('Bash', cacheControl: true),
+            tool('ToolSearch'),
+            tool('mcp__alpha', deferred: true, cacheControl: true),
+            tool('mcp__beta', deferred: true),
+          ],
+        }),
+      );
+      final emitted = out.get('tools').array;
+      expect(
+        [for (final t in emitted) t.get('name').string],
+        ['Bash', 'ToolSearch'],
+      );
+      for (final t in emitted) {
+        expect(t.get('defer_loading').exists, isFalse);
+        expect(t.get('cache_control').exists, isFalse);
+      }
+    });
+
+    test('activates referenced deferred tools in first-seen order across turns '
+        'and translates tool_reference blocks', () {
+      final tools = [
+        tool('Bash'),
+        tool('ToolSearch'),
+        tool('mcp__alpha', deferred: true, cacheControl: true),
+        tool('mcp__beta', deferred: true, cacheControl: true),
+        tool('mcp__gamma', deferred: true),
+      ];
+      final turn2 = convert(
+        jsonEncode({
+          'model': 'gpt-5',
+          'tools': tools,
+          'messages': [
+            {'role': 'user', 'content': 'search beta'},
+            {
+              'role': 'assistant',
+              'content': [
+                {
+                  'type': 'tool_use',
+                  'id': 'call_s1',
+                  'name': 'ToolSearch',
+                  'input': {'query': 'beta'},
+                },
+              ],
+            },
+            {
+              'role': 'user',
+              'content': [
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': 'call_s1',
+                  'content': [
+                    {'type': 'tool_reference', 'tool_name': 'mcp__beta'},
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      expect(
+        [for (final t in turn2.get('tools').array) t.get('name').string],
+        ['Bash', 'ToolSearch', 'mcp__beta'],
+      );
+      final output2 = inputs(turn2)
+          .firstWhere((i) => i.get('type').string == 'function_call_output');
+      expect(output2.get('output.0.type').string, 'input_text');
+      expect(output2.get('output.0.text').string, 'Tool loaded: mcp__beta');
+
+      // Turn 3 activates alpha after beta: beta stays before alpha for prefix stability.
+      final turn3 = convert(
+        jsonEncode({
+          'model': 'gpt-5',
+          'tools': tools,
+          'messages': [
+            {'role': 'user', 'content': 'search beta'},
+            {
+              'role': 'assistant',
+              'content': [
+                {
+                  'type': 'tool_use',
+                  'id': 'call_s1',
+                  'name': 'ToolSearch',
+                  'input': {'query': 'beta'},
+                },
+              ],
+            },
+            {
+              'role': 'user',
+              'content': [
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': 'call_s1',
+                  'content': [
+                    {'type': 'tool_reference', 'tool_name': 'mcp__beta'},
+                  ],
+                },
+              ],
+            },
+            {
+              'role': 'assistant',
+              'content': [
+                {
+                  'type': 'tool_use',
+                  'id': 'call_s2',
+                  'name': 'ToolSearch',
+                  'input': {'query': 'alpha'},
+                },
+              ],
+            },
+            {
+              'role': 'user',
+              'content': [
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': 'call_s2',
+                  'content': [
+                    {'type': 'tool_reference', 'tool_name': 'mcp__alpha'},
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      expect(
+        [for (final t in turn3.get('tools').array) t.get('name').string],
+        ['Bash', 'ToolSearch', 'mcp__beta', 'mcp__alpha'],
+      );
+      for (final t in turn3.get('tools').array) {
+        expect(t.get('defer_loading').exists, isFalse);
+        expect(t.get('cache_control').exists, isFalse);
+      }
+    });
+
+    test(
+      'activates deferred tools from historical tool_use and tool_choice',
+      () {
+        final out = convert(
+          jsonEncode({
+            'model': 'gpt-5',
+            'tools': [
+              tool('Bash'),
+              tool('mcp__used', deferred: true),
+              tool('mcp__forced', deferred: true),
+              tool('mcp__unused', deferred: true),
+            ],
+            'tool_choice': {'type': 'tool', 'name': 'mcp__forced'},
+            'messages': [
+              {'role': 'user', 'content': 'run'},
+              {
+                'role': 'assistant',
+                'content': [
+                  {
+                    'type': 'tool_use',
+                    'id': 'u1',
+                    'name': 'mcp__used',
+                    'input': {},
+                  },
+                ],
+              },
+              {
+                'role': 'user',
+                'content': [
+                  {
+                    'type': 'tool_result',
+                    'tool_use_id': 'u1',
+                    'content': 'done',
+                  },
+                ],
+              },
+            ],
+          }),
+        );
+        expect(
+          [for (final t in out.get('tools').array) t.get('name').string],
+          ['Bash', 'mcp__used', 'mcp__forced'],
+        );
+        expect(out.get('tool_choice.type').string, 'function');
+        expect(out.get('tool_choice.name').string, 'mcp__forced');
+      },
+    );
+
+    test('shortens >64-char deferred tool names consistently across declaration, '
+        'tool_reference text, and reverse map', () {
+      const longOne =
+          'mcp__very_long_server_one_name_exceeding_sixty_four_characters__search';
+      const longTwo =
+          'mcp__very_long_server_two_name_exceeding_sixty_four_characters__search';
+      final requestObj = {
+        'model': 'gpt-5',
+        'tools': [
+          tool('ToolSearch'),
+          tool(longOne, deferred: true),
+          tool(longTwo, deferred: true),
+        ],
+        'messages': [
+          {'role': 'user', 'content': 'load second search'},
+          {
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 's1',
+                'name': 'ToolSearch',
+                'input': {'query': 'two'},
+              },
+            ],
+          },
+          {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 's1',
+                'content': [
+                  {'type': 'tool_reference', 'tool_name': longTwo},
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      final out = convert(jsonEncode(requestObj));
+      final emittedNames = [
+        for (final t in out.get('tools').array) t.get('name').string,
+      ];
+      expect(emittedNames, hasLength(2));
+      expect(emittedNames.first, 'ToolSearch');
+      final shortTwo = emittedNames[1];
+      expect(shortTwo.length, lessThanOrEqualTo(64));
+      expect(shortTwo, isNot(longTwo));
+      final output = inputs(out)
+          .firstWhere((i) => i.get('type').string == 'function_call_output');
+      expect(output.get('output.0.text').string, 'Tool loaded: $shortTwo');
+
+      final reverse = buildReverseToolNameMap(JsonValue(requestObj));
+      expect(reverse[shortTwo], longTwo);
+    });
+
+    test(
+      'preserves text, tool_reference, and image together in tool_result and '
+      'handles single-object tool_reference',
+      () {
+        final out = convert(
+          jsonEncode({
+            'model': 'gpt-5',
+            'tools': [tool('ToolSearch'), tool('mcp__a', deferred: true)],
+            'messages': [
+              {'role': 'user', 'content': 'search'},
+              {
+                'role': 'assistant',
+                'content': [
+                  {
+                    'type': 'tool_use',
+                    'id': 's1',
+                    'name': 'ToolSearch',
+                    'input': {},
+                  },
+                  {
+                    'type': 'tool_use',
+                    'id': 's2',
+                    'name': 'ToolSearch',
+                    'input': {},
+                  },
+                ],
+              },
+              {
+                'role': 'user',
+                'content': [
+                  {
+                    'type': 'tool_result',
+                    'tool_use_id': 's1',
+                    'content': [
+                      {'type': 'text', 'text': 'Found 1 tool'},
+                      {'type': 'tool_reference', 'tool_name': 'mcp__a'},
+                      {
+                        'type': 'image',
+                        'source': {
+                          'type': 'base64',
+                          'media_type': 'image/png',
+                          'data': 'aW1hZ2U=',
+                        },
+                      },
+                    ],
+                  },
+                  {
+                    'type': 'tool_result',
+                    'tool_use_id': 's2',
+                    'content': {
+                      'type': 'tool_reference',
+                      'tool_name': 'mcp__a',
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+        );
+        final outputs = [
+          for (final i in inputs(out))
+            if (i.get('type').string == 'function_call_output') i,
+        ];
+        expect(outputs, hasLength(2));
+        final mixed = outputs[0].get('output').array;
+        expect(mixed, hasLength(3));
+        expect(mixed[0].get('text').string, 'Found 1 tool');
+        expect(mixed[1].get('type').string, 'input_text');
+        expect(mixed[1].get('text').string, 'Tool loaded: mcp__a');
+        expect(mixed[2].get('type').string, 'input_image');
+        expect(outputs[1].get('output').string, 'Tool loaded: mcp__a');
+      },
+    );
+
+    test('keeps all deferred tools when request has no eager tools and omits '
+        'tools/tool_choice when only placeholder exists', () {
+      final allDeferred = convert(
+        jsonEncode({
+          'model': 'gpt-5',
+          'tools': [
+            tool('mcp__a', deferred: true),
+            tool('mcp__b', deferred: true),
+          ],
+          'tool_choice': {'type': 'any'},
+          'messages': [
+            {'role': 'user', 'content': 'go'},
+          ],
+        }),
+      );
+      expect(
+        [for (final t in allDeferred.get('tools').array) t.get('name').string],
+        ['mcp__a', 'mcp__b'],
+      );
+      expect(allDeferred.get('tool_choice').string, 'required');
+
+      final onlyPlaceholder = convert(
+        jsonEncode({
+          'model': 'gpt-5',
+          'tools': [tool('DeferredToolPlaceholder')],
+          'tool_choice': {'type': 'any'},
+          'messages': [
+            {'role': 'user', 'content': 'go'},
+          ],
+        }),
+      );
+      expect(onlyPlaceholder.get('tools').exists, isFalse);
+      expect(onlyPlaceholder.get('tool_choice').exists, isFalse);
+    });
+  });
 }

@@ -890,4 +890,263 @@ void main() {
     expect(params.get('properties.enabled_flag.enum.0').type, JsonType.truthy);
     expect(params.get('properties.enabled_flag.enum.1').type, JsonType.falsy);
   });
+
+  group('defer_loading and tool_reference', () {
+    Map<String, Object?> tool(
+      String name, {
+      bool deferred = false,
+      bool cacheControl = false,
+    }) => {
+      'name': name,
+      'description': 'Tool $name',
+      'input_schema': {
+        'type': 'object',
+        'properties': {
+          'q': {'type': 'string'},
+        },
+      },
+      if (deferred) 'defer_loading': true,
+      if (cacheControl) 'cache_control': {'type': 'ephemeral'},
+    };
+
+    List<String> toolNames(JsonValue out) => [
+      for (final t in out.get('tools').array) t.get('function.name').string,
+    ];
+
+    test('first turn omits deferred tools and placeholder without leaking '
+        'defer_loading or cache_control', () {
+      final out = convert(
+        jsonEncode({
+          'model': 'gpt-5',
+          'tools': [
+            tool('DeferredToolPlaceholder'),
+            tool('Bash', cacheControl: true),
+            tool('ToolSearch'),
+            tool('mcp__alpha', deferred: true),
+            tool('mcp__beta', deferred: true),
+          ],
+          'messages': [
+            {'role': 'user', 'content': 'hello'},
+          ],
+        }),
+      );
+      expect(toolNames(out), ['Bash', 'ToolSearch']);
+      for (final t in out.get('tools').array) {
+        expect(t.get('defer_loading').exists, isFalse);
+        expect(t.get('cache_control').exists, isFalse);
+        expect(t.get('function.defer_loading').exists, isFalse);
+        expect(t.get('function.cache_control').exists, isFalse);
+      }
+    });
+
+    test('activates referenced deferred tools in activation order and formats '
+        'tool_reference cleanly', () {
+      final tools = [
+        tool('Bash'),
+        tool('ToolSearch'),
+        tool('mcp__alpha', deferred: true),
+        tool('mcp__beta', deferred: true),
+        tool('mcp__gamma', deferred: true),
+      ];
+      final out = convert(
+        jsonEncode({
+          'model': 'gpt-5',
+          'tools': tools,
+          'messages': [
+            {'role': 'user', 'content': 'find tools'},
+            {
+              'role': 'assistant',
+              'content': [
+                {
+                  'type': 'tool_use',
+                  'id': 's1',
+                  'name': 'ToolSearch',
+                  'input': {'query': 'beta'},
+                },
+              ],
+            },
+            {
+              'role': 'user',
+              'content': [
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': 's1',
+                  'content': [
+                    {'type': 'tool_reference', 'tool_name': 'mcp__beta'},
+                  ],
+                },
+              ],
+            },
+            {
+              'role': 'assistant',
+              'content': [
+                {
+                  'type': 'tool_use',
+                  'id': 's2',
+                  'name': 'ToolSearch',
+                  'input': {'query': 'alpha'},
+                },
+              ],
+            },
+            {
+              'role': 'user',
+              'content': [
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': 's2',
+                  'content': [
+                    {'type': 'tool_reference', 'tool_name': 'mcp__alpha'},
+                  ],
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      expect(toolNames(out), ['Bash', 'ToolSearch', 'mcp__beta', 'mcp__alpha']);
+      final toolMessages = [
+        for (final m in out.get('messages').array)
+          if (m.get('role').string == 'tool') m,
+      ];
+      expect(toolMessages[0].get('content').string, 'Tool loaded: mcp__beta');
+      expect(toolMessages[1].get('content').string, 'Tool loaded: mcp__alpha');
+    });
+
+    test('activates deferred tools from tool_use and tool_choice', () {
+      final out = convert(
+        jsonEncode({
+          'model': 'gpt-5',
+          'tools': [
+            tool('Bash'),
+            tool('mcp__used', deferred: true),
+            tool('mcp__forced', deferred: true),
+            tool('mcp__unused', deferred: true),
+          ],
+          'tool_choice': {'type': 'tool', 'name': 'mcp__forced'},
+          'messages': [
+            {'role': 'user', 'content': 'run'},
+            {
+              'role': 'assistant',
+              'content': [
+                {
+                  'type': 'tool_use',
+                  'id': 'u1',
+                  'name': 'mcp__used',
+                  'input': {},
+                },
+              ],
+            },
+            {
+              'role': 'user',
+              'content': [
+                {'type': 'tool_result', 'tool_use_id': 'u1', 'content': 'ok'},
+              ],
+            },
+          ],
+        }),
+      );
+      expect(toolNames(out), ['Bash', 'mcp__used', 'mcp__forced']);
+      expect(out.get('tool_choice.function.name').string, 'mcp__forced');
+    });
+
+    test(
+      'preserves text, tool_reference, and relayed image in same tool_result',
+      () {
+        final out = convert(
+          jsonEncode({
+            'model': 'gpt-5',
+            'tools': [tool('ToolSearch'), tool('mcp__a', deferred: true)],
+            'messages': [
+              {
+                'role': 'assistant',
+                'content': [
+                  {
+                    'type': 'tool_use',
+                    'id': 's1',
+                    'name': 'ToolSearch',
+                    'input': {},
+                  },
+                  {
+                    'type': 'tool_use',
+                    'id': 's2',
+                    'name': 'ToolSearch',
+                    'input': {},
+                  },
+                ],
+              },
+              {
+                'role': 'user',
+                'content': [
+                  {
+                    'type': 'tool_result',
+                    'tool_use_id': 's1',
+                    'content': [
+                      {'type': 'text', 'text': 'Loaded:'},
+                      {'type': 'tool_reference', 'tool_name': 'mcp__a'},
+                      {
+                        'type': 'image',
+                        'source': {
+                          'type': 'base64',
+                          'media_type': 'image/png',
+                          'data': 'aW1hZ2U=',
+                        },
+                      },
+                    ],
+                  },
+                  {
+                    'type': 'tool_result',
+                    'tool_use_id': 's2',
+                    'content': {
+                      'type': 'tool_reference',
+                      'tool_name': 'mcp__a',
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+        );
+        final messages = out.get('messages').array;
+        expect(roles(out), ['assistant', 'tool', 'tool', 'user']);
+        expect(
+          messages[1].get('content').string,
+          'Loaded:\n\nTool loaded: mcp__a',
+        );
+        expect(messages[2].get('content').string, 'Tool loaded: mcp__a');
+        expect(messages[3].get('content.1.type').string, 'image_url');
+      },
+    );
+
+    test('keeps all deferred tools when request has no eager tools and omits '
+        'tools/tool_choice when only placeholder exists', () {
+      final allDeferred = convert(
+        jsonEncode({
+          'model': 'gpt-5',
+          'tools': [
+            tool('mcp__a', deferred: true),
+            tool('mcp__b', deferred: true),
+          ],
+          'tool_choice': {'type': 'any'},
+          'messages': [
+            {'role': 'user', 'content': 'go'},
+          ],
+        }),
+      );
+      expect(toolNames(allDeferred), ['mcp__a', 'mcp__b']);
+      expect(allDeferred.get('tool_choice').string, 'required');
+
+      final onlyPlaceholder = convert(
+        jsonEncode({
+          'model': 'gpt-5',
+          'tools': [tool('DeferredToolPlaceholder')],
+          'tool_choice': {'type': 'any'},
+          'messages': [
+            {'role': 'user', 'content': 'go'},
+          ],
+        }),
+      );
+      expect(onlyPlaceholder.get('tools').exists, isFalse);
+      expect(onlyPlaceholder.get('tool_choice').exists, isFalse);
+    });
+  });
 }

@@ -2634,4 +2634,439 @@ void main() {
       );
     });
   });
+
+  group('defer_loading and tool_reference end-to-end', () {
+    const longDeferredOne =
+        'mcp__very_long_server_one_name_exceeding_sixty_four_characters__search';
+    const longDeferredTwo =
+        'mcp__very_long_server_two_name_exceeding_sixty_four_characters__search';
+
+    List<Map<String, Object?>> deferredToolSet() => [
+      {
+        'name': 'DeferredToolPlaceholder',
+        'input_schema': {'type': 'object'},
+      },
+      {
+        'name': 'ToolSearch',
+        'description': 'Search deferred tools',
+        'input_schema': {
+          'type': 'object',
+          'properties': {
+            'query': {'type': 'string'},
+          },
+        },
+      },
+      {
+        'name': longDeferredOne,
+        'description': 'First deferred tool',
+        'defer_loading': true,
+        'input_schema': {
+          'type': 'object',
+          'properties': {
+            'q': {'type': 'string'},
+          },
+        },
+      },
+      {
+        'name': longDeferredTwo,
+        'description': 'Second deferred tool',
+        'defer_loading': true,
+        'input_schema': {
+          'type': 'object',
+          'properties': {
+            'q': {'type': 'string'},
+          },
+        },
+      },
+    ];
+
+    test('Responses omits inactive deferred tools on turn 1, activates via '
+        'tool_reference on turn 2, and reverse-maps >64-char tool calls', () async {
+      provider = provider.copyWith(protocol: ProviderProtocol.openaiResponses);
+      upstream.reply = (_) => (
+        200,
+        [
+          'data: {"type":"response.created","response":{"id":"resp_1","model":"gpt-5"}}',
+          'data: {"type":"response.output_item.added","item":{"type":"function_call","call_id":"call_s1","name":"ToolSearch"},"output_index":0}',
+          'data: {"type":"response.function_call_arguments.delta","delta":"{\\"query\\":\\"two\\"}","output_index":0}',
+          'data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_s1","name":"ToolSearch","arguments":"{\\"query\\":\\"two\\"}"},"output_index":0}',
+          'data: {"type":"response.completed","response":{"usage":{"input_tokens":5,"output_tokens":4}}}',
+        ],
+      );
+
+      final turn1 = await post(
+        await messages(),
+        {
+          'model': 'gpt-5(low)',
+          'stream': true,
+          'tools': deferredToolSet(),
+          'messages': [
+            {'role': 'user', 'content': 'use second tool'},
+          ],
+        },
+        headers: {'authorization': 'Bearer tok'},
+      );
+      expect(turn1.status, 200);
+      final sent1 = upstream.requests.single.body! as Map;
+      final tools1 = (sent1['tools'] as List).cast<Map>();
+      expect([for (final t in tools1) t['name']], ['ToolSearch']);
+
+      // Turn 2: ToolSearch returned tool_reference for longDeferredTwo;
+      // upstream calls the shortened name and proxy restores longDeferredTwo.
+      upstream.reply = (body) {
+        final sentTools = ((body! as Map)['tools'] as List).cast<Map>();
+        final shortName = sentTools[1]['name'] as String;
+        return (
+          200,
+          [
+            'data: {"type":"response.created","response":{"id":"resp_2","model":"gpt-5"}}',
+            'data: ${jsonEncode({
+              'type': 'response.output_item.added',
+              'item': {'type': 'function_call', 'call_id': 'call_d2', 'name': shortName},
+              'output_index': 0,
+            })}',
+            'data: {"type":"response.function_call_arguments.delta","delta":"{\\"q\\":\\"ok\\"}","output_index":0}',
+            'data: ${jsonEncode({
+              'type': 'response.output_item.done',
+              'item': {'type': 'function_call', 'call_id': 'call_d2', 'name': shortName, 'arguments': '{"q":"ok"}'},
+              'output_index': 0,
+            })}',
+            'data: {"type":"response.completed","response":{"usage":{"input_tokens":8,"output_tokens":4}}}',
+          ],
+        );
+      };
+
+      final turn2 = await post(
+        await messages(),
+        {
+          'model': 'gpt-5(low)',
+          'stream': true,
+          'tools': deferredToolSet(),
+          'messages': [
+            {'role': 'user', 'content': 'use second tool'},
+            {
+              'role': 'assistant',
+              'content': [
+                {
+                  'type': 'tool_use',
+                  'id': 'call_s1',
+                  'name': 'ToolSearch',
+                  'input': {'query': 'two'},
+                },
+              ],
+            },
+            {
+              'role': 'user',
+              'content': [
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': 'call_s1',
+                  'content': [
+                    {'type': 'tool_reference', 'tool_name': longDeferredTwo},
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        headers: {'authorization': 'Bearer tok'},
+      );
+      expect(turn2.status, 200);
+      final sent2 = upstream.requests.last.body! as Map;
+      final tools2 = (sent2['tools'] as List).cast<Map>();
+      expect(tools2, hasLength(2));
+      expect(tools2[0]['name'], 'ToolSearch');
+      final shortTwo = tools2[1]['name'] as String;
+      expect(shortTwo.length, lessThanOrEqualTo(64));
+      expect(shortTwo, isNot(longDeferredTwo));
+      final callOut = (sent2['input'] as List).cast<Map>().firstWhere(
+        (i) => i['type'] == 'function_call_output',
+      );
+      expect(callOut['output'], [
+        {'type': 'input_text', 'text': 'Tool loaded: $shortTwo'},
+      ]);
+
+      final starts = [
+        for (final e in turn2.data)
+          if (e['type'] == 'content_block_start') e['content_block']! as Map,
+      ];
+      expect(starts.single['name'], longDeferredTwo);
+    });
+
+    test('OpenAI Chat omits inactive deferred tools and translates '
+        'tool_reference cleanly across turns', () async {
+      upstream.reply = (_) => (
+        200,
+        [
+          jsonEncode({
+            'id': 'c1',
+            'model': 'gpt-5',
+            'choices': [
+              {
+                'index': 0,
+                'message': {'role': 'assistant', 'content': 'ok'},
+                'finish_reason': 'stop',
+              },
+            ],
+            'usage': {'prompt_tokens': 5, 'completion_tokens': 2},
+          }),
+        ],
+      );
+
+      final turn1 = await post(
+        await messages(),
+        {
+          'model': 'gpt-5',
+          'stream': false,
+          'tools': deferredToolSet(),
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+          ],
+        },
+        headers: {'authorization': 'Bearer tok'},
+      );
+      expect(turn1.status, 200);
+      final tools1 = ((upstream.requests.single.body! as Map)['tools'] as List)
+          .cast<Map>();
+      expect(
+        [for (final t in tools1) (t['function'] as Map)['name']],
+        ['ToolSearch'],
+      );
+
+      final turn2 = await post(
+        await messages(),
+        {
+          'model': 'gpt-5',
+          'stream': false,
+          'tools': deferredToolSet(),
+          'messages': [
+            {'role': 'user', 'content': 'hi'},
+            {
+              'role': 'assistant',
+              'content': [
+                {
+                  'type': 'tool_use',
+                  'id': 's1',
+                  'name': 'ToolSearch',
+                  'input': {},
+                },
+              ],
+            },
+            {
+              'role': 'user',
+              'content': [
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': 's1',
+                  'content': [
+                    {'type': 'tool_reference', 'tool_name': longDeferredTwo},
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        headers: {'authorization': 'Bearer tok'},
+      );
+      expect(turn2.status, 200);
+      final sent2 = upstream.requests.last.body! as Map;
+      final tools2 = (sent2['tools'] as List).cast<Map>();
+      expect(
+        [for (final t in tools2) (t['function'] as Map)['name']],
+        ['ToolSearch', longDeferredTwo],
+      );
+      final toolMsg = (sent2['messages'] as List).cast<Map>().firstWhere(
+        (m) => m['role'] == 'tool',
+      );
+      expect(toolMsg['content'], 'Tool loaded: $longDeferredTwo');
+    });
+
+    test(
+      'Gemini omits inactive deferred tools, activates via tool_reference, '
+      'and reverse-maps >64-char tool calls back to original Claude name',
+      () async {
+        provider = provider.copyWith(
+          protocol: ProviderProtocol.gemini,
+          baseUrl: '${Uri.parse(upstream.base).origin}/v1beta',
+          models: const [ProviderModel(id: 'gemini-3-pro')],
+        );
+        upstream.reply = (body) {
+          final decls =
+              ((((body! as Map)['tools'] as List).first
+                      as Map)['functionDeclarations']
+                  as List);
+          final calledName = (decls.last as Map)['name'] as String;
+          return (
+            200,
+            [
+              'data: ${jsonEncode({
+                'candidates': [
+                  {
+                    'content': {
+                      'parts': [
+                        {
+                          'functionCall': {
+                            'name': calledName,
+                            'id': 'fc_d2',
+                            'args': {'q': 'hello'},
+                          },
+                        },
+                      ],
+                    },
+                    'finishReason': 'STOP',
+                  },
+                ],
+              })}',
+            ],
+          );
+        };
+
+        final turn1 = await post(
+          await messages(),
+          {
+            'model': 'gemini-3-pro',
+            'stream': false,
+            'tools': deferredToolSet(),
+            'messages': [
+              {'role': 'user', 'content': 'find'},
+            ],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        expect(turn1.status, 200);
+        final decls1 =
+            ((((upstream.requests.single.body! as Map)['tools'] as List).first
+                    as Map)['functionDeclarations']
+                as List);
+        expect([for (final d in decls1) (d as Map)['name']], ['ToolSearch']);
+
+        final turn2 = await post(
+          await messages(),
+          {
+            'model': 'gemini-3-pro',
+            'stream': false,
+            'tools': deferredToolSet(),
+            'messages': [
+              {'role': 'user', 'content': 'find'},
+              {
+                'role': 'assistant',
+                'content': [
+                  {
+                    'type': 'tool_use',
+                    'id': 'fc_s1',
+                    'name': 'ToolSearch',
+                    'input': {'query': 'two'},
+                  },
+                ],
+              },
+              {
+                'role': 'user',
+                'content': [
+                  {
+                    'type': 'tool_result',
+                    'tool_use_id': 'fc_s1',
+                    'content': [
+                      {'type': 'tool_reference', 'tool_name': longDeferredTwo},
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          headers: {'authorization': 'Bearer tok'},
+        );
+        expect(turn2.status, 200);
+        final sent2 = upstream.requests.last.body! as Map;
+        final decls2 =
+            (((sent2['tools'] as List).first as Map)['functionDeclarations']
+                as List);
+        expect(decls2, hasLength(2));
+        final shortTwo = (decls2[1] as Map)['name'] as String;
+        expect(shortTwo.length, lessThanOrEqualTo(64));
+        expect(shortTwo, isNot(longDeferredTwo));
+        final contents2 = sent2['contents'] as List;
+        final fnResp =
+            (((contents2[2] as Map)['parts'] as List).single
+                    as Map)['functionResponse']
+                as Map;
+        expect(fnResp['response'], {'output': 'Tool loaded: $shortTwo'});
+
+        final reply = jsonDecode(turn2.text) as Map;
+        final block = (reply['content'] as List).single as Map;
+        expect(block['type'], 'tool_use');
+        expect(block['name'], longDeferredTwo);
+      },
+    );
+
+    test('count_tokens excludes inactive deferred tools from estimate and '
+        'includes them once activated', () async {
+      final hugeSchema = {
+        'type': 'object',
+        'properties': {
+          for (var i = 0; i < 40; i++)
+            'param_$i': {
+              'type': 'string',
+              'description': 'Detailed parameter documentation number $i ' * 4,
+            },
+        },
+      };
+      final tools = [
+        {
+          'name': 'ToolSearch',
+          'description': 'Search tools',
+          'input_schema': {'type': 'object'},
+        },
+        {
+          'name': 'mcp__huge_deferred',
+          'description': 'Huge deferred tool',
+          'defer_loading': true,
+          'input_schema': hugeSchema,
+        },
+      ];
+
+      final inactiveRes = await post(
+        await messages('/count_tokens'),
+        {
+          'model': 'gpt-5',
+          'tools': tools,
+          'messages': [
+            {'role': 'user', 'content': 'hello'},
+          ],
+        },
+        headers: {'authorization': 'Bearer tok'},
+      );
+      final activeRes = await post(
+        await messages('/count_tokens'),
+        {
+          'model': 'gpt-5',
+          'tools': tools,
+          'messages': [
+            {'role': 'user', 'content': 'hello'},
+            {
+              'role': 'user',
+              'content': [
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': 's1',
+                  'content': [
+                    {
+                      'type': 'tool_reference',
+                      'tool_name': 'mcp__huge_deferred',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+        headers: {'authorization': 'Bearer tok'},
+      );
+
+      final inactiveTokens =
+          (jsonDecode(inactiveRes.text) as Map)['input_tokens'] as int;
+      final activeTokens =
+          (jsonDecode(activeRes.text) as Map)['input_tokens'] as int;
+      expect(activeTokens - inactiveTokens, greaterThan(500));
+    });
+  });
 }

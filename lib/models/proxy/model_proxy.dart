@@ -25,8 +25,9 @@ import 'prompt_cache_key.dart';
 import 'translate/antigravity_request.dart';
 import 'translate/antigravity_response.dart';
 import 'translate/antigravity_signature.dart';
-import 'translate/common.dart' show sseEvent;
+import 'translate/common.dart' show selectActiveClaudeTools, sseEvent;
 import 'translate/gemini_request.dart';
+import 'translate/json_value.dart';
 import 'translate/openai_chat_request.dart';
 import 'translate/openai_chat_response.dart';
 import 'translate/responses_request.dart';
@@ -1973,6 +1974,7 @@ class ModelProxy {
       return null;
     }
     final displayModel = '${body['model'] ?? modelId}';
+    final reverseToolNames = buildAntigravityReverseToolNameMap(body);
     final session = sessionOverride ?? sessionId(body, header: sessionHeader);
     final cacheKey = sessionOverride != null
         ? promptCacheKeyOf(sessionOverride)
@@ -2150,6 +2152,7 @@ class ModelProxy {
           upstream: upstream,
           displayModel: displayModel,
           stream: stream,
+          reverseToolNames: reverseToolNames,
           meter: meter,
         );
       }
@@ -2172,6 +2175,7 @@ class ModelProxy {
     final translator = AntigravityResponseTranslator(
       model: opened.displayModel,
       store: _signatures,
+      reverseToolNames: opened.reverseToolNames,
     );
     if (!opened.stream) {
       await for (final line in lines) {
@@ -2232,6 +2236,7 @@ class ModelProxy {
       return null;
     }
     final displayModel = '${body!['model'] ?? modelId}';
+    final reverseToolNames = buildAntigravityReverseToolNameMap(body);
     final client = await _upstream();
     final key = await _awaitWhileClient(_key(provider.id));
     final expectsSse =
@@ -2313,6 +2318,7 @@ class ModelProxy {
       displayModel: displayModel,
       stream: stream,
       expectsSse: expectsSse,
+      reverseToolNames: reverseToolNames,
       meter: meter,
       probe: probe,
     );
@@ -2331,6 +2337,7 @@ class ModelProxy {
     final translator = AntigravityResponseTranslator(
       model: opened.displayModel,
       store: _signatures,
+      reverseToolNames: opened.reverseToolNames,
       errorFallback: '${provider.name} failed',
     );
     final contentType = answer.headers.contentType?.mimeType.toLowerCase();
@@ -3172,6 +3179,7 @@ final class _OpenedAntigravity extends _OpenedUpstream {
     required this.upstream,
     required this.displayModel,
     required this.stream,
+    required this.reverseToolNames,
     required this.meter,
   });
 
@@ -3179,6 +3187,7 @@ final class _OpenedAntigravity extends _OpenedUpstream {
   final HttpClientResponse upstream;
   final String displayModel;
   final bool stream;
+  final Map<String, String> reverseToolNames;
   final UsageMeter? meter;
 }
 
@@ -3189,6 +3198,7 @@ final class _OpenedGemini extends _OpenedUpstream {
     required this.displayModel,
     required this.stream,
     required this.expectsSse,
+    required this.reverseToolNames,
     required this.meter,
     required this.probe,
   });
@@ -3198,6 +3208,7 @@ final class _OpenedGemini extends _OpenedUpstream {
   final String displayModel;
   final bool stream;
   final bool expectsSse;
+  final Map<String, String> reverseToolNames;
   final UsageMeter? meter;
   final _Probe? probe;
 }
@@ -3299,9 +3310,22 @@ class _ClientGone implements Exception {
 
 /// About how many tokens [request]'s input comes to, as no upstream counts
 /// them: as the usage counts a request's context ([analyzeRequest]), an
-/// image or a document as one, not its base64 as text.
-int estimateInputTokens(Map<String, Object?> request) =>
-    analyzeRequest(request, (_) => null).context?.total ?? 0;
+/// image or a document as one, not its base64 as text, and excluding inactive
+/// `defer_loading` tools not sent upstream.
+int estimateInputTokens(Map<String, Object?> request) {
+  final rawTools = request['tools'];
+  if (rawTools is List) {
+    final active = selectActiveClaudeTools(JsonValue(request));
+    if (active.length != rawTools.length) {
+      final filtered = <String, Object?>{
+        ...request,
+        'tools': [for (final tool in active) tool.value],
+      };
+      return analyzeRequest(filtered, (_) => null).context?.total ?? 0;
+    }
+  }
+  return analyzeRequest(request, (_) => null).context?.total ?? 0;
+}
 
 /// The header Claude Code names its session in on every request: what
 /// [sessionId] falls back on.

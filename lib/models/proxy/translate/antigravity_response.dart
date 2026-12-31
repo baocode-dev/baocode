@@ -19,12 +19,17 @@ class AntigravityResponseTranslator {
   AntigravityResponseTranslator({
     required this.model,
     this.store,
+    this.reverseToolNames = const {},
     this.errorFallback = 'Antigravity failed',
   });
 
   /// The model the reply is told to be of: the one Claude Code asked.
   final String model;
   final SignatureStore? store;
+
+  /// Reverse lookup from Google-safe/shortened function names back to the
+  /// original Claude tool names declared on the request.
+  final Map<String, String> reverseToolNames;
 
   /// Fallback message when an upstream error payload has no `message`.
   final String errorFallback;
@@ -380,6 +385,19 @@ class AntigravityResponseTranslator {
     'delta': delta,
   };
 
+  String _toolUseName(String name) {
+    var stripped = name;
+    for (final separator in const [':', '.']) {
+      final prefix = 'default_api$separator';
+      if (stripped.startsWith(prefix) && stripped.length > prefix.length) {
+        stripped = stripped.substring(prefix.length);
+        break;
+      }
+    }
+    if (reverseToolNames[stripped] case final original?) return original;
+    return antigravityToolOfCall(stripped);
+  }
+
   List<Map<String, Object?>> _call(
     String name,
     Object? args, {
@@ -398,7 +416,7 @@ class AntigravityResponseTranslator {
         'content_block': {
           'type': 'tool_use',
           'id': callId,
-          'name': antigravityToolOfCall(name),
+          'name': _toolUseName(name),
           'input': <String, Object?>{},
         },
       },

@@ -161,6 +161,11 @@ Map<String, Object?> convertClaudeRequestToOpenAI(
               if (_convertClaudeContentPart(part) case final item?) {
                 contentItems.add(item);
               }
+            case 'tool_reference':
+              contentItems.add({
+                'type': 'text',
+                'text': formatToolReferenceText(part),
+              });
             case 'tool_use':
               // Only an assistant's.
               if (role == 'assistant') {
@@ -268,10 +273,10 @@ Map<String, Object?> convertClaudeRequestToOpenAI(
   }
 
   // Anthropic's tools as OpenAI's functions.
-  final tools = root.get('tools');
-  if (tools.isArray) {
+  final activeTools = selectActiveClaudeTools(root);
+  if (activeTools.isNotEmpty) {
     final items = <Map<String, Object?>>[
-      for (final tool in tools.array)
+      for (final tool in activeTools)
         {
           'type': 'function',
           'function': {
@@ -292,7 +297,7 @@ Map<String, Object?> convertClaudeRequestToOpenAI(
   }
 
   final toolChoice = root.get('tool_choice');
-  if (toolChoice.exists && !toolChoice.isNull) {
+  if (out.containsKey('tools') && toolChoice.exists && !toolChoice.isNull) {
     var choiceType = toolChoice.get('type').string;
     if (choiceType.isEmpty && toolChoice.isString) {
       choiceType = toolChoice.string;
@@ -465,6 +470,8 @@ const _toolResultFileRelayNotice =
         parts.add(item.string);
       } else if (item.isObject && type == 'text') {
         parts.add(item.get('text').string);
+      } else if (item.isObject && type == 'tool_reference') {
+        parts.add(formatToolReferenceText(item));
       } else if (item.isObject && (type == 'image' || type == 'document')) {
         // A file goes on with the images, not as its JSON text.
         if (_convertClaudeContentPart(item) case final image?) {
@@ -491,6 +498,9 @@ const _toolResultFileRelayNotice =
     return (joined, images);
   }
   if (content.isObject) {
+    if (isToolReferenceBlock(content)) {
+      return (formatToolReferenceText(content), const []);
+    }
     if (content.get('type').string == 'image') {
       if (_convertClaudeContentPart(content) case final image?) {
         return (toolResultImagePlaceholder, [image]);

@@ -424,4 +424,356 @@ void main() {
       });
     });
   });
+
+  group('defer_loading and tool_reference', () {
+    Map<String, Object?> tool(
+      String name, {
+      bool deferred = false,
+      bool cacheControl = false,
+    }) => {
+      'name': name,
+      'description': 'Tool $name',
+      'input_schema': {
+        'type': 'object',
+        'properties': {
+          'q': {'type': 'string'},
+        },
+      },
+      if (deferred) 'defer_loading': true,
+      if (cacheControl) 'cache_control': {'type': 'ephemeral'},
+    };
+
+    List<String> declNames(Map<String, Object?> out) {
+      final tools = out['tools'] as List?;
+      if (tools == null || tools.isEmpty) return const [];
+      final decls =
+          ((tools.first as Map)['functionDeclarations'] as List?) ?? const [];
+      return [for (final d in decls) '${(d as Map)['name']}'];
+    }
+
+    test('first turn omits deferred tools and placeholder, and never leaks '
+        'defer_loading or cache_control', () {
+      final out = convertClaudeRequestToGemini({
+        'messages': [
+          {'role': 'user', 'content': 'hello'},
+        ],
+        'tools': [
+          tool('DeferredToolPlaceholder'),
+          tool('Bash', cacheControl: true),
+          tool('ToolSearch'),
+          tool('mcp__alpha', deferred: true, cacheControl: true),
+          tool('mcp__beta', deferred: true),
+        ],
+      }, model: 'gemini-3-pro');
+      expect(declNames(out), ['Bash', 'ToolSearch']);
+      final decls =
+          ((out['tools'] as List).first as Map)['functionDeclarations'] as List;
+      for (final d in decls.cast<Map>()) {
+        expect(d.containsKey('defer_loading'), isFalse);
+        expect(d.containsKey('cache_control'), isFalse);
+      }
+    });
+
+    test('activates referenced deferred tools in first-seen order and formats '
+        'tool_reference in functionResponse', () {
+      final tools = [
+        tool('Bash'),
+        tool('ToolSearch'),
+        tool('mcp__alpha', deferred: true),
+        tool('mcp__beta', deferred: true),
+        tool('mcp__gamma', deferred: true),
+      ];
+      final out = convertClaudeRequestToGemini({
+        'tools': tools,
+        'messages': [
+          {'role': 'user', 'content': 'find beta then alpha'},
+          {
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 's1',
+                'name': 'ToolSearch',
+                'input': {'query': 'beta'},
+              },
+            ],
+          },
+          {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 's1',
+                'content': [
+                  {'type': 'tool_reference', 'tool_name': 'mcp__beta'},
+                ],
+              },
+            ],
+          },
+          {
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 's2',
+                'name': 'ToolSearch',
+                'input': {'query': 'alpha'},
+              },
+            ],
+          },
+          {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 's2',
+                'content': [
+                  {'type': 'tool_reference', 'tool_name': 'mcp__alpha'},
+                ],
+              },
+            ],
+          },
+        ],
+      }, model: 'gemini-3-pro');
+
+      expect(declNames(out), ['Bash', 'ToolSearch', 'mcp__beta', 'mcp__alpha']);
+      final contents = out['contents'] as List;
+      final resp1 =
+          (((contents[2] as Map)['parts'] as List).single
+                  as Map)['functionResponse']
+              as Map;
+      final resp2 =
+          (((contents[4] as Map)['parts'] as List).single
+                  as Map)['functionResponse']
+              as Map;
+      expect(resp1['response'], {'output': 'Tool loaded: mcp__beta'});
+      expect(resp2['response'], {'output': 'Tool loaded: mcp__alpha'});
+    });
+
+    test('activates deferred tools from tool_use and tool_choice', () {
+      final out = convertClaudeRequestToGemini({
+        'tools': [
+          tool('Bash'),
+          tool('mcp__used', deferred: true),
+          tool('mcp__forced', deferred: true),
+          tool('mcp__unused', deferred: true),
+        ],
+        'tool_choice': {'type': 'tool', 'name': 'mcp__forced'},
+        'messages': [
+          {'role': 'user', 'content': 'go'},
+          {
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'u1',
+                'name': 'mcp__used',
+                'input': {},
+              },
+            ],
+          },
+          {
+            'role': 'user',
+            'content': [
+              {'type': 'tool_result', 'tool_use_id': 'u1', 'content': 'ok'},
+            ],
+          },
+        ],
+      }, model: 'gemini-3-pro');
+
+      expect(declNames(out), ['Bash', 'mcp__used', 'mcp__forced']);
+      expect(out['toolConfig'], {
+        'functionCallingConfig': {
+          'mode': 'ANY',
+          'allowedFunctionNames': ['mcp__forced'],
+        },
+      });
+    });
+
+    test('shortens >64-char deferred tool names consistently across declaration, '
+        'tool_reference, and AntigravityResponseTranslator reverse mapping', () {
+      const longOne =
+          'mcp__very_long_server_one_name_exceeding_sixty_four_characters__search';
+      const longTwo =
+          'mcp__very_long_server_two_name_exceeding_sixty_four_characters__search';
+      final body = <String, Object?>{
+        'tools': [
+          tool('ToolSearch'),
+          tool(longOne, deferred: true),
+          tool(longTwo, deferred: true),
+        ],
+        'messages': [
+          {'role': 'user', 'content': 'load second'},
+          {
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 's1',
+                'name': 'ToolSearch',
+                'input': {'query': 'two'},
+              },
+            ],
+          },
+          {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 's1',
+                'content': [
+                  {'type': 'tool_reference', 'tool_name': longTwo},
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      final out = convertClaudeRequestToGemini(body, model: 'gemini-3-pro');
+      final names = declNames(out);
+      expect(names, hasLength(2));
+      expect(names.first, 'ToolSearch');
+      final shortTwo = names[1];
+      expect(shortTwo.length, lessThanOrEqualTo(64));
+      expect(shortTwo, isNot(longTwo));
+      final contents = out['contents'] as List;
+      final resp =
+          (((contents[2] as Map)['parts'] as List).single
+                  as Map)['functionResponse']
+              as Map;
+      expect(resp['response'], {'output': 'Tool loaded: $shortTwo'});
+
+      // Response translator restores the original >64-char tool name.
+      final translator = AntigravityResponseTranslator(
+        model: 'gemini-3-pro',
+        reverseToolNames: buildAntigravityReverseToolNameMap(body),
+      );
+      translator.convertJson({
+        'candidates': [
+          {
+            'content': {
+              'parts': [
+                {
+                  'functionCall': {
+                    'name': 'default_api:$shortTwo',
+                    'id': 'c1',
+                    'args': {'q': 'hello'},
+                  },
+                },
+              ],
+            },
+            'finishReason': 'STOP',
+          },
+        ],
+      });
+      translator.finish();
+      final msg = antigravityMessage(translator.events)!;
+      expect(((msg['content'] as List).single as Map)['name'], longTwo);
+    });
+
+    test(
+      'preserves text, tool_reference, and image in same tool_result without '
+      'breaking functionResponse pairing',
+      () {
+        final png = base64Encode([
+          0x89,
+          0x50,
+          0x4E,
+          0x47,
+          0x0D,
+          0x0A,
+          0x1A,
+          0x0A,
+        ]);
+        final out = convertClaudeRequestToGemini({
+          'tools': [tool('ToolSearch'), tool('mcp__a', deferred: true)],
+          'messages': [
+            {'role': 'user', 'content': 'go'},
+            {
+              'role': 'assistant',
+              'content': [
+                {
+                  'type': 'tool_use',
+                  'id': 's1',
+                  'name': 'ToolSearch',
+                  'input': {},
+                },
+                {
+                  'type': 'tool_use',
+                  'id': 's2',
+                  'name': 'ToolSearch',
+                  'input': {},
+                },
+              ],
+            },
+            {
+              'role': 'user',
+              'content': [
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': 's1',
+                  'content': [
+                    {'type': 'text', 'text': 'Found:'},
+                    {'type': 'tool_reference', 'tool_name': 'mcp__a'},
+                    {
+                      'type': 'image',
+                      'source': {
+                        'type': 'base64',
+                        'media_type': 'image/png',
+                        'data': png,
+                      },
+                    },
+                  ],
+                },
+                {
+                  'type': 'tool_result',
+                  'tool_use_id': 's2',
+                  'content': {'type': 'tool_reference', 'tool_name': 'mcp__a'},
+                },
+              ],
+            },
+          ],
+        }, model: 'gemini-3-pro');
+
+        final contents = out['contents'] as List;
+        expect(contents, hasLength(3));
+        final parts = (contents[2] as Map)['parts'] as List;
+        expect(parts, hasLength(3));
+        expect((parts[0] as Map)['functionResponse'], {
+          'name': 'ToolSearch',
+          'id': 's1',
+          'response': {'output': 'Found:\nTool loaded: mcp__a'},
+        });
+        expect((parts[1] as Map)['inlineData'], {
+          'mimeType': 'image/png',
+          'data': png,
+        });
+        expect((parts[2] as Map)['functionResponse'], {
+          'name': 'ToolSearch',
+          'id': 's2',
+          'response': {'output': 'Tool loaded: mcp__a'},
+        });
+      },
+    );
+
+    test(
+      'falls back to keeping all deferred tools when no eager tools exist',
+      () {
+        final out = convertClaudeRequestToGemini({
+          'tools': [
+            tool('mcp__a', deferred: true),
+            tool('mcp__b', deferred: true),
+          ],
+          'tool_choice': {'type': 'any'},
+          'messages': [
+            {'role': 'user', 'content': 'go'},
+          ],
+        }, model: 'gemini-3-pro');
+        expect(declNames(out), ['mcp__a', 'mcp__b']);
+        expect(out['toolConfig'], {
+          'functionCallingConfig': {'mode': 'ANY'},
+        });
+      },
+    );
+  });
 }

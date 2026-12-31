@@ -227,4 +227,203 @@ void main() {
       expect((plain.modelName, plain.hasSuffix), ('gpt-5', false));
     });
   });
+
+  group('deferred tool filtering & tool_reference helpers', () {
+    test('truncateUtf8Bytes respects UTF-8 character boundaries', () {
+      expect(truncateUtf8Bytes('abcdef', 4), 'abcd');
+      // 'a' (1 byte) + '中' (3 bytes) = 4 bytes.
+      expect(truncateUtf8Bytes('a中b', 4), 'a中');
+      expect(truncateUtf8Bytes('a中b', 3), 'a');
+      expect(truncateUtf8Bytes('a中b', 2), 'a');
+      expect(truncateUtf8Bytes('中', 2), '');
+    });
+
+    test('extractToolReferenceName supports string and nested shapes', () {
+      expect(
+        extractToolReferenceName(
+          JsonValue({'type': 'tool_reference', 'tool_name': 'CronList'}),
+        ),
+        'CronList',
+      );
+      expect(
+        extractToolReferenceName(
+          JsonValue({
+            'type': 'tool_reference',
+            'tool_name': {'name': 'NestedToolName'},
+          }),
+        ),
+        'NestedToolName',
+      );
+      expect(
+        extractToolReferenceName(
+          JsonValue({
+            'type': 'tool_reference',
+            'tool': {'name': 'WrappedTool'},
+          }),
+        ),
+        'WrappedTool',
+      );
+      expect(
+        extractToolReferenceName(
+          JsonValue({'type': 'tool_reference', 'name': 'FallbackName'}),
+        ),
+        'FallbackName',
+      );
+      expect(
+        extractToolReferenceName(JsonValue({'type': 'text', 'text': 'hi'})),
+        isNull,
+      );
+    });
+
+    test(
+      'formatToolReferenceText resolves mapped name and never returns empty',
+      () {
+        expect(
+          formatToolReferenceText(
+            JsonValue({'type': 'tool_reference', 'tool_name': 'mcp__long__a'}),
+            resolveName: (name) => name == 'mcp__long__a' ? 'mcp__a' : name,
+          ),
+          'Tool loaded: mcp__a',
+        );
+        expect(
+          formatToolReferenceText(JsonValue({'type': 'tool_reference'})),
+          'Tool loaded.',
+        );
+      },
+    );
+
+    test('collectActivatedDeferredToolNames preserves first-seen order across '
+        'tool_reference, tool_use, and tool_choice', () {
+      final req = JsonValue({
+        'messages': [
+          {
+            'role': 'assistant',
+            'content': [
+              {'type': 'tool_use', 'id': 'u1', 'name': 'ToolSearch'},
+            ],
+          },
+          {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 'u1',
+                'content': [
+                  {'type': 'tool_reference', 'tool_name': 'beta'},
+                  {
+                    'type': 'tool_reference',
+                    'tool_name': {'name': 'alpha'},
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            'role': 'assistant',
+            'content': [
+              {'type': 'tool_use', 'id': 'u2', 'name': 'beta'},
+              {'type': 'tool_use', 'id': 'u3', 'name': 'gamma'},
+            ],
+          },
+          {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 'u3',
+                'content': {'type': 'tool_reference', 'tool_name': 'delta'},
+              },
+            ],
+          },
+        ],
+        'tool_choice': {'type': 'tool', 'name': 'epsilon'},
+      });
+      expect(collectActivatedDeferredToolNames(req), [
+        'ToolSearch',
+        'beta',
+        'alpha',
+        'gamma',
+        'delta',
+        'epsilon',
+      ]);
+    });
+
+    test(
+      'selectActiveClaudeTools keeps eager prefix, appends activated deferred '
+      'in activation order, skips placeholder, and falls back if all deferred',
+      () {
+        final baseTools = [
+          {'name': 'DeferredToolPlaceholder'},
+          {'name': 'Bash'},
+          {'name': 'ToolSearch'},
+          {'name': 'alpha', 'defer_loading': true},
+          {'name': 'beta', 'defer_loading': true},
+          {'name': 'gamma', 'defer_loading': true},
+        ];
+
+        // Turn 1: only eager tools remain.
+        final turn1 = selectActiveClaudeTools(
+          JsonValue({'tools': baseTools, 'messages': []}),
+        );
+        expect(
+          [for (final t in turn1) t.get('name').string],
+          ['Bash', 'ToolSearch'],
+        );
+
+        // Turn 2: activate beta first, then alpha -> order is [eager..., beta, alpha].
+        final turn2 = selectActiveClaudeTools(
+          JsonValue({
+            'tools': baseTools,
+            'messages': [
+              {
+                'role': 'user',
+                'content': [
+                  {
+                    'type': 'tool_result',
+                    'tool_use_id': '1',
+                    'content': [
+                      {'type': 'tool_reference', 'tool_name': 'beta'},
+                    ],
+                  },
+                ],
+              },
+              {
+                'role': 'user',
+                'content': [
+                  {
+                    'type': 'tool_result',
+                    'tool_use_id': '2',
+                    'content': [
+                      {'type': 'tool_reference', 'tool_name': 'alpha'},
+                    ],
+                  },
+                ],
+              },
+            ],
+          }),
+        );
+        expect(
+          [for (final t in turn2) t.get('name').string],
+          ['Bash', 'ToolSearch', 'beta', 'alpha'],
+        );
+
+        // All-deferred fallback: keeps all non-placeholder deferred tools.
+        final allDeferred = selectActiveClaudeTools(
+          JsonValue({
+            'tools': [
+              {'name': 'DeferredToolPlaceholder'},
+              {'name': 'alpha', 'defer_loading': true},
+              {'name': 'beta', 'defer_loading': true},
+            ],
+            'tool_choice': {'type': 'any'},
+            'messages': [],
+          }),
+        );
+        expect(
+          [for (final t in allDeferred) t.get('name').string],
+          ['alpha', 'beta'],
+        );
+      },
+    );
+  });
 }

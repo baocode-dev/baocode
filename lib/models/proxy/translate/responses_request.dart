@@ -37,6 +37,8 @@ Map<String, Object?> convertClaudeRequestToResponses(
 }) {
   final root = JsonValue.of(request);
   final toolNameMap = buildShortToolNameMap(root);
+  String resolveToolName(String name) =>
+      toolNameMap[name] ?? shortenNameIfNeeded(name);
   final out = <String, Object?>{'model': model, 'input': <Object?>[]};
   final maxTokens = root.get('max_tokens');
   if (maxTokens.type == JsonType.number) {
@@ -173,9 +175,14 @@ Map<String, Object?> convertClaudeRequestToResponses(
               inputItems.add({
                 'type': 'function_call',
                 'call_id': shortenCallIdIfNeeded(id),
-                'name': toolNameMap[name] ?? shortenNameIfNeeded(name),
+                'name': resolveToolName(name),
                 'arguments': content.get('input').raw,
               });
+            case 'tool_reference':
+              flushReminders();
+              addText(
+                formatToolReferenceText(content, resolveName: resolveToolName),
+              );
             case 'tool_result':
               flushMessage();
               final output = <String, Object?>{
@@ -203,9 +210,22 @@ Map<String, Object?> convertClaudeRequestToResponses(
                         'type': 'input_text',
                         'text': part.get('text').string,
                       });
+                    case 'tool_reference':
+                      parts.add({
+                        'type': 'input_text',
+                        'text': formatToolReferenceText(
+                          part,
+                          resolveName: resolveToolName,
+                        ),
+                      });
                   }
                 }
                 output['output'] = parts.isNotEmpty ? parts : result.string;
+              } else if (isToolReferenceBlock(result)) {
+                output['output'] = formatToolReferenceText(
+                  result,
+                  resolveName: resolveToolName,
+                );
               } else {
                 output['output'] = result.string;
               }
@@ -224,11 +244,11 @@ Map<String, Object?> convertClaudeRequestToResponses(
   }
 
   // The tools, Claude's web search as the Responses API's own.
-  final tools = root.get('tools');
+  final activeTools = selectActiveClaudeTools(root);
   List<Map<String, Object?>>? toolItems;
-  if (tools.isArray) {
+  if (activeTools.isNotEmpty) {
     final webSearchNames = {
-      for (final tool in tools.array)
+      for (final tool in activeTools)
         if (isClaudeWebSearchToolType(tool.get('type').string))
           if (tool.get('name').string case final name when name.isNotEmpty)
             name,
@@ -239,7 +259,7 @@ Map<String, Object?> convertClaudeRequestToResponses(
       webSearchNames,
     );
     toolItems = [];
-    for (final tool in tools.array) {
+    for (final tool in activeTools) {
       if (isClaudeWebSearchToolType(tool.get('type').string)) {
         toolItems.add(_convertWebSearchTool(tool));
         continue;
@@ -253,7 +273,7 @@ Map<String, Object?> convertClaudeRequestToResponses(
       final nameValue = tool.get('name');
       if (nameValue.exists) {
         final original = nameValue.string;
-        final name = toolNameMap[original] ?? shortenNameIfNeeded(original);
+        final name = resolveToolName(original);
         if (!nameValue.isString || name != original) item['name'] = name;
       }
       item['parameters'] = jsonDecode(
@@ -437,38 +457,12 @@ Map<String, Object?> _convertWebSearchTool(JsonValue tool) {
 
 /// A tool's name within the Responses API's limit: an MCP tool keeps its
 /// own name after the server's.
-String shortenNameIfNeeded(String name) {
-  if (utf8.encode(name).length <= _nameLimit) return name;
-  if (name.startsWith('mcp__')) {
-    final index = name.lastIndexOf('__');
-    if (index > 0) {
-      return _truncateBytes('mcp__${name.substring(index + 2)}', _nameLimit);
-    }
-  }
-  return _truncateBytes(name, _nameLimit);
-}
+String shortenNameIfNeeded(String name) =>
+    shortenToolNameIfNeeded(name, maxBytes: _nameLimit);
 
 /// Short names for [names], unique within the request.
-Map<String, String> buildShortNameMap(List<String> names) {
-  final used = <String>{};
-  final map = <String, String>{};
-  String unique(String candidate) {
-    if (!used.contains(candidate)) return candidate;
-    for (var i = 1; ; i++) {
-      final suffix = '_$i';
-      final allowed = (_nameLimit - suffix.length).clamp(0, _nameLimit);
-      final name = _truncateBytes(candidate, allowed) + suffix;
-      if (!used.contains(name)) return name;
-    }
-  }
-
-  for (final name in names) {
-    final short = unique(shortenNameIfNeeded(name));
-    used.add(short);
-    map[name] = short;
-  }
-  return map;
-}
+Map<String, String> buildShortNameMap(List<String> names) =>
+    buildUniqueToolNameMap(names, shortenNameIfNeeded, maxBytes: _nameLimit);
 
 /// The request's tools' names, by their short names' originals.
 Map<String, String> buildShortToolNameMap(JsonValue request) {
@@ -476,7 +470,8 @@ Map<String, String> buildShortToolNameMap(JsonValue request) {
   if (!tools.isArray) return {};
   final names = [
     for (final tool in tools.array)
-      if (tool.get('name').string case final name when name.isNotEmpty) name,
+      if (!isDeferredToolPlaceholder(tool))
+        if (tool.get('name').string case final name when name.isNotEmpty) name,
   ];
   return names.isEmpty ? {} : buildShortNameMap(names);
 }
@@ -487,12 +482,8 @@ Map<String, String> buildReverseToolNameMap(JsonValue request) => {
     value: key,
 };
 
-/// [text] cut to at most [bytes] UTF-8 bytes, as Go slices a string.
-String _truncateBytes(String text, int bytes) {
-  final encoded = utf8.encode(text);
-  if (encoded.length <= bytes) return text;
-  return utf8.decode(encoded.sublist(0, bytes), allowMalformed: true);
-}
+/// [text] cut to at most [bytes] UTF-8 bytes.
+String _truncateBytes(String text, int bytes) => truncateUtf8Bytes(text, bytes);
 
 /// A tool's input schema as the Responses API's parameters, as JSON text:
 /// an object schema with `properties`, without dialect keywords (`$schema`,

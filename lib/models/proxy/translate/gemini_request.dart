@@ -4,6 +4,8 @@ import '../../antigravity/antigravity_api.dart';
 import '../../image_api.dart';
 import 'antigravity_request.dart';
 import 'antigravity_signature.dart';
+import 'common.dart';
+import 'json_value.dart';
 
 /// The answer an interrupted tool call is given so later turns still pair.
 const _interrupted =
@@ -32,6 +34,9 @@ Map<String, Object?> convertClaudeRequestToGemini(
   String? effort,
   SignatureStore? store,
 }) {
+  final toolNameMap = buildAntigravityToolNameMap(body);
+  String resolveToolName(String name) =>
+      toolNameMap[name] ?? antigravityFunctionName(name);
   final names = <String, String>{};
   final contents = <Map<String, Object?>>[];
 
@@ -63,7 +68,7 @@ Map<String, Object?> convertClaudeRequestToGemini(
           final input = block['input'];
           parts.add({
             'functionCall': {
-              'name': antigravityFunctionName(name),
+              'name': resolveToolName(name),
               'args': input is Map ? input : const <String, Object?>{},
               if (id.isNotEmpty) 'id': id,
             },
@@ -72,14 +77,22 @@ Map<String, Object?> convertClaudeRequestToGemini(
             else if (!signed)
               'thoughtSignature': skipThoughtSignature,
           });
+        case 'tool_reference':
+          parts.add({
+            'text': formatToolReferenceText(
+              JsonValue(block),
+              resolveName: resolveToolName,
+            ),
+          });
         case 'tool_result':
           final rawId = '${block['tool_use_id'] ?? ''}';
           final (id, _) = unsignedToolId(rawId, store);
-          final name = antigravityFunctionName(names[rawId] ?? '');
-          final (text, media) = _toolResult(block['content']);
+          final rawName = names[rawId] ?? '';
+          final name = rawName.isEmpty ? 'tool' : resolveToolName(rawName);
+          final (text, media) = _toolResult(block['content'], resolveToolName);
           parts.add({
             'functionResponse': {
-              'name': name.isEmpty ? 'tool' : name,
+              'name': name,
               if (id.isNotEmpty) 'id': id,
               'response': {
                 block['is_error'] == true ? 'error' : 'output': text,
@@ -137,7 +150,8 @@ Map<String, Object?> convertClaudeRequestToGemini(
 
   final declarations = <Map<String, Object?>>[];
   Map<String, Object?>? webSearch;
-  for (final tool in (body['tools'] as List?) ?? const []) {
+  for (final toolValue in selectActiveClaudeTools(JsonValue(body))) {
+    final tool = toolValue.value;
     if (tool is! Map) continue;
     final type = '${tool['type'] ?? ''}';
     if (isAntigravityWebSearchToolType(type)) {
@@ -145,14 +159,16 @@ Map<String, Object?> convertClaudeRequestToGemini(
       continue;
     }
     final name = tool['name'];
-    if (name is! String || name.isEmpty || name == 'DeferredToolPlaceholder') {
+    if (name is! String ||
+        name.isEmpty ||
+        name == deferredToolPlaceholderName) {
       continue;
     }
     final schema = tool['input_schema'];
     if (schema is! Map) continue;
     final description = '${tool['description'] ?? ''}';
     declarations.add({
-      'name': antigravityFunctionName(name),
+      'name': resolveToolName(name),
       if (description.isNotEmpty) 'description': description,
       'parametersJsonSchema': schema.isNotEmpty
           ? schema
@@ -175,7 +191,7 @@ Map<String, Object?> convertClaudeRequestToGemini(
       case 'tool':
         calling['mode'] = 'ANY';
         calling['allowedFunctionNames'] = [
-          antigravityFunctionName('${choice?['name'] ?? ''}'),
+          resolveToolName('${choice?['name'] ?? ''}'),
         ];
       default:
         calling['mode'] = 'AUTO';
@@ -484,8 +500,21 @@ Map<String, Object?>? _base64Part(String rawMime, String data) {
   };
 }
 
-(String, List<Map<String, Object?>>) _toolResult(Object? content) {
+(String, List<Map<String, Object?>>) _toolResult(
+  Object? content,
+  String Function(String) resolveToolName,
+) {
   if (content is String) return (content, const []);
+  if (content is Map) {
+    final block = JsonValue(content);
+    if (isToolReferenceBlock(block)) {
+      return (
+        formatToolReferenceText(block, resolveName: resolveToolName),
+        const [],
+      );
+    }
+    return ('', const []);
+  }
   if (content is! List) return ('', const []);
   final text = <String>[];
   final media = <Map<String, Object?>>[];
@@ -494,6 +523,13 @@ Map<String, Object?>? _base64Part(String rawMime, String data) {
     switch (block['type']) {
       case 'text':
         text.add('${block['text'] ?? ''}');
+      case 'tool_reference':
+        text.add(
+          formatToolReferenceText(
+            JsonValue(block),
+            resolveName: resolveToolName,
+          ),
+        );
       case 'image' || 'document':
         if (_inlinePart(block['source']) case final part?) {
           if (part.containsKey('text')) {
