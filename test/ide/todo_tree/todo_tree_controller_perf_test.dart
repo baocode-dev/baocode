@@ -980,5 +980,254 @@ void main() {
       controller.expandAll();
       expect(controller.rows.length, 10002);
     });
+
+    test('P1 regression: incremental refreshFiles on >maxVerifyFileBytes file preserves existing todos instead of wiping them', () async {
+      final oversizedText = '// TODO: kept in huge file\n${'a' * (128 * 1024)}';
+      var returnBinary = false;
+      var readFallbackCalls = 0;
+
+      // Case A: off-isolate scanFiles returns `skipped` for oversized file.
+      final batchController = TodoTreeController(
+        maxVerifyFileBytes: 64 * 1024,
+        refreshDebounce: const Duration(milliseconds: 20),
+        engine: (root, query) => Stream.fromIterable(const [
+          IdeFileMatches('/repo/lib/huge.dart', [
+            IdeTextMatch(0, 0, 7, '// TODO: kept in huge file'),
+          ]),
+          IdeTextSearchComplete(limitHit: false),
+        ]),
+        verifyFiles:
+            (
+              paths, {
+              required tags,
+              required maxMatchesPerFile,
+              required maxBytes,
+            }) async => {
+              for (final p in paths) p: const TodoLocalVerifyResult.skipped(),
+            },
+        scanFiles:
+            (
+              paths, {
+              required tags,
+              required maxMatchesPerFile,
+              required maxBytes,
+            }) async => {
+              for (final p in paths)
+                p: returnBinary
+                    ? const TodoLocalVerifyResult.binary()
+                    : const TodoLocalVerifyResult.skipped(),
+            },
+        read: (path) async {
+          readFallbackCalls++;
+          return oversizedText;
+        },
+      );
+      addTearDown(batchController.dispose);
+
+      batchController.setVisible(true);
+      batchController.setScope('/repo');
+      await _waitUntil(() => !batchController.scanning);
+      expect(batchController.totalCount, 1);
+      expect(
+        batchController.itemsByFile['/repo/lib/huge.dart']?.single.text,
+        'kept in huge file',
+      );
+
+      // Incremental refresh on oversized file keeps existing todos and avoids
+      // falling back into `LocalFiles.read`.
+      batchController.refreshFiles(['/repo/lib/huge.dart']);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(readFallbackCalls, 0);
+      expect(batchController.totalCount, 1);
+      expect(
+        batchController.itemsByFile['/repo/lib/huge.dart']?.single.text,
+        'kept in huge file',
+      );
+
+      // When file actually becomes binary, old todos ARE cleared.
+      returnBinary = true;
+      batchController.refreshFiles(['/repo/lib/huge.dart']);
+      await _waitUntil(() => batchController.totalCount == 0);
+      expect(
+        batchController.itemsByFile.containsKey('/repo/lib/huge.dart'),
+        isFalse,
+      );
+
+      // Case B: reader-only path (e.g. remote SSH) returns >maxVerifyFileBytes.
+      final readerController = TodoTreeController(
+        maxVerifyFileBytes: 64 * 1024,
+        refreshDebounce: const Duration(milliseconds: 20),
+        engine: (root, query) => Stream.fromIterable(const [
+          IdeFileMatches('/ssh/huge.dart', [
+            IdeTextMatch(0, 0, 7, '// TODO: kept over ssh'),
+          ]),
+          IdeTextSearchComplete(limitHit: false),
+        ]),
+        read: (path) async => oversizedText,
+      );
+      addTearDown(readerController.dispose);
+
+      readerController.setVisible(true);
+      readerController.setScope('/ssh');
+      await _waitUntil(() => !readerController.scanning);
+      expect(readerController.totalCount, 1);
+
+      readerController.refreshFiles(['/ssh/huge.dart']);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(readerController.totalCount, 1);
+      expect(
+        readerController.itemsByFile['/ssh/huge.dart']?.single.text,
+        'kept over ssh',
+      );
+    });
+
+    test('P2 regression: .toml multiline strings produce zero false positives while keeping real # TODO comments', () async {
+      const tomlContent = '''
+title = "demo"
+desc = """
+# TODO: inside toml triple-double string
+"""
+other = \'\'\'
+# FIXME: inside toml triple-single string
+\'\'\'
+# TODO: real toml comment
+''';
+      var verified = false;
+      final controller = TodoTreeController(
+        engine: (root, query) => Stream.fromIterable(const [
+          IdeFileMatches('/repo/Cargo.toml', [
+            IdeTextMatch(2, 0, 7, '# TODO: inside toml triple-double string'),
+            IdeTextMatch(5, 0, 8, '# FIXME: inside toml triple-single string'),
+            IdeTextMatch(7, 0, 7, '# TODO: real toml comment'),
+          ]),
+          IdeTextSearchComplete(limitHit: false),
+        ]),
+        verifyFiles:
+            (
+              paths, {
+              required tags,
+              required maxMatchesPerFile,
+              required maxBytes,
+            }) async {
+              verified = paths.contains('/repo/Cargo.toml');
+              final matcher = TodoCommentMatcher(tags);
+              return {
+                '/repo/Cargo.toml': TodoLocalVerifyResult.matched(
+                  matcher.matchText(tomlContent, maxMatches: maxMatchesPerFile),
+                ),
+              };
+            },
+      );
+      addTearDown(controller.dispose);
+
+      controller.setVisible(true);
+      controller.setScope('/repo');
+      await _waitUntil(() => controller.hasScanned && !controller.scanning);
+
+      expect(verified, isTrue);
+      expect(controller.totalCount, 1);
+      expect(
+        controller.itemsByFile['/repo/Cargo.toml']?.single.text,
+        'real toml comment',
+      );
+    });
+
+    test('P3 regressions: scan onError invalidates in-flight verifiers and closed watch stream self-heals on next sync', () async {
+      // 1) Scan onError increments generation so late verifier results are ignored.
+      final errStream = StreamController<Object>();
+      final lateVerify = Completer<Map<String, TodoLocalVerifyResult>?>();
+      final errController = TodoTreeController(
+        engine: (root, query) => errStream.stream,
+        verifyFiles: (
+          paths, {
+          required tags,
+          required maxMatchesPerFile,
+          required maxBytes,
+        }) => lateVerify.future,
+      );
+      addTearDown(() async {
+        errController.dispose();
+        await errStream.close();
+      });
+
+      errController.setVisible(true);
+      errController.setScope('/repo');
+      errStream.add(
+        const IdeFileMatches('/repo/a.dart', [
+          IdeTextMatch(0, 0, 7, '// TODO: before error'),
+        ]),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      errStream.addError(StateError('remote stream dropped'));
+      await _waitUntil(() => !errController.scanning);
+      expect(errController.error, contains('remote stream dropped'));
+
+      lateVerify.complete({
+        '/repo/a.dart': const TodoLocalVerifyResult.matched([
+          TodoCommentMatch(
+            tag: 'TODO',
+            line: 0,
+            tagStart: 3,
+            tagEnd: 7,
+            text: 'before error',
+            lineText: '// TODO: before error',
+          ),
+        ]),
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(errController.totalCount, 0);
+
+      // 2) Closed watch subscription removes its stale entry so future watch
+      // setup can re-attach a live stream.
+      var watchSubscriptions = 0;
+      var scans = 0;
+      late StreamController<void> firstWatch;
+      late StreamController<void> secondWatch;
+      final watchController = TodoTreeController(
+        engine: (root, query) {
+          scans++;
+          return Stream.fromIterable(const [
+            IdeFileMatches('/repo/a.dart', [
+              IdeTextMatch(0, 0, 7, '// TODO: keep'),
+            ]),
+            IdeTextSearchComplete(limitHit: false),
+          ]);
+        },
+        read: (path) async => '// TODO: refreshed\n',
+        watch: (dir) {
+          watchSubscriptions++;
+          if (watchSubscriptions == 1) {
+            firstWatch = StreamController<void>();
+            return firstWatch.stream;
+          }
+          secondWatch = StreamController<void>();
+          return secondWatch.stream;
+        },
+        refreshDebounce: const Duration(milliseconds: 20),
+        watchDebounce: const Duration(milliseconds: 20),
+      );
+      addTearDown(() async {
+        watchController.dispose();
+        await firstWatch.close();
+        if (watchSubscriptions >= 2) await secondWatch.close();
+      });
+
+      watchController.setVisible(true);
+      watchController.setScope('/repo');
+      await _waitUntil(() => watchSubscriptions == 1);
+
+      // Simulate remote disconnect / directory recreate closing the stream.
+      await firstWatch.close();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Next watch setup (triggered by an incremental refresh) re-subscribes.
+      watchController.refreshFiles(['/repo/a.dart']);
+      await _waitUntil(() => watchSubscriptions == 2);
+
+      // New watch stream is alive and triggers rescan on event.
+      secondWatch.add(null);
+      await _waitUntil(() => scans == 2 && !watchController.scanning);
+      expect(scans, 2);
+    });
   });
 }

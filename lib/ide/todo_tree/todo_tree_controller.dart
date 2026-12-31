@@ -423,7 +423,6 @@ const Set<String> _noBlockCommentExtensions = {
   '.json',
   '.yaml',
   '.yml',
-  '.toml',
   '.ini',
   '.cfg',
   '.conf',
@@ -1704,6 +1703,9 @@ class TodoTreeController extends ChangeNotifier {
       },
       onError: (Object error) {
         if (_disposed || generation != _generation) return;
+        _generation++;
+        unawaited(_scanSub?.cancel());
+        _scanSub = null;
         cancelBatchTimer();
         pendingVerifyQueue.clear();
         fallbackReadQueue.clear();
@@ -1907,22 +1909,24 @@ class TodoTreeController extends ChangeNotifier {
       if (res != null) {
         if (res.missing || res.binary) {
           updated = const [];
-        } else if (!res.skipped) {
+        } else if (res.skipped) {
+          // Oversized (> maxVerifyFileBytes) or temporarily unreadable file:
+          // clear cached stamp and preserve existing items rather than wiping
+          // valid matches discovered during the full scan.
+          _fileStamps.remove(path);
+          continue;
+        } else {
           updated = _toTodoItems(path, res.matches);
         }
       }
 
-      // Fall back to [reader] when off-isolate scanning was unavailable or
-      // skipped (e.g. >1MB open buffer or transient read error).
+      // Fall back to [reader] when off-isolate scanning was unavailable.
       if (updated == null && reader != null) {
         try {
           final text = await reader(path);
           if (_disposed || generation != _generation) return;
           if (text.length > maxVerifyFileBytes) {
-            if (_itemsByFile.containsKey(path)) {
-              _removeFileItems(path);
-              changed = true;
-            }
+            _fileStamps.remove(path);
             continue;
           }
           final matches = _matcher.matchText(text, maxMatches: maxResults);
@@ -1932,6 +1936,7 @@ class TodoTreeController extends ChangeNotifier {
         } on IdeBinaryFileException {
           updated = const [];
         } catch (_) {
+          _fileStamps.remove(path);
           continue;
         }
       }
@@ -2030,9 +2035,19 @@ class TodoTreeController extends ChangeNotifier {
     final generation = _generation;
     for (final dir in desired) {
       if (_watches.containsKey(dir)) continue;
-      _watches[dir] = watch(
-        dir,
-      ).listen((_) => _onWatchedDirectoryChanged(dir), onError: (Object _) {});
+      late final StreamSubscription<void> sub;
+      sub = watch(dir).listen(
+        (_) => _onWatchedDirectoryChanged(dir),
+        onError: (Object _) {},
+        onDone: () {
+          if (identical(_watches[dir], sub)) {
+            _watches.remove(dir);
+            _knownSubdirs.remove(dir);
+            _knownFiles.remove(dir);
+          }
+        },
+      );
+      _watches[dir] = sub;
       if (lister != null &&
           (!_knownSubdirs.containsKey(dir) || !_knownFiles.containsKey(dir))) {
         unawaited(
