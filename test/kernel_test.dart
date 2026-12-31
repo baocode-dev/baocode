@@ -6225,6 +6225,107 @@ void main() {
       kernel.dispose();
     });
 
+    Map<String, Object?> system(String subtype, [Map<String, Object?>? rest]) =>
+        {'type': 'system', 'subtype': subtype, ...?rest};
+    Future<void> pushAll(
+      FakeCli cli,
+      List<Map<String, Object?>> messages,
+    ) async {
+      for (final message in messages) {
+        cli.push(message);
+        await pumpEventQueue();
+      }
+    }
+
+    /// Asked to free the process while a task is at work in the background.
+    Future<void> releaseInBackground(
+      ClaudeCodeKernel kernel,
+      FakeCli cli,
+    ) async {
+      kernel.send(const KernelTurn(id: 'u1', text: 'run the tests'));
+      await pumpEventQueue();
+      await pushAll(cli, [
+        system('session_state_changed', {'state': 'running'}),
+        system('task_started', {
+          'task_id': 'b1',
+          'task_type': 'local_bash',
+          'description': 'Run the tests',
+          'is_backgrounded': true,
+        }),
+        {'type': 'result', 'subtype': 'success', 'is_error': false},
+        system('session_state_changed', {'state': 'idle'}),
+      ]);
+      kernel.release();
+      expect(cli.closed, isFalse, reason: 'a task is at work');
+    }
+
+    // In the order Claude Code 2.1 writes them: the task's state comes before
+    // its notice.
+    test('out of view, a task ended in the background frees nothing until the '
+        'CLI has taken up its notice', () async {
+      final cli = FakeCli();
+      final (:kernel, transcript: _, events: _) = claude(cli);
+      await releaseInBackground(kernel, cli);
+      for (final message in [
+        system('task_updated', {
+          'task_id': 'b1',
+          'patch': {'status': 'completed'},
+        }),
+        system('task_notification', {'task_id': 'b1', 'status': 'completed'}),
+        system('background_tasks_changed', {'tasks': const <Object?>[]}),
+        system('session_state_changed', {'state': 'running'}),
+        system('status', {'status': 'requesting', 'uuid': 's1'}),
+        {'type': 'result', 'subtype': 'success', 'is_error': false},
+      ]) {
+        await pushAll(cli, [message]);
+        expect(cli.closed, isFalse, reason: '${message['subtype']}');
+      }
+      await pushAll(cli, [
+        system('session_state_changed', {'state': 'idle'}),
+      ]);
+      expect(cli.closed, isTrue);
+      kernel.dispose();
+    });
+
+    test('out of view, the process is freed once idle where no turn follows '
+        'a task: one stopped, or one of a plugin\'s', () async {
+      // Stopped: no notice to take up, and the CLI says it is idle again.
+      final cli = FakeCli();
+      final (:kernel, transcript: _, events: _) = claude(cli);
+      await releaseInBackground(kernel, cli);
+      await pushAll(cli, [
+        system('task_updated', {
+          'task_id': 'b1',
+          'patch': {'status': 'killed'},
+        }),
+        system('task_notification', {'task_id': 'b1', 'status': 'stopped'}),
+        system('session_state_changed', {'state': 'idle'}),
+      ]);
+      expect(cli.closed, isTrue);
+      kernel.dispose();
+
+      // A plugin only tells of the task: nothing comes after.
+      final previousPlugins = KernelPluginManager.current;
+      KernelPluginManager.current = FakeAntigravityPluginManager();
+      addTearDown(() => KernelPluginManager.current = previousPlugins);
+      final plugin = FakeCli();
+      final agy = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        const KernelContext(
+          cwd: '/p',
+          settings: {'model': '@plugin:antigravity/gemini-3-pro'},
+        ),
+        providers: ModelProviders.memory(),
+        start: (_) async => plugin,
+      );
+      await releaseInBackground(agy, plugin);
+      await pushAll(plugin, [
+        system('task_notification', {'task_id': 'b1', 'status': 'completed'}),
+      ]);
+      expect(plugin.closed, isTrue);
+      agy.dispose();
+    });
+
     test('in-turn task_notification does not leak onto later unprompted turns '
         'and interrupted continuations preserve combined TurnStats', () async {
       final kept = _KeptTurns();
