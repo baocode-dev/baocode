@@ -6652,6 +6652,22 @@ void main() {
       kernel.dispose();
     });
 
+    // 'full' has the CLI count every part with the API, some 45 requests at
+    // once per process: 'summary' estimates them locally.
+    test('asks what fills the context without having it counted', () async {
+      final cli = FakeCli();
+      final (:kernel, transcript: _, events: _) = claude(cli);
+      kernel.send(const KernelTurn(id: 'u1', text: 'hi'));
+      await pumpEventQueue();
+      cli.push(recorded('question').firstWhere((m) => m['type'] == 'result'));
+      await pumpEventQueue();
+      final asked = cli.requests('get_context_usage');
+      // At launch, and after the turn.
+      expect(asked.length, greaterThanOrEqualTo(2));
+      expect(asked.map((r) => r['detail']), everyElement('summary'));
+      kernel.dispose();
+    });
+
     test('the context is as much as the model told, its parts as the CLI '
         'counted them', () async {
       final cli = FakeCli(
