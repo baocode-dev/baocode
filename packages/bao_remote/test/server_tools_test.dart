@@ -939,8 +939,9 @@ void main() {
         final deadline = DateTime.now().add(const Duration(seconds: 5));
         while (!File(pidFile).existsSync() ||
             File(pidFile).readAsStringSync().trim().isEmpty) {
-          if (DateTime.now().isAfter(deadline))
+          if (DateTime.now().isAfter(deadline)) {
             fail('child pid file never written');
+          }
           await Future<void>.delayed(const Duration(milliseconds: 25));
         }
         final childPid = int.parse(File(pidFile).readAsStringSync().trim());
@@ -985,8 +986,9 @@ void main() {
       final deadline = DateTime.now().add(const Duration(seconds: 5));
       while (!File(pidFile).existsSync() ||
           File(pidFile).readAsStringSync().trim().isEmpty) {
-        if (DateTime.now().isAfter(deadline))
+        if (DateTime.now().isAfter(deadline)) {
           fail('child pid file never written');
+        }
         await Future<void>.delayed(const Duration(milliseconds: 25));
       }
       final childPid = int.parse(File(pidFile).readAsStringSync().trim());
@@ -1021,8 +1023,9 @@ void main() {
         final deadline = DateTime.now().add(const Duration(seconds: 5));
         while (!File(pidFile).existsSync() ||
             File(pidFile).readAsStringSync().trim().isEmpty) {
-          if (DateTime.now().isAfter(deadline))
+          if (DateTime.now().isAfter(deadline)) {
             fail('child pid file never written');
+          }
           await Future<void>.delayed(const Duration(milliseconds: 25));
         }
         final childPid = int.parse(File(pidFile).readAsStringSync().trim());
@@ -1474,8 +1477,9 @@ void main() {
       while (!updates.any(
         (u) => u.taskId == started.taskId && u.status == 'completed',
       )) {
-        if (DateTime.now().isAfter(deadline))
+        if (DateTime.now().isAfter(deadline)) {
           fail('Timed out waiting for bg-utf8');
+        }
         await Future<void>.delayed(const Duration(milliseconds: 25));
       }
       final combined = updates
@@ -1708,6 +1712,65 @@ void main() {
       expect(capped, isNotNull);
       expect(capped!.text, isEmpty);
       expect(capped.truncated, isTrue);
+
+      // Exact off-by-one boundary: a trailing line whose byte length is
+      // EXACTLY `lineCap` (with a preceding line before `\n`) must be kept
+      // intact, while `lineCap + 1` must return empty + `truncated: true`.
+      const lineCap = 256;
+      final exactLine = '{"k":"${'X' * (lineCap - 8)}"}';
+      expect(utf8.encode(exactLine).length, lineCap);
+      final overLine = '{"k":"${'Y' * (lineCap - 7)}"}';
+      expect(utf8.encode(overLine).length, lineCap + 1);
+
+      final exactMultiFile = File(p.join(h.tempDir.path, 'exact-multi.jsonl'))
+        ..writeAsStringSync('{"prev":1}\n$exactLine\n');
+      final exactMulti = (await ClaudeSessions.readRawTail(
+        exactMultiFile.path,
+        maxBytes: 64,
+        maxSingleLineBytes: lineCap,
+      ))!;
+      expect(exactMulti.truncated, isTrue);
+      expect(exactMulti.text, '$exactLine\n');
+
+      final overMultiFile = File(p.join(h.tempDir.path, 'over-multi.jsonl'))
+        ..writeAsStringSync('{"prev":1}\n$overLine\n');
+      final overMulti = (await ClaudeSessions.readRawTail(
+        overMultiFile.path,
+        maxBytes: 64,
+        maxSingleLineBytes: lineCap,
+      ))!;
+      expect(overMulti.truncated, isTrue);
+      expect(overMulti.text, isEmpty);
+
+      final exactSingleFile = File(p.join(h.tempDir.path, 'exact-single.jsonl'))
+        ..writeAsStringSync('$exactLine\n');
+      final exactSingle = (await ClaudeSessions.readRawTail(
+        exactSingleFile.path,
+        maxBytes: 64,
+        maxSingleLineBytes: lineCap,
+      ))!;
+      expect(exactSingle.truncated, isFalse);
+      expect(exactSingle.text, '$exactLine\n');
+
+      final overSingleFile = File(p.join(h.tempDir.path, 'over-single.jsonl'))
+        ..writeAsStringSync('$overLine\n');
+      final overSingle = (await ClaudeSessions.readRawTail(
+        overSingleFile.path,
+        maxBytes: 64,
+        maxSingleLineBytes: lineCap,
+      ))!;
+      expect(overSingle.truncated, isTrue);
+      expect(overSingle.text, isEmpty);
+
+      // Oversized client-supplied `maxBytes` is safely clamped on the server
+      // instead of allocating a giant buffer.
+      final clamped = (await h.client.claudeReadRaw(
+        h.workDir.path,
+        'sess-bigline',
+        maxBytes: 1 << 40,
+      ))!;
+      expect(clamped.truncated, isFalse);
+      expect(clamped.text, '$line1\n$hugeLine\n');
     });
 
     test('RemoteServer configures isolated persistent indexCacheDir and persists session indexes', () async {
@@ -1798,7 +1861,9 @@ void main() {
       );
 
       // Graceful degradation when index cache dir cannot be created (e.g.
-      // `dataDir` points to an existing regular file).
+      // `dataDir` points to an existing regular file), AND isolation: a server
+      // whose `sessionIndexDir` failed must NOT fall back to another live
+      // server's global `ClaudeSessions.indexCacheDir`.
       final blockingFile = File(p.join(h.tempDir.path, 'not-a-dir'))
         ..writeAsStringSync('x');
       final logs = <String>[];
@@ -1807,6 +1872,57 @@ void main() {
         isNull,
       );
       expect(logs, isNotEmpty);
+
+      final isolatedFile = File(p.join(h.tempDir.path, 'isolated-sess.jsonl'))
+        ..writeAsStringSync('${lines.join('\n')}\n');
+      final toBadServer = StreamController<String>();
+      final toBadClient = StreamController<String>();
+      final badServer = RemoteServer(
+        RpcPeer(toBadServer.stream, toBadClient.add),
+        dataDir: blockingFile.path,
+      );
+      final badClient = RemoteClient(
+        RpcPeer(toBadClient.stream, toBadServer.add),
+      );
+      addTearDown(() async {
+        await badServer.shutdown();
+        badClient.peer.close();
+      });
+      expect(badServer.sessionIndexDir, isNull);
+      final badPage = await badClient.claudeHistoryPage(
+        isolatedFile.path,
+        turns: 1,
+      );
+      expect(badPage.entries.map((e) => e['uuid']), containsAll(['u2', 'a2']));
+      // Must NOT have written `.idx` into `h.server`'s index directory!
+      expect(
+        File(idxStore.indexFilePath(isolatedFile.path)!).existsSync(),
+        isFalse,
+      );
+
+      // Multi-instance ownership transfer: shutting down the first server
+      // hands `ClaudeSessions.indexCacheDir` to another live server instead of
+      // leaving a dangling pointer or wiping it while the other server lives.
+      final dataDir3 = Directory.systemTemp.createTempSync('bao-idx-3-');
+      addTearDown(() {
+        if (dataDir3.existsSync()) dataDir3.deleteSync(recursive: true);
+      });
+      final toServer3 = StreamController<String>();
+      final toClient3 = StreamController<String>();
+      final server3 = RemoteServer(
+        RpcPeer(toServer3.stream, toClient3.add),
+        dataDir: dataDir3.path,
+      );
+      addTearDown(() async {
+        await server3.shutdown();
+        toServer3.close();
+        toClient3.close();
+      });
+      await server2.shutdown();
+      await h.server.shutdown();
+      expect(ClaudeSessions.indexCacheDir, server3.sessionIndexDir);
+      await server3.shutdown();
+      expect(ClaudeSessions.indexCacheDir, isNull);
     });
   });
 

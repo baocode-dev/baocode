@@ -55,6 +55,14 @@ class _MockPluginChannel implements PluginTransportChannel {
     }
   }
 
+  void sendNotification(String method, Object? params) {
+    if (!_stdout.isClosed) {
+      _stdout.add(
+        jsonEncode({'jsonrpc': '2.0', 'method': method, 'params': params}),
+      );
+    }
+  }
+
   @override
   void writeLine(String line) {
     final msg = (jsonDecode(line) as Map).cast<String, Object?>();
@@ -198,8 +206,161 @@ void main() {
         expect(bounded.first['uuid'], 'goal-early');
         expect(bounded.last['uuid'], 'e-5999');
         expect(bounded.last['_agyStub'], isNull);
+
+        // `maxEntries: 1` never exceeds length 1 even when earlier goals exist.
+        final single = PluginClaudeTransport.boundStoreChainForPlugin(
+          chain,
+          maxEntries: 1,
+        );
+        expect(single.length, 1);
+        expect(single.single['uuid'], 'e-5999');
+
+        // A `goal_status` sitting in `[prelimDropEnd, tailStart)` (shifted out
+        // of the tail because an earlier goal consumed a slot) must still be
+        // retained instead of silently lost.
+        final shiftedChain = <Map<String, Object?>>[
+          {
+            'type': 'attachment',
+            'uuid': 'goal-0',
+            'attachment': {
+              'type': 'goal_status',
+              'condition': 'first goal',
+              'sentinel': true,
+              'met': false,
+            },
+          },
+          for (var i = 0; i < 4; i++)
+            {
+              'type': 'user',
+              'uuid': 'drop-$i',
+              'message': {'role': 'user', 'content': 'd-$i'},
+            },
+          // Index 5 == `chain.length - maxEntries` (15 - 10 = 5): shifted out
+          // of the tail once `goal-0` occupies slot 0!
+          {
+            'type': 'attachment',
+            'uuid': 'goal-in-shift-window',
+            'attachment': {
+              'type': 'goal_status',
+              'condition': 'shifted goal',
+              'sentinel': true,
+              'met': false,
+            },
+          },
+          for (var i = 0; i < 9; i++)
+            {
+              'type': 'user',
+              'uuid': 'keep-$i',
+              'message': {'role': 'user', 'content': 'k-$i'},
+            },
+        ];
+        final shiftedBounded = PluginClaudeTransport.boundStoreChainForPlugin(
+          shiftedChain,
+          maxEntries: 10,
+        );
+        expect(shiftedBounded.length, 10);
+        expect(shiftedBounded.any((e) => e['uuid'] == 'goal-0'), isTrue);
+        expect(
+          shiftedBounded.any((e) => e['uuid'] == 'goal-in-shift-window'),
+          isTrue,
+        );
+        expect(shiftedBounded.last['uuid'], 'keep-8');
       },
     );
+
+    test('demotes leading orphaned tool_result entries when byte budget stubs paired assistant tool_use', () {
+      final chain = <Map<String, Object?>>[
+        {
+          'type': 'user',
+          'uuid': 'u0',
+          'message': {'role': 'user', 'content': 'start'},
+        },
+        {
+          'type': 'assistant',
+          'uuid': 'a-call',
+          'message': {
+            'role': 'assistant',
+            'content': [
+              {
+                'type': 'tool_use',
+                'id': 'toolu_pair_1',
+                'name': 'Read',
+                'input': {'file_path': '/a', 'pad': 'P' * 1200},
+              },
+              {
+                'type': 'tool_use',
+                'id': 'toolu_pair_2',
+                'name': 'Read',
+                'input': {'file_path': '/b'},
+              },
+            ],
+          },
+        },
+        {
+          'type': 'user',
+          'uuid': 'u-res-1',
+          'message': {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 'toolu_pair_1',
+                'content': 'ok1',
+              },
+            ],
+          },
+        },
+        {
+          'type': 'user',
+          'uuid': 'u-res-2',
+          'message': {
+            'role': 'user',
+            'content': [
+              {
+                'type': 'tool_result',
+                'tool_use_id': 'toolu_pair_2',
+                'content': 'ok2',
+              },
+            ],
+          },
+        },
+        {
+          'type': 'assistant',
+          'uuid': 'a-final',
+          'message': {
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'all done'},
+            ],
+          },
+        },
+        {
+          'type': 'user',
+          'uuid': 'u-leaf',
+          'message': {'role': 'user', 'content': 'thanks'},
+        },
+      ];
+
+      // Budget big enough for `u-leaf`, `a-final`, `u-res-2`, `u-res-1`, and
+      // stubs, but TOO SMALL to also upgrade the bulky `a-call`.
+      final bounded = PluginClaudeTransport.boundStoreChainForPlugin(
+        chain,
+        maxBytes: 1100,
+      );
+      expect(bounded[1]['uuid'], 'a-call');
+      expect(bounded[1]['_agyStub'], isTrue);
+      // Both orphaned leading tool_result entries must be demoted back to
+      // stubs instead of starting the active suffix with unpaired results.
+      expect(bounded[2]['uuid'], 'u-res-1');
+      expect(bounded[2]['_agyStub'], isTrue);
+      expect(bounded[3]['uuid'], 'u-res-2');
+      expect(bounded[3]['_agyStub'], isTrue);
+      // Paired/clean trailing turns remain intact.
+      expect(bounded[4]['uuid'], 'a-final');
+      expect(bounded[4]['_agyStub'], isNull);
+      expect(bounded[5]['uuid'], 'u-leaf');
+      expect(bounded[5]['_agyStub'], isNull);
+    });
   });
 
   group('PluginClaudeTransport host/readStoreChain with oversized stores', () {
@@ -665,6 +826,363 @@ void main() {
       expect(rewindChain.any((e) => e['uuid'] == 'loc-1'), isTrue);
       // Local 17 MiB file on disk was never truncated or overwritten.
       expect(file.lengthSync(), originalLength);
+    });
+
+    test('local >16 MiB truncated store avoids stitching cross-boundary abandoned branch and serializes plugin storeNote rewindTo', () async {
+      const sid = 'sess-local-17mb-storenote';
+      final sessionPath = AgentPaths.from(env).sessionFile(cwd, sid);
+      final file = File(sessionPath);
+      file.parent.createSync(recursive: true);
+
+      // Build >16 MiB local JSONL:
+      // - `loc-0 -> loc-1 -> ... -> loc-169` (old branch, ~17 MiB)
+      // - `loc-170_new(parentUuid: 'loc-1') -> loc-171_new` (rewound branch
+      //   whose fork point `loc-1` sits at the beginning of the file, far
+      //   before the 4 MiB tail!).
+      final sink = file.openSync(mode: FileMode.write);
+      final pad = 'M' * 100000;
+      try {
+        String? prev;
+        for (var i = 0; i < 170; i++) {
+          final uuid = 'loc-$i';
+          final line = jsonEncode({
+            'type': i.isEven ? 'user' : 'assistant',
+            'uuid': uuid,
+            'parentUuid': prev,
+            'cwd': cwd,
+            'sessionId': sid,
+            'message': {
+              'role': i.isEven ? 'user' : 'assistant',
+              'content': [
+                {'type': 'text', 'text': 'old-$i-$pad'},
+              ],
+            },
+          });
+          sink.writeStringSync('$line\n');
+          prev = uuid;
+        }
+        sink.writeStringSync(
+          '${jsonEncode({
+            'type': 'user',
+            'uuid': 'loc-170-new',
+            'parentUuid': 'loc-1',
+            'cwd': cwd,
+            'sessionId': sid,
+            'message': {'role': 'user', 'content': 'active branch turn'},
+          })}\n',
+        );
+        sink.writeStringSync(
+          '${jsonEncode({
+            'type': 'assistant',
+            'uuid': 'loc-171-new',
+            'parentUuid': 'loc-170-new',
+            'cwd': cwd,
+            'sessionId': sid,
+            'message': {
+              'role': 'assistant',
+              'content': [
+                {'type': 'text', 'text': 'active branch reply'},
+              ],
+            },
+          })}\n',
+        );
+      } finally {
+        sink.closeSync();
+      }
+      expect(file.lengthSync(), greaterThan(16 * 1024 * 1024));
+
+      final responses = <Object, Completer<Map<String, Object?>>>{};
+      Map<String, Object?>? initChainRes;
+      Map<String, Object?>? afterTailFirstRewindRes;
+      Map<String, Object?>? afterPreTailRewindRes;
+      final proc = makeProcess((ch, msg) {
+        final id = msg['id'];
+        if (id == null) return;
+        if (msg['method'] == null) {
+          final pending = responses.remove(id);
+          if (pending != null) {
+            if (msg['error'] != null) {
+              pending.completeError(StateError('RPC error: ${msg['error']}'));
+            } else {
+              pending.complete((msg['result']! as Map).cast<String, Object?>());
+            }
+          }
+          return;
+        }
+        switch (msg['method']) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            ch.sendResult(id, {'ok': true});
+          case 'session/rawControl':
+            final params = (msg['params']! as Map).cast<String, Object?>();
+            final instanceId = params['instanceId']! as String;
+            final subtype = params['subtype'] as String?;
+            () async {
+              if (subtype == 'initialize') {
+                final c1 = Completer<Map<String, Object?>>();
+                responses['h-init'] = c1;
+                ch.sendRequest('h-init', 'host/readStoreChain', {
+                  'instanceId': instanceId,
+                });
+                initChainRes = await c1.future;
+
+                // 1) Rewind to the earliest surviving tail entry
+                // (`loc-170-new`) via plugin `host/storeNote`, immediately
+                // followed by `append` (`loc-branch-a`) and `readStoreChain`:
+                // full reload + rewind must serialize BEFORE append so
+                // `loc-branch-a` links to `loc-1` (NOT `parentUuid: null`)!
+                ch.sendNotification('host/storeNote', {
+                  'instanceId': instanceId,
+                  'op': 'note',
+                  'entry': {
+                    'op': 'rewindTo',
+                    'entry': {'uuid': 'loc-170-new'},
+                  },
+                });
+                ch.sendNotification('host/storeNote', {
+                  'instanceId': instanceId,
+                  'op': 'append',
+                  'entry': {
+                    'type': 'user',
+                    'uuid': 'loc-branch-a',
+                    'message': {
+                      'role': 'user',
+                      'content': 'after tail-head rw',
+                    },
+                  },
+                });
+                final c2 = Completer<Map<String, Object?>>();
+                responses['h-after-tail-head'] = c2;
+                ch.sendRequest('h-after-tail-head', 'host/readStoreChain', {
+                  'instanceId': instanceId,
+                });
+                afterTailFirstRewindRes = await c2.future;
+
+                // 2) Rewind to `loc-1` (before the 4 MiB tail) via
+                // `host/storeNote`, immediately followed by `append`
+                // (`loc-branch-b`), plus a bogus `rewindTo` to verify missing
+                // targets record an explicit error instead of silent swallow.
+                ch.sendNotification('host/storeNote', {
+                  'instanceId': instanceId,
+                  'op': 'note',
+                  'entry': {
+                    'op': 'rewindTo',
+                    'entry': {'uuid': 'loc-1'},
+                  },
+                });
+                ch.sendNotification('host/storeNote', {
+                  'instanceId': instanceId,
+                  'op': 'append',
+                  'entry': {
+                    'type': 'user',
+                    'uuid': 'loc-branch-b',
+                    'message': {'role': 'user', 'content': 'after pre-tail rw'},
+                  },
+                });
+                ch.sendNotification('host/storeNote', {
+                  'instanceId': instanceId,
+                  'op': 'note',
+                  'entry': {
+                    'op': 'rewindTo',
+                    'entry': {'uuid': 'definitely-missing-uuid'},
+                  },
+                });
+                final c3 = Completer<Map<String, Object?>>();
+                responses['h-after-pre-tail'] = c3;
+                ch.sendRequest('h-after-pre-tail', 'host/readStoreChain', {
+                  'instanceId': instanceId,
+                });
+                afterPreTailRewindRes = await c3.future;
+
+                ch.sendResult(id, const <String, Object?>{
+                  'commands': <Object?>[],
+                  'models': <Object?>[],
+                });
+              } else {
+                ch.sendResult(id, const <String, Object?>{});
+              }
+            }();
+          case 'session/dispose':
+          case 'shutdown':
+            ch.sendResult(id, const <String, Object?>{});
+        }
+      });
+      addTearDown(proc.stop);
+
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd, resume: sid, persist: false),
+        pluginId: 'antigravity',
+        label: 'Antigravity',
+        protocolMode: 'claude-stream',
+        environment: env,
+        brief: const ForeignBrief(),
+        mcpServersLoader: () async => const [],
+        createKernel: (ctx) => makeKernel(ctx, proc),
+      );
+      addTearDown(() async {
+        transport.close();
+        await transport.exited;
+      });
+
+      final done = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'init-sn-rw',
+      );
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'init-sn-rw',
+        'request': {'subtype': 'initialize'},
+      });
+      await done.timeout(const Duration(seconds: 20));
+
+      // Initial tail-hydrated chain contains ONLY the active branch
+      // (`loc-170-new`, `loc-171-new`) and never stitches abandoned `loc-169`!
+      final initChain = (initChainRes!['chain']! as List)
+          .cast<Map<String, Object?>>();
+      expect(initChain.map((e) => e['uuid']).toList(), [
+        'loc-170-new',
+        'loc-171-new',
+      ]);
+
+      // After rewinding to tail-first (`loc-170-new`) + appending
+      // `loc-branch-a`, the full pre-tail ancestors (`loc-0`, `loc-1`) were
+      // reloaded and `loc-branch-a` links cleanly to `loc-1`.
+      final chainAfterTailHead = (afterTailFirstRewindRes!['chain']! as List)
+          .cast<Map<String, Object?>>();
+      expect(chainAfterTailHead.map((e) => e['uuid']).toList(), [
+        'loc-0',
+        'loc-1',
+        'loc-branch-a',
+      ]);
+      expect(chainAfterTailHead.last['parentUuid'], 'loc-1');
+
+      // After rewinding to `loc-1` + appending `loc-branch-b`, `loc-branch-b`
+      // links to `loc-0`.
+      final chainAfterPreTail = (afterPreTailRewindRes!['chain']! as List)
+          .cast<Map<String, Object?>>();
+      expect(chainAfterPreTail.map((e) => e['uuid']).toList(), [
+        'loc-0',
+        'loc-branch-b',
+      ]);
+      expect(chainAfterPreTail.last['parentUuid'], 'loc-0');
+
+      // Missing rewindTo target was explicitly recorded instead of silently
+      // swallowed.
+      expect(transport.lastStoreNoteError, contains('definitely-missing-uuid'));
+
+      // Fresh transport on the same >16 MiB file (persist: false) testing
+      // `storeNote rewindTo` directly targeting a PRE-TAIL uuid (`loc-1`) while
+      // still in `_localStoreTruncated == true` state, serialized ahead of an
+      // immediate `append`!
+      final responses2 = <Object, Completer<Map<String, Object?>>>{};
+      Map<String, Object?>? freshPreTailRes;
+      final proc2 = makeProcess((ch, msg) {
+        final id = msg['id'];
+        if (id == null) return;
+        if (msg['method'] == null) {
+          final pending = responses2.remove(id);
+          if (pending != null) {
+            if (msg['error'] != null) {
+              pending.completeError(StateError('RPC error: ${msg['error']}'));
+            } else {
+              pending.complete((msg['result']! as Map).cast<String, Object?>());
+            }
+          }
+          return;
+        }
+        switch (msg['method']) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            ch.sendResult(id, {'ok': true});
+          case 'session/rawControl':
+            final params = (msg['params']! as Map).cast<String, Object?>();
+            final instanceId = params['instanceId']! as String;
+            final subtype = params['subtype'] as String?;
+            () async {
+              if (subtype == 'initialize') {
+                final c1 = Completer<Map<String, Object?>>();
+                responses2['h2-init'] = c1;
+                ch.sendRequest('h2-init', 'host/readStoreChain', {
+                  'instanceId': instanceId,
+                });
+                await c1.future;
+
+                // Still truncated: rewind directly to pre-tail `loc-1` + append.
+                ch.sendNotification('host/storeNote', {
+                  'instanceId': instanceId,
+                  'op': 'note',
+                  'entry': {
+                    'op': 'rewindTo',
+                    'entry': {'uuid': 'loc-1'},
+                  },
+                });
+                ch.sendNotification('host/storeNote', {
+                  'instanceId': instanceId,
+                  'op': 'append',
+                  'entry': {
+                    'type': 'user',
+                    'uuid': 'loc-fresh-branch',
+                    'message': {'role': 'user', 'content': 'fresh pre-tail'},
+                  },
+                });
+                final c2 = Completer<Map<String, Object?>>();
+                responses2['h2-after'] = c2;
+                ch.sendRequest('h2-after', 'host/readStoreChain', {
+                  'instanceId': instanceId,
+                });
+                freshPreTailRes = await c2.future;
+                ch.sendResult(id, const <String, Object?>{
+                  'commands': <Object?>[],
+                  'models': <Object?>[],
+                });
+              } else {
+                ch.sendResult(id, const <String, Object?>{});
+              }
+            }();
+          case 'session/dispose':
+          case 'shutdown':
+            ch.sendResult(id, const <String, Object?>{});
+        }
+      });
+      addTearDown(proc2.stop);
+
+      final transport2 = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd, resume: sid, persist: true),
+        pluginId: 'antigravity',
+        label: 'Antigravity',
+        protocolMode: 'claude-stream',
+        environment: env,
+        brief: const ForeignBrief(),
+        mcpServersLoader: () async => const [],
+        createKernel: (ctx) => makeKernel(ctx, proc2),
+      );
+      addTearDown(() async {
+        transport2.close();
+        await transport2.exited;
+      });
+
+      final done2 = transport2.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response']! as Map)['request_id'] == 'init-sn-rw-2',
+      );
+      transport2.write({
+        'type': 'control_request',
+        'request_id': 'init-sn-rw-2',
+        'request': {'subtype': 'initialize'},
+      });
+      await done2.timeout(const Duration(seconds: 20));
+
+      final freshChain = (freshPreTailRes!['chain']! as List)
+          .cast<Map<String, Object?>>();
+      expect(freshChain.map((e) => e['uuid']).toList(), [
+        'loc-0',
+        'loc-fresh-branch',
+      ]);
+      expect(freshChain.last['parentUuid'], 'loc-0');
     });
   });
 }

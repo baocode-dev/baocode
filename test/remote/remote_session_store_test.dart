@@ -455,6 +455,110 @@ void main() {
     expect(store.leaf, 'm-399');
   });
 
+  test('stops cleanly at truncated boundary without stitching abandoned branch when neither fork point nor old branch root is in tail', () async {
+    final client = _FakeSessionClient();
+    client.onReadRaw = (cwd, id, {maxBytes}) async => (
+      file: '/srv/sess-cross-branch.jsonl',
+      truncated: true,
+      text: [
+        // Abandoned branch tail (`a2->u3->a3`); both fork point `a1` and old
+        // branch root `u2` were truncated off before the window.
+        jsonEncode({
+          'type': 'assistant',
+          'uuid': 'a2',
+          'parentUuid': 'u2',
+          'message': {'role': 'assistant', 'content': 'abandoned a2'},
+        }),
+        jsonEncode({
+          'type': 'user',
+          'uuid': 'u3',
+          'parentUuid': 'a2',
+          'message': {'role': 'user', 'content': 'abandoned u3'},
+        }),
+        jsonEncode({
+          'type': 'assistant',
+          'uuid': 'a3',
+          'parentUuid': 'u3',
+          'message': {'role': 'assistant', 'content': 'abandoned a3'},
+        }),
+        // Active rewound branch rooted at truncated `a1` (no sibling with
+        // `parentUuid == 'a1'` exists in the tail).
+        jsonEncode({
+          'type': 'user',
+          'uuid': 'u2_new',
+          'parentUuid': 'a1',
+          'message': {'role': 'user', 'content': 'new turn'},
+        }),
+        jsonEncode({
+          'type': 'assistant',
+          'uuid': 'a2_new',
+          'parentUuid': 'u2_new',
+          'message': {'role': 'assistant', 'content': 'new reply'},
+        }),
+      ].join('\n'),
+    );
+
+    final store = await RemoteSessionStore.open(
+      client: client,
+      remoteCwd: '/srv/app',
+      sessionId: 'sess-cross-branch',
+    );
+
+    expect(store.truncated, isTrue);
+    expect(store.chain.map((e) => e['uuid']).toList(), ['u2_new', 'a2_new']);
+    expect(store.truncatedParentUuid, 'a1');
+    expect(store.leaf, 'a2_new');
+    expect(store.rewindTo('u2_new'), isTrue);
+    expect(store.leaf, 'a1');
+  });
+
+  test('legacy server fallback enforces UTF-8 byte budget for multi-byte CJK payloads', () async {
+    final client = _FakeSessionClient();
+    final lines = <String>[];
+    String? prev;
+    for (var i = 0; i < 12; i++) {
+      final uuid = 'zh-$i';
+      lines.add(
+        jsonEncode({
+          'type': i.isEven ? 'user' : 'assistant',
+          'uuid': uuid,
+          'parentUuid': prev,
+          'message': {
+            'role': i.isEven ? 'user' : 'assistant',
+            'content': '中文测试消息编号$i${'汉' * 120}',
+          },
+        }),
+      );
+      prev = uuid;
+    }
+    final payload = '${lines.join('\n')}\n';
+    // Choose `maxBytes` strictly larger than UTF-16 `payload.length` yet
+    // strictly smaller than actual UTF-8 byte length (~2.5x larger for CJK).
+    final utf16Len = payload.length;
+    final utf8Len = utf8.encode(payload).length;
+    final maxBytes = utf16Len + ((utf8Len - utf16Len) ~/ 2);
+    expect(maxBytes, greaterThan(utf16Len));
+    expect(maxBytes, lessThan(utf8Len));
+
+    client.onReadRaw = (cwd, id, {maxBytes}) async =>
+        (file: '/srv/legacy-cjk.jsonl', truncated: false, text: payload);
+
+    final store = await RemoteSessionStore.open(
+      client: client,
+      remoteCwd: '/srv/app',
+      sessionId: 'sess-legacy-cjk',
+      maxBytes: maxBytes,
+    );
+
+    expect(store.truncated, isTrue);
+    expect(store.chain.length, lessThan(lines.length));
+    expect(store.chain.isNotEmpty, isTrue);
+    expect(store.leaf, 'zh-11');
+    for (final entry in store.chain) {
+      expect(jsonEncode(entry), isNot(contains('\uFFFD')));
+    }
+  });
+
   test('end-to-end: tail-hydrated RemoteSessionStore appends without overwriting remote prefix history', () async {
     final dataDir = Directory.systemTemp.createTempSync('rss-data-');
     final workDir = Directory.systemTemp.createTempSync('rss-work-');

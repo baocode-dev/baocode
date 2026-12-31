@@ -226,9 +226,10 @@ class ClaudeSessions {
     int bytes = pageBytes,
     int maxSingleTurnBytes = maxTurnBytes,
     String? indexDir,
+    bool useIndexCache = true,
   }) async {
     final kept = _indexKept[path]?.withoutTexts();
-    final dir = indexDir ?? indexCacheDir;
+    final dir = useIndexCache ? (indexDir ?? indexCacheDir) : null;
     final (index, page) = await Isolate.run(() {
       final store = SessionIndexStore(cacheDir: dir);
       final index = store.openSync(path, inMemory: kept, includeTexts: false);
@@ -266,9 +267,10 @@ class ClaudeSessions {
     required bool caseSensitive,
     String? before,
     String? indexDir,
+    bool useIndexCache = true,
   }) async {
     final kept = _indexKept[path];
-    final dir = indexDir ?? indexCacheDir;
+    final dir = useIndexCache ? (indexDir ?? indexCacheDir) : null;
     final (index, hits) = await Isolate.run(() {
       final store = SessionIndexStore(cacheDir: dir);
       final index = store.openSync(path, inMemory: kept, includeTexts: true);
@@ -506,7 +508,9 @@ class ClaudeSessions {
       return (text: '', truncated: false);
     }
 
-    final scanFloor = math.max(0, contentEnd - lineCap);
+    // Include 1 extra byte before `contentEnd - lineCap` so a line whose exact
+    // length equals `lineCap` still sees its preceding `0x0A` delimiter.
+    final scanFloor = math.max(0, contentEnd - lineCap - 1);
     int? foundLineStart;
     var cursor = contentEnd;
     while (cursor > scanFloor) {
@@ -524,11 +528,12 @@ class ClaudeSessions {
     if (foundLineStart == null && scanFloor == 0) {
       foundLineStart = 0;
     }
-    if (foundLineStart == null) {
+    if (foundLineStart == null || contentEnd - foundLineStart > lineCap) {
       return (text: '', truncated: true);
     }
 
-    final readEnd = math.min(length, foundLineStart + lineCap);
+    final trailingEol = math.min(length - contentEnd, 2);
+    final readEnd = contentEnd + trailingEol;
     final toRead = readEnd - foundLineStart;
     raf.setPositionSync(foundLineStart);
     final lineBytes = raf.readSync(toRead);

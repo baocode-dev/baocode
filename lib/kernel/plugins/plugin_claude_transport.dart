@@ -26,7 +26,7 @@ import 'package:bao_remote/acp.dart'
         handoffTranscript;
 import 'package:bao_remote/local.dart'
     show ClaudeEnvironment, ClaudeSessions, SessionIndexStore;
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show debugPrint, visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../../chat/chat_models.dart';
@@ -492,7 +492,46 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   bool _localStoreTruncated = false;
   String? _localTruncatedFile;
   Future<void>? _hydratingStore;
+  Future<void>? _pendingStoreNoteOp;
+  final List<Future<void> Function()> _queuedStoreNoteOps = [];
+  String? _lastStoreNoteError;
   final List<Map<String, Object?>> _preHydrateNotes = [];
+
+  /// Last error recorded while handling an asynchronous or failing
+  /// `host/storeNote` operation (e.g. `rewindTo` target not found even after
+  /// full local store reload).
+  @visibleForTesting
+  String? get lastStoreNoteError => _lastStoreNoteError;
+
+  Future<void> _drainPendingStoreNotes() async {
+    while (_pendingStoreNoteOp != null) {
+      await _pendingStoreNoteOp;
+    }
+  }
+
+  void _enqueueStoreNoteOp(Future<void> Function() op) {
+    _queuedStoreNoteOps.add(op);
+    _pendingStoreNoteOp ??= _drainStoreNoteQueue();
+  }
+
+  Future<void> _drainStoreNoteQueue() async {
+    try {
+      while (_queuedStoreNoteOps.isNotEmpty) {
+        final next = _queuedStoreNoteOps.removeAt(0);
+        try {
+          await next();
+        } on Object catch (error) {
+          _lastStoreNoteError = 'storeNote operation failed: $error';
+          debugPrint('PluginClaudeTransport($pluginId): $_lastStoreNoteError');
+        }
+      }
+    } finally {
+      _pendingStoreNoteOp = null;
+      if (_queuedStoreNoteOps.isNotEmpty && !_closed) {
+        _pendingStoreNoteOp = _drainStoreNoteQueue();
+      }
+    }
+  }
 
   /// Hydrates [_store] from [_pendingStoreFile] off the UI isolate on first
   /// access to the conversation chain (turn send, rewind, or handoff).
@@ -554,20 +593,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       truncated = false;
     }
     if (_closed) return;
-    if (!persist) {
-      if (_preHydrateNotes.isNotEmpty) {
-        loaded.extras.addAll(_preHydrateNotes);
-      }
-      if (full && _localStoreTruncated) {
-        for (final entry in previousStore.chain) {
-          final uuid = entry['uuid'];
-          if (uuid is String && !loaded.contains(uuid)) {
-            loaded.chain.add(entry);
-          }
-        }
-      }
-    }
-    if (truncated && _remoteSessionId != null) {
+    // Merge any entries or extra notes recorded in memory (including
+    // non-persisted appends and concurrent appends/notes racing the async
+    // read window) so `_byUuid`, `chain`, and `extras` stay intact.
+    loaded.mergeMissingFrom(previousStore, extraNotes: _preHydrateNotes);
+    if (_remoteSessionId != null) {
       final hasSync = loaded.extras.any(
         (entry) =>
             (entry['type'] == syncType &&
@@ -1250,6 +1280,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   Future<Map<String, Object?>> _rewind(Map<String, Object?> request) async {
     final target = request['target_message_uuid'] as String?;
     if (target == null) return const {'rewound': false, 'error': 'No message'};
+    await _drainPendingStoreNotes();
+    if (_closed) return const {'rewound': false, 'error': 'Closed'};
     await _ensureStoreLoaded();
     if (_closed) return const {'rewound': false, 'error': 'Closed'};
     if (_localStoreTruncated && _needsFullStoreForRewind(target)) {
@@ -1373,6 +1405,11 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       'state': 'running',
     });
 
+    await _drainPendingStoreNotes();
+    if (_closed) {
+      _turn = null;
+      return;
+    }
     await _ensureStoreLoaded();
     if (_closed) {
       _turn = null;
@@ -4331,32 +4368,44 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
 
     // Slow/oversized path: cap total entries first, preserving `goal_status`
-    // attachments from any dropped prefix so `/goal` recovery stays intact.
+    // attachments from the entire dropped prefix so `/goal` recovery stays
+    // intact even when keeping goals shifts `tailStart` rightward.
     final List<Map<String, Object?>> working;
     final int workingActiveStart;
     if (chain.length > effectiveMaxEntries) {
-      final maxDroppedGoals = math.max(1, effectiveMaxEntries ~/ 4);
-      final prelimDropEnd = chain.length - effectiveMaxEntries;
-      final prefixGoals = <Map<String, Object?>>[];
-      for (var i = 0; i < prelimDropEnd; i++) {
-        if (_isGoalStatusEntry(chain[i])) {
-          prefixGoals.add(chain[i]);
+      if (effectiveMaxEntries == 1) {
+        working = [chain.last];
+        workingActiveStart = 0;
+      } else {
+        final maxDroppedGoals = math.min(
+          effectiveMaxEntries - 1,
+          math.max(1, effectiveMaxEntries ~/ 4),
+        );
+        var tailStart = chain.length - effectiveMaxEntries;
+        var scanCursor = 0;
+        final droppedGoals = <Map<String, Object?>>[];
+        while (scanCursor < tailStart) {
+          if (_isGoalStatusEntry(chain[scanCursor])) {
+            droppedGoals.add(chain[scanCursor]);
+            if (droppedGoals.length <= maxDroppedGoals) {
+              tailStart++;
+            }
+          }
+          scanCursor++;
         }
-      }
-      final keptGoals = prefixGoals.length > maxDroppedGoals
-          ? prefixGoals.sublist(prefixGoals.length - maxDroppedGoals)
-          : prefixGoals;
-      final tailCount = math.max(1, effectiveMaxEntries - keptGoals.length);
-      final tailStart = chain.length - tailCount;
-      working = [...keptGoals, ...chain.sublist(tailStart)];
-      var wb = -1;
-      for (var i = working.length - 1; i >= 0; i--) {
-        if (_isCompactBoundaryEntry(working[i])) {
-          wb = i;
-          break;
+        final keptGoals = droppedGoals.length > maxDroppedGoals
+            ? droppedGoals.sublist(droppedGoals.length - maxDroppedGoals)
+            : droppedGoals;
+        working = [...keptGoals, ...chain.sublist(tailStart)];
+        var wb = -1;
+        for (var i = working.length - 1; i >= 0; i--) {
+          if (_isCompactBoundaryEntry(working[i])) {
+            wb = i;
+            break;
+          }
         }
+        workingActiveStart = wb >= 0 ? wb : keptGoals.length;
       }
-      workingActiveStart = wb >= 0 ? wb : keptGoals.length;
     } else {
       working = chain;
       workingActiveStart = activeStart;
@@ -4421,6 +4470,43 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         budgetHit = true;
       }
     }
+
+    // Never leave the active suffix starting with an orphaned `tool_result`
+    // whose paired `assistant(tool_use)` was stubbed or trimmed by the budget
+    // (preserving the final `n - 1` leaf entry).
+    if (budgetHit || chain.length > working.length) {
+      final availableToolUseIds = <String>{};
+      final stubbedToolUseIds = <String>{
+        for (var i = workingActiveStart; i < n; i++)
+          if (result[i]['_agyStub'] == true) ..._toolUseIdsOfEntry(working[i]),
+      };
+      var inLeadingOrphanWindow = true;
+      for (var i = workingActiveStart; i < n - 1; i++) {
+        final entry = result[i];
+        if (entry['_agyStub'] == true ||
+            _isGoalStatusEntry(entry) ||
+            _isCompactBoundaryEntry(entry)) {
+          continue;
+        }
+        final resultIds = _toolResultIdsOfEntry(entry);
+        final hasUnpairedResult =
+            resultIds.isNotEmpty &&
+            resultIds.any(
+              (id) =>
+                  !availableToolUseIds.contains(id) &&
+                  (inLeadingOrphanWindow || stubbedToolUseIds.contains(id)),
+            );
+        if (hasUnpairedResult) {
+          result[i] = _stubStoreChainEntry(working[i]);
+          continue;
+        }
+        final toolUses = _toolUseIdsOfEntry(entry);
+        availableToolUseIds.addAll(toolUses);
+        if (toolUses.isEmpty) {
+          inLeadingOrphanWindow = false;
+        }
+      }
+    }
     return result;
   }
 
@@ -4454,6 +4540,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   }
 
   Future<PluginStoreChainSnapshot> _readStoreChain() async {
+    await _drainPendingStoreNotes();
     await _ensureStoreLoaded();
     final filteredExtras = [
       for (final entry in _store.extras)
@@ -4468,19 +4555,26 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     );
   }
 
-  void _handleStoreNote(String op, Map<String, Object?> entry) {
-    if (op == 'rewindTo') {
-      final uuid = entry['uuid'];
-      if (uuid is String && uuid.isNotEmpty) {
-        _store.rewindTo(uuid);
-        if (_syncedUuid != null &&
-            !_store.chain.any((item) => item['uuid'] == _syncedUuid)) {
-          _syncedUuid = null;
-          _remoteSessionId = null;
-        }
-      }
+  void _reportStoreNoteRewindError(String uuid) {
+    _lastStoreNoteError = 'storeNote rewindTo target not found: $uuid';
+    debugPrint('PluginClaudeTransport($pluginId): $_lastStoreNoteError');
+  }
+
+  void _applyRewindStoreNote(String uuid) {
+    final rewound = _store.rewindTo(uuid);
+    if (!rewound) {
+      _reportStoreNoteRewindError(uuid);
       return;
     }
+    _lastStoreNoteError = null;
+    if (_syncedUuid != null &&
+        !_store.chain.any((item) => item['uuid'] == _syncedUuid)) {
+      _syncedUuid = null;
+      _remoteSessionId = null;
+    }
+  }
+
+  void _applyNonRewindStoreNote(String op, Map<String, Object?> entry) {
     if (op == 'append') {
       var toWrite =
           entry['type'] == 'assistant' && !entry.containsKey('kernelId')
@@ -4512,6 +4606,46 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         _syncedUuid = synced is String && synced.isNotEmpty ? synced : null;
       }
     }
+  }
+
+  void _handleStoreNote(String op, Map<String, Object?> entry) {
+    if (_closed) return;
+    if (op == 'rewindTo') {
+      final uuid = entry['uuid'];
+      if (uuid is! String || uuid.isEmpty) return;
+      final needsAsync =
+          _pendingStoreNoteOp != null ||
+          _hydratingStore != null ||
+          _pendingStoreFile != null ||
+          (_localStoreTruncated && _needsFullStoreForRewind(uuid));
+      if (!needsAsync) {
+        _applyRewindStoreNote(uuid);
+        return;
+      }
+      _enqueueStoreNoteOp(() async {
+        if (_closed) return;
+        if (_pendingStoreFile != null ||
+            (_localStoreTruncated && _needsFullStoreForRewind(uuid))) {
+          await _ensureStoreLoaded(full: true);
+        } else {
+          await _ensureStoreLoaded();
+        }
+        if (_closed) return;
+        _applyRewindStoreNote(uuid);
+      });
+      return;
+    }
+    if (_pendingStoreNoteOp != null || _hydratingStore != null) {
+      final copy = Map<String, Object?>.of(entry);
+      _enqueueStoreNoteOp(() async {
+        if (_closed) return;
+        await _ensureStoreLoaded();
+        if (_closed) return;
+        _applyNonRewindStoreNote(op, copy);
+      });
+      return;
+    }
+    _applyNonRewindStoreNote(op, entry);
   }
 
   void _handleStreamMessage(Map<String, Object?> message) {
@@ -4599,9 +4733,25 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       } else {
         toStore = out;
       }
-      final entry = _store.append(toStore);
-      if (!out.containsKey('uuid') && entry['uuid'] is String) {
-        out['uuid'] = entry['uuid'];
+      if (_pendingStoreNoteOp != null || _hydratingStore != null) {
+        final assignedUuid = toStore['uuid'] is String
+            ? toStore['uuid']! as String
+            : newUuid();
+        final queued = <String, Object?>{...toStore, 'uuid': assignedUuid};
+        if (!out.containsKey('uuid')) {
+          out['uuid'] = assignedUuid;
+        }
+        _enqueueStoreNoteOp(() async {
+          if (_closed) return;
+          await _ensureStoreLoaded();
+          if (_closed) return;
+          _store.append(queued);
+        });
+      } else {
+        final entry = _store.append(toStore);
+        if (!out.containsKey('uuid') && entry['uuid'] is String) {
+          out['uuid'] = entry['uuid'];
+        }
       }
     }
     if (out['type'] == 'system' && out['subtype'] == 'session_state_changed') {
@@ -4626,6 +4776,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       if (_closed) return;
     }
     if (subtype == 'rewind_conversation') {
+      await _drainPendingStoreNotes();
+      if (_closed) return;
       await _ensureStoreLoaded();
       if (_closed) return;
       final target = request['target_message_uuid'];
@@ -4752,6 +4904,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
 
   void _enqueueRawUserMessage(Map<String, Object?> message) {
     _rawMessageChain = _rawMessageChain.then((_) async {
+      if (_closed) return;
+      await _drainPendingStoreNotes();
       if (_closed) return;
       await _ensureStoreLoaded();
       if (_closed) return;
@@ -6164,15 +6318,51 @@ Future<({SessionStore store, bool truncated})> _loadLocalTailStoreAsync({
   required int maxBytes,
 }) {
   final raw = ClaudeSessions.readRawTailSync(file, maxBytes: maxBytes);
+  final truncated = raw?.truncated ?? false;
   final store = SessionStore(
     sessionId: sessionId,
     cwd: cwd,
     file: persist ? file : null,
+    truncated: truncated,
   );
   if (raw != null && raw.text.isNotEmpty) {
-    store.loadLines(const LineSplitter().convert(raw.text));
+    store.loadLines(
+      const LineSplitter().convert(raw.text),
+      truncated: truncated,
+    );
   }
-  return (store: store, truncated: raw?.truncated ?? false);
+  return (store: store, truncated: truncated);
+}
+
+List<String> _toolUseIdsOfEntry(Map<String, Object?> entry) {
+  if (entry['type'] != 'assistant') return const [];
+  final message = entry['message'];
+  if (message is! Map) return const [];
+  final content = message['content'];
+  if (content is! List) return const [];
+  final ids = <String>[];
+  for (final block in content) {
+    if (block is Map && block['type'] == 'tool_use') {
+      final id = block['id'];
+      if (id is String && id.isNotEmpty) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+List<String> _toolResultIdsOfEntry(Map<String, Object?> entry) {
+  final message = entry['message'];
+  if (message is! Map) return const [];
+  final content = message['content'];
+  if (content is! List) return const [];
+  final ids = <String>[];
+  for (final block in content) {
+    if (block is Map && block['type'] == 'tool_result') {
+      final id = block['tool_use_id'];
+      if (id is String && id.isNotEmpty) ids.add(id);
+    }
+  }
+  return ids;
 }
 
 bool _isCompactBoundaryEntry(Map<String, Object?> entry) =>

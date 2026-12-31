@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:bao_agent/bao_agent.dart' show AgentPaths, isSafeId, randomId;
 import 'package:path/path.dart' as p;
@@ -61,9 +62,12 @@ class RemoteServer {
   }) : _log = log ?? ((_) {}),
        _sessionId = sessionId ?? 'direct-$pid-${randomId(6)}' {
     _sessionIndexDir = prepareSessionIndexDir(dataDir, log: _log);
-    if (_sessionIndexDir != null && ClaudeSessions.indexCacheDir == null) {
-      ClaudeSessions.indexCacheDir = _sessionIndexDir;
-      _ownsGlobalIndexCacheDir = true;
+    if (_sessionIndexDir != null) {
+      _indexCacheOwners.add(this);
+      if (ClaudeSessions.indexCacheDir == null) {
+        ClaudeSessions.indexCacheDir = _sessionIndexDir;
+        _ownsGlobalIndexCacheDir = true;
+      }
     }
     _lspRegistry = RemoteLspRegistry(
       file: File(p.join(dataDir, 'lsp-processes.json')),
@@ -127,6 +131,15 @@ class RemoteServer {
   /// unlinked before the daemon hibernates them (terminals and agents keep the
   /// full 3-hour [ServerSession.defaultGrace]).
   static const defaultLspUnlinkedTimeout = Duration(seconds: 90);
+
+  /// Upper clamp applied to client-supplied `claude/readRaw` `maxBytes` so a
+  /// buggy or hostile request cannot force an unbounded tail buffer allocation.
+  static const maxClaudeReadRawBytes = 64 * 1024 * 1024;
+
+  /// Active [RemoteServer] instances with a valid per-instance index directory,
+  /// used to keep [ClaudeSessions.indexCacheDir] clean across multi-instance
+  /// lifecycles without leaking deleted temp dirs between tests.
+  static final List<RemoteServer> _indexCacheOwners = [];
 
   /// Where per-session binary turn indexes (`.idx` / `.txt.gz`) are persisted
   /// under [dataDir], or `null` if directory setup failed and paging degraded
@@ -632,6 +645,7 @@ class RemoteServer {
           maxSingleTurnBytes:
               args['maxSingleTurnBytes'] as int? ?? ClaudeSessions.maxTurnBytes,
           indexDir: _sessionIndexDir,
+          useIndexCache: _sessionIndexDir != null,
         );
         return page.toJson();
       }
@@ -684,7 +698,7 @@ class RemoteServer {
             code: RpcError.invalidParams,
           );
         }
-        maxBytes = rawMaxBytes;
+        maxBytes = math.min(rawMaxBytes, maxClaudeReadRawBytes);
       }
       final path = await _claudeSessionFile(cwd, sessionId);
       final raw = await ClaudeSessions.readRawTail(path, maxBytes: maxBytes);
@@ -906,10 +920,17 @@ class RemoteServer {
       _skills.dispose(),
     ]);
     await _lspRegistry.clearSession();
+    _indexCacheOwners.remove(this);
     if (_ownsGlobalIndexCacheDir &&
         ClaudeSessions.indexCacheDir == _sessionIndexDir) {
-      ClaudeSessions.indexCacheDir = null;
       _ownsGlobalIndexCacheDir = false;
+      if (_indexCacheOwners.isNotEmpty) {
+        final nextOwner = _indexCacheOwners.first;
+        ClaudeSessions.indexCacheDir = nextOwner._sessionIndexDir;
+        nextOwner._ownsGlobalIndexCacheDir = true;
+      } else {
+        ClaudeSessions.indexCacheDir = null;
+      }
     }
     peer.close();
   }();

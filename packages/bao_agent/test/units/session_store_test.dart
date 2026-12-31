@@ -135,7 +135,11 @@ void main() {
       'uuid': 'a1',
       'message': {'role': 'assistant', 'content': 'Hello'},
     });
-    store.note({'type': 'kernel-session', 'kernelId': 'pi', 'remoteSessionId': 'x'});
+    store.note({
+      'type': 'kernel-session',
+      'kernelId': 'pi',
+      'remoteSessionId': 'x',
+    });
     expect(recorded, hasLength(2));
     expect(recorded[0].endsWith('\n'), isFalse);
     expect((jsonDecode(recorded[0]) as Map)['parentUuid'], 'u1');
@@ -147,6 +151,113 @@ void main() {
     expect(sub.leaf, 'u1');
     sub.note({'type': 'custom-title', 'customTitle': 'Sub'});
     expect(sub.written, hasLength(1));
+  });
+
+  test('SessionStore.fromLines(truncated: true) stops at missing parent without stitching abandoned branch and preserves truncatedParentUuid', () {
+    // Both fork point `a1` and old branch head `u2` were truncated off before
+    // the tail; the tail contains the tail of the abandoned branch (`a2->u3->a3`)
+    // followed by the active rewound branch (`u2_new(parent=a1)->a2_new`).
+    // There is NO sibling in the tail sharing `parentUuid == 'a1'`.
+    final lines = [
+      jsonEncode({
+        'type': 'assistant',
+        'uuid': 'a2',
+        'parentUuid': 'u2',
+        'message': {'role': 'assistant', 'content': 'abandoned reply 2'},
+      }),
+      jsonEncode({
+        'type': 'user',
+        'uuid': 'u3',
+        'parentUuid': 'a2',
+        'message': {'role': 'user', 'content': 'abandoned turn 3'},
+      }),
+      jsonEncode({
+        'type': 'assistant',
+        'uuid': 'a3',
+        'parentUuid': 'u3',
+        'message': {'role': 'assistant', 'content': 'abandoned reply 3'},
+      }),
+      jsonEncode({
+        'type': 'user',
+        'uuid': 'u2_new',
+        'parentUuid': 'a1',
+        'message': {'role': 'user', 'content': 'active rewound turn'},
+      }),
+      jsonEncode({
+        'type': 'assistant',
+        'uuid': 'a2_new',
+        'parentUuid': 'u2_new',
+        'message': {'role': 'assistant', 'content': 'active reply'},
+      }),
+    ];
+
+    final store = SessionStore.fromLines(
+      sessionId: 'trunc-branch',
+      cwd: '/p',
+      lines: lines,
+      truncated: true,
+    );
+    expect(store.truncated, isTrue);
+    expect([for (final e in store.chain) e['uuid']], ['u2_new', 'a2_new']);
+    expect(store.truncatedParentUuid, 'a1');
+    expect(store.leaf, 'a2_new');
+
+    // Rewinding to the earliest surviving entry keeps `a1` as leaf so the next
+    // append links to the pre-tail ancestor instead of `parentUuid: null`.
+    expect(store.rewindTo('u2_new'), isTrue);
+    expect(store.chain, isEmpty);
+    expect(store.leaf, 'a1');
+    final next = store.append({
+      'type': 'user',
+      'uuid': 'u2_retry',
+      'message': {'role': 'user', 'content': 'retry'},
+    });
+    expect(next['parentUuid'], 'a1');
+    expect(store.leaf, 'u2_retry');
+  });
+
+  test('SessionStore.mergeMissingFrom merges chain, UUID index, and deduplicated extras', () {
+    final base = SessionStore(sessionId: 's-merge', cwd: '/p');
+    base.append({
+      'type': 'user',
+      'uuid': 'u1',
+      'message': {'role': 'user', 'content': 'first'},
+    });
+    base.note({'type': 'custom-title', 'customTitle': 'Title A'});
+
+    final other = SessionStore(sessionId: 's-merge', cwd: '/p');
+    other.append({
+      'type': 'user',
+      'uuid': 'u1',
+      'message': {'role': 'user', 'content': 'first'},
+    });
+    other.append({
+      'type': 'assistant',
+      'uuid': 'a1',
+      'message': {'role': 'assistant', 'content': 'second'},
+    });
+    other.note({'type': 'custom-title', 'customTitle': 'Title A'});
+    other.note({
+      'type': 'kernel-session',
+      'kernelId': 'antigravity',
+      'remoteSessionId': 'agy-1',
+    });
+
+    base.mergeMissingFrom(
+      other,
+      extraNotes: const [
+        {'type': 'ai-title', 'aiTitle': 'Auto', 'sessionId': 's-merge'},
+      ],
+    );
+
+    expect([for (final e in base.chain) e['uuid']], ['u1', 'a1']);
+    expect(base.contains('a1'), isTrue);
+    expect(base['a1']?['uuid'], 'a1');
+    expect(base.extras.map((e) => e['type']).toList(), [
+      'custom-title',
+      'ai-title',
+      'kernel-session',
+    ]);
   });
 }
 

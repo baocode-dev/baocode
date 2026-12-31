@@ -36,7 +36,8 @@ export 'src/engine/engine.dart'
     show AgentEngine, BuiltInCommand, builtInCommands, engineVersion;
 export 'src/engine/isolate.dart' show AgentIsolate;
 export 'src/engine/session.dart' show EngineOptions, MissingCredentials;
-export 'src/engine/session_store.dart' show SessionStore, agentVersion;
+export 'src/engine/session_store.dart'
+    show ParsedSessionTranscript, SessionStore, agentVersion;
 export 'src/permissions/permission_engine.dart'
     show BashAutoAllow, checkBashAutoAllow;
 export 'src/permissions/shell_command.dart'

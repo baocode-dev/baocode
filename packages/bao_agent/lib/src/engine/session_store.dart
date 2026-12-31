@@ -24,10 +24,18 @@ class SessionStore {
     this.file,
     this.gitBranch,
     this.onLine,
+    this._truncated = false,
+    this._truncatedParentUuid,
   });
 
   /// Continues a session from raw JSONL [lines] (for example, fetched from a
-  /// remote host), on the branch it ended on, without invoking [writeLine].
+  /// remote host or tail-read from a large local file), on the branch it ended
+  /// on, without invoking [writeLine].
+  ///
+  /// When [truncated] is `true`, missing parent pointers stop branch walking
+  /// cleanly at the truncation boundary (instead of jumping into earlier
+  /// abandoned branches via `previousKept`) and the earliest surviving entry's
+  /// missing parent UUID is preserved as [truncatedParentUuid] for [leaf].
   factory SessionStore.fromLines({
     required String sessionId,
     required String cwd,
@@ -35,6 +43,7 @@ class SessionStore {
     String? file,
     String? gitBranch,
     bool sidechain = false,
+    bool truncated = false,
     void Function(String line)? onLine,
   }) {
     final store = SessionStore(
@@ -43,10 +52,20 @@ class SessionStore {
       file: file,
       gitBranch: gitBranch,
       onLine: onLine,
+      truncated: truncated,
     );
-    store.loadLines(lines, sidechain: sidechain);
+    store.loadLines(lines, sidechain: sidechain, truncated: truncated);
     return store;
   }
+
+  /// Parses raw JSONL [lines] into a [ParsedSessionTranscript] without
+  /// constructing a [SessionStore], suitable for execution inside
+  /// `Isolate.run`.
+  static ParsedSessionTranscript parseLines(
+    Iterable<String> lines, {
+    bool sidechain = false,
+    bool truncated = false,
+  }) => _parseSessionLines(lines, sidechain: sidechain, truncated: truncated);
 
   /// Continues the session kept in [file], on the branch it ended on.
   factory SessionStore.resume({
@@ -102,6 +121,8 @@ class SessionStore {
   final void Function(String line)? onLine;
 
   final Map<String, Map<String, Object?>> _byUuid = {};
+  bool _truncated;
+  String? _truncatedParentUuid;
 
   /// The branch the session is on, oldest first: messages, compaction
   /// boundaries and how the goal stood.
@@ -110,22 +131,70 @@ class SessionStore {
   /// Lines kept beside the conversation (titles), as read.
   final List<Map<String, Object?>> extras = [];
 
-  String? get leaf => chain.isEmpty ? null : chain.last['uuid'] as String?;
+  /// Whether earlier lines of the transcript were omitted when this store was
+  /// hydrated (tail-only load).
+  bool get truncated => _truncated;
+
+  /// Parent UUID immediately preceding the earliest loaded entry when
+  /// [truncated] is `true`, preserved so rewinding to the first loaded entry
+  /// still links subsequent appends to the pre-tail ancestor instead of
+  /// writing `parentUuid: null`.
+  String? get truncatedParentUuid => _truncatedParentUuid;
+
+  String? get leaf =>
+      chain.isEmpty ? _truncatedParentUuid : chain.last['uuid'] as String?;
 
   Map<String, Object?>? operator [](String uuid) => _byUuid[uuid];
 
   bool contains(String uuid) => _byUuid.containsKey(uuid);
 
   /// Populates this store from raw JSONL [lines] without invoking [writeLine].
-  void loadLines(Iterable<String> lines, {bool sidechain = false}) {
-    _applyParsed(_parseSessionLines(lines, sidechain: sidechain));
+  void loadLines(
+    Iterable<String> lines, {
+    bool sidechain = false,
+    bool truncated = false,
+  }) {
+    applyParsed(
+      _parseSessionLines(lines, sidechain: sidechain, truncated: truncated),
+    );
   }
 
-  void _applyParsed(_ParsedSession parsed) {
+  /// Applies a pre-parsed [ParsedSessionTranscript] (e.g. produced inside
+  /// `Isolate.run`) without invoking [writeLine].
+  void applyParsed(ParsedSessionTranscript parsed) {
     _byUuid.addAll(parsed.byUuid);
     extras.addAll(parsed.extras);
     chain.addAll(parsed.chain);
+    if (parsed.truncated) {
+      _truncated = true;
+      _truncatedParentUuid ??= parsed.truncatedParentUuid;
+    }
   }
+
+  /// Merges any chain entries (updating both [chain] and UUID index) and
+  /// extra notes present in [other] / [extraNotes] that are not yet present in
+  /// this store, without emitting disk writes.
+  void mergeMissingFrom(
+    SessionStore other, {
+    Iterable<Map<String, Object?>> extraNotes = const [],
+  }) {
+    for (final entry in other.chain) {
+      final uuid = entry['uuid'];
+      if (uuid is String && !_byUuid.containsKey(uuid)) {
+        _byUuid[uuid] = entry;
+        chain.add(entry);
+      }
+    }
+    if (other.extras.isEmpty && extraNotes.isEmpty) return;
+    final seenExtras = <String>{for (final note in extras) jsonEncode(note)};
+    for (final note in [...extraNotes, ...other.extras]) {
+      if (seenExtras.add(jsonEncode(note))) {
+        extras.add(note);
+      }
+    }
+  }
+
+  void _applyParsed(ParsedSessionTranscript parsed) => applyParsed(parsed);
 
   /// Whether [entry] is part of the conversation (read back), not a line
   /// kept beside it.
@@ -176,11 +245,7 @@ class SessionStore {
     if (path != null) {
       final out = File(path);
       out.parent.createSync(recursive: true);
-      out.writeAsStringSync(
-        '$line\n',
-        mode: FileMode.append,
-        flush: true,
-      );
+      out.writeAsStringSync('$line\n', mode: FileMode.append, flush: true);
     }
     writeLine(line);
   }
@@ -419,16 +484,23 @@ String sidechainFile(String sessionFile, String agentId) => p.join(
   'agent-$agentId.jsonl',
 );
 
-typedef _ParsedSession = ({
+/// Result of parsing raw JSONL transcript lines into a UUID map, active branch
+/// chain, non-message extras, and optional head-truncation metadata.
+typedef ParsedSessionTranscript = ({
   Map<String, Map<String, Object?>> byUuid,
   List<Map<String, Object?>> chain,
   List<Map<String, Object?>> extras,
+  bool truncated,
+  String? truncatedParentUuid,
 });
 
 /// Reads and resolves [path] into its UUID index, active branch chain, and
 /// non-message extra lines. Top-level so [SessionStore.resumeAsync] can run it
 /// inside [Isolate.run] without capturing instance state.
-_ParsedSession _parseSessionFile(String path, {required bool sidechain}) {
+ParsedSessionTranscript _parseSessionFile(
+  String path, {
+  required bool sidechain,
+}) {
   final String text;
   try {
     text = File(path).readAsStringSync();
@@ -437,6 +509,8 @@ _ParsedSession _parseSessionFile(String path, {required bool sidechain}) {
       byUuid: <String, Map<String, Object?>>{},
       chain: <Map<String, Object?>>[],
       extras: <Map<String, Object?>>[],
+      truncated: false,
+      truncatedParentUuid: null,
     );
   }
   return _parseSessionLines(
@@ -445,9 +519,10 @@ _ParsedSession _parseSessionFile(String path, {required bool sidechain}) {
   );
 }
 
-_ParsedSession _parseSessionLines(
+ParsedSessionTranscript _parseSessionLines(
   Iterable<String> lines, {
   required bool sidechain,
+  bool truncated = false,
 }) {
   final byUuid = <String, Map<String, Object?>>{};
   final extras = <Map<String, Object?>>[];
@@ -492,8 +567,35 @@ _ParsedSession _parseSessionLines(
     branch.add(entry);
     final parent =
         (entry['parentUuid'] ?? entry['logicalParentUuid']) as String?;
-    row = parent == null ? null : (indexByUuid[parent] ?? previousKept(row));
+    if (parent == null) {
+      row = null;
+    } else if (indexByUuid[parent] case final target?) {
+      row = target;
+    } else if (truncated) {
+      // Every entry with a UUID in the loaded tail is indexed in `indexByUuid`;
+      // a missing parent under head truncation means we reached the truncation
+      // boundary. Stop cleanly rather than jumping via `previousKept` into an
+      // abandoned sibling branch.
+      row = null;
+    } else {
+      row = previousKept(row);
+    }
   }
   chain.addAll(branch.reversed.where(SessionStore._kept));
-  return (byUuid: byUuid, chain: chain, extras: extras);
+  String? truncatedParentUuid;
+  if (truncated && chain.isNotEmpty) {
+    final first = chain.first;
+    final parent =
+        (first['parentUuid'] ?? first['logicalParentUuid']) as String?;
+    if (parent != null && parent.isNotEmpty && !byUuid.containsKey(parent)) {
+      truncatedParentUuid = parent;
+    }
+  }
+  return (
+    byUuid: byUuid,
+    chain: chain,
+    extras: extras,
+    truncated: truncated,
+    truncatedParentUuid: truncatedParentUuid,
+  );
 }
