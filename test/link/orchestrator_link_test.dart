@@ -1024,6 +1024,20 @@ void main() {
           syncHub.catalog.boards[runtime.boardKey]?.title,
           'V3 Live Board',
         );
+        expect(syncHub.catalog.boards[runtime.boardKey]?.sessionId, coordId);
+        expect(syncHub.catalog.boards[runtime.boardKey]?.active, isTrue);
+
+        // Missing/stale sessionId triggers a catalog upsert to restore it.
+        syncHub.catalog.upsertBoard(
+          CatalogBoardSummary(
+            boardKey: runtime.boardKey,
+            title: 'V3 Live Board',
+            headSeq: runtime.snapshot.head,
+            active: true,
+          ),
+        );
+        await service.projectCatalog();
+        expect(syncHub.catalog.boards[runtime.boardKey]?.sessionId, coordId);
 
         // Subscribe via orchestrator.subscribe returns BoardDelta + full snapshot.
         final subResp = await _rpcJson(clientPeer, 'orchestrator.subscribe', {
@@ -1208,6 +1222,14 @@ void main() {
           await earlyClientPeer.close();
           await earlyServerPeer.close();
         }
+
+        // Closing the board and exiting orchestrator mode marks it inactive
+        // while preserving sessionId.
+        await runtime.closeCompletedBoardSilently();
+        coordThread.session.exitOrchestratorMode();
+        await service.projectCatalog();
+        expect(syncHub.catalog.boards[runtime.boardKey]?.sessionId, coordId);
+        expect(syncHub.catalog.boards[runtime.boardKey]?.active, isFalse);
       } finally {
         await clientPeer.close();
         await serverPeer.close();

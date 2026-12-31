@@ -252,6 +252,52 @@ void main() {
         expect(res.changedEtags, {'models': 'm-v2'});
       },
     );
+
+    test('CatalogBoardSummary serializes optional sessionId with legacy compatibility', () {
+      const legacyBoard = CatalogBoardSummary(
+        boardKey: 'bd-legacy',
+        title: 'Legacy',
+        headSeq: 2,
+        updatedAtMs: 100,
+        active: false,
+      );
+      final legacyJson = legacyBoard.toJson();
+      expect(legacyJson.containsKey('sessionId'), isFalse);
+
+      final decodedLegacy = CatalogBoardSummary.fromJson({
+        'boardKey': 'bd-legacy',
+        'title': 'Legacy',
+      });
+      expect(decodedLegacy.sessionId, '');
+      expect(decodedLegacy.active, isTrue);
+
+      const modernBoard = CatalogBoardSummary(
+        boardKey: 'bd-modern',
+        sessionId: 'sess-coord-1',
+        title: 'Modern',
+        headSeq: 5,
+        updatedAtMs: 250,
+        active: true,
+      );
+      final modernJson = modernBoard.toJson();
+      expect(modernJson['sessionId'], 'sess-coord-1');
+
+      final decodedModern = CatalogBoardSummary.fromJson(modernJson);
+      expect(decodedModern.boardKey, 'bd-modern');
+      expect(decodedModern.sessionId, 'sess-coord-1');
+      expect(decodedModern.title, 'Modern');
+      expect(decodedModern.headSeq, 5);
+      expect(decodedModern.updatedAtMs, 250);
+      expect(decodedModern.active, isTrue);
+
+      final log = CatalogSyncLog(nowMs: () => 500);
+      log.upsertBoard(modernBoard);
+      final restored = CatalogSyncLog.fromSnapshot(
+        jsonDecode(jsonEncode(log.exportSnapshot())) as Map<String, Object?>,
+        nowMs: () => 600,
+      );
+      expect(restored.boards['bd-modern']?.sessionId, 'sess-coord-1');
+    });
   });
 
   group('SessionSyncEngine & AdaptiveDeltaCoalescer', () {

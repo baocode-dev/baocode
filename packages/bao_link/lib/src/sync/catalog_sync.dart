@@ -337,6 +337,7 @@ class CatalogGroupSummary {
 class CatalogBoardSummary {
   const CatalogBoardSummary({
     required this.boardKey,
+    this.sessionId = '',
     this.title = '',
     this.headSeq = 0,
     this.updatedAtMs = 0,
@@ -344,6 +345,7 @@ class CatalogBoardSummary {
   });
 
   final String boardKey;
+  final String sessionId;
   final String title;
   final int headSeq;
   final int updatedAtMs;
@@ -351,6 +353,7 @@ class CatalogBoardSummary {
 
   Map<String, Object?> toJson() => {
     'boardKey': boardKey,
+    if (sessionId.isNotEmpty) 'sessionId': sessionId,
     if (title.isNotEmpty) 'title': title,
     if (headSeq > 0) 'headSeq': headSeq,
     if (updatedAtMs > 0) 'updatedAtMs': updatedAtMs,
@@ -360,6 +363,7 @@ class CatalogBoardSummary {
   factory CatalogBoardSummary.fromJson(Map<String, Object?> json) =>
       CatalogBoardSummary(
         boardKey: json['boardKey'] as String,
+        sessionId: (json['sessionId'] as String?) ?? '',
         title: (json['title'] as String?) ?? '',
         headSeq: (json['headSeq'] as num?)?.toInt() ?? 0,
         updatedAtMs: (json['updatedAtMs'] as num?)?.toInt() ?? 0,

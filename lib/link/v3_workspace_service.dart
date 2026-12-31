@@ -709,12 +709,14 @@ class V3WorkspaceService {
           : thread.updatedAt.millisecondsSinceEpoch;
       final existing = catalog.boards[boardKey];
       if (existing == null ||
+          existing.sessionId != sessionId ||
           existing.title != snap.title ||
           existing.headSeq != snap.head ||
           existing.active != active) {
         final op = catalog.upsertBoard(
           CatalogBoardSummary(
             boardKey: boardKey,
+            sessionId: sessionId,
             title: snap.title,
             headSeq: snap.head,
             updatedAtMs: updatedAtMs,
