@@ -1132,9 +1132,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     SessionRecord session, {
     void Function(ChatSession session)? opened,
   }) {
-    if (_removed.contains(session.id) ||
-        _orchestratorWorkerIds.contains(session.id) ||
+    if (_removed.contains(session.id)) return;
+    if (_orchestratorWorkerIds.contains(session.id) ||
         OrchestratorRuntimeRegistry.isHiddenWorkerSession(session.id)) {
+      // No thread of it until its parent is unfolded (see [_keptWorkers]).
+      _keptWorkers[session.id] = (
+        kernel: kernel,
+        project: project,
+        session: session,
+      );
       return;
     }
     // Listed already, or it is an agent of this run.
@@ -1954,9 +1960,158 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   bool listsInSidebar(AgentThread thread) =>
       !isOrchestratorWorkerThread(thread) &&
       !isDelegatedSubConversation(thread) &&
+      _listsRow(thread);
+
+  /// What [listsInSidebar] asks of any conversation, a sub-conversation too.
+  bool _listsRow(AgentThread thread) =>
       _projects.contains(thread.project) &&
       !isAppFolder(thread.project.path) &&
       (!_isUntouched(thread) || _hasPane(thread));
+
+  // --- Sub-conversations in the sidebar --------------------------------------
+
+  // Those an agent started (delegated children and orchestrator workers) are
+  // not listed on their own (see [listsInSidebar]): the sidebar nests them
+  // under the conversation whose agent did, folded.
+
+  /// The workers' sessions the kernels keep from before this run, by id: made
+  /// threads of only once their parent is unfolded (there may be hundreds).
+  final Map<
+    String,
+    ({KernelDescriptor kernel, Project project, SessionRecord session})
+  >
+  _keptWorkers = {};
+
+  /// The conversations whose sub-conversations the sidebar unfolds, by
+  /// session id: folded unless here, and not kept for the next run.
+  final Set<String> _unfoldedSubConversations = {};
+
+  bool subConversationsUnfolded(AgentThread thread) =>
+      _unfoldedSubConversations.contains(thread.id);
+
+  void toggleSubConversations(AgentThread thread) {
+    final id = thread.id;
+    if (id == null) return;
+    if (!_unfoldedSubConversations.remove(id)) {
+      _unfoldedSubConversations.add(id);
+      _loadSubConversations(thread);
+    }
+    notifyListeners();
+  }
+
+  /// The sub-conversations under each conversation (one level only: a sub's
+  /// own are under its parent). [loaded]: those in [threads], the first
+  /// started first; [unloaded]: how many more are only kept by the kernels.
+  ({Map<AgentThread, List<AgentThread>> loaded, Map<AgentThread, int> unloaded})
+  subConversations() {
+    final byId = _threadsById();
+    // One of each session: a revived worker may be a second thread of it.
+    final subs = <Object, AgentThread>{};
+    for (final thread in _threads) {
+      if (!_isSubConversation(thread) || !_listsRow(thread)) continue;
+      final key = thread.id ?? thread;
+      if (subs[key]?.isOpen ?? false) continue;
+      subs[key] = thread;
+    }
+    final loaded = <AgentThread, List<AgentThread>>{};
+    for (final thread in subs.values) {
+      final root = _rootOf(thread, byId);
+      if (!identical(root, thread)) (loaded[root] ??= []).add(thread);
+    }
+    final unloaded = <AgentThread, int>{};
+    for (final (_, parentId: _, :root) in _unloadedWorkers(byId)) {
+      unloaded.update(root, (count) => count + 1, ifAbsent: () => 1);
+    }
+    return (loaded: loaded, unloaded: unloaded);
+  }
+
+  /// Whether [thread] is a sub-conversation of one still there.
+  bool isNestedSubConversation(AgentThread thread) =>
+      _isSubConversation(thread) &&
+      _above(thread, (id) => id == null ? null : _threadWithId(id)) != null;
+
+  bool _isSubConversation(AgentThread thread) =>
+      isOrchestratorWorkerThread(thread) || isDelegatedSubConversation(thread);
+
+  Map<String, AgentThread> _threadsById() {
+    final byId = <String, AgentThread>{};
+    for (final thread in _threads) {
+      if (thread.record?.id case final id?) byId[id] = thread;
+      if (thread.id case final id?) byId[id] = thread;
+    }
+    return byId;
+  }
+
+  /// The conversation directly above [thread], if any.
+  AgentThread? _above(
+    AgentThread thread,
+    AgentThread? Function(String? id) withId,
+  ) {
+    if (isOrchestratorWorkerThread(thread)) {
+      return withId(orchestratorParentSessionIdOfThread(thread));
+    }
+    if (_pendingAsides[thread] case (:final parent, from: _)) {
+      return _threads.contains(parent) ? parent : null;
+    }
+    return withId(_asides[thread.id]?.parent);
+  }
+
+  /// The topmost conversation [thread] is under; itself, under none.
+  AgentThread _rootOf(AgentThread thread, Map<String, AgentThread> byId) {
+    final seen = <AgentThread>{thread};
+    var root = thread;
+    for (;;) {
+      final above = _above(root, (id) => byId[id]);
+      if (above == null || !seen.add(above)) return root;
+      root = above;
+    }
+  }
+
+  /// Of [_keptWorkers], those with no thread yet whose parent is there, each
+  /// with the conversation it is listed under.
+  Iterable<(String, {String parentId, AgentThread root})> _unloadedWorkers(
+    Map<String, AgentThread> byId,
+  ) sync* {
+    for (final MapEntry(key: id, value: worker) in _keptWorkers.entries) {
+      if (byId.containsKey(id) ||
+          _removed.contains(id) ||
+          !_projects.contains(worker.project) ||
+          isAppFolder(worker.project.path)) {
+        continue;
+      }
+      final parentId = _orchestratorParentBySessionId[id];
+      if (parentId == null) continue;
+      if (byId[parentId] case final parent?) {
+        yield (id, parentId: parentId, root: _rootOf(parent, byId));
+      }
+    }
+  }
+
+  /// Makes threads of the workers kept under [root], to be listed; opened,
+  /// they are as one opened from a session link is.
+  void _loadSubConversations(AgentThread root) {
+    final workers = [
+      for (final (id, :parentId, root: under) in _unloadedWorkers(
+        _threadsById(),
+      ))
+        if (identical(under, root)) (_keptWorkers[id]!, parentId),
+    ]..sort((a, b) => a.$1.session.updatedAt.compareTo(b.$1.session.updatedAt));
+    for (final (worker, parentId) in workers) {
+      final session = worker.session;
+      ensureOrchestratorWorkerThread(
+        worker.project,
+        sessionId: session.id,
+        title:
+            _names[session.id] ??
+            (session.title.isEmpty ? l10n().agentImageUntitled : session.title),
+        kernel: worker.kernel,
+        cwd: session.cwd,
+        parentSessionId: parentId,
+        kept: session,
+        notify: false,
+      );
+    }
+  }
 
   /// The sidebar's key for the group of [path]'s project.
   static String projectGroup(String path) => 'project:$path';
@@ -5450,6 +5605,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     String? parentSessionId,
     String? workerName,
     bool hideFromSidebar = true,
+    SessionRecord? kept,
+    bool notify = true,
   }) {
     final trimmedId = sessionId.trim();
     if (trimmedId.isEmpty) return null;
@@ -5485,12 +5642,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
           null => null,
         } ??
         _preferredKernel;
-    final record = SessionRecord(
-      id: trimmedId,
-      title: trimmedTitle,
-      updatedAt: DateTime.now(),
-      cwd: workerCwd,
-    );
+    final record =
+        kept ??
+        SessionRecord(
+          id: trimmedId,
+          title: trimmedTitle,
+          updatedAt: DateTime.now(),
+          cwd: workerCwd,
+        );
     final workerDisallowedTools = hideFromSidebar
         ? const ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode']
         : const <String>[];
@@ -5517,6 +5676,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       record: record,
       title: trimmedTitle,
       updatedAt: record.updatedAt,
+      archived: kept != null && _archived.contains(trimmedId),
       open: () => ChatSession(
         kernel: resolvedKernel,
         kernels: kernels,
@@ -5548,7 +5708,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       recordOrchestratorParentSession(trimmedId, trimmedParent);
     }
     _add(thread);
-    notifyListeners();
+    if (notify) notifyListeners();
     return thread;
   }
 

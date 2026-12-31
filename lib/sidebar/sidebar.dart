@@ -560,6 +560,13 @@ class _SidebarState extends State<Sidebar>
   /// The asides listed under each conversation, as [_groups] took them out
   /// of the groups.
   Map<AgentThread, List<AgentThread>> _asides = const {};
+
+  /// The sub-conversations listed under each conversation (see
+  /// [Workspace.subConversations]), how many each has (some not yet loaded),
+  /// and the conversation each is under.
+  Map<AgentThread, List<AgentThread>> _subs = const {};
+  Map<AgentThread, int> _subCounts = const {};
+  Map<AgentThread, AgentThread> _subParents = const {};
   List<double> _rowOffsets = const [0];
   Map<Key, int> _rowIndices = const {};
   Map<AgentThread, _ThreadLocation> _threadLocations = const {};
@@ -721,17 +728,57 @@ class _SidebarState extends State<Sidebar>
   bool _groupContains(_Group group, AgentThread? thread) =>
       thread != null &&
       group.summaryThreads.any(
-        (one) => one == thread || (_asides[one]?.contains(thread) ?? false),
+        (one) =>
+            one == thread ||
+            (_asides[one]?.contains(thread) ?? false) ||
+            (_subs[one]?.contains(thread) ?? false),
       );
 
-  /// The asides listed under [thread]: folded, none but the one shown.
+  /// The asides and sub-conversations listed under [thread]: of those folded,
+  /// none but the one shown.
   List<AgentThread> _asidesListed(AgentThread thread) {
     final asides = _asides[thread] ?? const <AgentThread>[];
-    if (!_workspace.asidesFolded(thread)) return asides;
+    final subs = _subs[thread] ?? const <AgentThread>[];
+    final asidesFolded = _workspace.asidesFolded(thread);
+    if (!asidesFolded && subs.isEmpty) return asides;
+    final unfolded = _workspace.subConversationsUnfolded(thread);
     return [
       for (final aside in asides)
-        if (identical(aside, _current)) aside,
+        if (!asidesFolded || identical(aside, _current)) aside,
+      for (final sub in subs)
+        if (unfolded || identical(sub, _current)) sub,
     ];
+  }
+
+  /// The fold of [thread]'s row, if it has anything under it. Asides are
+  /// unfolded unless folded; sub-conversations folded unless unfolded, and
+  /// while there are any, the arrow folds and unfolds the two together.
+  ({int count, bool folded, VoidCallback onToggle})? _foldOf(
+    AgentThread thread,
+  ) {
+    final asides = _asides[thread]?.length ?? 0;
+    final subs = _subCounts[thread] ?? 0;
+    if (asides + subs == 0) return null;
+    final asidesFolded = _workspace.asidesFolded(thread);
+    if (subs == 0) {
+      return (
+        count: asides,
+        folded: asidesFolded,
+        onToggle: () => _workspace.toggleAsidesFolded(thread),
+      );
+    }
+    final unfold = !_workspace.subConversationsUnfolded(thread);
+    return (
+      // Folded, what it hides.
+      count: subs + (asidesFolded ? asides : 0),
+      folded: unfold,
+      onToggle: () {
+        if (asides > 0 && _workspace.asidesFolded(thread) == unfold) {
+          _workspace.toggleAsidesFolded(thread);
+        }
+        _workspace.toggleSubConversations(thread);
+      },
+    );
   }
 
   /// Whether [group] folds: not the only project's, which is all there is.
@@ -1345,6 +1392,28 @@ class _SidebarState extends State<Sidebar>
     }..removeWhere((_, asides) => asides.isEmpty);
     final nested = {for (final asides in _asides.values) ...asides};
     threads.removeWhere(nested.contains);
+    // Those agents started, under their parent wherever it is, archived or
+    // not: none of them is in [threads], to be listed on its own.
+    final (:loaded, :unloaded) = _workspace.subConversations();
+    _subs = {
+      for (final MapEntry(key: parent, value: subs) in loaded.entries)
+        if (listed.contains(parent))
+          parent: [
+            for (final sub in subs)
+              if (!tagFiltering || _workspace.matchesSidebarTagFilter(sub)) sub,
+          ],
+    }..removeWhere((_, subs) => subs.isEmpty);
+    _subCounts = {
+      for (final parent in listed)
+        if ((_subs[parent]?.length ?? 0) +
+                (tagFiltering ? 0 : unloaded[parent] ?? 0)
+            case final count when count > 0)
+          parent: count,
+    };
+    _subParents = {
+      for (final MapEntry(key: parent, value: subs) in _subs.entries)
+        for (final sub in subs) sub: parent,
+    };
     final active = [
       for (final thread in threads)
         if (!thread.archived) thread,
@@ -3237,7 +3306,9 @@ class _SidebarState extends State<Sidebar>
         // sub-conversations keep their project label beside the title.
         showProject:
             (group.project == null && group.archivedOf == null) ||
-            (aside && _workspace.parentOf(thread)?.project != thread.project),
+            (aside &&
+                (_subParents[thread] ?? _workspace.parentOf(thread))?.project !=
+                    thread.project),
         showTime: SidebarTimes.shown.value,
         projectIcon: projectIconData?.widget,
         projectIconSize: projectIconData?.size ?? 14.0,
@@ -3260,15 +3331,12 @@ class _SidebarState extends State<Sidebar>
           }),
         ),
         asideLine: asideLine,
-        onDetach: aside ? () => _workspace.detach(thread) : null,
-        asides: switch (_asides[thread]?.length) {
-          final count? when !aside => (
-            count: count,
-            folded: _workspace.asidesFolded(thread),
-            onToggle: () => _workspace.toggleAsidesFolded(thread),
-          ),
-          _ => null,
-        },
+        sub: _subParents.containsKey(thread),
+        // A worker is its orchestrator's: not to be made one of its own.
+        onDetach: aside && !_workspace.isOrchestratorWorkerThread(thread)
+            ? () => _workspace.detach(thread)
+            : null,
+        asides: aside ? null : _foldOf(thread),
         onDelete: () => _delete([thread]),
       ),
     );
@@ -3571,6 +3639,7 @@ class _SidebarState extends State<Sidebar>
             _threadLocations.containsKey(thread) &&
             !thread.archived &&
             _workspace.parentOf(thread) == null &&
+            !_subParents.containsKey(thread) &&
             (group.pinned || group.project == thread.project),
       );
 
@@ -3716,7 +3785,13 @@ class _SidebarState extends State<Sidebar>
 
   int get _archivedCount {
     final here = _here;
-    return _workspace.threads.where((t) => t.archived && here(t)).length;
+    // A sub-conversation is not archived on its own: it goes with its parent.
+    return _workspace.threads
+        .where(
+          (t) =>
+              t.archived && here(t) && !_workspace.isNestedSubConversation(t),
+        )
+        .length;
   }
 
   /// The archived toggle, when there are archived agents, an update's
@@ -3920,7 +3995,11 @@ class _SidebarState extends State<Sidebar>
   void _deleteArchived({bool Function(AgentThread thread)? where}) {
     final archived = [
       for (final thread in _workspace.threads)
-        if (thread.archived && (where ?? _here)(thread)) thread,
+        if (thread.archived &&
+            (where ?? _here)(thread) &&
+            // Deleted with its parent; under one kept, kept.
+            !_workspace.isNestedSubConversation(thread))
+          thread,
     ];
     _delete(archived);
     if (_archivedCount == 0) _workspace.showArchived = false;
@@ -5012,6 +5091,7 @@ class _ThreadRow extends StatelessWidget {
     this.asideLine,
     this.onDetach,
     this.asides,
+    this.sub = false,
     required this.menuTargets,
     required this.onPinAll,
     required this.onArchiveAll,
@@ -5112,6 +5192,10 @@ class _ThreadRow extends StatelessWidget {
   /// arrow in its status's place folds them, or unfolds them; folded, a
   /// tag at its end says how many and unfolds them too.
   final ({int count, bool folded, VoidCallback onToggle})? asides;
+
+  /// A sub-conversation: it stays under its parent, pinned and archived
+  /// with it, not on its own.
+  final bool sub;
   final List<AgentThread> Function() menuTargets;
   final void Function(List<AgentThread>, bool) onPinAll;
   final void Function(List<AgentThread>, bool) onArchiveAll;
@@ -5237,17 +5321,18 @@ class _ThreadRow extends StatelessWidget {
               : null,
           onSelected: summarizingTitle ? () {} : regenerate,
         ),
-      if (!thread.archived && onDetach == null)
+      if (!thread.archived && onDetach == null && !sub)
         SidebarMenuItem(
           pinned ? l10n.sidebarUnpin : l10n.sidebarPin,
           icon: pinned ? Icons.push_pin : Icons.push_pin_outlined,
           onSelected: onPin,
         ),
-      SidebarMenuItem(
-        archived ? l10n.sidebarUnarchive : l10n.sidebarArchive,
-        icon: Icons.inventory_2_outlined,
-        onSelected: onArchive,
-      ),
+      if (!sub)
+        SidebarMenuItem(
+          archived ? l10n.sidebarUnarchive : l10n.sidebarArchive,
+          icon: Icons.inventory_2_outlined,
+          onSelected: onArchive,
+        ),
       ..._tagMenuItems(context, l10n, [thread]),
       if (onDetach case final detach?)
         SidebarMenuItem(
@@ -5662,7 +5747,7 @@ class _ThreadRow extends StatelessWidget {
         ),
       // The time; while hovered, pin and archive in its place (the rest is
       // in the context menu), which never give way.
-      if (active)
+      if (active && !sub)
         GiveWay(
           gap(
             Row(
