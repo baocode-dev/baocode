@@ -381,6 +381,7 @@ void main() {
       Duration stallDelay = const Duration(milliseconds: 40),
       Duration liveThrottleDuration = const Duration(milliseconds: 120),
       Duration doneIdleReleaseDelay = const Duration(seconds: 15),
+      Duration idleReleaseDelay = const Duration(seconds: 60),
       String? coordInitialModel,
       String coordInitialEffort = 'high',
       Set<String> restartingModels = const {},
@@ -450,6 +451,7 @@ void main() {
         stallDelay: stallDelay,
         liveThrottleDuration: liveThrottleDuration,
         doneIdleReleaseDelay: doneIdleReleaseDelay,
+        idleReleaseDelay: idleReleaseDelay,
       );
       runtime = OrchestratorRuntime(
         host: host,
@@ -3099,6 +3101,70 @@ void main() {
       expect(wViewedKernel.releaseCalls, isEmpty);
       // `woken` is actively working again -> timer cancelled, not released.
       expect(wWokenKernel.releaseCalls, isEmpty);
+    });
+
+    test('non-[done] idle worker releases after idleReleaseDelay, upgrades to '
+        'fast release on [done], and resumes seamlessly when @mentioned', () async {
+      setupWorkspace(
+        stallDelay: const Duration(seconds: 60),
+        doneIdleReleaseDelay: const Duration(milliseconds: 25),
+        idleReleaseDelay: const Duration(milliseconds: 80),
+      );
+      final project = workspace.projectAt('/repo');
+      final idleThread = workspace.startAgent(project, hideFromSidebar: true);
+      idleThread.session;
+      final idleKernel = spawnedKernels.last;
+      final doneThread = workspace.startAgent(project, hideFromSidebar: true);
+      doneThread.session;
+      final doneKernel = spawnedKernels.last;
+      final viewedThread = workspace.startAgent(project, hideFromSidebar: true);
+      viewedThread.session;
+      final viewedKernel = spawnedKernels.last;
+
+      for (final entry in [
+        ('idle-w', idleThread, idleKernel),
+        ('done-w', doneThread, doneKernel),
+        ('viewed-w', viewedThread, viewedKernel),
+      ]) {
+        await runtime.recordSpawn(
+          name: entry.$1,
+          sessionId: entry.$3.sessionId!,
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+          brief: entry.$1,
+        );
+        host.attachWorkerThread(entry.$1, entry.$2);
+      }
+
+      viewedThread.session.attach();
+      addTearDown(viewedThread.session.detach);
+
+      // `idle-w` posts a plain update (NO `[done]`).
+      await runtime.postMessage(from: 'idle-w', text: 'waiting for review');
+      // `done-w` also starts with a plain update, then upgrades to `[done]`.
+      await runtime.postMessage(from: 'done-w', text: 'still working');
+      await runtime.postMessage(from: 'done-w', text: '[done] finished');
+
+      // After 50ms: `done-w` released via fast timer, `idle-w` still alive.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(doneKernel.releaseCalls, [false]);
+      expect(idleKernel.releaseCalls, isEmpty);
+      expect(viewedKernel.releaseCalls, isEmpty);
+
+      // After another 60ms (110ms total): `idle-w` released via 60s-equivalent
+      // generic idle timer; `viewed-w` remains protected by its attached view.
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(idleKernel.releaseCalls, [false]);
+      expect(idleKernel.forceReleaseCalls, 0);
+      expect(viewedKernel.releaseCalls, isEmpty);
+
+      // Waking `idle-w` by @mention reuses the same resumable thread/session.
+      await runtime.postMessage(from: '指挥官', text: '@idle-w continue please');
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(host.threadForMember('idle-w'), same(idleThread));
+      expect(idleKernel.receivedTurns, isNotEmpty);
+      expect(idleKernel.receivedTurns.last.text, contains('continue please'));
+      expect(idleKernel.sessionId, isNotNull);
     });
 
     test('rate-limit handover from synchronous kernel event defers stop and '

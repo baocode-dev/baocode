@@ -26,6 +26,8 @@ import '../orchestrator/orchestrator_board.dart'
         canonicalOrchestratorAgentId,
         formatOrchestratorShortModel,
         orchestratorRateLimitPattern;
+import '../platform/event_log.dart';
+import '../platform/memory_pressure.dart';
 import '../remote/project_host.dart';
 import '../remote/remote_location.dart';
 import '../remote/remote_services.dart' show remoteGitService;
@@ -161,6 +163,92 @@ abstract final class SessionTools {
   /// runtime to reclaim memory and MCP child processes (overridable in tests).
   @visibleForTesting
   static Duration backgroundIdleReleaseDelay = const Duration(seconds: 60);
+
+  /// Soft cap on live (non-idle, non-failed) background kernel runtimes
+  /// before spawning/waking another session triggers LRU eviction of the
+  /// oldest idle background runtimes.
+  @visibleForTesting
+  static int maxLiveBackgroundSessions = 12;
+
+  /// Releases the least-recently-used idle background runtimes when the live
+  /// background runtime count would exceed [maxLiveBackgroundSessions] or the
+  /// system reports memory/commit pressure via [MemoryPressure.read].
+  ///
+  /// Never evicts sessions that have an attached UI view (`hasView`), are
+  /// actively streaming, wait on user interaction, or have unheld queued turns.
+  static int evictIdleRuntimes(
+    Workspace workspace, {
+    AgentThread? exclude,
+    int reserveSlots = 1,
+  }) {
+    final pressure = MemoryPressure.read();
+    final underPressure = pressure?.isUnderPressure() ?? false;
+    final liveBackground = <AgentThread>[];
+    final idleCandidates = <AgentThread>[];
+    for (final thread in workspace.threads) {
+      if (identical(thread, exclude) ||
+          thread.archived ||
+          !thread.isOpen ||
+          thread.session.isDisposed) {
+        continue;
+      }
+      final session = thread.session;
+      if (session.hasView) continue;
+      final health = session.health.status;
+      if (health == KernelHealthStatus.idle ||
+          health == KernelHealthStatus.failed) {
+        continue;
+      }
+      liveBackground.add(thread);
+      final state = _stateOf(thread);
+      final busyOrBlocked =
+          health == KernelHealthStatus.starting ||
+          session.isStreaming ||
+          session.pendingInteraction != null ||
+          session.queued.any((entry) => !entry.$2.held) ||
+          state == _State.running ||
+          state == _State.sent ||
+          state == _State.waiting;
+      if (!busyOrBlocked) {
+        idleCandidates.add(thread);
+      }
+    }
+    final targetCap = underPressure
+        ? math.max(1, maxLiveBackgroundSessions ~/ 2)
+        : maxLiveBackgroundSessions;
+    final excess = liveBackground.length + reserveSlots - targetCap;
+    if (excess <= 0 && !underPressure) return 0;
+    final toEvictCount = underPressure
+        ? idleCandidates.length
+        : math.min(excess, idleCandidates.length);
+    if (toEvictCount <= 0) return 0;
+    final reports = _reports;
+    idleCandidates.sort((a, b) {
+      final ta = reports?.lastActiveAtOf(a) ?? _epoch;
+      final tb = reports?.lastActiveAtOf(b) ?? _epoch;
+      return ta.compareTo(tb);
+    });
+    var evicted = 0;
+    for (var i = 0; i < toEvictCount; i++) {
+      final target = idleCandidates[i];
+      if (target.session.isDisposed || target.session.hasView) continue;
+      target.session.release();
+      evicted++;
+    }
+    if (evicted > 0) {
+      EventLog.current?.record(
+        underPressure ? 'mem' : 'session',
+        underPressure
+            ? 'pressure_evict evicted=$evicted live=${liveBackground.length} '
+                  'cap=$targetCap $pressure'
+            : 'lru_evict evicted=$evicted live=${liveBackground.length} '
+                  'cap=$targetCap',
+      );
+    }
+    return evicted;
+  }
+
+  static final DateTime _epoch = DateTime.fromMillisecondsSinceEpoch(0);
 
   /// Worktrees created via `session_new`, by thread, for `session_merge`.
   static final Map<AgentThread, ({String path, String branch})> _worktrees =
@@ -1419,6 +1507,11 @@ abstract final class SessionTools {
                 }
                 AgentThread? createdThread;
                 try {
+                  evictIdleRuntimes(
+                    workspace,
+                    exclude: caller,
+                    reserveSlots: 1,
+                  );
                   final thread = workspace.startAgent(
                     project,
                     kernel:
@@ -1676,6 +1769,7 @@ abstract final class SessionTools {
               }
               AgentThread? createdThread;
               try {
+                evictIdleRuntimes(workspace, exclude: caller, reserveSlots: 1);
                 final thread =
                     targetKernel != null ||
                         worktree != null ||
@@ -3350,6 +3444,22 @@ class _Reports {
   /// should release their idle kernel runtime once out of view.
   final Set<AgentThread> _backgroundOwned = Set.identity();
   final Map<AgentThread, Timer> _idleReleaseTimers = Map.identity();
+  final Map<AgentThread, DateTime> _lastActiveAt = Map.identity();
+  final Map<AgentThread, _State> _observedState = Map.identity();
+
+  DateTime? lastActiveAtOf(AgentThread thread) => _lastActiveAt[thread];
+
+  void _touchActivity(AgentThread thread, _State now) {
+    final prev = _observedState[thread];
+    _observedState[thread] = now;
+    if (now == _State.running ||
+        now == _State.sent ||
+        now == _State.waiting ||
+        prev != now ||
+        !_lastActiveAt.containsKey(thread)) {
+      _lastActiveAt[thread] = DateTime.now();
+    }
+  }
 
   /// Last observed state for plain-mode `files_owned` locked threads so locks
   /// release on `done`/`failed` transitions (without dropping prematurely
@@ -3468,6 +3578,8 @@ class _Reports {
     suppressReports(thread);
     _cancelBackgroundRelease(thread);
     _backgroundOwned.remove(thread);
+    _lastActiveAt.remove(thread);
+    _observedState.remove(thread);
     _lockWas.remove(thread);
     SessionTools._fileLocks.release(thread);
     SessionTools._pausedHeldIds.remove(thread);
@@ -3510,6 +3622,14 @@ class _Reports {
         if (entry.value.isEmpty) mine.remove(entry.key);
       }
     }
+    final liveThreads = workspace.threads.toSet();
+    for (final thread in liveThreads) {
+      if (thread.isOpen && !thread.session.isDisposed) {
+        _touchActivity(thread, SessionTools._stateOf(thread));
+      }
+    }
+    _lastActiveAt.removeWhere((thread, _) => !liveThreads.contains(thread));
+    _observedState.removeWhere((thread, _) => !liveThreads.contains(thread));
     if (_told.isNotEmpty) _look();
     if (!SessionTools._fileLocks.isEmpty ||
         _lockWas.isNotEmpty ||
@@ -3517,7 +3637,6 @@ class _Reports {
       _syncLocksAndPaused();
     }
     if (_backgroundOwned.isNotEmpty) {
-      final liveThreads = workspace.threads.toSet();
       for (final thread in List.of(_backgroundOwned)) {
         _syncBackgroundIdleRelease(thread, liveThreads);
       }
@@ -3659,6 +3778,8 @@ class _Reports {
     }
     _idleReleaseTimers.clear();
     _backgroundOwned.clear();
+    _lastActiveAt.clear();
+    _observedState.clear();
     _lockWas.clear();
     workspace.removeListener(_changed);
   }

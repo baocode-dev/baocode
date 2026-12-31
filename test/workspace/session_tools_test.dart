@@ -10,10 +10,12 @@ import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
-import 'package:baocode/kernel/kernel_types.dart' show KernelOption;
+import 'package:baocode/kernel/kernel_types.dart'
+    show KernelHealthStatus, KernelOption;
 import 'package:baocode/orchestrator/orchestrator_host.dart';
 import 'package:baocode/orchestrator/orchestrator_runtime.dart';
 import 'package:baocode/orchestrator/orchestrator_tools.dart';
+import 'package:baocode/platform/memory_pressure.dart';
 import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/workspace/orchestrator_session_bridge.dart';
 import 'package:baocode/workspace/session_links_host.dart';
@@ -2143,6 +2145,104 @@ void main() {
       expect(workspace.threads.contains(tempThread), isTrue);
       workspace.delete(coord);
       expect(workspace.threads.contains(tempThread), isFalse);
+    },
+  );
+
+  test(
+    'evictIdleRuntimes enforces soft cap and Windows commit pressure via LRU '
+    'while sparing running, starting, waiting, and viewed sessions',
+    () async {
+      final prevCap = SessionTools.maxLiveBackgroundSessions;
+      final prevProbe = MemoryPressure.probeForTesting;
+      SessionTools.maxLiveBackgroundSessions = 2;
+      MemoryPressure.probeForTesting = () => const MemoryPressureSnapshot(
+        totalCommitBytes: 40 << 30,
+        availableCommitBytes: 20 << 30,
+        totalPhysicalBytes: 32 << 30,
+        availablePhysicalBytes: 16 << 30,
+        memoryLoadPercent: 50,
+      );
+      addTearDown(() {
+        SessionTools.maxLiveBackgroundSessions = prevCap;
+        MemoryPressure.probeForTesting = prevProbe;
+      });
+
+      final project = workspace.projectAt(app);
+      final oldestIdle = workspace.startAgent(project);
+      oldestIdle.session.send(const ComposerMessage(text: 'oldest'));
+      await settle(oldestIdle);
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+
+      final newerIdle = workspace.startAgent(project);
+      newerIdle.session.send(const ComposerMessage(text: 'newer'));
+      await settle(newerIdle);
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+
+      final viewedIdle = workspace.startAgent(project);
+      viewedIdle.session.send(const ComposerMessage(text: 'viewed'));
+      await settle(viewedIdle);
+      viewedIdle.session.attach();
+      addTearDown(viewedIdle.session.detach);
+
+      final running = workspace.startAgent(project);
+      running.session.send(const ComposerMessage(text: 'still running'));
+      for (var i = 0; i < 100 && !running.session.isStreaming; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(running.session.isStreaming, isTrue);
+
+      final waiting = workspace.startAgent(project);
+      waiting.session.send(const ComposerMessage(text: 'ask (ask)'));
+      for (
+        var i = 0;
+        i < 100 && waiting.session.pendingInteraction == null;
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(waiting.session.pendingInteraction, isNotNull);
+
+      final closedBefore = sessions.where((s) => s.closed).length;
+      // 4 live background sessions (oldest, newer, running, waiting) + 1
+      // reserve slot vs cap=2 -> evicts the 2 oldest idle ones only.
+      final evicted = SessionTools.evictIdleRuntimes(
+        workspace,
+        reserveSlots: 1,
+      );
+      expect(evicted, 2);
+      expect(sessions.where((s) => s.closed).length, closedBefore + 2);
+      expect(oldestIdle.session.health.status, KernelHealthStatus.idle);
+      expect(newerIdle.session.health.status, KernelHealthStatus.idle);
+      expect(viewedIdle.session.health.status, KernelHealthStatus.ready);
+      expect(running.session.isStreaming, isTrue);
+      expect(waiting.session.pendingInteraction, isNotNull);
+
+      // Now test commit pressure (>= 85% used) evicts even below soft cap.
+      SessionTools.maxLiveBackgroundSessions = 20;
+      final spare = workspace.startAgent(project);
+      spare.session.send(const ComposerMessage(text: 'spare'));
+      await settle(spare);
+      expect(spare.session.health.status, KernelHealthStatus.ready);
+
+      MemoryPressure.probeForTesting = () => const MemoryPressureSnapshot(
+        totalCommitBytes: 40 << 30,
+        availableCommitBytes: 1 << 30,
+        totalPhysicalBytes: 32 << 30,
+        availablePhysicalBytes: 2 << 30,
+        memoryLoadPercent: 95,
+      );
+      final pressureEvicted = SessionTools.evictIdleRuntimes(
+        workspace,
+        reserveSlots: 1,
+      );
+      expect(pressureEvicted, 1);
+      expect(spare.session.health.status, KernelHealthStatus.idle);
+      expect(viewedIdle.session.health.status, KernelHealthStatus.ready);
+      expect(running.session.isStreaming, isTrue);
+      expect(waiting.session.pendingInteraction, isNotNull);
+
+      await settle(running);
+      waiting.session.stop();
     },
   );
 }

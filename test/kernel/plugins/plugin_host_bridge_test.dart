@@ -3691,5 +3691,68 @@ void main() {
       expect(kernel.health.status, KernelHealthStatus.ready);
       expect(disposeInstanceIds, isNot(contains('inst-1#4')));
     });
+
+    test('PluginKernel.release(force: false) falls through to session/dispose '
+        'after session/release and resumes on the next send', () async {
+      final calls = <(String, String)>[];
+      final createParams = <Map<String, Object?>>[];
+      final proc = makeProcess((ch, msg) {
+        final id = msg['id'];
+        if (id == null) return;
+        final method = msg['method'] as String;
+        final params =
+            (msg['params'] as Map?)?.cast<String, Object?>() ?? const {};
+        if (params['instanceId'] case final String instId) {
+          calls.add((method, instId));
+        }
+        switch (method) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            createParams.add(params);
+            ch.sendResult(id, {'ok': true, 'sessionId': 'agy-sess-1'});
+          case 'session/release':
+            // Simulate a plugin without a `release()` hook (no-op on host).
+            ch.sendResult(id, {'ok': true});
+          case 'session/dispose':
+            ch.sendResult(id, {'ok': true});
+          case 'session/send':
+            ch.sendResult(id, {'ok': true});
+          case 'shutdown':
+            ch.sendResult(id, {'ok': true});
+          default:
+            ch.sendResult(id, {'ok': true});
+        }
+      });
+      addTearDown(proc.stop);
+
+      final kernel = makeKernel(KernelContext(cwd: cwd), proc);
+      addTearDown(kernel.dispose);
+
+      kernel.send(const KernelTurn(id: 't1', text: 'first'));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(kernel.sessionId, 'agy-sess-1');
+      calls.clear();
+
+      // Graceful idle release must invoke `session/release` followed by
+      // `session/dispose` so plugins without `release()` reclaim subprocesses.
+      kernel.release(force: false);
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(calls, [
+        ('session/release', 'inst-1'),
+        ('session/dispose', 'inst-1'),
+      ]);
+
+      // Next send transparently re-creates the host session with resume id.
+      calls.clear();
+      kernel.send(const KernelTurn(id: 't2', text: 'second'));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(calls.map((c) => c.$1), ['session/create', 'session/send']);
+      expect((createParams.last['resume'] as Map?)?['id'], 'agy-sess-1');
+      expect(
+        (createParams.last['settings'] as Map?)?['historyAlreadyShown'],
+        'true',
+      );
+    });
   });
 }

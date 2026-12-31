@@ -372,16 +372,30 @@ class PluginKernel
       late final Future<void> pending;
       pending =
           _fireAndIgnore(
-            process.request('session/release', {
-              'instanceId': activeInstanceId,
-            }, const Duration(seconds: 5)),
-          ).whenComplete(() {
-            process.detachSession(activeInstanceId);
-            if (identical(_releasing, pending)) _releasing = null;
-            if (_gracefulReleasingInstanceId == activeInstanceId) {
-              _gracefulReleasingInstanceId = null;
-            }
-          });
+                process.request('session/release', {
+                  'instanceId': activeInstanceId,
+                }, const Duration(seconds: 5)),
+              )
+              .then(
+                (_) => _fireAndIgnore(
+                  // Dispose the host entry unconditionally after `release` so
+                  // plugins lacking a `release()` hook (e.g. Antigravity)
+                  // actually reclaim their subprocesses and plugins with one
+                  // (e.g. Codex/ACP) do not leak host map entries or config
+                  // listeners. Dart retains `_sessionId` and re-creates on the
+                  // next send/prepare.
+                  process.request('session/dispose', {
+                    'instanceId': activeInstanceId,
+                  }, const Duration(seconds: 3)),
+                ),
+              )
+              .whenComplete(() {
+                process.detachSession(activeInstanceId);
+                if (identical(_releasing, pending)) _releasing = null;
+                if (_gracefulReleasingInstanceId == activeInstanceId) {
+                  _gracefulReleasingInstanceId = null;
+                }
+              });
       _releasing = pending;
     } else {
       process.detachSession(activeInstanceId);

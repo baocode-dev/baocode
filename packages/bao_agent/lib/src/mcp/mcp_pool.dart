@@ -132,15 +132,20 @@ class McpPool {
   McpPool({
     McpSchemaCache? schemaCache,
     this.idleTimeout = defaultIdleTimeout,
+    this.pressuredIdleTimeout = defaultPressuredIdleTimeout,
+    this.maxUpstreams = defaultMaxUpstreams,
     this.connectTimeout = defaultConnectTimeout,
     this.toolTimeout = defaultToolTimeout,
     DateTime Function()? now,
     McpTransportFactory? transportFactory,
-  }) : schemaCache = schemaCache ?? McpSchemaCache(now: now),
+  }) : assert(maxUpstreams > 0),
+       schemaCache = schemaCache ?? McpSchemaCache(now: now),
        _now = now ?? _utcNow,
        _transportFactory = transportFactory ?? _defaultTransportFactory;
 
   static const Duration defaultIdleTimeout = Duration(minutes: 5);
+  static const Duration defaultPressuredIdleTimeout = Duration(seconds: 60);
+  static const int defaultMaxUpstreams = 24;
   static const Duration defaultConnectTimeout = Duration(seconds: 30);
   static const Duration defaultToolTimeout = Duration(seconds: 600);
 
@@ -198,6 +203,8 @@ class McpPool {
 
   final McpSchemaCache schemaCache;
   final Duration idleTimeout;
+  final Duration pressuredIdleTimeout;
+  final int maxUpstreams;
   final Duration connectTimeout;
   final Duration toolTimeout;
   final DateTime Function() _now;
@@ -1124,6 +1131,10 @@ class McpPool {
     if (_closed || entry.connectGeneration != expectedGeneration) {
       throw const JsonRpcError('MCP connection superseded', code: -32000);
     }
+    await _evictIdleUpstreamsIfNeeded(excluding: entry);
+    if (_closed || entry.connectGeneration != expectedGeneration) {
+      throw const JsonRpcError('MCP connection superseded', code: -32000);
+    }
     entry.lastStatus = 'pending';
     entry.lastError = null;
     if (entry.key.scope == McpPoolScope.isolated) {
@@ -1351,10 +1362,58 @@ class McpPool {
     }
   }
 
+  int get _liveOrConnectingCount => _entries.values
+      .where((e) => e.isLive || e.connecting != null || e.transport != null)
+      .length;
+
+  /// When the pool hits [maxUpstreams], evicts the least-recently-used idle
+  /// upstream(s) before spawning another process. Never interrupts an upstream
+  /// with active tool calls or an in-flight connection/probe.
+  Future<void> _evictIdleUpstreamsIfNeeded({
+    required _PoolEntry excluding,
+  }) async {
+    final otherActive = _entries.values
+        .where(
+          (e) =>
+              !identical(e, excluding) &&
+              (e.isLive || e.connecting != null || e.transport != null),
+        )
+        .length;
+    final excess = otherActive + 1 - maxUpstreams;
+    if (excess <= 0) return;
+    final candidates =
+        [
+          for (final candidate in _entries.values)
+            if (!identical(candidate, excluding) &&
+                candidate.isLive &&
+                candidate.inFlightCalls == 0 &&
+                candidate.connecting == null &&
+                candidate.probing == null)
+              candidate,
+        ]..sort((a, b) {
+          final ta = a.lastActivity ?? DateTime.fromMillisecondsSinceEpoch(0);
+          final tb = b.lastActivity ?? DateTime.fromMillisecondsSinceEpoch(0);
+          return ta.compareTo(tb);
+        });
+    final toEvict = candidates.take(excess).toList();
+    if (toEvict.isEmpty) return;
+    await Future.wait([
+      for (final candidate in toEvict)
+        _disconnectUpstream(candidate).whenComplete(() {
+          _pruneEntryIfUnused(candidate);
+        }),
+    ]);
+  }
+
   void _armIdleTimer(_PoolEntry entry) {
     entry.cancelIdleTimer();
     if (_closed || !entry.isLive || entry.inFlightCalls > 0) return;
-    entry.idleTimer = Timer(idleTimeout, () {
+    final highWater = (maxUpstreams * 3 + 3) ~/ 4;
+    final pressured = _liveOrConnectingCount >= highWater;
+    final delay = pressured && pressuredIdleTimeout < idleTimeout
+        ? pressuredIdleTimeout
+        : idleTimeout;
+    entry.idleTimer = Timer(delay, () {
       entry.idleTimer = null;
       if (_closed ||
           !entry.isLive ||

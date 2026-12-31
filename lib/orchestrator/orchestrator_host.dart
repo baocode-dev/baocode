@@ -21,6 +21,7 @@ import '../models/model_display_name.dart'
     show resolveModelOptionLabels, resolvedProviderModelLabel;
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
+import '../platform/event_log.dart';
 import '../workspace/orchestrator_session_bridge.dart'
     show OrchestratorAgentModels, OrchestratorModelEntry;
 import '../workspace/session_tools.dart';
@@ -345,6 +346,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     this.stallDelay = const Duration(seconds: 4),
     this.liveThrottleDuration = const Duration(milliseconds: 120),
     this.doneIdleReleaseDelay = const Duration(seconds: 15),
+    this.idleReleaseDelay = const Duration(seconds: 60),
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
@@ -365,6 +367,12 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   /// Idle grace period after a worker posts `[done]` and settles before its
   /// underlying kernel process is released (injectable in tests).
   final Duration doneIdleReleaseDelay;
+
+  /// Idle grace period after any non-`[done]` worker (waiting for `@mention`,
+  /// halted after error, or spawned via implicit board) settles idle before
+  /// its underlying kernel process is released while keeping full resumable
+  /// history (injectable in tests).
+  final Duration idleReleaseDelay;
   final DateTime Function() _clock;
 
   static const int maxStallAlertsPerHead = 3;
@@ -637,7 +645,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   >
   _pendingRevives = [];
   Timer? _liveNotifyTimer;
-  final Map<String, Timer> _doneIdleReleaseTimers = {};
+  final Map<String, ({Timer timer, bool fast})> _doneIdleReleaseTimers = {};
   final Set<String> _adoptingSessionIds = {};
   final Set<String> _adoptedMemberNames = {};
   final Set<AgentThread> _adoptedThreads = Set.identity();
@@ -1288,6 +1296,11 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         (_deferredWorkerWakes[member.name] ??= []).add(message);
         return;
       }
+      SessionTools.evictIdleRuntimes(
+        workspace,
+        exclude: existing,
+        reserveSlots: 1,
+      );
       final sentTurnId = _deliverBoardWakeToWorker(session, member, message);
       if (sentTurnId != null && _revivingWorkers.contains(member.name)) {
         _reviveStartEndSeq[member.name] = session.lastTurnEndSeq;
@@ -2098,12 +2111,12 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   }
 
   void _cancelDoneIdleTimer(String memberName) {
-    _doneIdleReleaseTimers.remove(memberName)?.cancel();
+    _doneIdleReleaseTimers.remove(memberName)?.timer.cancel();
   }
 
   void _cancelAllDoneIdleTimers() {
-    for (final timer in _doneIdleReleaseTimers.values) {
-      timer.cancel();
+    for (final entry in _doneIdleReleaseTimers.values) {
+      entry.timer.cancel();
     }
     _doneIdleReleaseTimers.clear();
   }
@@ -2149,13 +2162,14 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final session = thread.session;
     final hasPendingWork =
         session.isStreaming ||
+        session.hasView ||
+        session.pendingInteraction != null ||
         session.queued.any((entry) => !entry.$2.held) ||
         _deferredWorkerResumes.containsKey(memberName) ||
         (_deferredWorkerWakes[memberName]?.isNotEmpty ?? false);
     final eligible =
         resolved != null &&
         !resolved.adopted &&
-        resolved.taskDone &&
         resolved.status != OrchestratorLiveStatus.killed &&
         !resolved.paused &&
         !hasPendingWork;
@@ -2163,31 +2177,50 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       _cancelDoneIdleTimer(memberName);
       return;
     }
-    if (_doneIdleReleaseTimers.containsKey(memberName)) return;
-    _doneIdleReleaseTimers[memberName] = Timer(doneIdleReleaseDelay, () {
-      _doneIdleReleaseTimers.remove(memberName);
-      if (_disposed) return;
-      if (!identical(_workerThreads[memberName], thread)) return;
-      if (!thread.isOpen || thread.session.isDisposed) return;
-      final currentRuntime = _runtime;
-      if (currentRuntime == null) return;
-      final latest = currentRuntime.snapshot.memberByNameOrSession(memberName);
-      if (latest == null ||
-          !latest.taskDone ||
-          latest.status == OrchestratorLiveStatus.killed ||
-          latest.paused) {
-        return;
-      }
-      final currentSession = thread.session;
-      if (currentSession.isStreaming ||
-          currentSession.hasView ||
-          currentSession.queued.any((entry) => !entry.$2.held) ||
-          _deferredWorkerResumes.containsKey(memberName) ||
-          (_deferredWorkerWakes[memberName]?.isNotEmpty ?? false)) {
-        return;
-      }
-      currentSession.release();
-    });
+    final fast = resolved.taskDone;
+    final existing = _doneIdleReleaseTimers[memberName];
+    if (existing != null) {
+      // Upgrade a 60s generic idle timer to the 15s fast timer once `[done]`
+      // arrives; otherwise keep the existing countdown undisturbed.
+      if (existing.fast || !fast) return;
+      _cancelDoneIdleTimer(memberName);
+    }
+    final delay = fast ? doneIdleReleaseDelay : idleReleaseDelay;
+    _doneIdleReleaseTimers[memberName] = (
+      fast: fast,
+      timer: Timer(delay, () {
+        _doneIdleReleaseTimers.remove(memberName);
+        if (_disposed) return;
+        if (!identical(_workerThreads[memberName], thread)) return;
+        if (!thread.isOpen || thread.session.isDisposed) return;
+        final currentRuntime = _runtime;
+        if (currentRuntime == null) return;
+        final latest = currentRuntime.snapshot.memberByNameOrSession(
+          memberName,
+        );
+        if (latest == null ||
+            latest.adopted ||
+            latest.status == OrchestratorLiveStatus.killed ||
+            latest.paused) {
+          return;
+        }
+        final currentSession = thread.session;
+        if (currentSession.isStreaming ||
+            currentSession.hasView ||
+            currentSession.pendingInteraction != null ||
+            currentSession.queued.any((entry) => !entry.$2.held) ||
+            _deferredWorkerResumes.containsKey(memberName) ||
+            (_deferredWorkerWakes[memberName]?.isNotEmpty ?? false)) {
+          return;
+        }
+        EventLog.current?.record(
+          'orch',
+          'idle_release member=$memberName done=${latest.taskDone} '
+              'after=${delay.inSeconds}s',
+        );
+        currentSession.release();
+      }),
+    );
   }
 
   // --- Internal worker observation, wake, replacement, and watchdog ---------
@@ -2933,6 +2966,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     String? sentTurnId;
     var deferredForLoad = false;
     try {
+      SessionTools.evictIdleRuntimes(workspace, reserveSlots: 1);
       thread = _reviveWorkerThread(member);
       if (thread == null || !thread.isOpen || thread.session.isDisposed) {
         _releaseReviveSlot(member.name);
