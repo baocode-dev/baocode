@@ -91,6 +91,12 @@ abstract final class RemoteProtocol {
   static const claudeInstall = 'claude/install';
   static const claudeUpload = 'claude/upload';
   static const claudeStageSkills = 'claude/stageSkills';
+
+  /// `{cwd, sessionId, maxBytes?}` → `{file, text, truncated?}` or `null`.
+  /// When `maxBytes` is positive, returns at most the trailing `maxBytes`
+  /// aligned to a complete UTF-8 line boundary (expanding up to a single
+  /// bounded trailing line if the last line itself exceeds `maxBytes`), with
+  /// `truncated: true` whenever earlier bytes were omitted.
   static const claudeReadRaw = 'claude/readRaw';
   static const claudeAppend = 'claude/append';
 

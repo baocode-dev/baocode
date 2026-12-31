@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:bao_remote/client.dart';
+import 'package:bao_remote/local.dart' show ClaudeEnvironment;
+import 'package:bao_remote/server.dart';
 import 'package:baocode/remote/remote_session_store.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -13,7 +16,11 @@ class _FakeSessionClient extends RemoteClient {
     return RpcPeer(incoming.stream, (_) {});
   }
 
-  Future<({String file, String text})?> Function(String cwd, String sessionId)?
+  Future<({String file, String text, bool truncated})?> Function(
+    String cwd,
+    String sessionId, {
+    int? maxBytes,
+  })?
   onReadRaw;
   Future<bool> Function(
     String cwd,
@@ -23,11 +30,18 @@ class _FakeSessionClient extends RemoteClient {
   })?
   onAppend;
 
+  int? lastReadMaxBytes;
+  final List<bool> appendReplaces = [];
+
   @override
-  Future<({String file, String text})?> claudeReadRaw(
+  Future<({String file, String text, bool truncated})?> claudeReadRaw(
     String cwd,
-    String sessionId,
-  ) async => onReadRaw?.call(cwd, sessionId);
+    String sessionId, {
+    int? maxBytes,
+  }) async {
+    lastReadMaxBytes = maxBytes;
+    return onReadRaw?.call(cwd, sessionId, maxBytes: maxBytes);
+  }
 
   @override
   Future<bool> claudeAppend(
@@ -35,136 +49,150 @@ class _FakeSessionClient extends RemoteClient {
     String sessionId,
     List<String> lines, {
     bool replace = false,
-  }) async =>
-      onAppend?.call(cwd, sessionId, lines, replace: replace) ?? true;
+  }) async {
+    appendReplaces.add(replace);
+    return onAppend?.call(cwd, sessionId, lines, replace: replace) ?? true;
+  }
 }
 
 void main() {
-  test('hydrates chain and extras without writing to local disk or re-appending', () async {
-    final client = _FakeSessionClient();
-    final appended = <List<String>>[];
-    client.onReadRaw = (cwd, id) async {
-      expect(cwd, '/srv/app');
-      expect(id, 'sess-1');
-      return (
-        file: '/home/dev/.claude/projects/-srv-app/sess-1.jsonl',
-        text: [
-          jsonEncode({
-            'type': 'user',
-            'uuid': 'u1',
-            'parentUuid': null,
-            'cwd': '/srv/app',
-            'message': {'role': 'user', 'content': 'Hello'},
-          }),
-          jsonEncode({
-            'type': 'assistant',
-            'uuid': 'a1',
-            'parentUuid': 'u1',
-            'cwd': '/srv/app',
-            'message': {
-              'role': 'assistant',
-              'content': [
-                {'type': 'text', 'text': 'Hi!'},
-              ],
-            },
-          }),
-          jsonEncode({
-            'type': 'kernel-session',
-            'kernelId': 'codex',
-            'remoteSessionId': 'cx-42',
-          }),
-        ].join('\n'),
+  test(
+    'hydrates chain and extras without writing to local disk or re-appending',
+    () async {
+      final client = _FakeSessionClient();
+      final appended = <List<String>>[];
+      client.onReadRaw = (cwd, id, {maxBytes}) async {
+        expect(cwd, '/srv/app');
+        expect(id, 'sess-1');
+        expect(maxBytes, RemoteSessionStore.defaultMaxBytes);
+        return (
+          file: '/home/dev/.claude/projects/-srv-app/sess-1.jsonl',
+          truncated: false,
+          text: [
+            jsonEncode({
+              'type': 'user',
+              'uuid': 'u1',
+              'parentUuid': null,
+              'cwd': '/srv/app',
+              'message': {'role': 'user', 'content': 'Hello'},
+            }),
+            jsonEncode({
+              'type': 'assistant',
+              'uuid': 'a1',
+              'parentUuid': 'u1',
+              'cwd': '/srv/app',
+              'message': {
+                'role': 'assistant',
+                'content': [
+                  {'type': 'text', 'text': 'Hi!'},
+                ],
+              },
+            }),
+            jsonEncode({
+              'type': 'kernel-session',
+              'kernelId': 'codex',
+              'remoteSessionId': 'cx-42',
+            }),
+          ].join('\n'),
+        );
+      };
+      client.onAppend = (cwd, id, lines, {replace = false}) async {
+        appended.add(List<String>.of(lines));
+        return true;
+      };
+
+      final store = await RemoteSessionStore.open(
+        client: client,
+        remoteCwd: '/srv/app',
+        sessionId: 'sess-1',
       );
-    };
-    client.onAppend = (cwd, id, lines, {replace = false}) async {
-      appended.add(List<String>.of(lines));
-      return true;
-    };
+      await store.flush();
 
-    final store = await RemoteSessionStore.open(
-      client: client,
-      remoteCwd: '/srv/app',
-      sessionId: 'sess-1',
-    );
-    await store.flush();
+      expect(store.file, isNull);
+      expect(store.truncated, isFalse);
+      expect(
+        store.remoteFile,
+        '/home/dev/.claude/projects/-srv-app/sess-1.jsonl',
+      );
+      expect(store.cwd, '/srv/app');
+      expect(store.chain.map((e) => e['uuid']).toList(), ['u1', 'a1']);
+      expect(store.leaf, 'a1');
+      expect(store.contains('u1'), isTrue);
+      expect(store['a1']?['uuid'], 'a1');
+      expect(store.extras, hasLength(1));
+      expect(store.extras.single['remoteSessionId'], 'cx-42');
+      expect(appended, isEmpty);
+    },
+  );
 
-    expect(store.file, isNull);
-    expect(
-      store.remoteFile,
-      '/home/dev/.claude/projects/-srv-app/sess-1.jsonl',
-    );
-    expect(store.cwd, '/srv/app');
-    expect(store.chain.map((e) => e['uuid']).toList(), ['u1', 'a1']);
-    expect(store.leaf, 'a1');
-    expect(store.extras, hasLength(1));
-    expect(store.extras.single['remoteSessionId'], 'cx-42');
-    expect(appended, isEmpty);
-  });
+  test(
+    'serializes concurrent appends in order and flush waits for completion',
+    () async {
+      final client = _FakeSessionClient();
+      final firstGate = Completer<void>();
+      var inFlight = 0;
+      var maxInFlight = 0;
+      final receivedLines = <String>[];
+      var callCount = 0;
 
-  test('serializes concurrent appends in order and flush waits for completion', () async {
-    final client = _FakeSessionClient();
-    final firstGate = Completer<void>();
-    var inFlight = 0;
-    var maxInFlight = 0;
-    final receivedLines = <String>[];
-    var callCount = 0;
+      client.onAppend = (cwd, id, lines, {replace = false}) async {
+        callCount++;
+        inFlight++;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+        if (callCount == 1) {
+          await firstGate.future;
+        }
+        receivedLines.addAll(lines);
+        inFlight--;
+        return true;
+      };
 
-    client.onAppend = (cwd, id, lines, {replace = false}) async {
-      callCount++;
-      inFlight++;
-      if (inFlight > maxInFlight) maxInFlight = inFlight;
-      if (callCount == 1) {
-        await firstGate.future;
-      }
-      receivedLines.addAll(lines);
-      inFlight--;
-      return true;
-    };
+      final store = await RemoteSessionStore.open(
+        client: client,
+        remoteCwd: '/srv/app',
+        sessionId: 'sess-2',
+      );
 
-    final store = await RemoteSessionStore.open(
-      client: client,
-      remoteCwd: '/srv/app',
-      sessionId: 'sess-2',
-    );
+      store.append({
+        'type': 'user',
+        'uuid': 'u1',
+        'message': {'role': 'user', 'content': 'one'},
+      });
+      store.append({
+        'type': 'assistant',
+        'uuid': 'a1',
+        'message': {'role': 'assistant', 'content': 'two'},
+      });
+      store.note({'type': 'custom-title', 'customTitle': 'My Title'});
 
-    store.append({
-      'type': 'user',
-      'uuid': 'u1',
-      'message': {'role': 'user', 'content': 'one'},
-    });
-    store.append({
-      'type': 'assistant',
-      'uuid': 'a1',
-      'message': {'role': 'assistant', 'content': 'two'},
-    });
-    store.note({'type': 'custom-title', 'customTitle': 'My Title'});
+      var flushed = false;
+      final flushFuture = store.flush().then((_) => flushed = true);
+      await Future<void>.delayed(Duration.zero);
+      expect(flushed, isFalse);
+      expect(inFlight, 1);
 
-    var flushed = false;
-    final flushFuture = store.flush().then((_) => flushed = true);
-    await Future<void>.delayed(Duration.zero);
-    expect(flushed, isFalse);
-    expect(inFlight, 1);
+      firstGate.complete();
+      await flushFuture;
 
-    firstGate.complete();
-    await flushFuture;
-
-    expect(flushed, isTrue);
-    expect(maxInFlight, 1);
-    expect(receivedLines, hasLength(3));
-    final decoded = receivedLines
-        .map((line) => (jsonDecode(line) as Map).cast<String, Object?>())
-        .toList();
-    expect(decoded[0]['uuid'], 'u1');
-    expect(decoded[0]['cwd'], '/srv/app');
-    expect(decoded[1]['uuid'], 'a1');
-    expect(decoded[1]['parentUuid'], 'u1');
-    expect(decoded[2]['type'], 'custom-title');
-    expect(decoded[2]['customTitle'], 'My Title');
-  });
+      expect(flushed, isTrue);
+      expect(maxInFlight, 1);
+      expect(client.appendReplaces, everyElement(isFalse));
+      expect(receivedLines, hasLength(3));
+      final decoded = receivedLines
+          .map((line) => (jsonDecode(line) as Map).cast<String, Object?>())
+          .toList();
+      expect(decoded[0]['uuid'], 'u1');
+      expect(decoded[0]['cwd'], '/srv/app');
+      expect(decoded[1]['uuid'], 'a1');
+      expect(decoded[1]['parentUuid'], 'u1');
+      expect(decoded[2]['type'], 'custom-title');
+      expect(decoded[2]['customTitle'], 'My Title');
+    },
+  );
 
   test('falls back to empty store on claudeReadRaw error', () async {
     final client = _FakeSessionClient();
-    client.onReadRaw = (_, _) async =>
+    client.onReadRaw = (_, _, {maxBytes}) async =>
         throw const RemoteException('boom', code: RpcError.internalError);
 
     final store = await RemoteSessionStore.open(
@@ -176,30 +204,41 @@ void main() {
     expect(store.unsupported, isFalse);
   });
 
-  test('stops retrying appends after methodNotFound (false or RpcError)', () async {
-    final client = _FakeSessionClient();
-    var calls = 0;
-    client.onAppend = (_, _, _, {replace = false}) async {
-      calls++;
-      return false;
-    };
+  test(
+    'stops retrying appends after methodNotFound (false or RpcError)',
+    () async {
+      final client = _FakeSessionClient();
+      var calls = 0;
+      client.onAppend = (_, _, _, {replace = false}) async {
+        calls++;
+        return false;
+      };
 
-    final store = await RemoteSessionStore.open(
-      client: client,
-      remoteCwd: '/srv/app',
-      sessionId: 'sess-old',
-    );
-    store.append({'type': 'user', 'uuid': 'u1', 'message': {'content': 'a'}});
-    await store.flush();
-    expect(calls, 1);
-    expect(store.unsupported, isTrue);
+      final store = await RemoteSessionStore.open(
+        client: client,
+        remoteCwd: '/srv/app',
+        sessionId: 'sess-old',
+      );
+      store.append({
+        'type': 'user',
+        'uuid': 'u1',
+        'message': {'content': 'a'},
+      });
+      await store.flush();
+      expect(calls, 1);
+      expect(store.unsupported, isTrue);
 
-    store.append({'type': 'user', 'uuid': 'u2', 'message': {'content': 'b'}});
-    store.note({'type': 'custom-title', 'customTitle': 'ignored'});
-    await store.flush();
-    expect(calls, 1);
-    expect(store.chain, hasLength(2));
-  });
+      store.append({
+        'type': 'user',
+        'uuid': 'u2',
+        'message': {'content': 'b'},
+      });
+      store.note({'type': 'custom-title', 'customTitle': 'ignored'});
+      await store.flush();
+      expect(calls, 1);
+      expect(store.chain, hasLength(2));
+    },
+  );
 
   test('does not persist when persist is false', () async {
     final client = _FakeSessionClient();
@@ -215,34 +254,306 @@ void main() {
       sessionId: 'sess-ephemeral',
       persist: false,
     );
-    store.append({'type': 'user', 'uuid': 'u1', 'message': {'content': 'a'}});
+    store.append({
+      'type': 'user',
+      'uuid': 'u1',
+      'message': {'content': 'a'},
+    });
     await store.flush();
     expect(calls, 0);
   });
 
-  test('swallows transient append error and continues persisting later lines', () async {
+  test(
+    'swallows transient append error and continues persisting later lines',
+    () async {
+      final client = _FakeSessionClient();
+      var calls = 0;
+      final persisted = <String>[];
+      client.onAppend = (_, _, lines, {replace = false}) async {
+        calls++;
+        if (calls == 1) throw const RemoteException('temporary');
+        persisted.addAll(lines);
+        return true;
+      };
+
+      final store = await RemoteSessionStore.open(
+        client: client,
+        remoteCwd: '/srv/app',
+        sessionId: 'sess-retry',
+      );
+      store.append({
+        'type': 'user',
+        'uuid': 'u1',
+        'message': {'content': 'first'},
+      });
+      await store.flush();
+      expect(store.unsupported, isFalse);
+
+      store.append({
+        'type': 'user',
+        'uuid': 'u2',
+        'message': {'content': 'second'},
+      });
+      await store.flush();
+      expect(persisted, hasLength(1));
+      expect((jsonDecode(persisted.single) as Map)['uuid'], 'u2');
+    },
+  );
+
+  test('recovers active chain cleanly when truncated head entry has missing parentUuid', () async {
     final client = _FakeSessionClient();
-    var calls = 0;
-    final persisted = <String>[];
-    client.onAppend = (_, _, lines, {replace = false}) async {
-      calls++;
-      if (calls == 1) throw const RemoteException('temporary');
-      persisted.addAll(lines);
-      return true;
-    };
+    client.onReadRaw = (cwd, id, {maxBytes}) async => (
+      file: '/srv/sess-trunc.jsonl',
+      truncated: true,
+      text: [
+        // Earliest surviving entry points to truncated ancestor `a98`.
+        jsonEncode({
+          'type': 'user',
+          'uuid': 'u99',
+          'parentUuid': 'a98',
+          'message': {'role': 'user', 'content': 'Turn 99'},
+        }),
+        jsonEncode({
+          'type': 'assistant',
+          'uuid': 'a99',
+          'parentUuid': 'u99',
+          'message': {'role': 'assistant', 'content': 'Reply 99'},
+        }),
+        jsonEncode({
+          'type': 'user',
+          'uuid': 'u100',
+          'parentUuid': 'a99',
+          'message': {'role': 'user', 'content': 'Turn 100'},
+        }),
+        jsonEncode({
+          'type': 'assistant',
+          'uuid': 'a100',
+          'parentUuid': 'u100',
+          'message': {'role': 'assistant', 'content': 'Reply 100'},
+        }),
+      ].join('\n'),
+    );
 
     final store = await RemoteSessionStore.open(
       client: client,
       remoteCwd: '/srv/app',
-      sessionId: 'sess-retry',
+      sessionId: 'sess-trunc',
     );
-    store.append({'type': 'user', 'uuid': 'u1', 'message': {'content': 'first'}});
-    await store.flush();
-    expect(store.unsupported, isFalse);
 
-    store.append({'type': 'user', 'uuid': 'u2', 'message': {'content': 'second'}});
+    expect(store.truncated, isTrue);
+    expect(store.chain.map((e) => e['uuid']).toList(), [
+      'u99',
+      'a99',
+      'u100',
+      'a100',
+    ]);
+    expect(store.leaf, 'a100');
+
+    // Rewinding all the way to the first loaded tail entry preserves the
+    // truncated parentUuid (`a98`) as leaf so the next append stays linked to
+    // the pre-tail ancestor instead of writing `parentUuid: null`.
+    expect(store.rewindTo('u99'), isTrue);
+    expect(store.chain, isEmpty);
+    expect(store.leaf, 'a98');
+    final appended = store.append({
+      'type': 'user',
+      'uuid': 'u99-retry',
+      'message': {'role': 'user', 'content': 'Retry 99'},
+    });
+    expect(appended['parentUuid'], 'a98');
+    expect(store.leaf, 'u99-retry');
     await store.flush();
-    expect(persisted, hasLength(1));
-    expect((jsonDecode(persisted.single) as Map)['uuid'], 'u2');
+    expect(client.appendReplaces, everyElement(isFalse));
+  });
+
+  test('does not stitch abandoned sibling branch when rewind fork point sits before truncated head', () async {
+    final client = _FakeSessionClient();
+    client.onReadRaw = (cwd, id, {maxBytes}) async => (
+      file: '/srv/sess-branch.jsonl',
+      truncated: true,
+      text: [
+        // Abandoned branch off truncated ancestor `a50`.
+        jsonEncode({
+          'type': 'user',
+          'uuid': 'u51-old',
+          'parentUuid': 'a50',
+          'message': {'role': 'user', 'content': 'Old branch'},
+        }),
+        jsonEncode({
+          'type': 'assistant',
+          'uuid': 'a51-old',
+          'parentUuid': 'u51-old',
+          'message': {'role': 'assistant', 'content': 'Old answer'},
+        }),
+        // Active rewound branch off the same truncated ancestor `a50`.
+        jsonEncode({
+          'type': 'user',
+          'uuid': 'u51-new',
+          'parentUuid': 'a50',
+          'message': {'role': 'user', 'content': 'New branch'},
+        }),
+        jsonEncode({
+          'type': 'assistant',
+          'uuid': 'a51-new',
+          'parentUuid': 'u51-new',
+          'message': {'role': 'assistant', 'content': 'New answer'},
+        }),
+      ].join('\n'),
+    );
+
+    final store = await RemoteSessionStore.open(
+      client: client,
+      remoteCwd: '/srv/app',
+      sessionId: 'sess-branch',
+    );
+
+    expect(store.truncated, isTrue);
+    expect(store.chain.map((e) => e['uuid']).toList(), ['u51-new', 'a51-new']);
+    expect(store.leaf, 'a51-new');
+    // Rewinding to u51-new still preserves `a50` as parent.
+    expect(store.rewindTo('u51-new'), isTrue);
+    expect(store.leaf, 'a50');
+  });
+
+  test('defensively slices oversized payload from legacy server off the UI isolate', () async {
+    final client = _FakeSessionClient();
+    final lines = <String>[];
+    String? prev;
+    for (var i = 0; i < 400; i++) {
+      final uuid = 'm-$i';
+      lines.add(
+        jsonEncode({
+          'type': i.isEven ? 'user' : 'assistant',
+          'uuid': uuid,
+          'parentUuid': prev,
+          'message': {
+            'role': i.isEven ? 'user' : 'assistant',
+            'content': 'entry-$i-${'x' * 600}',
+          },
+        }),
+      );
+      prev = uuid;
+    }
+    final hugeText = '${lines.join('\n')}\n';
+    expect(hugeText.length, greaterThan(200 * 1024));
+
+    // Legacy server ignores `maxBytes` and returns the full transcript with
+    // `truncated: false`.
+    client.onReadRaw = (cwd, id, {maxBytes}) async =>
+        (file: '/srv/legacy.jsonl', truncated: false, text: hugeText);
+
+    final store = await RemoteSessionStore.open(
+      client: client,
+      remoteCwd: '/srv/app',
+      sessionId: 'sess-legacy',
+      maxBytes: 4096,
+    );
+
+    expect(store.truncated, isTrue);
+    expect(store.chain.length, lessThan(20));
+    expect(store.chain.isNotEmpty, isTrue);
+    expect(store.leaf, 'm-399');
+  });
+
+  test('end-to-end: tail-hydrated RemoteSessionStore appends without overwriting remote prefix history', () async {
+    final dataDir = Directory.systemTemp.createTempSync('rss-data-');
+    final workDir = Directory.systemTemp.createTempSync('rss-work-');
+    final homeDir = Directory.systemTemp.createTempSync('rss-home-');
+    ClaudeEnvironment.use({
+      'PATH': Platform.environment['PATH'] ?? '/usr/bin:/bin',
+      'HOME': homeDir.path,
+      'SHELL': '/bin/sh',
+    });
+    final toServer = StreamController<String>();
+    final toClient = StreamController<String>();
+    final server = RemoteServer(
+      RpcPeer(toServer.stream, toClient.add),
+      dataDir: dataDir.path,
+    );
+    final client = RemoteClient(RpcPeer(toClient.stream, toServer.add));
+    addTearDown(() async {
+      await server.shutdown();
+      client.peer.close();
+      ClaudeEnvironment.use(null);
+      for (final d in [dataDir, workDir, homeDir]) {
+        if (d.existsSync()) d.deleteSync(recursive: true);
+      }
+    });
+
+    // Seed remote transcript with 40 turns (~80 KB) so a 4 KiB tail window
+    // truncates the first ~38 turns.
+    final initialLines = <String>[];
+    String? prev;
+    for (var i = 0; i < 40; i++) {
+      final uuid = 'turn-$i';
+      initialLines.add(
+        jsonEncode({
+          'type': i.isEven ? 'user' : 'assistant',
+          'uuid': uuid,
+          'parentUuid': prev,
+          'cwd': workDir.path,
+          'message': {
+            'role': i.isEven ? 'user' : 'assistant',
+            'content': '历史记录-$i-${'P' * 1800}',
+          },
+        }),
+      );
+      prev = uuid;
+    }
+    expect(
+      await client.claudeAppend(workDir.path, 'sess-e2e-big', initialLines),
+      isTrue,
+    );
+
+    final store = await RemoteSessionStore.open(
+      client: client,
+      remoteCwd: workDir.path,
+      sessionId: 'sess-e2e-big',
+      maxBytes: 4096,
+    );
+
+    expect(store.truncated, isTrue);
+    expect(store.chain.length, lessThan(initialLines.length));
+    expect(store.chain.isNotEmpty, isTrue);
+    expect(store.leaf, 'turn-39');
+
+    // Append a new turn, add a note, and also test rewind-to-tail-head + append.
+    final newTurn = store.append({
+      'type': 'user',
+      'uuid': 'turn-40',
+      'message': {'role': 'user', 'content': 'New message after tail open'},
+    });
+    expect(newTurn['parentUuid'], 'turn-39');
+    store.note({
+      'type': 'kernel-session',
+      'kernelId': 'antigravity',
+      'remoteSessionId': 'agy-99',
+      'syncedUuid': 'turn-40',
+    });
+    await store.flush();
+
+    // Verify full remote file via unlimited read: 100% of the initial 40
+    // prefix lines remain intact, followed by the newly appended lines!
+    final fullAfter = (await client.claudeReadRaw(
+      workDir.path,
+      'sess-e2e-big',
+    ))!;
+    expect(fullAfter.truncated, isFalse);
+    final allLines = const LineSplitter()
+        .convert(fullAfter.text)
+        .where((l) => l.trim().isNotEmpty)
+        .toList();
+    expect(allLines.length, initialLines.length + 2);
+    for (var i = 0; i < initialLines.length; i++) {
+      expect(allLines[i], initialLines[i], reason: 'prefix line $i intact');
+    }
+    final appendedTurn =
+        jsonDecode(allLines[initialLines.length]) as Map<String, Object?>;
+    expect(appendedTurn['uuid'], 'turn-40');
+    expect(appendedTurn['parentUuid'], 'turn-39');
+    final appendedNote =
+        jsonDecode(allLines[initialLines.length + 1]) as Map<String, Object?>;
+    expect(appendedNote['type'], 'kernel-session');
+    expect(appendedNote['remoteSessionId'], 'agy-99');
   });
 }

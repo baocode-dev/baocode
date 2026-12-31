@@ -1302,20 +1302,28 @@ class RemoteClient {
   /// Reads the raw JSONL transcript for [sessionId] under [cwd] on the remote
   /// host, returning `null` if the file does not exist or the server does not
   /// implement [RemoteProtocol.claudeReadRaw].
-  Future<({String file, String text})?> claudeReadRaw(
+  ///
+  /// When [maxBytes] is given, asks the server to return only the trailing
+  /// bytes aligned to a complete line boundary, setting `truncated` to `true`
+  /// when earlier lines were omitted. Older servers that ignore `maxBytes`
+  /// return the whole file with `truncated: false`.
+  Future<({String file, String text, bool truncated})?> claudeReadRaw(
     String cwd,
-    String sessionId,
-  ) async {
+    String sessionId, {
+    int? maxBytes,
+  }) async {
     try {
       final result = await peer.request(RemoteProtocol.claudeReadRaw, {
         'cwd': cwd,
         'sessionId': sessionId,
+        'maxBytes': ?maxBytes,
       });
       if (result == null) return null;
       final map = _map(result);
       return (
         file: map['file'] as String? ?? '',
         text: map['text'] as String? ?? '',
+        truncated: map['truncated'] == true,
       );
     } on Object catch (error) {
       if (_isMethodNotFound(error)) return null;

@@ -310,6 +310,77 @@ class ClaudeSessions {
   /// Safety cap for a single slimmed turn before forcing a mid-turn cut.
   static const maxTurnBytes = 4 * 1024 * 1024;
 
+  /// Hard ceiling when expanding backward in [readRawTail] to include a single
+  /// trailing JSONL line that exceeds `maxBytes` (e.g. a 6 MiB inline image
+  /// message when `maxBytes` is 4 MiB).
+  static const maxSingleRawLineBytes = 16 * 1024 * 1024;
+
+  /// Reads raw UTF-8 JSONL text from [path], returning `null` if the file does
+  /// not exist.
+  ///
+  /// When [maxBytes] is `null`, reads the entire file (`truncated: false`).
+  /// When [maxBytes] is positive and the file exceeds [maxBytes], seeks near
+  /// the end and scans forward on raw bytes to the first `0x0A` (`\n`) before
+  /// UTF-8 decoding so neither multi-byte UTF-8 sequences nor JSON lines are
+  /// ever split mid-sequence.
+  ///
+  /// If the trailing non-empty line itself exceeds [maxBytes], scans backward
+  /// in chunks for its preceding `0x0A` up to `max(maxBytes,
+  /// maxSingleLineBytes)` so the last complete line is preserved rather than
+  /// returning empty text. If even that single line exceeds the hard ceiling,
+  /// returns empty text with `truncated: true` instead of exhausting memory.
+  static Future<({String text, bool truncated})?> readRawTail(
+    String path, {
+    int? maxBytes,
+    int maxSingleLineBytes = maxSingleRawLineBytes,
+  }) {
+    _validateRawTailBounds(
+      maxBytes: maxBytes,
+      maxSingleLineBytes: maxSingleLineBytes,
+    );
+    return Isolate.run(
+      () => _readRawTailSync(
+        path,
+        maxBytes: maxBytes,
+        maxSingleLineBytes: maxSingleLineBytes,
+      ),
+    );
+  }
+
+  /// Synchronous variant of [readRawTail] for callers already executing inside
+  /// a worker isolate.
+  static ({String text, bool truncated})? readRawTailSync(
+    String path, {
+    int? maxBytes,
+    int maxSingleLineBytes = maxSingleRawLineBytes,
+  }) {
+    _validateRawTailBounds(
+      maxBytes: maxBytes,
+      maxSingleLineBytes: maxSingleLineBytes,
+    );
+    return _readRawTailSync(
+      path,
+      maxBytes: maxBytes,
+      maxSingleLineBytes: maxSingleLineBytes,
+    );
+  }
+
+  static void _validateRawTailBounds({
+    required int? maxBytes,
+    required int maxSingleLineBytes,
+  }) {
+    if (maxBytes != null && maxBytes <= 0) {
+      throw ArgumentError.value(maxBytes, 'maxBytes', 'must be positive');
+    }
+    if (maxSingleLineBytes <= 0) {
+      throw ArgumentError.value(
+        maxSingleLineBytes,
+        'maxSingleLineBytes',
+        'must be positive',
+      );
+    }
+  }
+
   /// What the session [id] kept of its goal (`/goal`): its `goal_status`
   /// lines, as they are, in the order written. Empty with none, or no such
   /// session yet.
@@ -345,6 +416,137 @@ class ClaudeSessions {
     final config = await _config();
     return Isolate.run(() => _move(from, to, config));
   }
+}
+
+({String text, bool truncated})? _readRawTailSync(
+  String path, {
+  int? maxBytes,
+  required int maxSingleLineBytes,
+}) {
+  final file = File(path);
+  final RandomAccessFile raf;
+  try {
+    raf = file.openSync();
+  } on PathNotFoundException {
+    return null;
+  } on FileSystemException {
+    if (!file.existsSync()) return null;
+    rethrow;
+  }
+  try {
+    final length = raf.lengthSync();
+    if (length == 0) {
+      return (text: '', truncated: false);
+    }
+    if (maxBytes == null || length <= maxBytes) {
+      raf.setPositionSync(0);
+      final bytes = raf.readSync(length);
+      return (text: utf8.decode(bytes, allowMalformed: true), truncated: false);
+    }
+
+    // Read 1 extra byte before `length - maxBytes` so a boundary that already
+    // sits right after a `0x0A` newline keeps the full line instead of dropping
+    // it unnecessarily.
+    final windowStart = length - maxBytes - 1;
+    raf.setPositionSync(windowStart);
+    final window = raf.readSync(maxBytes + 1);
+    if (window.isEmpty) {
+      return (text: '', truncated: false);
+    }
+
+    final int lineStartInWindow;
+    if (window[0] == 0x0a) {
+      lineStartInWindow = 1;
+    } else {
+      final nl = window.indexOf(0x0a, 1);
+      lineStartInWindow = nl < 0 ? window.length : nl + 1;
+    }
+
+    if (_hasNonEolByte(window, lineStartInWindow, window.length)) {
+      final slice = Uint8List.sublistView(window, lineStartInWindow);
+      return (
+        text: utf8.decode(slice, allowMalformed: true),
+        truncated: windowStart + lineStartInWindow > 0,
+      );
+    }
+
+    // No complete non-empty line fits inside the trailing `maxBytes` bytes
+    // (for example, a single 6 MiB inline-image line or trailing blank lines).
+    // Trim trailing `\r`/`\n` and scan backward for the preceding `0x0A` up to
+    // `lineCap` bytes so the last complete line is preserved without blowing up
+    // memory or splitting a UTF-8 sequence.
+    final lineCap = math.max(maxBytes, maxSingleLineBytes);
+    var trimmedInWindow = window.length;
+    while (trimmedInWindow > 0 &&
+        (window[trimmedInWindow - 1] == 0x0a ||
+            window[trimmedInWindow - 1] == 0x0d)) {
+      trimmedInWindow--;
+    }
+    var contentEnd = windowStart + trimmedInWindow;
+    const scanChunk = 64 * 1024;
+    if (trimmedInWindow == 0 && contentEnd > 0) {
+      final blankFloor = math.max(0, length - lineCap);
+      while (contentEnd > blankFloor) {
+        final readStart = math.max(blankFloor, contentEnd - scanChunk);
+        final chunkLen = contentEnd - readStart;
+        raf.setPositionSync(readStart);
+        final chunk = raf.readSync(chunkLen);
+        var i = chunk.length;
+        while (i > 0 && (chunk[i - 1] == 0x0a || chunk[i - 1] == 0x0d)) {
+          i--;
+        }
+        contentEnd = readStart + i;
+        if (i > 0) break;
+      }
+      if (contentEnd == 0 || (contentEnd == blankFloor && blankFloor > 0)) {
+        return (text: '', truncated: contentEnd > 0);
+      }
+    }
+    if (contentEnd == 0) {
+      return (text: '', truncated: false);
+    }
+
+    final scanFloor = math.max(0, contentEnd - lineCap);
+    int? foundLineStart;
+    var cursor = contentEnd;
+    while (cursor > scanFloor) {
+      final readStart = math.max(scanFloor, cursor - scanChunk);
+      final chunkLen = cursor - readStart;
+      raf.setPositionSync(readStart);
+      final chunk = raf.readSync(chunkLen);
+      final nl = chunk.lastIndexOf(0x0a);
+      if (nl >= 0) {
+        foundLineStart = readStart + nl + 1;
+        break;
+      }
+      cursor = readStart;
+    }
+    if (foundLineStart == null && scanFloor == 0) {
+      foundLineStart = 0;
+    }
+    if (foundLineStart == null) {
+      return (text: '', truncated: true);
+    }
+
+    final readEnd = math.min(length, foundLineStart + lineCap);
+    final toRead = readEnd - foundLineStart;
+    raf.setPositionSync(foundLineStart);
+    final lineBytes = raf.readSync(toRead);
+    return (
+      text: utf8.decode(lineBytes, allowMalformed: true),
+      truncated: foundLineStart > 0,
+    );
+  } finally {
+    raf.closeSync();
+  }
+}
+
+bool _hasNonEolByte(Uint8List bytes, int start, int end) {
+  for (var i = start; i < end; i++) {
+    final b = bytes[i];
+    if (b != 0x0a && b != 0x0d) return true;
+  }
+  return false;
 }
 
 /// Moves the sessions of [from] to [to] (see [ClaudeSessions.move]).
