@@ -134,6 +134,7 @@ void main() {
       final reminder = rt.buildCoordinatorReminder()!;
       expect(reminder, contains('no plan/confirm gate'));
       expect(reminder, contains('delegating substantive tasks'));
+      expect(reminder, contains('worktree'));
       expect(reminder, contains('existing worker via `board_post`'));
       expect(reminder, contains('asks you to do it yourself'));
       expect(reminder, contains('session_new'));

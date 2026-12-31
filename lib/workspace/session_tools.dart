@@ -137,8 +137,10 @@ abstract final class SessionTools {
   static const _orchestratorInstructions =
       'BaoCode Orchestrator Mode (Swarm) is active for this workspace: act as '
       'coordinator and hand substantive tasks (even a single task) to workers '
-      'by default — spawning new workers via session_new (coordinator-only) '
-      'or waking existing workers via board_post — so the main chat stays '
+      'by default — spawning new workers via session_new (coordinator-only; '
+      'use worktree when branch isolation helps, optional, and clean up '
+      'temporary worktrees after merging) or waking existing '
+      'workers via board_post — so the main chat stays '
       'unblocked; handle directly for quick Q&A, tiny edits, or when the user '
       'asks you to do it yourself. Use '
       'session_models to inspect available agents/models/efforts, '
