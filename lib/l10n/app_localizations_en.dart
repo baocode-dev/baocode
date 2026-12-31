@@ -15485,6 +15485,90 @@ class AppLocalizationsEn extends AppLocalizations {
   String get mobileScreenDefaultDevice => 'Phone';
 
   @override
+  String get mobileScreenPrivacy => 'Privacy Screen';
+
+  @override
+  String get mobileScreenPrivacyDescription =>
+      'Automatically cover local physical monitor(s) during remote sessions while your phone still sees the real desktop. Press Esc 3× or Ctrl+Option+P (Ctrl+Alt+P on Windows) locally to exit.';
+
+  @override
+  String get mobileScreenPrivacyUnsupported =>
+      'Privacy screen is not supported on this OS version (requires macOS 12.3+ or Windows 10 2004+).';
+
+  @override
+  String get mobileScreenPrivacyVisual => 'Privacy Screen Appearance';
+
+  @override
+  String get mobileScreenPrivacyVisualDescription =>
+      'Use the built-in dark curtain, choose a custom image/HTML file, or generate one with AI or any agent in chat.';
+
+  @override
+  String get mobileScreenPrivacyModeBuiltin => 'Built-in Curtain';
+
+  @override
+  String get mobileScreenPrivacyModeImage => 'Custom Image';
+
+  @override
+  String get mobileScreenPrivacyModeHtml => 'Custom HTML';
+
+  @override
+  String get mobileScreenPrivacyPickFile => 'Choose File';
+
+  @override
+  String get mobileScreenPrivacyGenerate => 'AI Generate';
+
+  @override
+  String get mobileScreenPrivacyGenerating => 'Generating...';
+
+  @override
+  String get mobileScreenPrivacyGeneratePlaceholder =>
+      'Describe the screen, e.g. minimalist dark starry sky, serene midnight desk...';
+
+  @override
+  String get mobileScreenPrivacyGenerateNoModel =>
+      'No image model is enabled in Settings → Models. Enable one there, or ask any Agent in chat to generate a privacy screen.';
+
+  @override
+  String get mobileScreenPrivacyPreview => 'Preview';
+
+  @override
+  String get mobileScreenPrivacyReset => 'Reset';
+
+  @override
+  String get mobileScreenPrivacyFitCover => 'Fill Screen';
+
+  @override
+  String get mobileScreenPrivacyFitContain => 'Fit Image';
+
+  @override
+  String get mobileScreenPrivacyBannerOn => 'Privacy On';
+
+  @override
+  String get mobileScreenPrivacyBannerOff => 'Privacy Off';
+
+  @override
+  String get mobileScreenPrivacyBannerTooltip => 'Toggle local privacy screen';
+
+  @override
+  String get mobileScreenPrivacyOverlayTitle => 'Privacy Screen Active';
+
+  @override
+  String get mobileScreenPrivacyOverlaySubtitle =>
+      'Remote session in progress — local screen is hidden';
+
+  @override
+  String get mobileScreenPrivacyOverlayHintMac =>
+      'Press Esc 3× or Ctrl+Option+P to exit privacy screen';
+
+  @override
+  String get mobileScreenPrivacyOverlayHintWin =>
+      'Press Esc 3× or Ctrl+Alt+P to exit privacy screen';
+
+  @override
+  String get mobileScreenPrivacyOverlayPreviewHint =>
+      'Click anywhere or press Esc to close preview';
+
+  @override
   String get remoteHostDialogTitle => 'Open Remote Project';
 
   @override

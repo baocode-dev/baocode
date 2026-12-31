@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:bao_link/bao_link.dart';
 import 'package:bao_screen/bao_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 
 import '../../ide/ide_button.dart';
 import '../../ide/ide_hover.dart';
@@ -11,12 +13,15 @@ import '../../ide/ide_menu.dart';
 import '../../l10n/l10n.dart';
 import '../../link/link_host.dart';
 import '../../link/phone_downloads.dart';
+import '../../link/privacy_screen_store.dart';
 import '../../link/qr_view.dart';
+import '../../models/model_providers.dart';
 import '../../platform/app_platform.dart';
 import '../../platform/event_log.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/codicons.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
+import '../../workspace/window_controls.dart';
 import 'settings_dropdown.dart';
 import 'settings_widgets.dart';
 
@@ -24,9 +29,16 @@ import 'settings_widgets.dart';
 /// with its relays (and relays of one's own), pairing one by QR code, and the
 /// phones paired, each with its path while connected.
 class MobileSettingsPage extends StatefulWidget {
-  const MobileSettingsPage({super.key, required this.host});
+  const MobileSettingsPage({
+    super.key,
+    required this.host,
+    this.pickPrivacyFile,
+    this.privacyStore,
+  });
 
   final LinkHost host;
+  final Future<String?> Function()? pickPrivacyFile;
+  final PrivacyScreenStore? privacyStore;
 
   @override
   State<MobileSettingsPage> createState() => _MobileSettingsPageState();
@@ -52,11 +64,21 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
   /// What is wrong with the public address / DDNS typed.
   String? _publicAddressError;
 
+  /// Inline AI prompt editor & status for privacy screen generation.
+  bool _privacyPromptOpen = false;
+  bool _privacyBusy = false;
+  String? _privacyError;
+  final FocusNode _privacyPromptFocus = FocusNode();
+  late final TextEditingController _privacyPromptController =
+      TextEditingController(text: widget.host.privacyScreenConfig.prompt ?? '');
+
   /// Ticks while a code shows, for it to say when it expired, and while
   /// phones are connected, for their round trips.
   Timer? _ticker;
 
   LinkHost get _host => widget.host;
+  PrivacyScreenStore get _privacyStore =>
+      widget.privacyStore ?? PrivacyScreenStore.instance;
   MeshSettingsBridge? _attachedMesh;
 
   void _syncMeshListener() {
@@ -74,6 +96,7 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
     _host.addListener(_changed);
     _syncMeshListener();
     unawaited(_host.refresh());
+    unawaited(_host.screenHost.refreshPrivacyScreenSupport());
     if (AppPlatform.isMacOS) {
       unawaited(_host.screenHost.refreshPermissions());
     }
@@ -125,6 +148,8 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
     _attachedMesh = null;
     _copiedTimer?.cancel();
     _ticker?.cancel();
+    _privacyPromptFocus.dispose();
+    _privacyPromptController.dispose();
     super.dispose();
   }
 
@@ -679,6 +704,7 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
         enabled: host.allowScreenView,
         onChanged: host.setAllowScreenControl,
       ),
+      ..._privacyScreenRows(l10n),
       if (AppPlatform.isMacOS) ...[
         _permissionRow(
           l10n: l10n,
@@ -697,6 +723,356 @@ class _MobileSettingsPageState extends State<MobileSettingsPage>
       ],
       if (AppPlatform.isWindows) ..._windowsVirtualDisplayRows(l10n),
     ];
+  }
+
+  List<Widget> _privacyScreenRows(AppLocalizations l10n) {
+    final host = _host;
+    final screenHost = host.screenHost;
+    final platformCapable = AppPlatform.isMacOS || AppPlatform.isWindows;
+    final supported = screenHost.privacyScreenSupported || platformCapable;
+    final config = host.privacyScreenConfig;
+
+    return [
+      SettingsSwitchRow(
+        label: l10n.mobileScreenPrivacy,
+        description: supported
+            ? l10n.mobileScreenPrivacyDescription
+            : l10n.mobileScreenPrivacyUnsupported,
+        value: supported && host.privacyScreenEnabled,
+        enabled: supported,
+        onChanged: host.setPrivacyScreenEnabled,
+      ),
+      if (supported && host.privacyScreenEnabled)
+        SettingsRow(
+          label: l10n.mobileScreenPrivacyVisual,
+          description: l10n.mobileScreenPrivacyVisualDescription,
+          below: [
+            const SizedBox(height: 4),
+            _privacyPreviewCard(l10n, config),
+            if (_privacyPromptOpen) ...[
+              const SizedBox(height: 8),
+              _privacyPromptBar(l10n),
+            ],
+            if (_privacyError != null) ...[
+              const SizedBox(height: 6),
+              Text(
+                _privacyError!,
+                style: SettingsText.description.copyWith(
+                  color: AppColors.removed,
+                ),
+              ),
+            ],
+            const SizedBox(height: 8),
+            SettingsButtons(
+              children: [
+                IdeButton(
+                  label: l10n.mobileScreenPrivacyPickFile,
+                  icon: Codicons.fileMedia,
+                  secondary: true,
+                  onPressed: _privacyBusy
+                      ? null
+                      : () => unawaited(_pickPrivacyScreenFile()),
+                ),
+                IdeButton(
+                  label: _privacyBusy
+                      ? l10n.mobileScreenPrivacyGenerating
+                      : l10n.mobileScreenPrivacyGenerate,
+                  icon: Codicons.sparkle,
+                  secondary: !_privacyPromptOpen,
+                  spinning: _privacyBusy,
+                  onPressed: _privacyBusy
+                      ? null
+                      : () => setState(() {
+                          _privacyPromptOpen = !_privacyPromptOpen;
+                          _privacyError = null;
+                        }),
+                ),
+                IdeButton(
+                  label: l10n.mobileScreenPrivacyPreview,
+                  icon: Codicons.eye,
+                  secondary: true,
+                  onPressed: _privacyBusy
+                      ? null
+                      : () => unawaited(screenHost.previewPrivacyScreen()),
+                ),
+                if (config.mode == PrivacyScreenMode.image)
+                  IdeButton(
+                    label: config.fit == PrivacyScreenFit.cover
+                        ? l10n.mobileScreenPrivacyFitCover
+                        : l10n.mobileScreenPrivacyFitContain,
+                    icon: Codicons.screenFull,
+                    secondary: true,
+                    onPressed: _privacyBusy
+                        ? null
+                        : () => host.setPrivacyScreenConfig(
+                            config.copyWith(
+                              fit: config.fit == PrivacyScreenFit.cover
+                                  ? PrivacyScreenFit.contain
+                                  : PrivacyScreenFit.cover,
+                            ),
+                          ),
+                  ),
+                if (config.isCustom)
+                  IdeButton(
+                    label: l10n.mobileScreenPrivacyReset,
+                    icon: Codicons.discard,
+                    secondary: true,
+                    onPressed: _privacyBusy
+                        ? null
+                        : () {
+                            setState(() => _privacyError = null);
+                            host.setPrivacyScreenConfig(
+                              PrivacyScreenConfig.defaults,
+                            );
+                          },
+                  ),
+              ],
+            ),
+          ],
+        ),
+    ];
+  }
+
+  Widget _privacyPreviewCard(
+    AppLocalizations l10n,
+    PrivacyScreenConfig config,
+  ) {
+    final modeLabel = switch (config.mode) {
+      PrivacyScreenMode.builtin => l10n.mobileScreenPrivacyModeBuiltin,
+      PrivacyScreenMode.image => l10n.mobileScreenPrivacyModeImage,
+      PrivacyScreenMode.html => l10n.mobileScreenPrivacyModeHtml,
+    };
+    final imageFile =
+        config.mode == PrivacyScreenMode.image &&
+            config.imagePath != null &&
+            File(config.imagePath!).existsSync()
+        ? File(config.imagePath!)
+        : null;
+    final detail = switch (config.mode) {
+      PrivacyScreenMode.image =>
+        config.prompt ??
+            (config.imagePath != null ? p.basename(config.imagePath!) : null),
+      PrivacyScreenMode.html =>
+        config.prompt ??
+            (config.htmlPath != null ? p.basename(config.htmlPath!) : null),
+      PrivacyScreenMode.builtin => config.title,
+    };
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Row(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: Container(
+              width: 112,
+              height: 64,
+              color: const Color(0xFF0B0D12),
+              child: imageFile != null
+                  ? Image.file(
+                      imageFile,
+                      fit: config.fit == PrivacyScreenFit.contain
+                          ? BoxFit.contain
+                          : BoxFit.cover,
+                      errorBuilder: (_, _, _) => const Center(
+                        child: Icon(
+                          Codicons.eyeClosed,
+                          size: 20,
+                          color: Color(0xFFB4BAC8),
+                        ),
+                      ),
+                    )
+                  : Center(
+                      child: Icon(
+                        config.mode == PrivacyScreenMode.html
+                            ? Codicons.code
+                            : Codicons.eyeClosed,
+                        size: 20,
+                        color: const Color(0xFFB4BAC8),
+                      ),
+                    ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  modeLabel,
+                  style: SettingsText.label.copyWith(fontSize: 12.5),
+                ),
+                if (detail != null && detail.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    detail,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: SettingsText.description,
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _privacyPromptBar(AppLocalizations l10n) {
+    final hasImageModel = ModelProviders.current.imageModels.isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!hasImageModel)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(
+              l10n.mobileScreenPrivacyGenerateNoModel,
+              style: SettingsText.description,
+            ),
+          ),
+        Row(
+          children: [
+            Expanded(
+              child: Container(
+                height: 30,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceRaised,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: AppColors.border),
+                ),
+                alignment: Alignment.centerLeft,
+                child: ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _privacyPromptController,
+                  builder: (context, value, _) {
+                    return Stack(
+                      alignment: Alignment.centerLeft,
+                      children: [
+                        if (value.text.isEmpty)
+                          Text(
+                            l10n.mobileScreenPrivacyGeneratePlaceholder,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: SettingsText.description.copyWith(
+                              fontSize: 12.5,
+                              height: 1.2,
+                            ),
+                          ),
+                        EditableText(
+                          controller: _privacyPromptController,
+                          focusNode: _privacyPromptFocus,
+                          style: TextStyle(
+                            color: AppColors.textPrimary,
+                            fontSize: 12.5,
+                            height: 1.2,
+                          ),
+                          cursorColor: AppColors.accent,
+                          backgroundCursorColor: AppColors.surfaceRaised,
+                          onSubmitted: (_) {
+                            if (hasImageModel && !_privacyBusy) {
+                              unawaited(_generatePrivacyScreenImage());
+                            }
+                          },
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            IdeButton(
+              label: _privacyBusy
+                  ? l10n.mobileScreenPrivacyGenerating
+                  : l10n.mobileScreenPrivacyGenerate,
+              icon: Codicons.sparkle,
+              spinning: _privacyBusy,
+              onPressed: (!hasImageModel || _privacyBusy)
+                  ? null
+                  : () => unawaited(_generatePrivacyScreenImage()),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Future<void> _pickPrivacyScreenFile() async {
+    setState(() => _privacyError = null);
+    final chosen =
+        await (widget.pickPrivacyFile?.call() ??
+            WindowControls.pickOpenFiles(
+              multiple: false,
+            ).then((paths) => paths.firstOrNull));
+    if (chosen == null || chosen.isEmpty || !mounted) return;
+
+    setState(() => _privacyBusy = true);
+    try {
+      if (PrivacyScreenStore.isHtmlPath(chosen)) {
+        final saved = await _privacyStore.importHtmlFile(chosen);
+        if (!mounted) return;
+        _host.setPrivacyScreenConfig(
+          _host.privacyScreenConfig.copyWith(
+            mode: PrivacyScreenMode.html,
+            htmlPath: saved,
+            clearPrompt: true,
+          ),
+        );
+      } else {
+        final saved = await _privacyStore.importImageFile(chosen);
+        if (!mounted) return;
+        _host.setPrivacyScreenConfig(
+          _host.privacyScreenConfig.copyWith(
+            mode: PrivacyScreenMode.image,
+            imagePath: saved,
+            clearPrompt: true,
+          ),
+        );
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() => _privacyError = '$error');
+      }
+    } finally {
+      if (mounted) setState(() => _privacyBusy = false);
+    }
+  }
+
+  Future<void> _generatePrivacyScreenImage() async {
+    final prompt = _privacyPromptController.text.trim();
+    if (prompt.isEmpty) return;
+    setState(() {
+      _privacyBusy = true;
+      _privacyError = null;
+    });
+    try {
+      final generated = await _privacyStore.generateWithImageModel(
+        prompt: prompt,
+      );
+      if (!mounted) return;
+      _host.setPrivacyScreenConfig(
+        _host.privacyScreenConfig.copyWith(
+          mode: PrivacyScreenMode.image,
+          imagePath: generated.path,
+          prompt: prompt,
+        ),
+      );
+      setState(() => _privacyPromptOpen = false);
+    } on Object catch (error) {
+      if (mounted) {
+        setState(() => _privacyError = '$error');
+      }
+    } finally {
+      if (mounted) setState(() => _privacyBusy = false);
+    }
   }
 
   List<Widget> _windowsVirtualDisplayRows(AppLocalizations l10n) {

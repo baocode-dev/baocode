@@ -580,6 +580,142 @@ class ScreenCursorState {
   int get hashCode => Object.hash(visible, x, y);
 }
 
+/// Visual source shown on the desktop physical monitor(s) while a remote
+/// privacy screen is active.
+enum PrivacyScreenMode {
+  /// Built-in dark BaoCode privacy curtain with status text.
+  builtin,
+
+  /// User-selected or AI-generated raster image (PNG, JPEG, WebP, GIF, BMP).
+  image,
+
+  /// Self-contained custom or agent-generated HTML/CSS/SVG page (macOS;
+  /// falls back to [image] or [builtin] on platforms without native web overlay).
+  html;
+
+  static PrivacyScreenMode fromName(String? name) => switch (name) {
+    'image' => PrivacyScreenMode.image,
+    'html' => PrivacyScreenMode.html,
+    _ => PrivacyScreenMode.builtin,
+  };
+}
+
+/// How a custom privacy screen image is fitted onto each physical monitor.
+enum PrivacyScreenFit {
+  /// Aspect-fill covering the entire monitor with no letterbox bars.
+  cover,
+
+  /// Aspect-fit preserving the entire image over a black background.
+  contain;
+
+  static PrivacyScreenFit fromName(String? name) => switch (name) {
+    'contain' => PrivacyScreenFit.contain,
+    _ => PrivacyScreenFit.cover,
+  };
+}
+
+/// User-customizable appearance configuration for the remote privacy screen.
+@immutable
+class PrivacyScreenConfig {
+  const PrivacyScreenConfig({
+    this.mode = PrivacyScreenMode.builtin,
+    this.imagePath,
+    this.htmlPath,
+    this.fit = PrivacyScreenFit.cover,
+    this.title,
+    this.subtitle,
+    this.prompt,
+  });
+
+  static const defaults = PrivacyScreenConfig();
+
+  final PrivacyScreenMode mode;
+  final String? imagePath;
+  final String? htmlPath;
+  final PrivacyScreenFit fit;
+  final String? title;
+  final String? subtitle;
+  final String? prompt;
+
+  bool get isCustom =>
+      mode != PrivacyScreenMode.builtin ||
+      (title != null && title!.trim().isNotEmpty) ||
+      (subtitle != null && subtitle!.trim().isNotEmpty);
+
+  factory PrivacyScreenConfig.fromJson(Map<Object?, Object?> map) {
+    String? nonEmpty(Object? raw) {
+      if (raw is! String) return null;
+      final trimmed = raw.trim();
+      return trimmed.isEmpty ? null : trimmed;
+    }
+
+    return PrivacyScreenConfig(
+      mode: PrivacyScreenMode.fromName(map['mode'] as String?),
+      imagePath: nonEmpty(map['imagePath']),
+      htmlPath: nonEmpty(map['htmlPath']),
+      fit: PrivacyScreenFit.fromName(map['fit'] as String?),
+      title: nonEmpty(map['title']),
+      subtitle: nonEmpty(map['subtitle']),
+      prompt: nonEmpty(map['prompt']),
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+    'mode': mode.name,
+    if (imagePath != null && imagePath!.isNotEmpty) 'imagePath': imagePath,
+    if (htmlPath != null && htmlPath!.isNotEmpty) 'htmlPath': htmlPath,
+    'fit': fit.name,
+    if (title != null && title!.isNotEmpty) 'title': title,
+    if (subtitle != null && subtitle!.isNotEmpty) 'subtitle': subtitle,
+    if (prompt != null && prompt!.isNotEmpty) 'prompt': prompt,
+  };
+
+  PrivacyScreenConfig copyWith({
+    PrivacyScreenMode? mode,
+    String? imagePath,
+    bool clearImagePath = false,
+    String? htmlPath,
+    bool clearHtmlPath = false,
+    PrivacyScreenFit? fit,
+    String? title,
+    bool clearTitle = false,
+    String? subtitle,
+    bool clearSubtitle = false,
+    String? prompt,
+    bool clearPrompt = false,
+  }) {
+    return PrivacyScreenConfig(
+      mode: mode ?? this.mode,
+      imagePath: clearImagePath ? null : (imagePath ?? this.imagePath),
+      htmlPath: clearHtmlPath ? null : (htmlPath ?? this.htmlPath),
+      fit: fit ?? this.fit,
+      title: clearTitle ? null : (title ?? this.title),
+      subtitle: clearSubtitle ? null : (subtitle ?? this.subtitle),
+      prompt: clearPrompt ? null : (prompt ?? this.prompt),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is PrivacyScreenConfig &&
+      other.mode == mode &&
+      other.imagePath == imagePath &&
+      other.htmlPath == htmlPath &&
+      other.fit == fit &&
+      other.title == title &&
+      other.subtitle == subtitle &&
+      other.prompt == prompt;
+
+  @override
+  int get hashCode =>
+      Object.hash(mode, imagePath, htmlPath, fit, title, subtitle, prompt);
+
+  @override
+  String toString() =>
+      'PrivacyScreenConfig(mode: ${mode.name}, fit: ${fit.name}, '
+      'imagePath: $imagePath, htmlPath: $htmlPath)';
+}
+
 /// Status snapshot sent from the host to the client via `0x02 StatusJson`.
 @immutable
 class ScreenHostStatus {
@@ -589,6 +725,7 @@ class ScreenHostStatus {
     this.locked = false,
     this.canControl = false,
     this.localInputActive = false,
+    this.privacyScreen,
     this.stats,
     this.cursor,
     this.mode,
@@ -602,6 +739,10 @@ class ScreenHostStatus {
   /// Whether the local desktop user recently moved the mouse or pressed a key,
   /// causing remote input injection to yield temporarily.
   final bool localInputActive;
+
+  /// Whether the desktop physical monitor privacy screen is currently active
+  /// during this session (null if omitted by an older host).
+  final bool? privacyScreen;
 
   final ScreenStreamStats? stats;
   final ScreenCursorState? cursor;
@@ -623,6 +764,7 @@ class ScreenHostStatus {
       locked: map['locked'] as bool? ?? false,
       canControl: map['canControl'] as bool? ?? false,
       localInputActive: map['localInputActive'] as bool? ?? false,
+      privacyScreen: map['privacyScreen'] as bool?,
       stats: rawStats is Map ? ScreenStreamStats.fromJson(rawStats) : null,
       cursor: rawCursor is Map ? ScreenCursorState.fromJson(rawCursor) : null,
       mode: rawMode == null ? null : ScreenMode.fromName(rawMode),
@@ -635,6 +777,7 @@ class ScreenHostStatus {
     'locked': locked,
     'canControl': canControl,
     if (localInputActive) 'localInputActive': true,
+    if (privacyScreen != null) 'privacyScreen': privacyScreen,
     if (stats != null) 'stats': stats!.toJson(),
     if (cursor != null) 'cursor': cursor!.toJson(),
     if (mode != null) 'mode': mode!.name,
@@ -646,6 +789,7 @@ class ScreenHostStatus {
     bool? locked,
     bool? canControl,
     bool? localInputActive,
+    bool? privacyScreen,
     ScreenStreamStats? stats,
     ScreenCursorState? cursor,
     ScreenMode? mode,
@@ -656,6 +800,7 @@ class ScreenHostStatus {
       locked: locked ?? this.locked,
       canControl: canControl ?? this.canControl,
       localInputActive: localInputActive ?? this.localInputActive,
+      privacyScreen: privacyScreen ?? this.privacyScreen,
       stats: stats ?? this.stats,
       cursor: cursor ?? this.cursor,
       mode: mode ?? this.mode,
@@ -670,6 +815,7 @@ class ScreenHostStatus {
       other.locked == locked &&
       other.canControl == canControl &&
       other.localInputActive == localInputActive &&
+      other.privacyScreen == privacyScreen &&
       other.stats == stats &&
       other.cursor == cursor &&
       other.mode == mode;
@@ -681,6 +827,7 @@ class ScreenHostStatus {
     locked,
     canControl,
     localInputActive,
+    privacyScreen,
     stats,
     cursor,
     mode,
@@ -698,6 +845,7 @@ class ScreenStreamConfig {
     this.fps,
     this.bitrateKbps,
     this.forceIdr = false,
+    this.privacyScreen,
   });
 
   factory ScreenStreamConfig.fromProfile({
@@ -705,6 +853,7 @@ class ScreenStreamConfig {
     required ScreenStreamProfile profile,
     int? displayId,
     bool forceIdr = false,
+    bool? privacyScreen,
   }) {
     return ScreenStreamConfig(
       mode: mode,
@@ -714,6 +863,7 @@ class ScreenStreamConfig {
       fps: profile.fps,
       bitrateKbps: profile.bitrateKbps,
       forceIdr: forceIdr,
+      privacyScreen: privacyScreen,
     );
   }
 
@@ -724,6 +874,7 @@ class ScreenStreamConfig {
   final int? fps;
   final int? bitrateKbps;
   final bool forceIdr;
+  final bool? privacyScreen;
 
   /// Whether this config specifies any encoder profile override field.
   bool get hasProfileOverride =>
@@ -742,6 +893,7 @@ class ScreenStreamConfig {
       fps: (map['fps'] as num?)?.toInt(),
       bitrateKbps: (map['bitrateKbps'] as num?)?.toInt(),
       forceIdr: map['forceIdr'] as bool? ?? false,
+      privacyScreen: map['privacyScreen'] as bool?,
     );
   }
 
@@ -753,6 +905,7 @@ class ScreenStreamConfig {
     if (fps != null) 'fps': fps,
     if (bitrateKbps != null) 'bitrateKbps': bitrateKbps,
     if (forceIdr) 'forceIdr': true,
+    if (privacyScreen != null) 'privacyScreen': privacyScreen,
   };
 
   @override
@@ -764,7 +917,8 @@ class ScreenStreamConfig {
       other.maxHeight == maxHeight &&
       other.fps == fps &&
       other.bitrateKbps == bitrateKbps &&
-      other.forceIdr == forceIdr;
+      other.forceIdr == forceIdr &&
+      other.privacyScreen == privacyScreen;
 
   @override
   int get hashCode => Object.hash(
@@ -775,6 +929,7 @@ class ScreenStreamConfig {
     fps,
     bitrateKbps,
     forceIdr,
+    privacyScreen,
   );
 }
 

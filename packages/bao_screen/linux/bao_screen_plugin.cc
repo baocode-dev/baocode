@@ -653,6 +653,12 @@ static void handle_method_call(BaoScreenPlugin* self,
   } else if (std::strcmp(method, "stopCapture") == 0) {
     StopCaptureInternal(state);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else if (std::strcmp(method, "isPrivacyScreenSupported") == 0 ||
+             std::strcmp(method, "setPrivacyScreen") == 0) {
+    // X11/Wayland display capture records the composited framebuffer directly,
+    // so local overlay windows cannot be hidden from the remote stream.
+    g_autoptr(FlValue) r = fl_value_new_bool(false);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(r));
   } else if (std::strcmp(method, "injectInput") == 0) {
     bool ok = false;
     if (args && fl_value_get_type(args) == FL_VALUE_TYPE_UINT8_LIST) {

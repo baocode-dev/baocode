@@ -29,6 +29,7 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
 
     private let captureManager = ScreenCaptureManager()
     private let inputInjector = InputInjector()
+    private let privacyScreen = PrivacyScreenController()
     private let permissionQueue = DispatchQueue(
         label: "dev.baocode.bao_screen.permissions",
         qos: .userInitiated
@@ -82,6 +83,16 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
         self.decodeFrameChannel = decodeFrameChannel
         super.init()
 
+        self.captureManager.excludedWindowIDsProvider = { [weak self] in
+            self?.privacyScreen.excludedWindowIDs() ?? []
+        }
+        self.privacyScreen.onWindowIDsChanged = { [weak self] completion in
+            self?.captureManager.refreshExcludedWindows(completion: completion)
+        }
+        self.privacyScreen.onUserDismissed = { [weak self] in
+            self?.controlChannel.invokeMethod("onPrivacyScreenDismissed", arguments: nil)
+        }
+
         self.decodeFrameChannel.setMessageHandler { [weak self] message, reply in
             self?.handleDecodeFrameMessage(message)
             reply(nil)
@@ -117,6 +128,7 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
         if let observer = accessibilityObserver {
             DistributedNotificationCenter.default().removeObserver(observer)
         }
+        privacyScreen.hide()
         captureManager.stopCapture()
         disposeAllViewers()
     }
@@ -211,6 +223,39 @@ public class BaoScreenPlugin: NSObject, FlutterPlugin {
         case "stopCapture":
             captureManager.stopCapture()
             result(nil)
+
+        case "isPrivacyScreenSupported":
+            result(PrivacyScreenController.isSupported)
+
+        case "setPrivacyScreen":
+            let args = call.arguments as? [String: Any] ?? [:]
+            let enabled = (args["enabled"] as? Bool) ?? false
+            if !enabled {
+                privacyScreen.hide {
+                    DispatchQueue.main.async {
+                        result(false)
+                    }
+                }
+            } else {
+                let config = PrivacyScreenController.Config(
+                    mode: (args["mode"] as? String) ?? "builtin",
+                    imagePath: args["imagePath"] as? String,
+                    htmlPath: args["htmlPath"] as? String,
+                    fit: (args["fit"] as? String) ?? "cover",
+                    title: args["title"] as? String,
+                    subtitle: args["subtitle"] as? String,
+                    escapeHint: args["escapeHint"] as? String,
+                    preview: (args["preview"] as? Bool) ?? false
+                )
+                privacyScreen.show(
+                    config: config,
+                    waitForFilterSync: captureManager.isCapturing
+                ) { active in
+                    DispatchQueue.main.async {
+                        result(active)
+                    }
+                }
+            }
 
         case "injectInput":
             let payload: Data?

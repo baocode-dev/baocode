@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:bao_link/bao_link.dart';
+import 'package:bao_screen/bao_screen.dart';
 import 'package:flutter/foundation.dart';
 
 import '../bots/bots.dart';
@@ -431,6 +432,18 @@ class LinkHost extends ChangeNotifier {
   /// screen request finds 0 displays and disable it once the session ends.
   bool get autoVirtualDisplay => _autoVirtualDisplay;
 
+  bool _privacyScreenEnabled = true;
+
+  /// Automatically cover the desktop physical monitor(s) with a local privacy
+  /// screen during remote screen sessions (enabled by default).
+  bool get privacyScreenEnabled => _privacyScreenEnabled;
+
+  PrivacyScreenConfig _privacyScreenConfig = PrivacyScreenConfig.defaults;
+
+  /// Custom appearance configuration (built-in, custom/AI image, or HTML) for
+  /// the remote privacy screen.
+  PrivacyScreenConfig get privacyScreenConfig => _privacyScreenConfig;
+
   /// Advertised on the LAN now.
   bool get advertised => _advertised != null;
 
@@ -613,11 +626,19 @@ class LinkHost extends ChangeNotifier {
     _allowScreenControl =
         _allowScreenView && json['allowScreenControl'] == true;
     _autoVirtualDisplay = json['autoVirtualDisplay'] != false;
+    _privacyScreenEnabled = json['privacyScreenEnabled'] != false;
+    _privacyScreenConfig = switch (json['privacyScreen']) {
+      final Map<Object?, Object?> map => PrivacyScreenConfig.fromJson(map),
+      _ => PrivacyScreenConfig.defaults,
+    };
     screenHost.configure(
       allowView: _allowScreenView,
       allowControl: _allowScreenControl,
       autoVirtualDisplay: _autoVirtualDisplay,
+      privacyScreenEnabled: _privacyScreenEnabled,
+      privacyScreenConfig: _privacyScreenConfig,
     );
+    unawaited(screenHost.refreshPrivacyScreenSupport());
     if (_allowScreenView) {
       unawaited(screenHost.refreshPermissions());
     }
@@ -692,6 +713,8 @@ class LinkHost extends ChangeNotifier {
     'allowScreenView': _allowScreenView,
     'allowScreenControl': allowScreenControl,
     'autoVirtualDisplay': _autoVirtualDisplay,
+    'privacyScreenEnabled': _privacyScreenEnabled,
+    'privacyScreen': _privacyScreenConfig.toJson(),
     'relayMode': _relayMode.name,
     if (_pinnedRelays.isNotEmpty) 'pinnedRelays': _pinnedRelays,
     // For a version before there were more than one.
@@ -863,6 +886,22 @@ class LinkHost extends ChangeNotifier {
     _autoVirtualDisplay = enabled;
     screenHost.configure(autoVirtualDisplay: _autoVirtualDisplay);
     unawaited(_save());
+    notifyListeners();
+  }
+
+  void setPrivacyScreenEnabled(bool enabled) {
+    if (enabled == _privacyScreenEnabled) return;
+    _privacyScreenEnabled = enabled;
+    screenHost.configure(privacyScreenEnabled: _privacyScreenEnabled);
+    if (_loaded) unawaited(_save());
+    notifyListeners();
+  }
+
+  void setPrivacyScreenConfig(PrivacyScreenConfig config) {
+    if (config == _privacyScreenConfig) return;
+    _privacyScreenConfig = config;
+    screenHost.configure(privacyScreenConfig: _privacyScreenConfig);
+    if (_loaded) unawaited(_save());
     notifyListeners();
   }
 

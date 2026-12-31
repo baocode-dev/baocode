@@ -14,6 +14,10 @@ import Foundation
 /// - `6 UnicodeText`:    `[utf8Len:u16][utf8Bytes...]`
 /// - `7 Shortcut`:       `[shortcutId:u8]` (1..15)
 final class InputInjector {
+    /// Custom user-data marker stamped on all remotely injected `CGEvent`s so
+    /// local escape monitors (e.g. Privacy Screen `Esc × 3`) ignore remote keys.
+    static let injectedEventUserData: Int64 = 0x4241_4F53 // 'BAOS'
+
     private let lock = NSLock()
     private let eventSource: CGEventSource?
     private var heldButtons: UInt8 = 0
@@ -162,6 +166,7 @@ final class InputInjector {
         if !activeModifierFlags.isEmpty {
             event.flags = activeModifierFlags
         }
+        event.setIntegerValueField(.eventSourceUserData, value: Self.injectedEventUserData)
         event.post(tap: .cghidEventTap)
         return true
     }
@@ -195,6 +200,7 @@ final class InputInjector {
         if !activeModifierFlags.isEmpty {
             event.flags = activeModifierFlags
         }
+        event.setIntegerValueField(.eventSourceUserData, value: Self.injectedEventUserData)
         event.post(tap: .cghidEventTap)
         return true
     }
@@ -227,6 +233,7 @@ final class InputInjector {
         if !activeModifierFlags.isEmpty {
             event.flags = activeModifierFlags
         }
+        event.setIntegerValueField(.eventSourceUserData, value: Self.injectedEventUserData)
         event.post(tap: .cghidEventTap)
         return true
     }
@@ -281,6 +288,7 @@ final class InputInjector {
             }
             event.type = .flagsChanged
             event.flags = activeModifierFlags.union(flags)
+            event.setIntegerValueField(.eventSourceUserData, value: Self.injectedEventUserData)
             event.post(tap: .cghidEventTap)
             return true
         }
@@ -289,6 +297,7 @@ final class InputInjector {
             return false
         }
         event.flags = flags.union(activeModifierFlags)
+        event.setIntegerValueField(.eventSourceUserData, value: Self.injectedEventUserData)
         event.post(tap: .cghidEventTap)
         return true
     }
@@ -327,6 +336,8 @@ final class InputInjector {
             upEvent.flags = []
             downEvent.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
             upEvent.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+            downEvent.setIntegerValueField(.eventSourceUserData, value: Self.injectedEventUserData)
+            upEvent.setIntegerValueField(.eventSourceUserData, value: Self.injectedEventUserData)
             downEvent.post(tap: .cghidEventTap)
             upEvent.post(tap: .cghidEventTap)
         }
@@ -380,6 +391,8 @@ final class InputInjector {
         }
         downEvent.flags = flags
         upEvent.flags = flags
+        downEvent.setIntegerValueField(.eventSourceUserData, value: Self.injectedEventUserData)
+        upEvent.setIntegerValueField(.eventSourceUserData, value: Self.injectedEventUserData)
         downEvent.post(tap: .cghidEventTap)
         upEvent.post(tap: .cghidEventTap)
         return true

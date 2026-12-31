@@ -20,6 +20,7 @@
 
 #include "dxgi_capture.h"
 #include "mf_h264_decoder.h"
+#include "privacy_screen.h"
 #include "vdd_client.h"
 #include "win_input.h"
 
@@ -86,6 +87,8 @@ class BaoScreenPlugin : public flutter::Plugin {
   void OnLocalYieldMessage(bool active);
   void OnLocalYieldTimer();
   void NotifyLocalInputYieldToDart(bool active);
+  void OnPrivacyScreenDismissedOnUiThread();
+  void NotifyPrivacyScreenDismissedToDart();
   static LRESULT CALLBACK LowLevelMouseProc(int n_code,
                                             WPARAM wparam,
                                             LPARAM lparam);
@@ -129,6 +132,11 @@ class BaoScreenPlugin : public flutter::Plugin {
   std::mutex displays_mutex_;
   std::vector<WinDisplayInfo> cached_displays_;
   WinInputInjector input_injector_;
+
+  PrivacyScreenOverlay privacy_screen_;
+  std::atomic<bool> privacy_screen_active_{false};
+  std::atomic<uint64_t> esc_press_1_ms_{0};
+  std::atomic<uint64_t> esc_press_2_ms_{0};
 
   std::mutex viewers_mutex_;
   uint32_t next_viewer_id_ = 1;

@@ -25080,6 +25080,156 @@ abstract class AppLocalizations {
   /// **'Phone'**
   String get mobileScreenDefaultDevice;
 
+  /// No description provided for @mobileScreenPrivacy.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy Screen'**
+  String get mobileScreenPrivacy;
+
+  /// No description provided for @mobileScreenPrivacyDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatically cover local physical monitor(s) during remote sessions while your phone still sees the real desktop. Press Esc 3× or Ctrl+Option+P (Ctrl+Alt+P on Windows) locally to exit.'**
+  String get mobileScreenPrivacyDescription;
+
+  /// No description provided for @mobileScreenPrivacyUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy screen is not supported on this OS version (requires macOS 12.3+ or Windows 10 2004+).'**
+  String get mobileScreenPrivacyUnsupported;
+
+  /// No description provided for @mobileScreenPrivacyVisual.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy Screen Appearance'**
+  String get mobileScreenPrivacyVisual;
+
+  /// No description provided for @mobileScreenPrivacyVisualDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Use the built-in dark curtain, choose a custom image/HTML file, or generate one with AI or any agent in chat.'**
+  String get mobileScreenPrivacyVisualDescription;
+
+  /// No description provided for @mobileScreenPrivacyModeBuiltin.
+  ///
+  /// In en, this message translates to:
+  /// **'Built-in Curtain'**
+  String get mobileScreenPrivacyModeBuiltin;
+
+  /// No description provided for @mobileScreenPrivacyModeImage.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom Image'**
+  String get mobileScreenPrivacyModeImage;
+
+  /// No description provided for @mobileScreenPrivacyModeHtml.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom HTML'**
+  String get mobileScreenPrivacyModeHtml;
+
+  /// No description provided for @mobileScreenPrivacyPickFile.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose File'**
+  String get mobileScreenPrivacyPickFile;
+
+  /// No description provided for @mobileScreenPrivacyGenerate.
+  ///
+  /// In en, this message translates to:
+  /// **'AI Generate'**
+  String get mobileScreenPrivacyGenerate;
+
+  /// No description provided for @mobileScreenPrivacyGenerating.
+  ///
+  /// In en, this message translates to:
+  /// **'Generating...'**
+  String get mobileScreenPrivacyGenerating;
+
+  /// No description provided for @mobileScreenPrivacyGeneratePlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Describe the screen, e.g. minimalist dark starry sky, serene midnight desk...'**
+  String get mobileScreenPrivacyGeneratePlaceholder;
+
+  /// No description provided for @mobileScreenPrivacyGenerateNoModel.
+  ///
+  /// In en, this message translates to:
+  /// **'No image model is enabled in Settings → Models. Enable one there, or ask any Agent in chat to generate a privacy screen.'**
+  String get mobileScreenPrivacyGenerateNoModel;
+
+  /// No description provided for @mobileScreenPrivacyPreview.
+  ///
+  /// In en, this message translates to:
+  /// **'Preview'**
+  String get mobileScreenPrivacyPreview;
+
+  /// No description provided for @mobileScreenPrivacyReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get mobileScreenPrivacyReset;
+
+  /// No description provided for @mobileScreenPrivacyFitCover.
+  ///
+  /// In en, this message translates to:
+  /// **'Fill Screen'**
+  String get mobileScreenPrivacyFitCover;
+
+  /// No description provided for @mobileScreenPrivacyFitContain.
+  ///
+  /// In en, this message translates to:
+  /// **'Fit Image'**
+  String get mobileScreenPrivacyFitContain;
+
+  /// No description provided for @mobileScreenPrivacyBannerOn.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy On'**
+  String get mobileScreenPrivacyBannerOn;
+
+  /// No description provided for @mobileScreenPrivacyBannerOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy Off'**
+  String get mobileScreenPrivacyBannerOff;
+
+  /// No description provided for @mobileScreenPrivacyBannerTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Toggle local privacy screen'**
+  String get mobileScreenPrivacyBannerTooltip;
+
+  /// No description provided for @mobileScreenPrivacyOverlayTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Privacy Screen Active'**
+  String get mobileScreenPrivacyOverlayTitle;
+
+  /// No description provided for @mobileScreenPrivacyOverlaySubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote session in progress — local screen is hidden'**
+  String get mobileScreenPrivacyOverlaySubtitle;
+
+  /// No description provided for @mobileScreenPrivacyOverlayHintMac.
+  ///
+  /// In en, this message translates to:
+  /// **'Press Esc 3× or Ctrl+Option+P to exit privacy screen'**
+  String get mobileScreenPrivacyOverlayHintMac;
+
+  /// No description provided for @mobileScreenPrivacyOverlayHintWin.
+  ///
+  /// In en, this message translates to:
+  /// **'Press Esc 3× or Ctrl+Alt+P to exit privacy screen'**
+  String get mobileScreenPrivacyOverlayHintWin;
+
+  /// No description provided for @mobileScreenPrivacyOverlayPreviewHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Click anywhere or press Esc to close preview'**
+  String get mobileScreenPrivacyOverlayPreviewHint;
+
   /// No description provided for @remoteHostDialogTitle.
   ///
   /// In en, this message translates to:

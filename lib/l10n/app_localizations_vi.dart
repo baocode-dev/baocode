@@ -15542,6 +15542,91 @@ class AppLocalizationsVi extends AppLocalizations {
   String get mobileScreenDefaultDevice => 'Điện thoại';
 
   @override
+  String get mobileScreenPrivacy => 'Màn hình riêng tư';
+
+  @override
+  String get mobileScreenPrivacyDescription =>
+      'Tự động che màn hình vật lý cục bộ trong phiên từ xa trong khi điện thoại vẫn thấy màn hình thật. Nhấn Esc 3 lần hoặc Ctrl+Option+P (Ctrl+Alt+P trên Windows) để thoát.';
+
+  @override
+  String get mobileScreenPrivacyUnsupported =>
+      'Màn hình riêng tư không được hỗ trợ trên hệ điều hành này (cần macOS 12.3+ hoặc Windows 10 2004+).';
+
+  @override
+  String get mobileScreenPrivacyVisual => 'Giao diện màn hình riêng tư';
+
+  @override
+  String get mobileScreenPrivacyVisualDescription =>
+      'Dùng màn che tối mặc định, chọn ảnh/HTML tùy chỉnh hoặc tạo bằng AI / Agent trong khung chat.';
+
+  @override
+  String get mobileScreenPrivacyModeBuiltin => 'Màn che mặc định';
+
+  @override
+  String get mobileScreenPrivacyModeImage => 'Ảnh tùy chỉnh';
+
+  @override
+  String get mobileScreenPrivacyModeHtml => 'HTML tùy chỉnh';
+
+  @override
+  String get mobileScreenPrivacyPickFile => 'Chọn tệp';
+
+  @override
+  String get mobileScreenPrivacyGenerate => 'Tạo bằng AI';
+
+  @override
+  String get mobileScreenPrivacyGenerating => 'Đang tạo...';
+
+  @override
+  String get mobileScreenPrivacyGeneratePlaceholder =>
+      'Mô tả hình ảnh mong muốn, ví dụ: bầu trời đêm tối giản, bàn làm việc yên tĩnh...';
+
+  @override
+  String get mobileScreenPrivacyGenerateNoModel =>
+      'Chưa bật mô hình tạo ảnh trong Cài đặt → Mô hình. Hãy bật ở đó hoặc yêu cầu Agent trong khung chat tạo màn hình riêng tư.';
+
+  @override
+  String get mobileScreenPrivacyPreview => 'Xem trước';
+
+  @override
+  String get mobileScreenPrivacyReset => 'Mặc định';
+
+  @override
+  String get mobileScreenPrivacyFitCover => 'Phủ kín màn hình';
+
+  @override
+  String get mobileScreenPrivacyFitContain => 'Hiển thị đầy đủ';
+
+  @override
+  String get mobileScreenPrivacyBannerOn => 'Riêng tư: Bật';
+
+  @override
+  String get mobileScreenPrivacyBannerOff => 'Riêng tư: Tắt';
+
+  @override
+  String get mobileScreenPrivacyBannerTooltip =>
+      'Bật/tắt màn hình riêng tư cục bộ';
+
+  @override
+  String get mobileScreenPrivacyOverlayTitle => 'Màn hình riêng tư đang bật';
+
+  @override
+  String get mobileScreenPrivacyOverlaySubtitle =>
+      'Đang kết nối từ xa — màn hình cục bộ đã được ẩn';
+
+  @override
+  String get mobileScreenPrivacyOverlayHintMac =>
+      'Nhấn Esc 3 lần hoặc Ctrl+Option+P để thoát màn hình riêng tư';
+
+  @override
+  String get mobileScreenPrivacyOverlayHintWin =>
+      'Nhấn Esc 3 lần hoặc Ctrl+Alt+P để thoát màn hình riêng tư';
+
+  @override
+  String get mobileScreenPrivacyOverlayPreviewHint =>
+      'Nhấp bất kỳ đâu hoặc nhấn Esc để đóng xem trước';
+
+  @override
   String get remoteHostDialogTitle => 'Mở dự án từ xa';
 
   @override
