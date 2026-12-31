@@ -3732,7 +3732,9 @@ void main() {
       addTearDown(kernel.dispose);
 
       kernel.send(const KernelTurn(id: 't1', text: 'first'));
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      for (var i = 0; i < 100 && kernel.sessionId == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
       expect(kernel.sessionId, 'agy-sess-1');
       // Finish the active turn before calling graceful idle release.
       channel.sendNotification('session/event', {
@@ -3896,12 +3898,32 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 40));
       expect(calls.where((c) => c.$1 == 'session/dispose'), hasLength(1));
 
-      // 3. ACP replay items during recreated `session/load` are dropped while
-      //    fresh turn events still pass through.
+      // 3. ACP send()-wake ordering: TurnStarted + new UserMessage arrive
+      //    BEFORE `session/load` replays old history (`replay:user:*` and
+      //    `${turnId}:msg:*`). Old replay items must be dropped while the new
+      //    user message and final reply stay intact.
       events.clear();
-      kernel.prepare();
-      await Future<void>.delayed(const Duration(milliseconds: 40));
+      kernel.send(const KernelTurn(id: 't-fresh', text: 'fresh-prompt'));
+      for (
+        var i = 0;
+        i < 100 && kernel.health.status != KernelHealthStatus.ready;
+        i++
+      ) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
       final newInst = kernel.instanceId;
+      channel.sendNotification('session/event', {
+        'instanceId': newInst,
+        'event': {'type': 'turnStarted', 'turnId': 't-fresh'},
+      });
+      channel.sendNotification('session/event', {
+        'instanceId': newInst,
+        'event': {
+          'type': 'itemUpserted',
+          'id': 't-fresh',
+          'item': {'type': 'user', 'text': 'fresh-prompt'},
+        },
+      });
       channel.sendNotification('session/state', {
         'instanceId': newInst,
         'state': {'loadingHistory': true},
@@ -3918,7 +3940,7 @@ void main() {
         'instanceId': newInst,
         'event': {
           'type': 'itemCompleted',
-          'id': 'old-asst-1',
+          'id': 't-fresh:msg:1',
           'item': {'type': 'text', 'text': 'old-reply'},
         },
       });
@@ -3928,26 +3950,75 @@ void main() {
       });
       channel.sendNotification('session/event', {
         'instanceId': newInst,
-        'event': {'type': 'turnStarted', 'turnId': 't-fresh'},
-      });
-      channel.sendNotification('session/event', {
-        'instanceId': newInst,
         'event': {
           'type': 'itemCompleted',
           'id': 'fresh-asst-1',
           'item': {'type': 'text', 'text': 'fresh-reply'},
         },
       });
+      channel.sendNotification('session/event', {
+        'instanceId': newInst,
+        'event': {
+          'type': 'turnEnded',
+          'turnId': 't-fresh',
+          'interrupted': false,
+        },
+      });
       await Future<void>.delayed(const Duration(milliseconds: 40));
-      final texts = events
+      final userTexts = events
+          .whereType<ItemUpserted>()
+          .map((e) => e.id)
+          .toList();
+      final replyTexts = events
           .whereType<ItemCompleted>()
           .map((e) => e.item)
           .whereType<AssistantTextItem>()
           .map((i) => i.text)
           .toList();
-      expect(events.whereType<ItemUpserted>(), isEmpty);
-      expect(texts, ['fresh-reply']);
+      expect(userTexts, ['t-fresh']);
+      expect(replyTexts, ['fresh-reply']);
       expect(kernel.loadingHistory, isFalse);
+
+      // 4. Rapid prepare() + release(force: false) must not dispatch
+      //    `session/prepare` to the newly incremented, uncreated generation.
+      final createdIds = <String>{};
+      final badPrepares = <String>[];
+      final raceProc = makeProcess((ch, msg) {
+        final id = msg['id'];
+        if (id == null) return;
+        final method = msg['method'] as String;
+        final params =
+            (msg['params'] as Map?)?.cast<String, Object?>() ?? const {};
+        final instId = params['instanceId'] as String?;
+        switch (method) {
+          case 'initialize':
+            ch.sendResult(id, {'protocolVersion': 2});
+          case 'session/create':
+            if (instId != null) createdIds.add(instId);
+            ch.sendResult(id, {'ok': true, 'sessionId': 'race-sess'});
+          case 'session/prepare':
+            if (instId == null || !createdIds.contains(instId)) {
+              if (instId != null) badPrepares.add(instId);
+              ch.sendError(id, -32000, 'unknown instance $instId');
+            } else {
+              ch.sendResult(id, {'ok': true});
+            }
+          case 'session/release':
+          case 'session/dispose':
+            if (instId != null) createdIds.remove(instId);
+            ch.sendResult(id, {'ok': true});
+          default:
+            ch.sendResult(id, {'ok': true});
+        }
+      });
+      addTearDown(raceProc.stop);
+      final raceKernel = makeKernel(KernelContext(cwd: cwd), raceProc);
+      addTearDown(raceKernel.dispose);
+      raceKernel.prepare();
+      raceKernel.release(force: false);
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(badPrepares, isEmpty);
+      expect(raceKernel.health.status, KernelHealthStatus.idle);
     });
   });
 }

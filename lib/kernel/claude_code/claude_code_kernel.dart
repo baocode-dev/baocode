@@ -2304,6 +2304,9 @@ class ClaudeCodeKernel
         }
       });
     } else {
+      // Reset the idle countdown on turn completion so a turn never inherits a
+      // stale deadline from before it started.
+      _cancelIdleReleaseTimer();
       _syncIdleReleaseTimer();
     }
   }
