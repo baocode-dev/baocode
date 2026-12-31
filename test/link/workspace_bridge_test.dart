@@ -699,6 +699,20 @@ void main() {
         throwsA(isA<LinkRemoteException>()),
       );
     });
+
+    test('fork reports unsupported when the session cannot fork', () async {
+      await open(3);
+      expect(
+        bridge.handle(LinkMethods.fork, {'session': id}),
+        throwsA(
+          isA<LinkRemoteException>().having(
+            (e) => e.code,
+            'code',
+            LinkErrors.unsupported,
+          ),
+        ),
+      );
+    });
   });
 
   group('image', () {

@@ -91,6 +91,12 @@ abstract final class LinkMethods {
   /// from a desktop before it.
   static const rewind = 'rewind';
 
+  /// `{"session"}`: forks the conversation into a new session with its history
+  /// copied. Answered with `{"session": String}` (the forked session's id).
+  /// `notFound` where no such session exists; `unsupported` where the agent
+  /// cannot be forked; `unknown` from a desktop before it.
+  static const fork = 'fork';
+
   /// `{"session"}`: stops the turn under way.
   static const stop = 'stop';
 
