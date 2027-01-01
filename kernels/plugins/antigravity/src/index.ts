@@ -658,7 +658,7 @@ export function createAntigravityKernel(
       ): Promise<PluginAccountActionResult> {
         const rt = ensureRuntime(ctx);
         try {
-          const accounts = await rt.refreshAccountQuota(accountId, signal);
+          const accounts = await rt.refreshAccountQuota(accountId, signal, { force: true });
           return {
             ok: true,
             message: t(

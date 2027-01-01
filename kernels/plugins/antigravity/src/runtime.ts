@@ -862,6 +862,7 @@ export class AgyRuntimeManager {
   static readonly defaultFeed = DEFAULT_RELEASE_FEED;
   static readonly defaultDownloadsPrefix = DEFAULT_DOWNLOADS_PREFIX;
   static readonly defaultQuotaMaxAgeMs = 60_000;
+  static readonly defaultAccountQuotaMaxAgeMs = 180_000;
   static readonly defaultSpareForMs = 10 * 60_000;
   static readonly defaultWaitMs = 60_000;
   static readonly defaultSignInTimeoutMs = 10 * 60_000;
@@ -901,6 +902,9 @@ export class AgyRuntimeManager {
   private lastTokenHash: string | null = null;
   private failoverQueue: Promise<void> = Promise.resolve();
   private readonly backgroundQuotaControllers = new Set<AbortController>();
+  private readonly accountQuotaInFlight = new Map<string, Promise<void>>();
+  private readonly accountQuotaAttemptedAt = new Map<string, number>();
+  private staleQuotaRefreshInFlight = false;
 
   // Status tracking for `buildAgyStatusPanel`.
   private _version: string | null = null;
@@ -3083,11 +3087,32 @@ export class AgyRuntimeManager {
     }
   }
 
+  private isAccountQuotaFresh(id: string, nowMs = this.now().getTime()): boolean {
+    const maxAge = this.options.quotaMaxAgeMs ?? AgyRuntimeManager.defaultAccountQuotaMaxAgeMs;
+    if (maxAge <= 0) return false;
+    const tried = this.accountQuotaAttemptedAt.get(id);
+    if (tried !== undefined && nowMs >= tried && nowMs - tried < maxAge) return true;
+    const cached = this.accountStore.readSlotQuota(id);
+    return Boolean(cached && !isAgyQuotaEmpty(cached) && nowMs >= cached.fetchedAt.getTime() && nowMs - cached.fetchedAt.getTime() < maxAge);
+  }
+
+  private trackAccountQuota(id: string, fn: () => Promise<void>): Promise<void> {
+    this.accountQuotaAttemptedAt.set(id, this.now().getTime());
+    const run = fn().finally(() => { if (this.accountQuotaInFlight.get(id) === run) this.accountQuotaInFlight.delete(id); });
+    this.accountQuotaInFlight.set(id, run);
+    return run;
+  }
+
   async getAccounts(opts?: { refresh?: boolean }): Promise<PluginAccountsSnapshot> {
     await this.ensureAccountsMigrated();
     this.accountStore.syncActiveToVault(this.home);
     if (opts?.refresh) {
-      await this.refreshAccountQuota(undefined);
+      await this.refreshAccountQuota(undefined, undefined, { force: true });
+    } else if (!this.isApiKeyMode && !this.staleQuotaRefreshInFlight && this.accountStore.accounts.some(
+      (a) => a.enabled && a.status !== "signedOut" && !this.accountQuotaInFlight.has(a.id) && !this.isAccountQuotaFresh(a.id),
+    )) {
+      this.staleQuotaRefreshInFlight = true;
+      this.scheduleBackgroundQuotaRefresh(undefined, { force: false, silent: true });
     }
     return this.accountStore.toSnapshot();
   }
@@ -3267,18 +3292,23 @@ export class AgyRuntimeManager {
   async refreshAccountQuota(
     accountId?: string,
     signal?: AbortSignal,
+    opts?: { force?: boolean; silent?: boolean },
   ): Promise<PluginAccountsSnapshot> {
     await this.ensureAccountsMigrated();
     this.accountStore.syncActiveToVault(this.home);
-    const targets = accountId
+    if (signal?.aborted) return this.accountStore.toSnapshot();
+    const force = opts?.force ?? false, silent = opts?.silent ?? false;
+    const allTargets = accountId
       ? [this.accountStore.find(accountId)].filter(
           (a): a is StoredAgyAccount => a !== undefined,
         )
       : this.accountStore.accounts.filter((a) => a.enabled);
+    const targets = allTargets.filter(
+      (a) => (!silent || a.status !== "signedOut") && (force || this.accountQuotaInFlight.has(a.id) || !this.isAccountQuotaFresh(a.id)),
+    );
     if (targets.length === 0) {
       const snapshot = this.accountStore.toSnapshot();
-      this.emitAccounts();
-      this.emitStatus();
+      if (!silent) { this.emitAccounts(); this.emitStatus(); }
       return snapshot;
     }
     const defaultEnv = await this.runEnvironment();
@@ -3287,14 +3317,17 @@ export class AgyRuntimeManager {
     });
     const executable = await this.resolveExecutable(defaultEnv);
     const runner = this.options.runQuota ?? runAgyQuota;
+    let updated = false;
 
     for (const slot of targets) {
       if (signal?.aborted) break;
+      let pending = this.accountQuotaInFlight.get(slot.id);
+      if (!pending && !force && this.isAccountQuotaFresh(slot.id)) continue;
       const slotGemini = this.accountStore.slotGeminiDir(slot.id);
       const slotEnv = this.accountStore.hasSlotTokens(slot.id)
         ? isolatedEnv
         : defaultEnv;
-      try {
+      pending ??= this.trackAccountQuota(slot.id, async () => {
         const fetched = await runner({
           executable,
           environment: slotEnv,
@@ -3311,7 +3344,12 @@ export class AgyRuntimeManager {
             buildAgyQuotaSnapshot(fetched, slot.email),
           );
         }
+      });
+      try {
+        await pending;
+        updated = true;
       } catch (error) {
+        if (silent) continue;
         if (error instanceof AgyUnavailable && error.signIn) {
           this.accountStore.markSlotError(slot.id, "Sign in required", {
             signedOut: true,
@@ -3326,8 +3364,7 @@ export class AgyRuntimeManager {
     }
 
     const snapshot = this.accountStore.toSnapshot();
-    this.emitAccounts();
-    this.emitStatus();
+    if (!silent || updated) { this.emitAccounts(); this.emitStatus(); }
     return snapshot;
   }
 
@@ -3386,13 +3423,14 @@ export class AgyRuntimeManager {
     return prev.then(fn).finally(() => release());
   }
 
-  private scheduleBackgroundQuotaRefresh(accountId: string): void {
+  private scheduleBackgroundQuotaRefresh(accountId?: string, opts?: { force?: boolean; silent?: boolean }): void {
     const controller = new AbortController();
     this.backgroundQuotaControllers.add(controller);
-    void this.refreshAccountQuota(accountId, controller.signal)
+    void this.refreshAccountQuota(accountId, controller.signal, opts)
       .catch(() => {})
       .finally(() => {
         this.backgroundQuotaControllers.delete(controller);
+        if (!accountId) this.staleQuotaRefreshInFlight = false;
       });
   }
 
@@ -3541,7 +3579,7 @@ export class AgyRuntimeManager {
           );
           this.emitAccounts();
           this.emitStatus();
-          this.scheduleBackgroundQuotaRefresh(failedSlot.id);
+          this.scheduleBackgroundQuotaRefresh(failedSlot.id, { force: true });
         } else {
           this.accountStore.markSlotError(failedSlot.id, opts.error, {
             signedOut: true,
@@ -3605,7 +3643,7 @@ export class AgyRuntimeManager {
         if (candidates.length > 0) {
           for (const candidate of candidates) {
             try {
-              await this.refreshAccountQuota(candidate.id);
+              await this.refreshAccountQuota(candidate.id, undefined, { force: true });
             } catch {
               // Best-effort refresh.
             }
