@@ -337,12 +337,22 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         case TurnStarted(:final turnId):
           _userStoppedTurnId = null;
           _lastTurnUserStopped = false;
+          _turnSawReply = false;
           _pendingQueuedIds.remove(turnId);
           _queueOrder.remove(turnId);
         case TurnEnded(:final turnId, :final interrupted):
           final wasUserStop = _userStoppedTurnId == turnId;
           _lastTurnUserStopped = wasUserStop;
           if (wasUserStop) _userStoppedTurnId = null;
+          // A turn that failed, or produced no reply, did not take the
+          // telling in: the next message tells it in full again (see
+          // [_suggestionNotes]), even after mid-turn text before an
+          // error. Whether a reply was seen resets either way, for a
+          // turn that ends without ever starting.
+          if ((interrupted && !wasUserStop) || !_turnSawReply) {
+            _toldSuggestionsTarget = null;
+          }
+          _turnSawReply = false;
           final kernelHandlesErrorHold = switch (_kernel) {
             final QueuesMessages q => q.holdsQueuedOnError,
             _ => false,
@@ -363,6 +373,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
           }
         case ItemUpserted(:final id, :final item):
           _pendingQueuedIds.remove(id);
+          if (item is AssistantTextItem) _turnSawReply = true;
           if (item is! UserMessageItem || !item.queued) {
             _queueOrder.remove(id);
           }
@@ -1947,21 +1958,54 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return [from.note];
   }
 
-  /// Whether the agent was last told to suggest replies, once told this
-  /// run (see [_suggestionNotes]).
+  /// Whether the agent was last told of suggesting replies, and what of
+  /// the switch, this run (see [_suggestionNotes]): the state itself is
+  /// kept even when a round never answered, so a later off is still said.
   bool? _toldToSuggest;
+
+  /// The kernel/model target last told of suggestions in full (see
+  /// [_suggestionsTargetKey]): cleared when a turn ends without a reply,
+  /// and another target is told in full again.
+  String? _toldSuggestionsTarget;
+
+  /// Whether the running turn has produced a reply (see [_suggestionNotes]).
+  bool _turnSawReply = false;
+
+  /// The kernel and model last told of suggestions, after
+  /// [_schedulerTargetKey] but keyed on the model itself: a plugin's
+  /// models are told apart (e.g. one out of quota, another taking over).
+  String get _suggestionsTargetKey {
+    final selected = switch (_kernel) {
+      final SelectsModel kernel => kernel.model.selected,
+      _ => null,
+    };
+    return selected == null ? kernel.id : '${kernel.id}:$selected';
+  }
 
   /// What the agent is told of suggesting what the user sends next, as
   /// they have it on or off ([ReplySuggestions.notes]): with what the user
-  /// writes, not what the app or another agent sends.
+  /// writes, not what the app or another agent sends. A target that has
+  /// not seen the full note (another model, a round without a reply) is
+  /// told in full; the rest get a word ([ReplySuggestions.stillOn]).
   List<String> _suggestionNotes() {
+    final target = _suggestionsTargetKey;
     final wanted = PromptSuggestions.current();
+    // The switch state [_toldToSuggest] is known whatever the target;
+    // only a full telling is per-target: a target that has not seen one
+    // (another model, a round without a reply) is told in full again,
+    // once wanted.
+    final told = wanted && _toldSuggestionsTarget != target
+        ? null
+        : _toldToSuggest;
     final notes = ReplySuggestions.notes(
       wanted: wanted,
-      told: _toldToSuggest,
-      suggested: _toldToSuggest == null && _lastSuggestions.isNotEmpty,
+      told: told,
+      suggested: told == null && _lastSuggestions.isNotEmpty,
     );
-    if (notes.isNotEmpty) _toldToSuggest = wanted;
+    if (notes.isNotEmpty) {
+      _toldToSuggest = wanted;
+      _toldSuggestionsTarget = target;
+    }
     return notes;
   }
 
