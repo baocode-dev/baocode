@@ -219,15 +219,28 @@ class McpOAuth {
   }
 
   /// Begins signing in to the server [name] at [server]: the page the user
-  /// is to open. [onSignedIn] is called once they have.
+  /// is to open. [onSignedIn] is called once they have. An invalidated
+  /// [isCurrent] attempt cannot start or save a token exchange.
   Future<Uri> begin(
     String name,
     Uri server, {
     Uri? resourceMetadata,
+    bool Function()? isCurrent,
     required void Function(Object? error) onSignedIn,
   }) async {
     final key = keyOf(name, server);
     final metadata = await _discover(server, resourceMetadata);
+    final authorize = Uri.tryParse(
+      asString(metadata['authorization_endpoint']) ?? '',
+    );
+    if (authorize == null ||
+        !authorize.hasAuthority ||
+        authorize.host.isEmpty ||
+        authorize.userInfo.isNotEmpty ||
+        (authorize.scheme != 'http' && authorize.scheme != 'https')) {
+      throw StateError('Invalid MCP authorization endpoint');
+    }
+    if (isCurrent?.call() == false) throw StateError('MCP sign-in cancelled');
     final callback = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final redirect = 'http://localhost:${callback.port}/callback';
     var clientId = asString(asMap(_tokens[key])['client_id']);
@@ -236,15 +249,25 @@ class McpOAuth {
     final registeredFor = asString(asMap(_tokens[key])['redirect_uri']);
     if ((clientId == null || registeredFor != redirect) &&
         registration != null) {
-      final registered = await _post(Uri.parse(registration), {
-        'client_name': 'BaoCode',
-        'redirect_uris': [redirect],
-        'grant_types': ['authorization_code', 'refresh_token'],
-        'response_types': ['code'],
-        'token_endpoint_auth_method': 'none',
-      });
+      final Map<String, Object?> registered;
+      try {
+        registered = await _post(Uri.parse(registration), {
+          'client_name': 'BaoCode',
+          'redirect_uris': [redirect],
+          'grant_types': ['authorization_code', 'refresh_token'],
+          'response_types': ['code'],
+          'token_endpoint_auth_method': 'none',
+        });
+      } on Object {
+        await callback.close(force: true);
+        rethrow;
+      }
       clientId = asString(registered['client_id']);
       clientSecret = asString(registered['client_secret']);
+    }
+    if (isCurrent?.call() == false) {
+      await callback.close(force: true);
+      throw StateError('MCP sign-in cancelled');
     }
     if (clientId == null) {
       await callback.close(force: true);
@@ -256,7 +279,6 @@ class McpOAuth {
         .replaceAll('=', '');
     final state = _random(32);
     final scopes = asList(metadata['scopes']).whereType<String>().join(' ');
-    final authorize = Uri.parse('${metadata['authorization_endpoint']}');
     final url = authorize.replace(
       queryParameters: {
         ...authorize.queryParameters,
@@ -295,6 +317,10 @@ class McpOAuth {
             failure = query['error'] ?? 'Sign-in failed';
             break;
           }
+          if (isCurrent?.call() == false) {
+            failure = StateError('MCP sign-in cancelled');
+            break;
+          }
           final tokens = await _post(Uri.parse(tokenEndpoint), {
             'grant_type': 'authorization_code',
             'code': query['code']!,
@@ -304,6 +330,10 @@ class McpOAuth {
             'resource': server.toString(),
             'client_secret': ?clientSecret,
           }, form: true);
+          if (isCurrent?.call() == false) {
+            failure = StateError('MCP sign-in cancelled');
+            break;
+          }
           _keep(key, tokens, {
             'client_id': clientId,
             'client_secret': ?clientSecret,

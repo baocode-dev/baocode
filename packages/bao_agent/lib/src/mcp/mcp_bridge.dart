@@ -277,6 +277,7 @@ class McpBridge {
     for (final entry in _servers.values) {
       final disabled = isServerDisabled(entry.server.name);
       if (disabled) {
+        entry.authentication = null;
         entry.server
           ..status = 'disabled'
           ..error = null;
@@ -305,6 +306,88 @@ class McpBridge {
           ? disabledToolsFromSettings(settings)
           : (hasPerms ? const {} : null),
     );
+  }
+
+  /// Signs in with the credential provider used by this bridge, then reconnects
+  /// the upstream before asking the consumer to rediscover its tools.
+  Future<Uri> authenticate(
+    String name, {
+    required FutureOr<void> Function(Object? error, bool Function() isCurrent)
+    onComplete,
+  }) async {
+    final entry = _servers[name];
+    final oauth = _oauth;
+    final url = entry?.server.urlIn(_environment);
+    if (_closed ||
+        entry == null ||
+        oauth == null ||
+        url == null ||
+        isServerDisabled(name)) {
+      throw StateError('MCP server unavailable');
+    }
+    if (entry.authentication != null) {
+      throw StateError('MCP sign-in already in progress');
+    }
+    final attempt = entry.authentication = Object();
+    bool active() =>
+        !_closed &&
+        !isServerDisabled(name) &&
+        identical(entry.authentication, attempt);
+    try {
+      return await oauth.begin(
+        name,
+        url,
+        resourceMetadata: entry.server.resourceMetadata,
+        isCurrent: active,
+        onSignedIn: (error) {
+          unawaited(() async {
+            if (!active()) return;
+            Object? failure = error;
+            try {
+              if (error != null) {
+                entry.server
+                  ..status = 'needs-auth'
+                  ..error = 'MCP sign-in failed';
+              } else {
+                try {
+                  await entry.connecting;
+                } on Object {
+                  // The unauthorized connection may still be finishing.
+                }
+                if (!active()) return;
+                await _disconnect(entry);
+                if (!active()) return;
+                await _ensureConnected(entry);
+              }
+            } on Object catch (error) {
+              failure = error;
+            }
+            try {
+              if (active()) await onComplete(failure, active);
+            } finally {
+              if (identical(entry.authentication, attempt)) {
+                entry.authentication = null;
+              }
+            }
+          }());
+        },
+      );
+    } on Object catch (error) {
+      final notify = active();
+      try {
+        if (notify) {
+          entry.server
+            ..status = 'needs-auth'
+            ..error = 'MCP sign-in failed';
+          await onComplete(error, active);
+        }
+      } finally {
+        if (identical(entry.authentication, attempt)) {
+          entry.authentication = null;
+        }
+      }
+      rethrow;
+    }
   }
 
   /// Handles one JSON-RPC 2.0 message for [serverName] (compatible with
@@ -336,7 +419,9 @@ class McpBridge {
           : null;
     }
     final hasParams = message.containsKey('params') && message['params'] is Map;
-    final params = hasParams ? asMap(message['params']) : const <String, Object?>{};
+    final params = hasParams
+        ? asMap(message['params'])
+        : const <String, Object?>{};
 
     if (method == 'tools/call') {
       final toolName = asString(params['name']);
@@ -437,9 +522,10 @@ class McpBridge {
         };
       }
       return {'jsonrpc': '2.0', 'id': id, 'result': result};
-    } on McpUnauthorized {
+    } on McpUnauthorized catch (error) {
       entry.server
         ..status = 'needs-auth'
+        ..resourceMetadata = error.resourceMetadata
         ..error = null;
       return _errorResponse(
         id,
@@ -660,7 +746,9 @@ class McpBridge {
       rethrow;
     } on Object catch (error) {
       final detail = entry.transport?.detail;
-      final raw = detail == null || detail.isEmpty ? '$error' : '$error\n$detail';
+      final raw = detail == null || detail.isEmpty
+          ? '$error'
+          : '$error\n$detail';
       server
         ..status = isServerDisabled(server.name) ? 'disabled' : 'failed'
         ..error = isServerDisabled(server.name)
@@ -716,6 +804,9 @@ class McpBridge {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    for (final entry in _servers.values) {
+      entry.authentication = null;
+    }
     await Future.wait([
       for (final entry in _servers.values) _disconnect(entry),
     ]);
@@ -756,7 +847,8 @@ class McpBridge {
         }
       }
     }
-    final sorted = values.toList()..sort((a, b) => b.length.compareTo(a.length));
+    final sorted = values.toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
     return entry.secrets = sorted;
   }
 
@@ -774,10 +866,7 @@ class McpBridge {
         )
         .replaceAll(RegExp(r'://[^/\s@]+@'), '://[REDACTED]@')
         .replaceAllMapped(
-          RegExp(
-            r'(authorization\s*[:=]\s*)[^\r\n,;]+',
-            caseSensitive: false,
-          ),
+          RegExp(r'(authorization\s*[:=]\s*)[^\r\n,;]+', caseSensitive: false),
           (m) => '${m[1]}[REDACTED]',
         );
     return out;
@@ -850,4 +939,5 @@ class _BridgedServer {
   Future<JsonRpcPeer>? connecting;
   Map<String, Object?>? initResult;
   List<String>? secrets;
+  Object? authentication;
 }

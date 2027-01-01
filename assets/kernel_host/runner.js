@@ -1989,9 +1989,16 @@ async function main() {
         const action = requireString(params, "action");
         const name = typeof params.name === "string" ? params.name : undefined;
         const enabled = typeof params.enabled === "boolean" ? params.enabled : undefined;
+        const hostBindingId = "hostBindingId" in params ? requireString(params, "hostBindingId") : undefined;
         if (!entry.session.mcp)
           return { ok: true };
-        const result = await entry.session.mcp({ action, name, enabled });
+        const request = {
+          action,
+          name,
+          enabled,
+          ...hostBindingId !== undefined ? { hostBindingId } : {}
+        };
+        const result = await entry.session.mcp(request);
         if (action === "authenticate") {
           const url = typeof result === "string" ? result : result && typeof result === "object" && typeof result.url === "string" ? result.url : null;
           return { ok: true, url, result: result ?? null };

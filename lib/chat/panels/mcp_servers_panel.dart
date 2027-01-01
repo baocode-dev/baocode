@@ -183,8 +183,7 @@ class _ServerRow extends StatelessWidget {
                       fontSize: 11.5,
                     ),
                   ),
-                if (server.error case final error?
-                    when server.status == McpServerStatus.failed)
+                if (server.error case final error?)
                   Padding(
                     padding: const EdgeInsets.only(top: 2),
                     child: Text(

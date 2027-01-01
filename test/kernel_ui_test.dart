@@ -1639,6 +1639,62 @@ void main() {
     expect(session.mcpServers!.first.status, McpServerStatus.disabled);
   });
 
+  testWidgets('MCP sign-in and rediscovery errors remain actionable', (
+    tester,
+  ) async {
+    var recovered = false;
+    final signedIn = <String>[];
+    final reconnected = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              return McpServersPanel(
+                servers: [
+                  const McpServer(
+                    name: 'sign-in',
+                    status: McpServerStatus.needsAuth,
+                    error: 'MCP sign-in failed',
+                  ),
+                  McpServer(
+                    name: 'rediscover',
+                    status: recovered
+                        ? McpServerStatus.connected
+                        : McpServerStatus.failed,
+                    error: recovered ? null : 'MCP tool rediscovery failed',
+                    tools: recovered ? const ['read'] : const [],
+                  ),
+                ],
+                onClose: () {},
+                onRefresh: () {},
+                onSetEnabled: (_, _) {},
+                onSignIn: (server) => signedIn.add(server.name),
+                onReconnect: (server) {
+                  reconnected.add(server.name);
+                  setState(() => recovered = true);
+                },
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    expect(find.text('MCP sign-in failed'), findsOneWidget);
+    expect(find.text('MCP tool rediscovery failed'), findsOneWidget);
+    await tester.tap(find.text('Sign in'));
+    expect(signedIn, ['sign-in']);
+    await tester.tap(find.text('Reconnect'));
+    await tester.pump();
+    expect(reconnected, ['rediscover']);
+    expect(find.text('MCP tool rediscovery failed'), findsNothing);
+    expect(find.text('Reconnect'), findsNothing);
+    expect(find.textContaining('1 tool'), findsOneWidget);
+    expect(find.text('MCP sign-in failed'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('the MCP servers panel opens with /mcp', (tester) async {
     final session = await pumpSession(tester, MockKernels.claudeCode);
     session.refreshMcpServers();

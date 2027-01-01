@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const RUNNER_TS = resolve(HERE, "..", "src", "runner.ts");
@@ -197,6 +197,84 @@ class RunnerHarness {
 }
 
 describe("kernels/host runner", () => {
+  test("preserves verified MCP host binding through real session dispatch", async () => {
+    const dir = makeTempDir();
+    const statusUrl = pathToFileURL(resolve(HERE, "../../plugins/codex/src/mcp_status.ts")).href;
+    const callsFile = join(dir, "calls.jsonl");
+    const endpointFile = join(dir, "endpoint.txt");
+    const injected = "http://127.0.0.1:8123/mcp/secure";
+    writeFileSync(endpointFile, injected);
+    writeFileSync(join(dir, "index.mjs"), `
+      import { appendFileSync, readFileSync } from "node:fs";
+      import { CodexMcpStatus } from ${JSON.stringify(statusUrl)};
+      export default {
+        createSession(ctx) {
+          const client = {
+            async request(method, params) {
+              appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify({ method, params }) + "\\n");
+              return method === "mcpServerStatus/list" ? { data: [{
+                name: "secure", environmentId: null,
+                httpUrl: readFileSync(${JSON.stringify(endpointFile)}, "utf8"),
+                runtimeStatus: "connected", tools: { read: {} },
+              }] } : {};
+            },
+          };
+          const status = new CodexMcpStatus(ctx, client, {
+            serverKeys: new Map([["secure", "secure"]]),
+            serverUrls: new Map([["secure", ${JSON.stringify(injected)}]]),
+          }, () => "main", () => ctx.emit);
+          return {
+            mcp: (params) => status.action(params),
+            dispose: () => status.dispose(),
+          };
+        },
+      };
+    `);
+    const harness = new RunnerHarness({ pluginDir: dir, entry: "./index.mjs", sdkPath: SDK_TS });
+    try {
+      await harness.request("initialize", {});
+      await harness.request("session/create", { instanceId: "mcp-login" });
+      const authenticated = await harness.request("session/mcp", {
+        instanceId: "mcp-login", action: "authenticate", name: "secure",
+      }) as { result: { hostBindingId: string } };
+      expect(authenticated).toEqual({
+        ok: true, url: null, result: { hostServer: "secure", hostBindingId: expect.any(String) },
+      });
+      const recovered = await harness.request("session/mcp", {
+        instanceId: "mcp-login", action: "reconnect", name: "secure",
+        hostBindingId: authenticated.result.hostBindingId,
+      });
+      expect(recovered).toMatchObject({
+        ok: true, servers: [{ name: "secure", status: "connected", tools: ["read"] }],
+        result: { ok: true, reloadedAll: true },
+      });
+      expect(await harness.request("session/mcp", {
+        instanceId: "mcp-login", action: "reconnect", name: "secure", hostBindingId: "stale",
+      })).toEqual({ ok: true, result: { bindingChanged: true } });
+      for (const invalid of [1, null, "", false, {}]) {
+        const error = await harness.request("session/mcp", {
+          instanceId: "mcp-login", action: "reconnect", name: "secure", hostBindingId: invalid,
+        }).then(() => null, (error) => error);
+        expect(error).toMatchObject({ code: -32602 });
+      }
+      writeFileSync(endpointFile, "https://native.example/mcp");
+      expect(await harness.request("session/mcp", {
+        instanceId: "mcp-login", action: "reconnect", name: "secure",
+        hostBindingId: authenticated.result.hostBindingId,
+      })).toEqual({ ok: true, result: { bindingChanged: true } });
+      const calls = readFileSync(callsFile, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      expect(calls.filter(({ method }) => method === "config/mcpServer/reload")).toHaveLength(1);
+      expect(calls.filter(({ method, params }) => method === "mcpServerStatus/list" && params.serverName))
+        .toHaveLength(3);
+      expect(JSON.stringify([authenticated, recovered, harness.notifications])).not.toContain(injected);
+      await harness.request("shutdown");
+      expect(await harness.proc.exited).toBe(0);
+    } finally {
+      harness.proc.kill();
+      await harness.proc.exited;
+    }
+  });
+
   test("loads TypeScript ESM plugin via Bun.plugin, isolates console/stdout, and runs bidirectional RPC", async () => {
     const dir = makeTempDir();
     const entry = join(dir, "index.ts");

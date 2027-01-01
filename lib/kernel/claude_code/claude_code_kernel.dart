@@ -456,6 +456,7 @@ class ClaudeCodeKernel
     _pendingSessionId = null;
     if (notify) emitInfoChanged();
   }
+
   bool _disposed = false;
 
   /// Whether the CLI says it is at work (`session_state_changed`): from a
@@ -3439,6 +3440,8 @@ class ClaudeCodeKernel
             );
           }
         }
+      case 'system' when message['subtype'] == 'mcp_status':
+        _applyServers(message);
       case 'system' when message['subtype'] == 'commands_changed':
         _catalog = _catalog.copyWith(
           commands: _commandsFrom(message['commands']),

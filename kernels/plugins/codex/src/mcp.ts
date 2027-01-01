@@ -76,6 +76,8 @@ export interface CodexMcpConfig {
   env: Record<string, string>;
   /** Mapping from original BaoCode MCP server name to the sanitized Codex key. */
   serverKeys: Map<string, string>;
+  /** Internal injected Codex key to final endpoint URL; may contain secrets. Never publish or log. */
+  serverUrls: Map<string, string>;
   /** Bidirectional map for display-layer reverse lookup from sanitized Codex keys to original names. */
   nameMap: McpNameMap;
   /** Idempotently stops any local SDK endpoints and loopback token-hiding relay. */
@@ -506,6 +508,7 @@ export function prepareCodexMcpConfig(
       args: [],
       env: {},
       serverKeys: new Map(),
+      serverUrls: new Map(),
       nameMap: createMcpNameMap([]),
       close: resolved.close,
     };
@@ -556,12 +559,14 @@ export function prepareCodexMcpConfig(
       : resolved.servers;
 
     const nameMap = buildNameMap(serverKeys);
+    const serverUrls = new Map<string, string>();
 
     if (servers.length === 0) {
       return {
         args: [],
         env: {},
         serverKeys,
+        serverUrls,
         nameMap,
         close: resolved.close,
       };
@@ -606,6 +611,7 @@ export function prepareCodexMcpConfig(
       const relayPath = relayPathByIndex.get(i);
       const effectiveUrl =
         relay && relayPath ? `http://127.0.0.1:${relay.port}${relayPath}` : server.url;
+      serverUrls.set(key, effectiveUrl);
 
       const fields: string[] = [
         `url = ${formatTomlString(effectiveUrl)}`,
@@ -651,7 +657,7 @@ export function prepareCodexMcpConfig(
       return closePromise;
     };
 
-    return { args, env, serverKeys, nameMap, close };
+    return { args, env, serverKeys, serverUrls, nameMap, close };
   } catch (err) {
     if (relay) void relay.close();
     void resolved.close();

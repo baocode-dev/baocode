@@ -9273,6 +9273,59 @@ void main() {
       });
     });
 
+    test(
+      'MCP completion events update public server state without polling',
+      () async {
+        final cli = FakeCli();
+        final (:kernel, transcript: _, :events) = claude(cli);
+        addTearDown(kernel.dispose);
+        kernel.refreshMcpServers();
+        await pumpEventQueue();
+        final requests = cli.requests('mcp_status').length;
+        for (final (status, expectedStatus, error, tools) in [
+          (
+            'needs-auth',
+            McpServerStatus.needsAuth,
+            'MCP sign-in failed',
+            <String>[],
+          ),
+          (
+            'failed',
+            McpServerStatus.failed,
+            'MCP tool rediscovery failed',
+            <String>[],
+          ),
+          ('connected', McpServerStatus.connected, null, ['read']),
+        ]) {
+          events.clear();
+          cli.push({
+            'type': 'system',
+            'subtype': 'mcp_status',
+            'mcpServers': [
+              {
+                'name': 'secure',
+                'scope': 'host',
+                'status': status,
+                'error': ?error,
+                'tools': [
+                  for (final name in tools) {'name': name},
+                ],
+              },
+            ],
+          });
+          await pumpEventQueue();
+          final server = kernel.mcpServers!.single;
+          expect(server.name, 'secure');
+          expect(server.scope, 'host');
+          expect(server.status, expectedStatus);
+          expect(server.error, error);
+          expect(server.tools, tools);
+          expect(events.whereType<KernelInfoChanged>(), isNotEmpty);
+          expect(cli.requests('mcp_status'), hasLength(requests));
+        }
+      },
+    );
+
     test('lists MCP servers; toggling and signing in go to the CLI', () async {
       final cli = FakeCli(
         answers: {
