@@ -164,6 +164,78 @@ class LinkQuota {
     }
   }
 
+  /// Switches the active account of [session]'s multi-account plugin to
+  /// [accountId]. Returns null when [session]'s model does not support
+  /// account activation.
+  Future<PluginAccountActionResult?> activateAccount(
+    ChatSession session,
+    String accountId,
+  ) async {
+    final trimmed = accountId.trim();
+    if (trimmed.isEmpty) return null;
+    final plugin = _plugin(session);
+    if (plugin == null) return null;
+    final snapshot = plugin.manager.accountsOf(
+      plugin.pluginId,
+      host: plugin.host,
+    );
+    final supportsAccounts =
+        (plugin.record?.manifest.capabilities.contains(
+              KernelCapability.accounts,
+            ) ??
+            false) ||
+        snapshot != null;
+    if (!supportsAccounts) return null;
+    final canActivate =
+        snapshot?.canActivate ??
+        plugin.record?.manifest.accounts?.canActivate ??
+        true;
+    if (!canActivate) return null;
+    return plugin.manager.runPluginAccountAction(
+      plugin.pluginId,
+      action: 'activate',
+      accountId: trimmed,
+      host: plugin.host,
+    );
+  }
+
+  /// Changes the account load-balancing strategy of [session]'s plugin or
+  /// multi-account upstream provider to [strategy]. Returns null when
+  /// [session]'s model does not support account balancing.
+  Future<PluginAccountActionResult?> setBalance(
+    ChatSession session,
+    String strategy,
+  ) async {
+    final trimmed = strategy.trim();
+    if (trimmed.isEmpty) return null;
+    if (_plugin(session) case final plugin?) {
+      final supportsAccounts =
+          (plugin.record?.manifest.capabilities.contains(
+                KernelCapability.accounts,
+              ) ??
+              false) ||
+          plugin.manager.accountsOf(plugin.pluginId, host: plugin.host) != null;
+      if (!supportsAccounts) return null;
+      return plugin.manager.runPluginAccountAction(
+        plugin.pluginId,
+        action: 'setBalance',
+        strategy: trimmed,
+        host: plugin.host,
+      );
+    }
+    if (_provider(session) case final provider?) {
+      final parsed = AccountBalance.values
+          .where((value) => value.id == trimmed)
+          .firstOrNull;
+      if (parsed == null) return null;
+      if (provider.balance != parsed) {
+        await providers.save(provider.copyWith(balance: parsed));
+      }
+      return const PluginAccountActionResult(ok: true);
+    }
+    return null;
+  }
+
   Map<String, Object?> _pluginQuota(
     ChatSession session,
     _PluginQuotaRef plugin,
@@ -185,6 +257,14 @@ class LinkQuota {
 
     if (accountsSnapshot != null && accountsSnapshot.accounts.isNotEmpty) {
       final activeId = accountsSnapshot.activeAccount?.id;
+      final canActivate =
+          (accountsSnapshot.canActivate ??
+              plugin.record?.manifest.accounts?.canActivate ??
+              true) &&
+          accountsSnapshot.accounts.length > 1;
+      final balanceOptions = accountsSnapshot.effectiveBalanceOptions(
+        plugin.record?.manifest.accounts,
+      );
       DateTime? backAt;
       var allLimited = true;
       final accountPayloads = <Map<String, Object?>>[];
@@ -215,6 +295,7 @@ class LinkQuota {
           }
         }
         accountPayloads.add({
+          'id': account.id,
           'name': maskPluginAccount(account.label),
           'plan': ?account.plan,
           if (account.id == activeId) 'current': true,
@@ -236,6 +317,14 @@ class LinkQuota {
       return {
         'provider': providerName,
         'back': ?(allLimited ? backAt?.millisecondsSinceEpoch : null),
+        if (canActivate) 'canActivate': true,
+        if (balanceOptions.length > 1) ...{
+          'balance': accountsSnapshot.balanceStrategy,
+          'balanceOptions': [
+            for (final option in balanceOptions)
+              {'id': option.id, 'label': option.label.toJson()},
+          ],
+        },
         'accounts': accountPayloads,
       };
     }
@@ -284,6 +373,15 @@ class LinkQuota {
     return {
       'provider': provider.name,
       'back': ?codex.backAtFor(provider, model: model)?.millisecondsSinceEpoch,
+      if (provider.accounts.length > 1) ...{
+        'balance': provider.balance.id,
+        'balanceOptions': [
+          for (final balance in AccountBalance.values)
+            if (builtinPluginAccountBalanceOptions[balance.id]
+                case final option?)
+              {'id': option.id, 'label': option.label.toJson()},
+        ],
+      },
       'accounts': [
         for (final account in provider.accounts)
           if (codex.usage(provider.id, account.id) case final usage)

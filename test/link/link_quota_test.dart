@@ -390,6 +390,10 @@ void main() {
               description: 'Antigravity CLI',
               entry: 'index.js',
               capabilities: {KernelCapability.accounts},
+              accounts: PluginAccountsManifest(
+                strategies: ['manual', 'fill-first', 'round-robin'],
+                defaultStrategy: 'fill-first',
+              ),
             ),
           ),
         ],
@@ -457,12 +461,85 @@ void main() {
 
       final payload = quota.of(session)!;
       expect(payload['provider'], 'Antigravity');
+      expect(payload['canActivate'], isTrue);
+      expect(payload['balance'], 'round-robin');
+      expect(
+        [
+          for (final opt in payload['balanceOptions']! as List)
+            (opt as Map)['id'],
+        ],
+        ['manual', 'fill-first', 'round-robin'],
+      );
       final accounts = payload['accounts']! as List;
       expect(accounts, hasLength(2));
+      expect((accounts[0] as Map)['id'], 'a1');
       expect((accounts[0] as Map)['name'], 'Antigravity大王');
       expect((accounts[0] as Map)['current'], isTrue);
+      expect((accounts[1] as Map)['id'], 'a2');
       expect((accounts[1] as Map)['name'], 'Antigravity小王');
       expect(jsonDecode(jsonEncode(payload)), payload);
+
+      // Switching active account and balance strategy updates snapshot and notifies.
+      var notifications = 0;
+      quota.changes.addListener(() => notifications++);
+      final switched = await quota.activateAccount(session, 'a2');
+      expect(switched?.ok, isTrue);
+      expect(manager.accountActions, [
+        (
+          id: 'antigravity',
+          action: 'activate',
+          accountId: 'a2',
+          strategy: null,
+        ),
+      ]);
+      final updated = quota.of(session)!;
+      final updatedAccounts = updated['accounts']! as List;
+      expect((updatedAccounts[0] as Map).containsKey('current'), isFalse);
+      expect((updatedAccounts[1] as Map)['current'], isTrue);
+
+      final rebalanced = await quota.setBalance(session, 'fill-first');
+      expect(rebalanced?.ok, isTrue);
+      expect(quota.of(session)!['balance'], 'fill-first');
+      expect(notifications, greaterThanOrEqualTo(2));
+
+      // Non-account model rejects activation.
+      expect(
+        await quota.activateAccount(
+          _Session(pluginModelRef('other', 'm')),
+          'a2',
+        ),
+        isNull,
+      );
+    },
+  );
+
+  test(
+    'built-in multi-account provider supports setBalance from phone',
+    () async {
+      const a = ProviderAccount(id: 'a@x', email: 'a@x');
+      const b = ProviderAccount(id: 'b@x', email: 'b@x');
+      final providers = ModelProviders.memory(
+        providers: [
+          const ModelProvider(
+            id: 'ag',
+            name: 'Antigravity',
+            protocol: ProviderProtocol.antigravity,
+            balance: AccountBalance.roundRobin,
+            accounts: [a, b],
+          ),
+        ],
+      );
+      final quota = LinkQuota(providers: providers, codex: _Accounts());
+      final session = _Session(modelRef('ag', 'gemini-4-neon'));
+
+      expect(quota.of(session)!['balance'], 'round-robin');
+      expect(quota.of(session)!['canActivate'], isNull);
+      expect(await quota.activateAccount(session, 'b@x'), isNull);
+
+      final res = await quota.setBalance(session, 'fill-first');
+      expect(res?.ok, isTrue);
+      expect(providers.provider('ag')!.balance, AccountBalance.fillFirst);
+      expect(quota.of(session)!['balance'], 'fill-first');
     },
   );
 }
@@ -485,6 +562,8 @@ class _FakePluginLinkManager extends KernelPluginManager {
   final List<({String id, bool force, String? host})> quotaCalls = [];
   final List<({String id, bool refresh, String? host})> accountRefreshCalls =
       [];
+  final List<({String id, String action, String? accountId, String? strategy})>
+  accountActions = [];
 
   String _key(String id, String? host) => '$id\u0000${host ?? ''}';
 
@@ -516,6 +595,66 @@ class _FakePluginLinkManager extends KernelPluginManager {
       _quotaNotifier.notifyListeners();
     }
     return nextAccounts;
+  }
+
+  @override
+  Future<PluginAccountActionResult> runPluginAccountAction(
+    String id, {
+    required String action,
+    String? accountId,
+    bool? enabled,
+    String? label,
+    List<String>? order,
+    String? strategy,
+    Map<String, Object?> params = const {},
+    String? host,
+    Future<void>? cancel,
+  }) async {
+    accountActions.add((
+      id: id,
+      action: action,
+      accountId: accountId,
+      strategy: strategy,
+    ));
+    final key = _key(id, host);
+    final current = _accounts[key];
+    if (current != null) {
+      if (action == 'activate' && accountId != null) {
+        _accounts[key] = PluginAccountsSnapshot(
+          activeAccountId: accountId,
+          balanceStrategy: current.balanceStrategy,
+          balanceOptions: current.balanceOptions,
+          canActivate: current.canActivate,
+          accounts: [
+            for (final acct in current.accounts)
+              PluginAccountInfo(
+                id: acct.id,
+                label: acct.label,
+                email: acct.email,
+                plan: acct.plan,
+                enabled: acct.enabled,
+                active: acct.id == accountId,
+                quotaGroups: acct.quotaGroups,
+                quotaUpdatedAt: acct.quotaUpdatedAt,
+                limitedUntil: acct.limitedUntil,
+                error: acct.error,
+                status: acct.status,
+              ),
+          ],
+        );
+      } else if (action == 'setBalance' && strategy != null) {
+        _accounts[key] = PluginAccountsSnapshot(
+          activeAccountId: current.activeAccountId,
+          balanceStrategy: strategy,
+          balanceOptions: current.balanceOptions,
+          canActivate: current.canActivate,
+          accounts: current.accounts,
+        );
+      }
+      // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+      _quotaNotifier.notifyListeners();
+    }
+    return PluginAccountActionResult(ok: true, accounts: _accounts[key]);
   }
 
   @override
