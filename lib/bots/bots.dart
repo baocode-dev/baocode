@@ -42,6 +42,17 @@ import 'bot_watch.dart';
 /// A bot's picture: its bytes, and their media type.
 typedef BotAvatarImage = ({Uint8List bytes, String type});
 
+class _Wake {
+  _Wake(this.turnId, this.events, this.due, {this.requeue = false});
+
+  final String turnId;
+  final List<BotEvent> events;
+  final List<BotLater> due;
+  final bool requeue;
+
+  _Wake requeued(String id) => _Wake(id, events, due, requeue: true);
+}
+
 /// The user's bots: agents of their own making that chat as a person does
 /// (see bot.dart), each a conversation in a folder of its own, which the
 /// sidebar does not list. Their tools are theirs ([ClaudeSdkGate]): those
@@ -109,6 +120,7 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
   List<Bot> get bots => List.unmodifiable(_bots);
 
   final Map<String, BotPacer> _pacers = {};
+  final Map<String, _Wake> _wakeInFlight = {};
   Timer? _timer;
 
   /// The most a bot may have waiting to come back to.
@@ -226,6 +238,7 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
       runtime.removeListener(listener);
     }
     _watchedOrchestrators.clear();
+    _wakeInFlight.clear();
     _timer?.cancel();
     _runningTimer?.cancel();
     super.dispose();
@@ -1050,6 +1063,7 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
     // What it was to be told, dropped with being told of the agents.
     if (had.can(BotAbility.proactive) && !bot.can(BotAbility.proactive)) {
       _pacers.remove(bot.id);
+      _wakeInFlight.remove(bot.id);
     }
     _writeBot(bot);
     _restart(bot);
@@ -1275,6 +1289,7 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
     if (now != self) setSelfNotes(bot, now);
     _followed.removeWhere((session, _) => !_sessionOf(session));
     _pacers.remove(bot.id);
+    _wakeInFlight.remove(bot.id);
     _restartWhenIdle.remove(bot.id);
     _seen.remove(bot.id);
     _writeLaters(bot, const []);
@@ -1310,6 +1325,7 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
     ]);
     _bots.removeWhere((b) => b.id == bot.id);
     _pacers.remove(bot.id);
+    _wakeInFlight.remove(bot.id);
     _watching.remove(bot.id);
     _seen.remove(bot.id);
     _save();
@@ -1750,6 +1766,7 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
       if (_followed.containsKey(session)) continue;
       Object? was;
       var streaming = session.isStreaming;
+      var endSeq = session.lastTurnEndSeq;
       // The pictures the user sent it, as files for its tools: by their
       // numbers, those it has had already not again.
       final received = <int>{
@@ -1784,9 +1801,16 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
             }
           }
         }
+        var settled = false;
+        if (session.lastTurnEndSeq != endSeq) {
+          endSeq = session.lastTurnEndSeq;
+          settled = true;
+          _settleWake(bot.id, session);
+        }
         // Its turn done: what it changed of its files, taken up; what was
         // said with the user, in its timeline.
         if (streaming && !session.isStreaming) {
+          if (!settled) _settleWake(bot.id, session);
           scheduleMicrotask(() => reload(by: byId(bot.id) ?? bot));
           lived = _livePrivate(byId(bot.id) ?? bot, session, lived);
         }
@@ -2103,17 +2127,83 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
         final path = p.join(bot.folder, BotFiles.later);
         _writeText(path, BotFiles.withoutLaters(_readText(path), due));
       }
-      thread.session.send(
+      final turnId = thread.session.send(
         ComposerMessage(
           text: botEventMessage(botWakeText(now, events: events, laters: due)),
         ),
       );
+      if (turnId != null) {
+        _wakeInFlight[bot.id] = _Wake(turnId, events, due);
+      } else {
+        _putWakeBack(bot, _Wake('', events, due));
+      }
     }
     if (busy || _pacers.values.any((p) => p.hasPending)) {
       _timer?.cancel();
       _timer = Timer(const Duration(seconds: 30), _schedule);
     } else {
       _schedule();
+    }
+  }
+
+  static bool _isClearCommand(String raw) {
+    final t = raw.trim();
+    return t == '/clear' ||
+        t == '/new' ||
+        t == '/compact' ||
+        RegExp(r'^/compact\s').hasMatch(t);
+  }
+
+  void _putWakeBack(Bot bot, _Wake wake) {
+    if (wake.events.isNotEmpty) {
+      final pacer = _pacers[bot.id] ??= BotPacer();
+      for (final e in wake.events) {
+        pacer.add(e, keepNewer: true);
+      }
+    }
+    if (wake.due.isNotEmpty) {
+      final path = p.join(bot.folder, BotFiles.later);
+      final have = laters(bot);
+      final merged = [
+        ...have,
+        for (final due in wake.due)
+          if (!have.any((l) => l.at == due.at && l.note == due.note)) due,
+      ]..sort((a, b) => a.at.compareTo(b.at));
+      final kept = merged.take(maxLaters).toList();
+      final over = [
+        for (final l in have)
+          if (!kept.any((k) => k.at == l.at && k.note == l.note)) l,
+      ];
+      var out = BotFiles.withoutLaters(_readText(path), over);
+      for (final l in kept) {
+        if (have.any((h) => h.at == l.at && h.note == l.note)) continue;
+        out += '${BotFiles.laterLine(l)}\n';
+      }
+      _writeText(path, out);
+    }
+  }
+
+  void _settleWake(String botId, ChatSession session) {
+    final wake = _wakeInFlight.remove(botId);
+    if (wake == null) return;
+    if (session.lastTurnInterrupted || wake.requeue) {
+      for (var i = session.itemCount - 1; i >= 0; i--) {
+        final id = session.itemIdAt(i);
+        if (id == wake.turnId) break;
+        if (id == null) continue;
+        if (session.itemAt(i) case UserMessageItem(:final text)) {
+          if (_isClearCommand(text)) {
+            _wakeInFlight[botId] = wake.requeued(id);
+            return;
+          }
+        }
+      }
+    }
+    if (wake.requeue) {
+      if (byId(botId) case final current?) {
+        _putWakeBack(current, wake);
+        _schedule();
+      }
     }
   }
 }

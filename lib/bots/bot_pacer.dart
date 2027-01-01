@@ -67,7 +67,8 @@ class BotPacer {
 
   bool get hasPending => _pending.isNotEmpty;
 
-  void add(BotEvent event) {
+  void add(BotEvent event, {bool keepNewer = false}) {
+    if (keepNewer && _pending.containsKey(event.chat)) return;
     _pending.remove(event.chat);
     _pending[event.chat] = event;
   }
