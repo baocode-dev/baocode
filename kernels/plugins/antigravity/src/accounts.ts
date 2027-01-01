@@ -76,6 +76,14 @@ export const DEFAULT_QUOTA_COOLDOWN_MS = 5 * 60_000;
 /** Minimum cooldown applied so failover does not immediately bounce back. */
 export const MIN_QUOTA_COOLDOWN_MS = 30_000;
 
+/**
+ * Remaining-fraction threshold below which an active quota bucket is treated
+ * as still near-exhausted when reconciling runtime model-level limits.
+ * Antigravity CLI can enforce `Individual quota reached` while `usage --json`
+ * still reports a tiny non-zero `remaining_fraction` (e.g. `0.0057`).
+ */
+export const NEAR_ZERO_QUOTA_FRACTION = 0.05;
+
 export type AgyFailoverErrorKind = "quota" | "auth";
 
 export interface AgyFailoverClassification {
@@ -83,13 +91,21 @@ export interface AgyFailoverClassification {
   readonly resetUntilMs?: number;
 }
 
-const GO_DURATION_PART = /([0-9]+(?:\.[0-9]+)?)(ms|h|m|s)/gi;
+export interface InlineAgyQuotaNotice {
+  /** Trimmed inline quota warning emitted by `agy acp` as assistant text. */
+  readonly notice: string;
+  /** Substantive assistant text preceding the warning in the same block (empty when standalone). */
+  readonly precedingText: string;
+  readonly classification: AgyFailoverClassification;
+}
+
+const GO_DURATION_PART = /([0-9]+(?:\.[0-9]+)?)(ms|d|h|m|s)/gi;
 const RESET_AFTER_PATTERN =
-  /(?:reset(?:s)?\s+(?:after|in)|try\s+again\s+in|retry\s+(?:after|in))\s+([0-9hms.\s]+?)(?=[.,;)\]\n]|$)/i;
+  /(?:reset(?:s)?\s+(?:after|in)|try\s+again\s+in|retry\s+(?:after|in))\s+([0-9dhms.\s]+?)(?=[.,;)\]\n]|$)/i;
 const ISO_RESET_TIME_PATTERN =
   /(?:reset(?:s|\s+time)?(?:\s+at)?|until)\s*[:=]?\s*"?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}))"?/i;
 
-/** Parses Go/protobuf duration strings such as `1h43m56s`, `3600s`, `479.4ms`. */
+/** Parses Go/protobuf duration strings such as `2d1h`, `1h43m56s`, `3600s`, `479.4ms`. */
 export function parseGoDurationMs(raw: unknown): number | null {
   if (typeof raw !== "string") return null;
   const cleaned = raw.trim().replace(/\.$/, "").replace(/\s+/g, "");
@@ -105,13 +121,15 @@ export function parseGoDurationMs(raw: unknown): number | null {
     if (!Number.isFinite(value) || value < 0) return null;
     const unit = match[2]!.toLowerCase();
     totalMs +=
-      unit === "h"
-        ? value * 3_600_000
-        : unit === "m"
-          ? value * 60_000
-          : unit === "s"
-            ? value * 1_000
-            : value;
+      unit === "d"
+        ? value * 86_400_000
+        : unit === "h"
+          ? value * 3_600_000
+          : unit === "m"
+            ? value * 60_000
+            : unit === "s"
+              ? value * 1_000
+              : value;
   }
   if (matchedLen !== cleaned.length || matchedLen === 0) return null;
   return Math.round(totalMs);
@@ -248,11 +266,14 @@ export function classifyAgyFailoverError(
     lower.includes("quota_exhausted") ||
     lower.includes("exhausted your capacity") ||
     lower.includes("quota will reset") ||
+    lower.includes("quota reached") ||
     lower.includes("insufficient_g1_credits_balance") ||
     lower.includes("out of quota") ||
     lower.includes("quota exceeded") ||
     lower.includes("quota limit") ||
     lower.includes("usage limit") ||
+    lower.includes("weekly limit reached") ||
+    lower.includes("5-hour limit reached") ||
     lower.includes("model quota") ||
     lower.includes("rate_limit_exceeded") ||
     lower.includes("rate limit") ||
@@ -280,10 +301,78 @@ export function classifyAgyFailoverError(
   return { kind: "quota", resetUntilMs };
 }
 
+const STANDALONE_WARNING_PREFIX = /^⚠️?\s+/;
+const TRAILING_WARNING_LINE = /(?:\r?\n)(⚠️?\s+[^\r\n]{10,400})\s*$/;
+
+/**
+ * Detects an inline quota-exhausted notice emitted by `agy acp` as a normal
+ * `agent_message_chunk` (e.g. `\n⚠ Individual quota reached. Please upgrade
+ * your subscription to increase your limits. Resets in 41h22m33s.\n`) when
+ * `session/prompt` resolves without throwing a JSON-RPC error.
+ */
+export function detectInlineAgyQuotaNotice(
+  text: string,
+  opts?: { nowMs?: number },
+): InlineAgyQuotaNotice | null {
+  if (!text) return null;
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+
+  if (
+    STANDALONE_WARNING_PREFIX.test(trimmed) &&
+    trimmed.length <= 500 &&
+    !trimmed.includes("\n\n") &&
+    !trimmed.includes("```")
+  ) {
+    const classification = classifyAgyFailoverError(trimmed, {
+      nowMs: opts?.nowMs,
+    });
+    if (classification?.kind === "quota") {
+      return {
+        notice: trimmed,
+        precedingText: "",
+        classification,
+      };
+    }
+    return null;
+  }
+
+  const trailing = TRAILING_WARNING_LINE.exec(text);
+  if (!trailing?.[1]) return null;
+  const line = trailing[1].trim();
+  if (!line || line.includes("`")) return null;
+  const preceding = text.slice(0, trailing.index);
+  const fenceCount = preceding.match(/```/g)?.length ?? 0;
+  if (fenceCount % 2 === 1) return null;
+  const classification = classifyAgyFailoverError(line, {
+    nowMs: opts?.nowMs,
+  });
+  if (classification?.kind !== "quota") return null;
+  return {
+    notice: line,
+    precedingText: preceding.trimEnd(),
+    classification,
+  };
+}
+
+function stripPluginModelPrefix(
+  model: string | null | undefined,
+): string | undefined {
+  let trimmed = model?.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith("@plugin:")) {
+    const slash = trimmed.indexOf("/");
+    if (slash > 0 && slash < trimmed.length - 1) {
+      trimmed = trimmed.slice(slash + 1).trim();
+    }
+  }
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 export function normalizeModelLimitKey(
   model: string | null | undefined,
 ): string {
-  const trimmed = model?.trim();
+  const trimmed = stripPluginModelPrefix(model);
   if (!trimmed || trimmed === "default") return "*";
   return splitAntigravityId(trimmed)[0].toLowerCase();
 }
@@ -489,8 +578,9 @@ function modelLimitedUntil(
   nowMs: number,
 ): number | null {
   if (!quota || isAgyQuotaEmpty(quota)) return null;
-  const groups = model
-    ? groupsForModel(quota.groups, model, models)
+  const cleanModel = stripPluginModelPrefix(model);
+  const groups = cleanModel
+    ? groupsForModel(quota.groups, cleanModel, models)
     : quota.groups;
   if (groups.length === 0) return computeQuotaLimitedUntil(quota, nowMs);
   let latest: number | null = null;
@@ -506,6 +596,52 @@ function modelLimitedUntil(
   return latest;
 }
 
+function hasNearZeroActiveBucket(
+  group: AgyQuota["groups"][number],
+  nowMs: number,
+): boolean {
+  for (const bucket of group.buckets) {
+    if (!Number.isFinite(bucket.remainingFraction)) continue;
+    const resetMs = bucket.resetTime?.getTime() ?? null;
+    if (resetMs !== null && resetMs <= nowMs) continue;
+    if (bucket.remainingFraction <= NEAR_ZERO_QUOTA_FRACTION) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function nearZeroPoolLimitedUntil(
+  quota: AgyQuota | null,
+  models: readonly AgyModel[],
+  model: string | undefined,
+  nowMs: number,
+): { nearZero: boolean; resetUntilMs: number | null } {
+  if (!quota || isAgyQuotaEmpty(quota)) {
+    return { nearZero: false, resetUntilMs: null };
+  }
+  const cleanModel = stripPluginModelPrefix(model);
+  const groups = cleanModel
+    ? groupsForModel(quota.groups, cleanModel, models)
+    : quota.groups;
+  let nearZero = false;
+  let latest: number | null = null;
+  for (const group of groups) {
+    for (const bucket of group.buckets) {
+      if (!Number.isFinite(bucket.remainingFraction)) continue;
+      const resetMs = bucket.resetTime?.getTime() ?? null;
+      if (resetMs !== null && resetMs <= nowMs) continue;
+      if (bucket.remainingFraction <= NEAR_ZERO_QUOTA_FRACTION) {
+        nearZero = true;
+        if (resetMs !== null && (latest === null || resetMs > latest)) {
+          latest = resetMs;
+        }
+      }
+    }
+  }
+  return { nearZero, resetUntilMs: latest };
+}
+
 function slotRuntimeModelLimitedUntil(
   slot: StoredAgyAccount,
   quota: AgyQuota | null,
@@ -513,7 +649,8 @@ function slotRuntimeModelLimitedUntil(
   model: string | undefined,
   nowMs: number,
 ): number | null {
-  let latest = modelLimitedUntil(quota, models, model, nowMs);
+  const cleanModel = stripPluginModelPrefix(model);
+  let latest = modelLimitedUntil(quota, models, cleanModel, nowMs);
   const bump = (ts: number | null | undefined) => {
     if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= nowMs) return;
     if (latest === null || ts > latest) latest = ts;
@@ -522,15 +659,15 @@ function slotRuntimeModelLimitedUntil(
   const map = slot.modelLimitedUntil;
   if (map) {
     bump(map["*"]);
-    if (model) {
-      const exactKey = model.trim().toLowerCase();
-      const baseKey = normalizeModelLimitKey(model);
+    if (cleanModel) {
+      const exactKey = cleanModel.toLowerCase();
+      const baseKey = normalizeModelLimitKey(cleanModel);
       bump(map[exactKey]);
       bump(map[baseKey]);
 
       // Propagate runtime limit across models sharing the same Antigravity quota pool.
       if (quota && !isAgyQuotaEmpty(quota)) {
-        const targetGroups = groupsForModel(quota.groups, model, models);
+        const targetGroups = groupsForModel(quota.groups, cleanModel, models);
         if (targetGroups.length > 0) {
           const targetNames = new Set(targetGroups.map((g) => g.name));
           for (const [limitedKey, ts] of Object.entries(map)) {
@@ -1361,8 +1498,10 @@ export class AgyAccountStore {
     const models = this.readSlotModels(slot.id)?.models ?? constEmptyModels;
 
     // Reconcile runtime model-level limits with authoritative quota response:
-    // drop limits whose pool now reports remaining capacity, and tighten
-    // estimated cooldowns to the real reset time when the pool is exhausted.
+    // drop limits whose pool now reports healthy remaining capacity, tighten
+    // estimated cooldowns to the real reset time when exhausted, and preserve
+    // runtime limits while a pool bucket remains near zero (Antigravity can
+    // enforce `Individual quota reached` at ~0.5% remaining).
     const pruned = pruneExpiredModelLimits(slot.modelLimitedUntil, nowMs);
     if (pruned && !isAgyQuotaEmpty(quota)) {
       const reconciled: Record<string, number> = {};
@@ -1371,6 +1510,14 @@ export class AgyAccountStore {
           const allUntil = computeQuotaLimitedUntil(quota, nowMs);
           if (allUntil !== null) {
             reconciled[key] = allUntil;
+          } else {
+            const nonEmpty = quota.groups.filter((g) => g.buckets.length > 0);
+            if (
+              nonEmpty.length > 0 &&
+              nonEmpty.every((g) => hasNearZeroActiveBucket(g, nowMs))
+            ) {
+              reconciled[key] = ts;
+            }
           }
           continue;
         }
@@ -1382,9 +1529,12 @@ export class AgyAccountStore {
         const realLimit = modelLimitedUntil(quota, models, key, nowMs);
         if (realLimit !== null) {
           reconciled[key] = realLimit;
+          continue;
         }
-        // When matchedGroups all have remainingFraction > 0, the pool has reset;
-        // drop the stale runtime limit.
+        const nearZero = nearZeroPoolLimitedUntil(quota, models, key, nowMs);
+        if (nearZero.nearZero) {
+          reconciled[key] = nearZero.resetUntilMs ?? ts;
+        }
       }
       slot.modelLimitedUntil =
         Object.keys(reconciled).length > 0 ? reconciled : undefined;

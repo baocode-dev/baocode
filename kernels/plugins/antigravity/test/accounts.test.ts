@@ -20,6 +20,7 @@ import {
   MIN_QUOTA_COOLDOWN_MS,
   classifyAgyFailoverError,
   copyTokensBetweenDirs,
+  detectInlineAgyQuotaNotice,
   parseGoDurationMs,
   parseQuotaResetUntilMs,
   readGeminiDirTokenIdentity,
@@ -912,8 +913,67 @@ process.stdin.on("data", (chunk) => {
     const now = Date.UTC(2026, 11, 23, 12, 0, 0);
 
     expect(parseGoDurationMs("1h43m56s")).toBe((3600 + 43 * 60 + 56) * 1000);
+    expect(parseGoDurationMs("2d4h")).toBe((2 * 86_400 + 4 * 3600) * 1000);
     expect(parseGoDurationMs("500ms")).toBe(500);
     expect(parseGoDurationMs("invalid")).toBeNull();
+
+    // Antigravity ACP inline warning wording ("Individual quota reached ... Resets in 41h22m33s.")
+    const qReached = classifyAgyFailoverError(
+      "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 41h22m33s.\n",
+      { nowMs: now },
+    );
+    expect(qReached).toEqual({
+      kind: "quota",
+      resetUntilMs: now + (41 * 3600 + 22 * 60 + 33) * 1000,
+    });
+
+    // detectInlineAgyQuotaNotice: standalone warning, trailing warning, and non-matching prose
+    const standalone = detectInlineAgyQuotaNotice(
+      "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 41h22m33s.\n",
+      { nowMs: now },
+    );
+    expect(standalone).toEqual({
+      notice:
+        "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 41h22m33s.",
+      precedingText: "",
+      classification: {
+        kind: "quota",
+        resetUntilMs: now + (41 * 3600 + 22 * 60 + 33) * 1000,
+      },
+    });
+
+    const trailing = detectInlineAgyQuotaNotice(
+      "Step 1 finished.\n⚠ Individual quota reached. Resets in 2h.",
+      { nowMs: now },
+    );
+    expect(trailing).toEqual({
+      notice: "⚠ Individual quota reached. Resets in 2h.",
+      precedingText: "Step 1 finished.",
+      classification: {
+        kind: "quota",
+        resetUntilMs: now + 2 * 3600 * 1000,
+      },
+    });
+
+    // Normal prose or fenced/backtick-quoted discussion must NOT trigger inline failover
+    expect(
+      detectInlineAgyQuotaNotice(
+        "The user saw `⚠ Individual quota reached. Resets in 1h.` in the logs.",
+        { nowMs: now },
+      ),
+    ).toBeNull();
+    expect(
+      detectInlineAgyQuotaNotice(
+        "Example output:\n```\n⚠ Individual quota reached. Resets in 1h.\n",
+        { nowMs: now },
+      ),
+    ).toBeNull();
+    expect(
+      detectInlineAgyQuotaNotice(
+        "⚠ Note: remember to run tests before committing.",
+        { nowMs: now },
+      ),
+    ).toBeNull();
 
     // Quota exhaustion with human text reset delay
     const q1 = classifyAgyFailoverError(
@@ -1032,6 +1092,7 @@ process.stdin.on("data", (chunk) => {
     store.markModelLimited(acc1.id, "gemini-4-neon-high", nowMs + 10 * 60_000);
     // Same model family & same Gemini quota pool are limited; Claude remains available
     expect(store.isAccountModelAvailable(acc1.id, "gemini-4-neon", nowMs)).toBe(false);
+    expect(store.isAccountModelAvailable(acc1.id, "@plugin:antigravity/gemini-4-neon", nowMs)).toBe(false);
     expect(store.isAccountModelAvailable(acc1.id, "gemini-3.8-flash", nowMs)).toBe(false);
     expect(store.isAccountModelAvailable(acc1.id, "claude-sonnet-4-5", nowMs)).toBe(true);
     expect(
@@ -1040,6 +1101,36 @@ process.stdin.on("data", (chunk) => {
     expect(
       store.selectAccount({ model: "claude-sonnet-4-5", sessionId: "s-2" }).accountId,
     ).toBe(acc1.id);
+
+    // Background quota refresh reporting a tiny non-zero remaining fraction (e.g. 0.57%)
+    // must NOT wipe the active runtime limit — it tightens to the near-zero bucket's reset time
+    const weeklyResetMs = nowMs + 41 * 3600 * 1000;
+    await store.writeSlotQuota(acc1.id, {
+      fetchedAt: new Date(nowMs + 500),
+      description: null,
+      groups: [
+        {
+          name: "Gemini Models",
+          description: null,
+          buckets: [
+            { id: "g-5h", window: "5h", name: "5h", remainingFraction: 0.94, resetTime: new Date(nowMs + 3 * 3600 * 1000), description: null },
+            { id: "g-wk", window: "weekly", name: "weekly", remainingFraction: 0.0057, resetTime: new Date(weeklyResetMs), description: null },
+          ],
+        },
+        {
+          name: "Claude and GPT Models",
+          description: null,
+          buckets: [
+            { id: "c", window: "5h", name: "5h", remainingFraction: 0.8, resetTime: null, description: null },
+          ],
+        },
+      ],
+    });
+    expect(store.isAccountModelAvailable(acc1.id, "gemini-4-neon", nowMs + 500)).toBe(false);
+    expect(
+      store.selectAccount({ model: "gemini-4-neon", sessionId: "s-1b" }).accountId,
+    ).toBe(acc2.id);
+    expect(store.isAccountModelAvailable(acc1.id, "claude-sonnet-4-5", nowMs + 500)).toBe(true);
 
     // Authoritative quota refresh reporting Gemini recovered clears runtime limit
     await store.writeSlotQuota(acc1.id, {
