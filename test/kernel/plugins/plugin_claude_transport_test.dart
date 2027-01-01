@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart' show AgentPaths, SessionStore;
+import 'package:bao_remote/local.dart' show ClaudeSessions;
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/widgets/kernel_switch_block.dart';
@@ -5349,6 +5350,317 @@ void main() {
       final notes = (turnPayload['notes'] as List?)?.cast<String>() ?? [];
       expect(notes.join('\n'), contains('Original prompt'));
       expect(notes.join('\n'), contains('Original answer'));
+    });
+
+    /// Issue #2023 fixture: an old local session resumed through the lazy
+    /// path (no `store:` handed in), whose plugin fires `accountSwitched`
+    /// during `session/create`, before any turn is sent and before the
+    /// `.jsonl` history hydrates.
+    Future<
+      ({
+        PluginClaudeTransport transport,
+        String file,
+        String cwd,
+        String configDir,
+        Completer<void> turnSent,
+        List<Map<String, Object?>> emitted,
+      })
+    >
+    startLazySwitchSession(
+      Directory temp,
+      String sessionId, {
+      String protocolMode = 'events',
+      bool sendSwitch = true,
+      bool sendPersistStream = false,
+    }) async {
+      final cwd = p.join(temp.path, 'ws');
+      Directory(cwd).createSync(recursive: true);
+      final configDir = p.join(temp.path, 'claude-config');
+      final projectsDir = p.join(
+        configDir,
+        'projects',
+        AgentPaths.projectDirName(cwd),
+      );
+      Directory(projectsDir).createSync(recursive: true);
+      final file = p.join(projectsDir, '$sessionId.jsonl');
+      final u1 = {
+        'type': 'user',
+        'uuid': 'u-1',
+        'parentUuid': null,
+        'cwd': cwd,
+        'sessionId': sessionId,
+        'message': {'role': 'user', 'content': 'Original prompt'},
+      };
+      final a1 = {
+        'type': 'assistant',
+        'uuid': 'a-1',
+        'parentUuid': 'u-1',
+        'cwd': cwd,
+        'sessionId': sessionId,
+        'message': {
+          'id': 'm-1',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': 'Original answer'},
+          ],
+        },
+      };
+      File(file).writeAsStringSync('${jsonEncode(u1)}\n${jsonEncode(a1)}\n');
+
+      final turnSent = Completer<void>();
+      late _InMemChannel channel;
+      final process = PluginProcess(
+        pluginId: 'antigravity',
+        pluginDir: temp.path,
+        entryPath: 'src/index.ts',
+        pluginDataDir: p.join(temp.path, 'data'),
+        logsDir: p.join(temp.path, 'logs'),
+        channelFactory: (_) async {
+          channel = _InMemChannel((ch, msg) {
+            final id = msg['id'];
+            final method = msg['method'];
+            final params = msg['params'] as Map<String, Object?>?;
+            if (id == null) return;
+            switch (method) {
+              case 'initialize':
+                ch.sendResult(id, {
+                  'protocolVersion': 2,
+                  'capabilities': ['model'],
+                });
+              case 'session/create':
+                ch.sendResult(id, {'sessionId': 'thread-lazy-1'});
+                // The switch fires while createSession() runs, before the
+                // lazy store has loaded the history file.
+                if (sendSwitch) {
+                  ch.sendNotification('session/event', {
+                    'instanceId': params?['instanceId'],
+                    'event': {
+                      'type': 'accountSwitched',
+                      'account': 'be@example.com',
+                      'fromAccount': 'al@example.com',
+                      'name': 'Antigravity',
+                    },
+                  });
+                }
+                if (sendPersistStream) {
+                  // claude-stream mode: the kernel streams a transcript line
+                  // back for the host to persist, still before hydration.
+                  ch.sendNotification('session/stream', {
+                    'instanceId': params?['instanceId'],
+                    'message': {
+                      'type': 'system',
+                      'subtype': 'custom_notice',
+                      'content': 'streamed-notice',
+                      '_persist': true,
+                    },
+                  });
+                }
+              case 'session/send':
+                final turn = (params?['turn'] as Map?) ?? const {};
+                final tid = turn['id'] as String? ?? 'turn';
+                ch.sendResult(id, {});
+                ch.sendNotification('session/event', {
+                  'instanceId': params?['instanceId'],
+                  'event': {'type': 'turnStarted', 'turnId': tid},
+                });
+                ch.sendNotification('session/event', {
+                  'instanceId': params?['instanceId'],
+                  'event': {'type': 'turnEnded', 'turnId': tid},
+                });
+                if (!turnSent.isCompleted) turnSent.complete();
+              default:
+                ch.sendResult(id, {});
+            }
+          });
+          return channel;
+        },
+      );
+      addTearDown(process.stop);
+
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: cwd, resume: sessionId, pluginId: 'antigravity'),
+        pluginId: 'antigravity',
+        label: 'Antigravity',
+        protocolMode: protocolMode,
+        handoffDir: p.join(temp.path, 'handoff'),
+        environment: {
+          'CLAUDE_CONFIG_DIR': configDir,
+          'USERPROFILE': temp.path,
+          'HOME': temp.path,
+        },
+        createKernel: (ctx) => PluginKernel(
+          descriptor: KernelDescriptor(
+            id: 'antigravity',
+            label: 'Antigravity',
+            icon: Icons.terminal,
+            description: 'fixture',
+            create: (_) => throw UnimplementedError(),
+          ),
+          context: ctx,
+          process: process,
+          initialCapabilities: const {
+            KernelCapability.model,
+            KernelCapability.commands,
+          },
+        ),
+      );
+      addTearDown(transport.close);
+
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(emitted.add);
+      addTearDown(sub.cancel);
+
+      // Raw control (claude-stream included) creates the session without
+      // hydrating the lazy store: the switch or streamed record arrives
+      // while the `.jsonl` history is still unloaded.
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'init-1',
+        'request': {'subtype': 'initialize'},
+      });
+
+      // The first appended record lands on disk (sync on the broken code,
+      // shortly after hydration on the fixed code); poll rather than race.
+      var appended = false;
+      for (var i = 0; i < 100; i++) {
+        if (const LineSplitter().convert(
+          File(file).readAsStringSync(),
+        ).length > 2) {
+          appended = true;
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      if (!appended) {
+        fail(
+          'account_switch record never reached ${p.basename(file)}; '
+          'emitted: ${[
+            for (final m in emitted) '${m['type']}/${m['subtype']}',
+          ]}',
+        );
+      }
+      return (
+        transport: transport,
+        file: file,
+        cwd: cwd,
+        configDir: configDir,
+        turnSent: turnSent,
+        emitted: emitted,
+      );
+    }
+
+    test('issue #2023: accountSwitched during lazy resume must keep the '
+        'parentUuid chain connected and the history readable', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-acct-lazy-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final fixture = await startLazySwitchSession(temp, 'sess-lazy');
+      final file = fixture.file;
+
+      final lines = const LineSplitter().convert(File(file).readAsStringSync());
+      final entry = (jsonDecode(lines.last) as Map).cast<String, Object?>();
+      // The switch record hangs off the last real message, not off nothing.
+      expect(entry['parentUuid'], 'a-1');
+
+      // The pre-switch history still reads back: the UI must not go blank.
+      final reopened = await SessionStore.resumeAsync(
+        sessionId: 'sess-lazy',
+        cwd: fixture.cwd,
+        file: file,
+        persist: false,
+      );
+      expect(
+        reopened.chain.map((e) => e['uuid']),
+        containsAll(['u-1', 'a-1']),
+      );
+    });
+
+    test('issue #2023: after a lazy-resume switch, chatting on and forking '
+        'keeps the pre-switch history', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-acct-lazy-fork-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final fixture = await startLazySwitchSession(temp, 'sess-lazy');
+      final file = fixture.file;
+
+      fixture.transport.write({
+        'type': 'user',
+        'message': {'role': 'user', 'content': 'Follow up'},
+      });
+      await fixture.turnSent.future.timeout(const Duration(seconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      final switchUuid = [
+        for (final line in const LineSplitter().convert(
+          File(file).readAsStringSync(),
+        ))
+          if ((jsonDecode(line) as Map)['subtype'] == 'account_switch')
+            (jsonDecode(line) as Map)['uuid'] as String,
+      ].single;
+      expect(
+        fixture.emitted.any(
+          (m) =>
+              m['type'] == 'system' &&
+              m['subtype'] == 'account_switch' &&
+              m['uuid'] == switchUuid,
+        ),
+        isTrue,
+      );
+
+      // Forking the session must carry the whole branch, switch included.
+      final sessions = ClaudeSessions(
+        cacheFile: p.join(temp.path, 'cache.json'),
+        configDir: fixture.configDir,
+      );
+      final forkedFile = await sessions.fork('sess-lazy', 'sess-lazy-fork');
+      final forkedUuids = [
+        for (final line in const LineSplitter().convert(
+          File(forkedFile).readAsStringSync(),
+        ))
+          (jsonDecode(line) as Map)['uuid'] as String?,
+      ].whereType<String>().toSet();
+      expect(forkedUuids, containsAll(['u-1', 'a-1', switchUuid]));
+      expect(
+        File(forkedFile).readAsStringSync(),
+        contains('Original prompt'),
+      );
+    });
+
+    test('issue #2023: claude-stream _persist:true stream message during '
+        'lazy resume keeps parentUuid connected', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-acct-stream-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final fixture = await startLazySwitchSession(
+        temp,
+        'sess-lazy',
+        protocolMode: 'claude-stream',
+        sendSwitch: false,
+        sendPersistStream: true,
+      );
+      final file = fixture.file;
+
+      final entries = <Map<String, Object?>>[
+        for (final line in const LineSplitter().convert(
+          File(file).readAsStringSync(),
+        ))
+          (jsonDecode(line) as Map).cast<String, Object?>(),
+      ];
+      final notice = entries.lastWhere(
+        (e) => e['subtype'] == 'custom_notice',
+      );
+      // The streamed notice must hang off the last real message: no
+      // `parentUuid: null` truncating the chain.
+      expect(notice['parentUuid'], 'a-1');
+
+      // The pre-switch history still reads back.
+      final reopened = await SessionStore.resumeAsync(
+        sessionId: 'sess-lazy',
+        cwd: fixture.cwd,
+        file: file,
+        persist: false,
+      );
+      expect(
+        reopened.chain.map((e) => e['uuid']),
+        containsAll(['u-1', 'a-1']),
+      );
     });
 
     test('Plan + bypassPermissions -> Agent serializes mode before permission, '
