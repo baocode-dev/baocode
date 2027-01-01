@@ -2200,6 +2200,41 @@ for await (const chunk of Bun.stdin.stream()) {
     expect(host.quotas.at(-1)).toBeNull();
   });
 
+  test("getAccounts silently refreshes stale quota with cooldown, dedup, and failure backoff", async () => {
+    const dir = makeTempDir(), homeDir = path.join(dir, "h");
+    mkdirSync(homeDir);
+    let nowMs = 1_000_000, calls = 0, failNext = false;
+    const started = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>(), failed = Promise.withResolvers<void>();
+    const accountEvents: number[] = [], host = createMockHost({ dataDir: dir, homeDir });
+    host.ctx.reportAccountsUpdated = (s) => { if (s) accountEvents.push(s.accounts[0]?.quotaUpdatedAt ?? 0); };
+    const mkQuota = (at: number, frac: number) => ({ fetchedAt: new Date(at), description: null, groups: [{ name: "Gemini", description: null, buckets: [{ id: "5h", window: "5h", name: "5h", remainingFraction: frac, resetTime: null, description: null }] }] });
+    const rt = new AgyRuntimeManager(host.ctx, {
+      binaryPath: process.execPath, autoWarm: false, adoptLegacy: false, quotaMaxAgeMs: 180_000,
+      now: () => new Date(nowMs), readLocalCliCredential: async () => null,
+      runQuota: async () => {
+        if (++calls === 1) { started.resolve(); await gate.promise; }
+        if (failNext) { failed.resolve(); throw new Error("transient error"); }
+        return mkQuota(nowMs, 0.75);
+      },
+    });
+    const tok = path.join(rt.home, PRIMARY_TOKEN_RELATIVE);
+    mkdirSync(path.dirname(tok), { recursive: true });
+    writeFileSync(tok, JSON.stringify({ id_token_email: "alice@example.com", token: { access_token: "a", refresh_token: "r" } }));
+    const slot = rt.accountStore.upsertFromGeminiDir(rt.home, { email: "alice@example.com", makeActive: true })!;
+    await rt.accountStore.writeSlotQuota(slot.id, mkQuota(nowMs - 200_000, 0.25));
+    expect((await rt.getAccounts({ refresh: false })).accounts[0]?.quotaGroups?.[0]?.buckets[0]?.remainingFraction).toBe(0.25);
+    await started.promise;
+    const overlap = rt.getAccounts({ refresh: true }); gate.resolve();
+    expect((await overlap).accounts[0]?.quotaGroups?.[0]?.buckets[0]?.remainingFraction).toBe(0.75);
+    expect([calls, accountEvents.at(-1), host.quotas.at(-1)?.groups.length]).toEqual([1, nowMs, 1]);
+    await rt.getAccounts({ refresh: false }); await rt.refreshAccountQuota(); expect(calls).toBe(1);
+    await rt.getAccounts({ refresh: true }); expect(calls).toBe(2);
+    nowMs += 181_000; failNext = true;
+    await rt.getAccounts({ refresh: false }); await failed.promise; await new Promise((r) => setTimeout(r, 0));
+    expect([(await rt.getAccounts({ refresh: false })).accounts[0]?.status, calls]).toEqual(["ready", 3]);
+    await rt.stopAll();
+  });
+
   test("remote syncCredentials seeds from readLocalCredentials and signOut writes .signed-out", async () => {
     const dir = makeTempDir();
     const dataDir = path.join(dir, "data");
