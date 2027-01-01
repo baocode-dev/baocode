@@ -43,6 +43,8 @@ import type {
 } from "@baocode/kernel-sdk";
 import {
   classifyAgyFailoverError,
+  detectInlineAgyQuotaNotice,
+  type AgyFailoverClassification,
   type AgyFailoverErrorKind,
 } from "./accounts.ts";
 import { agyContextUsage, agyTokens } from "./context.ts";
@@ -1429,6 +1431,16 @@ function expandBriefCommand(
 
 // --- Internal state classes --------------------------------------------------
 
+class InlineQuotaFailoverError extends Error {
+  readonly classification: AgyFailoverClassification;
+
+  constructor(message: string, classification: AgyFailoverClassification) {
+    super(message);
+    this.name = "InlineQuotaFailoverError";
+    this.classification = classification;
+  }
+}
+
 interface ActiveTurn {
   readonly uuid: string;
   begun: Date;
@@ -1437,6 +1449,7 @@ interface ActiveTurn {
   compacting: boolean;
   compactingPreUsed: number | null;
   emittedText: boolean;
+  persistedText: boolean;
   promptEmittedText: boolean;
   bgReplyCompleted: boolean;
   startedWithPlanSlash: boolean;
@@ -1462,6 +1475,7 @@ function createTurn(uuid: string): ActiveTurn {
     compacting: false,
     compactingPreUsed: null,
     emittedText: false,
+    persistedText: false,
     promptEmittedText: false,
     bgReplyCompleted: false,
     startedWithPlanSlash: false,
@@ -2876,9 +2890,43 @@ export class AgyTransport implements KernelSession {
                 : null;
             break;
           }
+
+          // `agy acp` reports quota exhaustion as an inline `agent_message_chunk`
+          // (`⚠ Individual quota reached...`) and resolves `session/prompt`
+          // cleanly without throwing an RPC error. Intercept it before `closeOpen()`
+          // persists the warning so account failover can retry transparently.
+          if (!this.closed && !turn.cancelled && stopReason !== "cancelled") {
+            await this.drainNotifications();
+            if (
+              !this.closed &&
+              !turn.cancelled &&
+              this.block?.kind === "text" &&
+              !this.runtime.isApiKeyMode &&
+              typeof this.runtime.failoverAccount === "function"
+            ) {
+              const inlineNotice = detectInlineAgyQuotaNotice(this.block.text);
+              if (inlineNotice) {
+                if (inlineNotice.precedingText.trim().length > 0) {
+                  this.replaceOpenTextBlock(inlineNotice.precedingText);
+                } else {
+                  this.discardOpenBlock();
+                  if (!turn.persistedText) {
+                    turn.emittedText = false;
+                    turn.promptEmittedText = false;
+                  }
+                }
+                throw new InlineQuotaFailoverError(
+                  inlineNotice.notice,
+                  inlineNotice.classification,
+                );
+              }
+            }
+          }
           break;
         } catch (caught) {
-          if (caught instanceof AgyUnavailable) {
+          if (caught instanceof InlineQuotaFailoverError) {
+            error = caught.message;
+          } else if (caught instanceof AgyUnavailable) {
             error = caught.signIn
               ? "Sign in to Antigravity in Plugins → Antigravity."
               : caught.toString();
@@ -2913,12 +2961,14 @@ export class AgyTransport implements KernelSession {
             typeof this.runtime.failoverAccount === "function" &&
             attempt < MAX_FAILOVER_ATTEMPTS;
           const classified = canFailover
-            ? classifyAgyFailoverError(error!, {
-                data: caught instanceof AcpError ? caught.data : undefined,
-                code: caught instanceof AcpError ? caught.code : undefined,
-                signInRequired:
-                  caught instanceof AgyUnavailable ? caught.signIn : undefined,
-              })
+            ? caught instanceof InlineQuotaFailoverError
+              ? caught.classification
+              : classifyAgyFailoverError(error!, {
+                  data: caught instanceof AcpError ? caught.data : undefined,
+                  code: caught instanceof AcpError ? caught.code : undefined,
+                  signInRequired:
+                    caught instanceof AgyUnavailable ? caught.signIn : undefined,
+                })
             : null;
           if (!classified) break;
 
@@ -2928,7 +2978,8 @@ export class AgyTransport implements KernelSession {
             break;
           }
           this.closeOpen();
-          const hadPartialProgress = turn.emittedText || turn.calls.size > 0;
+          const hadPartialProgress =
+            turn.persistedText || turn.emittedText || turn.calls.size > 0;
           if (hadPartialProgress) {
             this.settleCalls(
               true,
@@ -3436,6 +3487,12 @@ export class AgyTransport implements KernelSession {
     this.blockIdleTimer = setTimeout(() => {
       this.blockIdleTimer = null;
       if (!this.closed && this.block !== null && this.hasBackgroundWork) {
+        if (
+          this.block.kind === "text" &&
+          detectInlineAgyQuotaNotice(this.block.text) !== null
+        ) {
+          return;
+        }
         const wasText = this.block.kind === "text";
         this.closeOpen();
         if (wasText && this.turn && !this.hasRunningForegroundTool) {
@@ -5970,6 +6027,30 @@ export class AgyTransport implements KernelSession {
     if (this.hasBackgroundWork) this.scheduleBgBlockIdleFlush();
   }
 
+  private discardOpenBlock(): void {
+    if (this.blockIdleTimer !== null) {
+      clearTimeout(this.blockIdleTimer);
+      this.blockIdleTimer = null;
+    }
+    const block = this.block;
+    if (block === null) return;
+    this.block = null;
+    this.emitStream({
+      type: "stream_event",
+      event: { type: "message_stop" },
+      parent_tool_use_id: null,
+      abandoned_blocks: {
+        api_message_id: block.id,
+        from_block_index: 0,
+      },
+    });
+  }
+
+  private replaceOpenTextBlock(cleanText: string): void {
+    this.discardOpenBlock();
+    this.emitAssistant(this.messageId(), [{ type: "text", text: cleanText }]);
+  }
+
   private closeOpen(): void {
     if (this.blockIdleTimer !== null) {
       clearTimeout(this.blockIdleTimer);
@@ -6037,6 +6118,17 @@ export class AgyTransport implements KernelSession {
       message,
       ...planField,
     });
+    if (
+      this.turn &&
+      content.some(
+        (b) =>
+          b.type === "text" &&
+          typeof b.text === "string" &&
+          b.text.trim().length > 0,
+      )
+    ) {
+      this.turn.persistedText = true;
+    }
     this.emitStream({
       type: "assistant",
       message: entry.message,
@@ -6819,6 +6911,19 @@ export async function runAgyAuxiliaryPrompt(
       if (!reply.trim()) {
         throw new Error("Antigravity gave no answer.");
       }
+      if (
+        !runtime.isApiKeyMode &&
+        typeof runtime.failoverAccount === "function"
+      ) {
+        const inlineNotice = detectInlineAgyQuotaNotice(reply);
+        if (inlineNotice && inlineNotice.precedingText.trim().length === 0) {
+          reply = "";
+          throw new InlineQuotaFailoverError(
+            inlineNotice.notice,
+            inlineNotice.classification,
+          );
+        }
+      }
       const respUsage = isRecord(response.usage) ? response.usage : null;
       const responseOutputTokens = toIntOrNull(respUsage?.outputTokens);
       const outputTokens =
@@ -6869,11 +6974,13 @@ export async function runAgyAuxiliaryPrompt(
         typeof runtime.failoverAccount === "function" &&
         attempt < maxAttempts;
       const classified = canFailover
-        ? classifyAgyFailoverError(errorText, {
-            data: err instanceof AcpError ? err.data : undefined,
-            code: err instanceof AcpError ? err.code : undefined,
-            signInRequired: err instanceof AgyUnavailable ? err.signIn : undefined,
-          })
+        ? err instanceof InlineQuotaFailoverError
+          ? err.classification
+          : classifyAgyFailoverError(errorText, {
+              data: err instanceof AcpError ? err.data : undefined,
+              code: err instanceof AcpError ? err.code : undefined,
+              signInRequired: err instanceof AgyUnavailable ? err.signIn : undefined,
+            })
         : null;
       if (classified) {
         const failover = await runtime

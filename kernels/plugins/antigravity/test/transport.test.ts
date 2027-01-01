@@ -4739,6 +4739,285 @@ exec "${process.execPath}" run "${fakeScript}" "$@"
       );
       expect(auxOut.text).toBe("Generated Title");
       expect(auxAcc).toBe("acc-b");
+
+      // --- 7. Inline quota warning streamed as normal agent_message_chunk triggers failover ---
+      let inlineEmail = "alpha@gmail.com";
+      let inlineFp = "fp-inline-a";
+      let inlineId = "acc-inline-a";
+      const inlinePrompts: Array<{ email: string; text: string }> = [];
+      let inlineFailoverResetMs: number | undefined;
+      const bundle7 = createHostAndSessionCtx({
+        root,
+        cwd,
+        sessionId: "sess-fo-inline",
+        model: "gemini-4-neon",
+      });
+      const rt7 = new FakeRuntime(() => {
+        const email = inlineEmail;
+        return new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "initialize") return { protocolVersion: 1, agentCapabilities: {} };
+          if (method === "session/new") return { sessionId: `agy-inline-${email}` };
+          if (method === "session/set_config_option") return {};
+          if (method === "session/prompt") {
+            const sid = String(params.sessionId);
+            const blocks = Array.isArray(params.prompt)
+              ? (params.prompt as Array<Record<string, unknown>>)
+              : [];
+            inlinePrompts.push({
+              email,
+              text: blocks.map((b) => String(b.text ?? "")).join("\n"),
+            });
+            if (email === "alpha@gmail.com") {
+              agent.say(sid, {
+                sessionUpdate: "agent_message_chunk",
+                content: {
+                  type: "text",
+                  text: "\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 41h22m33s.\n",
+                },
+              });
+              return { stopReason: "end_turn" };
+            }
+            agent.say(sid, {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Answered cleanly by beta." },
+            });
+            return { stopReason: "end_turn" };
+          }
+          return {};
+        });
+      });
+      rt7.onSync = () => ({ changed: false, switched: false, account: inlineEmail, fingerprint: inlineFp });
+      (rt7 as AgyTransportRuntime).failoverAccount = async (opts) => {
+        inlineFailoverResetMs = opts.resetUntilMs;
+        expect(opts.reason).toBe("quota");
+        const fromId = inlineId;
+        const from = inlineEmail;
+        inlineId = "acc-inline-b";
+        inlineEmail = "beta@gmail.com";
+        inlineFp = "fp-inline-b";
+        return {
+          switched: true,
+          fromAccountId: fromId,
+          fromAccount: from,
+          toAccountId: inlineId,
+          toAccount: inlineEmail,
+          toFingerprint: inlineFp,
+        };
+      };
+      const t7 = new AgyTransport(bundle7.ctx, {
+        runtime: rt7,
+        brainDir,
+        timings: FAST_TIMINGS,
+      });
+      const h7 = new KernelHarness(t7, bundle7.stream, bundle7.onStream);
+      await h7.send("generate dark livery");
+      await t7.end();
+
+      expect(inlineFailoverResetMs).toBeGreaterThan(Date.now() + 40 * 3600 * 1000);
+      const res7 = bundle7.stream.filter((m) => m.type === "result");
+      expect(res7.length).toBe(1);
+      expect(res7[0]?.is_error).toBe(false);
+      // Transient warning block was abandoned in UI stream and never persisted to SessionStore
+      expect(
+        bundle7.stream.some(
+          (m) =>
+            m.type === "stream_event" &&
+            typeof m.abandoned_blocks === "object" &&
+            m.abandoned_blocks !== null,
+        ),
+      ).toBe(true);
+      expect(
+        bundle7.store.chain.some((e) =>
+          JSON.stringify(e).includes("Individual quota reached"),
+        ),
+      ).toBe(false);
+      // Beta received the original user prompt rather than mid-turn "Continue."
+      const betaInline = inlinePrompts.find((p) => p.email === "beta@gmail.com");
+      expect(betaInline).toBeDefined();
+      expect(betaInline!.text).toContain("generate dark livery");
+      expect(betaInline!.text).not.toContain("Continue.");
+
+      // --- 8. Inline quota warning appended after real prose preserves prose and continues mid-turn ---
+      let midInlineEmail = "alpha@gmail.com";
+      let midInlineId = "acc-mi-a";
+      const midInlinePrompts: Array<{ email: string; text: string }> = [];
+      const bundle8 = createHostAndSessionCtx({
+        root,
+        cwd,
+        sessionId: "sess-fo-inline-mid",
+        model: "gemini-4-neon",
+      });
+      const rt8 = new FakeRuntime(() => {
+        const email = midInlineEmail;
+        return new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "initialize") return { protocolVersion: 1, agentCapabilities: {} };
+          if (method === "session/new") return { sessionId: `agy-mi-${email}` };
+          if (method === "session/set_config_option") return {};
+          if (method === "session/prompt") {
+            const sid = String(params.sessionId);
+            const blocks = Array.isArray(params.prompt)
+              ? (params.prompt as Array<Record<string, unknown>>)
+              : [];
+            midInlinePrompts.push({
+              email,
+              text: blocks.map((b) => String(b.text ?? "")).join("\n"),
+            });
+            if (email === "alpha@gmail.com") {
+              agent.say(sid, {
+                sessionUpdate: "agent_message_chunk",
+                content: {
+                  type: "text",
+                  text: "Part 1 done.\n⚠ Individual quota reached. Resets in 3h.",
+                },
+              });
+              return { stopReason: "end_turn" };
+            }
+            agent.say(sid, {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Part 2 done on beta." },
+            });
+            return { stopReason: "end_turn" };
+          }
+          return {};
+        });
+      });
+      (rt8 as AgyTransportRuntime).failoverAccount = async () => {
+        const fromId = midInlineId;
+        const from = midInlineEmail;
+        midInlineId = "acc-mi-b";
+        midInlineEmail = "beta@gmail.com";
+        return {
+          switched: true,
+          fromAccountId: fromId,
+          fromAccount: from,
+          toAccountId: midInlineId,
+          toAccount: midInlineEmail,
+          toFingerprint: "fp-mi-b",
+        };
+      };
+      const t8 = new AgyTransport(bundle8.ctx, {
+        runtime: rt8,
+        brainDir,
+        timings: FAST_TIMINGS,
+      });
+      const h8 = new KernelHarness(t8, bundle8.stream, bundle8.onStream);
+      await h8.send("do two parts");
+      await t8.end();
+
+      const res8 = bundle8.stream.filter((m) => m.type === "result");
+      expect(res8.length).toBe(1);
+      expect(res8[0]?.is_error).toBe(false);
+      expect(
+        bundle8.store.chain.some((e) => JSON.stringify(e).includes("Part 1 done.")),
+      ).toBe(true);
+      expect(
+        bundle8.store.chain.some((e) =>
+          JSON.stringify(e).includes("Individual quota reached"),
+        ),
+      ).toBe(false);
+      const betaMi = midInlinePrompts.find((p) => p.email === "beta@gmail.com");
+      expect(betaMi?.text).toContain("Part 1 done.");
+      expect(betaMi?.text).toContain("Continue.");
+
+      // --- 9. Inline quota warning in manual mode surfaces error result without polluting history ---
+      const bundle9 = createHostAndSessionCtx({
+        root,
+        cwd,
+        sessionId: "sess-fo-inline-manual",
+        model: "gemini-4-neon",
+      });
+      const rt9 = new FakeRuntime(() =>
+        new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "initialize") return { protocolVersion: 1, agentCapabilities: {} };
+          if (method === "session/new") return { sessionId: "agy-im-1" };
+          if (method === "session/set_config_option") return {};
+          if (method === "session/prompt") {
+            agent.say(String(params.sessionId), {
+              sessionUpdate: "agent_message_chunk",
+              content: {
+                type: "text",
+                text: "\n⚠ Individual quota reached. Resets in 2h.\n",
+              },
+            });
+            return { stopReason: "end_turn" };
+          }
+          return {};
+        }),
+      );
+      (rt9 as AgyTransportRuntime).failoverAccount = async () => ({
+        switched: false,
+        fromAccountId: "acc-im",
+        fromAccount: "manual@gmail.com",
+        toAccountId: null,
+        toAccount: null,
+        toFingerprint: null,
+        reason: "manual",
+      });
+      const t9 = new AgyTransport(bundle9.ctx, {
+        runtime: rt9,
+        brainDir,
+        timings: FAST_TIMINGS,
+      });
+      const h9 = new KernelHarness(t9, bundle9.stream, bundle9.onStream);
+      await h9.send("manual inline check");
+      await t9.end();
+
+      const res9 = bundle9.stream.filter((m) => m.type === "result");
+      expect(res9.length).toBe(1);
+      expect(res9[0]?.is_error).toBe(true);
+      expect(String(res9[0]?.result ?? "")).toContain("Individual quota reached");
+      expect(
+        bundle9.store.chain.some((e) =>
+          JSON.stringify(e).includes("Individual quota reached"),
+        ),
+      ).toBe(false);
+
+      // --- 10. runAgyAuxiliaryPrompt retries on inline quota warning ---
+      let auxInlineAcc = "acc-a";
+      const auxInlineRuntime = new FakeRuntime(() => {
+        const who = auxInlineAcc;
+        return new FakeAcpTransport(async (agent, method, params) => {
+          if (method === "initialize") return { protocolVersion: 1, agentCapabilities: {} };
+          if (method === "session/new") return { sessionId: `aux-inline-${who}` };
+          if (method === "session/prompt") {
+            if (who === "acc-a") {
+              agent.say(String(params.sessionId), {
+                sessionUpdate: "agent_message_chunk",
+                content: {
+                  type: "text",
+                  text: "\n⚠ Individual quota reached. Resets in 10h.\n",
+                },
+              });
+              return { stopReason: "end_turn" };
+            }
+            agent.say(String(params.sessionId), {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Recovered Title" },
+            });
+            return { stopReason: "end_turn" };
+          }
+          return {};
+        });
+      });
+      (auxInlineRuntime as AgyTransportRuntime).failoverAccount = async () => {
+        const fromId = auxInlineAcc;
+        auxInlineAcc = "acc-b";
+        return {
+          switched: true,
+          fromAccountId: fromId,
+          fromAccount: "a@gmail.com",
+          toAccountId: "acc-b",
+          toAccount: "b@gmail.com",
+          toFingerprint: "fp-b",
+        };
+      };
+      const auxInlineOut = await runAgyAuxiliaryPrompt(
+        auxInlineRuntime,
+        { prompt: "Generate title", cwd },
+        new AbortController().signal,
+      );
+      expect(auxInlineOut.text).toBe("Recovered Title");
+      expect(auxInlineAcc).toBe("acc-b");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
