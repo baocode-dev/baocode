@@ -4838,7 +4838,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       }
       _deleting.remove(other);
       _deferredShadowConverge.remove(other);
-      _deferredShadowConverge.removeWhere((_, owner) => identical(owner, other));
+      _deferredShadowConverge.removeWhere(
+        (_, owner) => identical(owner, other),
+      );
       _snapshots.remove(other);
       _turnsRun.remove(other);
       _ideChatsUnkept.remove(other);
@@ -6448,14 +6450,20 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     );
   }
 
+  bool _rejectsAutomaticTitle(AgentThread thread) =>
+      thread._named ||
+      thread._titledByApp ||
+      (thread.record != null && thread.titled) ||
+      isAppFolder(thread.project.path) ||
+      isOrchestratorWorkerThread(thread);
+
   /// Notes a backend's automatic title (e.g. Antigravity's): held as a
   /// fallback while the auxiliary [titler] is running (or about to), dropped
   /// once the user or the app has already titled [thread], and applied
   /// otherwise.
   void _noteAutomaticTitle(AgentThread thread, String title) {
     final trimmed = title.trim();
-    if (trimmed.isEmpty || thread._named || thread._titledByApp) return;
-    if (isAppFolder(thread.project.path)) return;
+    if (trimmed.isEmpty || _rejectsAutomaticTitle(thread)) return;
     if (thread._titling ||
         (thread._wantsTitle && titler != null && thread.session.canRename)) {
       thread._fallbackTitle = trimmed;
@@ -6469,8 +6477,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   void _applyFallbackTitle(AgentThread thread) {
     final fallback = thread._fallbackTitle;
     thread._fallbackTitle = null;
-    if (fallback == null || thread._named || thread._titledByApp) return;
-    if (isAppFolder(thread.project.path)) return;
+    if (fallback == null || _rejectsAutomaticTitle(thread)) return;
     thread._title = fallback;
     _snapshots[thread] = thread._snapshot;
     notifyListeners();

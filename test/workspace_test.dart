@@ -1083,6 +1083,84 @@ void main() {
     expect(workspace.selected.title, 'Write a.txt and read it back');
   });
 
+  testWidgets(
+    'a kept session ignores backend automatic titles after restart but allows manual rename',
+    (tester) async {
+      final renames = <String>[];
+      final workspace = await pumpLoaded(
+        tester,
+        kernel: titledClaude(renames),
+        titler: (_, {model, location, session}) async => 'Generated',
+      );
+      await tester.tap(inSidebar(find.text('Write a.txt and read it back')));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      final thread = workspace.selected;
+      expect(thread.record, FakeCatalog.kept);
+      expect(thread.title, 'Write a.txt and read it back');
+
+      thread.session.send(const ComposerMessage(text: 'Continue work'));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+
+      // Backend automatic title (e.g. Antigravity rebuild after restart) must
+      // not overwrite a restored session's persisted title.
+      _Renames.last!.say({
+        'type': 'system',
+        'subtype': 'session_title_changed',
+        'title': 'Overwritten Automatic Title',
+        'automatic': true,
+      });
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(thread.title, 'Write a.txt and read it back');
+      expect(renames, isEmpty);
+
+      // Explicit manual /rename still updates the title.
+      _Renames.last!.say({
+        'type': 'system',
+        'subtype': 'session_title_changed',
+        'title': 'Explicit Manual Rename',
+      });
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+      expect(thread.title, 'Explicit Manual Rename');
+
+      thread.session.stop();
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
+
+  testWidgets('orchestrator worker thread ignores backend automatic titles', (
+    tester,
+  ) async {
+    final renames = <String>[];
+    final workspace = await pumpLoaded(tester, kernel: titledClaude(renames));
+    final worker = workspace.ensureOrchestratorWorkerThread(
+      workspace.projects.first,
+      sessionId: 'worker-auto-title',
+      title: '',
+    )!;
+    worker.session.send(const ComposerMessage(text: 'Run audit'));
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+
+    _Renames.last!.say({
+      'type': 'system',
+      'subtype': 'session_title_changed',
+      'title': 'Auto Worker Overwrite',
+      'automatic': true,
+    });
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(worker.titled, isFalse);
+    expect(worker.title, 'New Chat');
+    expect(renames, isEmpty);
+
+    worker.session.stop();
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   testWidgets('a new agent starts in the mode and approvals picked last', (
     tester,
   ) async {
