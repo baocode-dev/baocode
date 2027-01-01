@@ -5523,9 +5523,8 @@ void main() {
       // shortly after hydration on the fixed code); poll rather than race.
       var appended = false;
       for (var i = 0; i < 100; i++) {
-        if (const LineSplitter().convert(
-          File(file).readAsStringSync(),
-        ).length > 2) {
+        if (const LineSplitter().convert(File(file).readAsStringSync()).length >
+            2) {
           appended = true;
           break;
         }
@@ -5534,9 +5533,7 @@ void main() {
       if (!appended) {
         fail(
           'account_switch record never reached ${p.basename(file)}; '
-          'emitted: ${[
-            for (final m in emitted) '${m['type']}/${m['subtype']}',
-          ]}',
+          'emitted: ${[for (final m in emitted) '${m['type']}/${m['subtype']}']}',
         );
       }
       return (
@@ -5568,10 +5565,7 @@ void main() {
         file: file,
         persist: false,
       );
-      expect(
-        reopened.chain.map((e) => e['uuid']),
-        containsAll(['u-1', 'a-1']),
-      );
+      expect(reopened.chain.map((e) => e['uuid']), containsAll(['u-1', 'a-1']));
     });
 
     test('issue #2023: after a lazy-resume switch, chatting on and forking '
@@ -5618,10 +5612,7 @@ void main() {
           (jsonDecode(line) as Map)['uuid'] as String?,
       ].whereType<String>().toSet();
       expect(forkedUuids, containsAll(['u-1', 'a-1', switchUuid]));
-      expect(
-        File(forkedFile).readAsStringSync(),
-        contains('Original prompt'),
-      );
+      expect(File(forkedFile).readAsStringSync(), contains('Original prompt'));
     });
 
     test('issue #2023: claude-stream _persist:true stream message during '
@@ -5643,9 +5634,7 @@ void main() {
         ))
           (jsonDecode(line) as Map).cast<String, Object?>(),
       ];
-      final notice = entries.lastWhere(
-        (e) => e['subtype'] == 'custom_notice',
-      );
+      final notice = entries.lastWhere((e) => e['subtype'] == 'custom_notice');
       // The streamed notice must hang off the last real message: no
       // `parentUuid: null` truncating the chain.
       expect(notice['parentUuid'], 'a-1');
@@ -5657,10 +5646,7 @@ void main() {
         file: file,
         persist: false,
       );
-      expect(
-        reopened.chain.map((e) => e['uuid']),
-        containsAll(['u-1', 'a-1']),
-      );
+      expect(reopened.chain.map((e) => e['uuid']), containsAll(['u-1', 'a-1']));
     });
 
     test('Plan + bypassPermissions -> Agent serializes mode before permission, '
