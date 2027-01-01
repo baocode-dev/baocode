@@ -5,7 +5,8 @@ import 'dart:typed_data';
 
 import 'package:bao_link/bao_link.dart';
 import 'package:bao_remote/claude.dart' show ClaudeHistoryPage;
-import 'package:baocode/chat/chat_session.dart' show ComposerMessage, UserPlace;
+import 'package:baocode/chat/chat_session.dart'
+    show ChatSession, ComposerMessage, UserPlace;
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/composer/composer_polish.dart'
     show composerPolishAsker;
@@ -18,6 +19,8 @@ import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_haiku.dart'
     show ClaudeHaikuCancelled;
 import 'package:baocode/kernel/kernel_event.dart';
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart'
+    show LocalizedText, PluginAccountActionResult;
 import 'package:baocode/models/codex/codex_service.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/link/chat_codec.dart';
@@ -2456,6 +2459,104 @@ void main() {
       greaterThan(WorkspaceBridge.maxInlineUploadPiecesBytes),
     );
   });
+
+  test(
+    'choose supports account activation and balance strategy updates',
+    () async {
+      final quota = _FakeLinkQuota();
+      final (client, server) = await peers();
+      final customBridge = WorkspaceBridge(
+        workspace: workspace,
+        peer: server,
+        device: () =>
+            const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
+        quota: quota,
+        throttle: const Duration(milliseconds: 10),
+      )..start();
+      addTearDown(() async {
+        customBridge.dispose();
+        await client.close();
+        await server.close();
+      });
+
+      final sid = id;
+      await customBridge.handle(LinkMethods.choose, {
+        'session': sid,
+        'kind': 'account',
+        'option': 'acc_2',
+      });
+      expect(quota.activated, ['acc_2']);
+
+      await customBridge.handle(LinkMethods.choose, {
+        'session': sid,
+        'kind': 'balance',
+        'option': 'fill-first',
+      });
+      expect(quota.balances, ['fill-first']);
+
+      quota.nextResult = const PluginAccountActionResult(
+        ok: false,
+        message: LocalizedText.plain('Missing token'),
+      );
+      await expectLater(
+        customBridge.handle(LinkMethods.choose, {
+          'session': sid,
+          'kind': 'account',
+          'option': 'acc_bad',
+        }),
+        throwsA(
+          isA<LinkRemoteException>()
+              .having((e) => e.code, 'code', 'failed')
+              .having((e) => e.message, 'message', 'Missing token'),
+        ),
+      );
+
+      quota.nextResult = null;
+      await expectLater(
+        customBridge.handle(LinkMethods.choose, {
+          'session': sid,
+          'kind': 'balance',
+          'option': 'manual',
+        }),
+        throwsA(
+          isA<LinkRemoteException>().having(
+            (e) => e.code,
+            'code',
+            LinkErrors.unsupported,
+          ),
+        ),
+      );
+    },
+  );
+}
+
+class _FakeLinkQuota extends LinkQuota {
+  _FakeLinkQuota()
+    : super(providers: ModelProviders.memory(), codex: CodexUnavailable());
+
+  final List<String> activated = [];
+  final List<String> balances = [];
+  PluginAccountActionResult? nextResult = const PluginAccountActionResult(
+    ok: true,
+  );
+
+  @override
+  Future<PluginAccountActionResult?> activateAccount(
+    ChatSession session,
+    String accountId,
+  ) async {
+    activated.add(accountId);
+    return nextResult;
+  }
+
+  @override
+  Future<PluginAccountActionResult?> setBalance(
+    ChatSession session,
+    String strategy,
+  ) async {
+    balances.add(strategy);
+    return nextResult;
+  }
 }
 
 class _GateLinkConnection implements LinkConnection {

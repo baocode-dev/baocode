@@ -1533,6 +1533,39 @@ class WorkspaceBridge {
             'Orchestrator mode is not allowed for this session',
           );
         }
+        if (kind == 'account') {
+          final result = await quota?.activateAccount(thread.session, option);
+          if (result == null) {
+            throw const LinkRemoteException(
+              LinkErrors.unsupported,
+              'Account switching is not supported for this session',
+            );
+          }
+          if (!result.ok) {
+            throw LinkRemoteException(
+              'failed',
+              result.message?.resolve('en') ?? 'Failed to switch account',
+            );
+          }
+          return null;
+        }
+        if (kind == 'balance') {
+          final result = await quota?.setBalance(thread.session, option);
+          if (result == null) {
+            throw const LinkRemoteException(
+              LinkErrors.unsupported,
+              'Account balancing is not supported for this session',
+            );
+          }
+          if (!result.ok) {
+            throw LinkRemoteException(
+              'failed',
+              result.message?.resolve('en') ??
+                  'Failed to update balance strategy',
+            );
+          }
+          return null;
+        }
         _follows[idOf(thread)]?.activate();
         _choose(thread.session, kind, option);
         if (kind == 'mode') {
