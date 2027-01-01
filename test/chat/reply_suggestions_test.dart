@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/reply_suggestions.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
+import 'package:baocode/kernel/kernel_event.dart';
+import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/prompt_suggestions.dart';
 import 'package:baocode/link/chat_codec.dart';
 import 'package:flutter/material.dart';
@@ -24,6 +28,15 @@ void main() {
       expect(ReplySuggestions.on, isNot(contains(_b)));
       expect(ReplySuggestions.stillOn, contains('[…] […]'));
       expect(ReplySuggestions.stillOn, isNot(contains(_b)));
+      // The short reminder carries a minimal right example, on one line.
+      expect(
+        ReplySuggestions.stillOn,
+        contains('exactly like: [Run the tests] [Commit it]'),
+      );
+      expect(ReplySuggestions.of('x\n[Run the tests] [Commit it]'), [
+        'Run the tests',
+        'Commit it',
+      ]);
       expect(ReplySuggestions.off, contains('[…] […]'));
       expect(ReplySuggestions.off, isNot(contains(_b)));
     });
@@ -855,6 +868,52 @@ void main() {
         '`mobile` 的 `main` 也已同步。',
       );
     });
+
+    test(
+      'a turn that fails after mid-turn text retells the next one in full',
+      () async {
+        final cli = FakeCli();
+        final (:session, launches: _) = start(cli);
+        session.send(
+          const ComposerMessage(text: 'hi'),
+          from: UserPlace.computer,
+        );
+        await pumpEventQueue();
+        expect(notesOf(cli, 0), contains(ReplySuggestions.on));
+        cli
+          ..push({
+            'type': 'assistant',
+            'parent_tool_use_id': null,
+            'message': {
+              'id': 'msg-mid',
+              'role': 'assistant',
+              'content': [
+                {'type': 'text', 'text': 'Let me check the tests first.'},
+                {
+                  'type': 'tool_use',
+                  'id': 'tool-1',
+                  'name': 'Bash',
+                  'input': {'command': 'ls'},
+                },
+              ],
+            },
+          })
+          ..push({
+            'type': 'result',
+            'subtype': 'success',
+            'is_error': true,
+            'result': 'quota exceeded',
+          });
+        await pumpEventQueue();
+        session.send(
+          const ComposerMessage(text: 'retry'),
+          from: UserPlace.computer,
+        );
+        await pumpEventQueue();
+        expect(notesOf(cli, 1), contains(ReplySuggestions.on));
+        expect(notesOf(cli, 1), isNot(contains(ReplySuggestions.stillOn)));
+      },
+    );
   });
 
   test('the setting reads on unless set to false', () {
@@ -863,4 +922,246 @@ void main() {
     expect(PromptSuggestions.enabled('off'), isTrue);
     expect(PromptSuggestions.enabled(false), isFalse);
   });
+
+  group('a model or kernel that has not seen the note is told in full', () {
+    setUp(() => PromptSuggestions.current = () => true);
+    tearDown(() => PromptSuggestions.current = () => true);
+
+    ({
+      ChatSession session,
+      Map<String, _SuggestTestKernel> kernels,
+      Map<String, KernelDescriptor> descriptors,
+    })
+    start(List<String> ids, {String model = 'm1'}) {
+      final kernels = <String, _SuggestTestKernel>{};
+      final descriptors = <String, KernelDescriptor>{};
+      for (final id in ids) {
+        late final KernelDescriptor descriptor;
+        descriptor = KernelDescriptor(
+          id: id,
+          label: id,
+          icon: Icons.auto_awesome_rounded,
+          description: '',
+          create: (_) => kernels.putIfAbsent(
+            id,
+            () => _SuggestTestKernel(descriptor, model: model),
+          ),
+        );
+        descriptors[id] = descriptor;
+      }
+      final session = ChatSession(
+        kernel: descriptors[ids.first]!,
+        kernels: [for (final id in ids) descriptors[id]!],
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+      return (session: session, kernels: kernels, descriptors: descriptors);
+    }
+
+    Future<void> send(ChatSession session, String text) async {
+      session.send(ComposerMessage(text: text), from: UserPlace.computer);
+      await pumpEventQueue();
+    }
+
+    test('a round that failed without a reply does not count: another '
+        'model is told in full', () async {
+      final (:session, kernels: map, descriptors: _) = start(['claude-code']);
+      final kernel = map['claude-code']!;
+      await send(session, 'hi');
+      expect(kernel.sentTurns.single.notes, contains(ReplySuggestions.on));
+      kernel.fail(kernel.sentTurns.single.id);
+      await pumpEventQueue();
+      kernel.selectModel('m2');
+      await send(session, 'again');
+      expect(kernel.sentTurns, hasLength(2));
+      expect(kernel.sentTurns[1].notes, contains(ReplySuggestions.on));
+      expect(
+        kernel.sentTurns[1].notes,
+        isNot(contains(ReplySuggestions.stillOn)),
+      );
+    });
+
+    test(
+      'switching models on one kernel tells the new model in full',
+      () async {
+        final (:session, kernels: map, descriptors: _) = start(['claude-code']);
+        final kernel = map['claude-code']!;
+        await send(session, 'hi');
+        kernel.reply(kernel.sentTurns[0].id);
+        await pumpEventQueue();
+        kernel.selectModel('m2');
+        await send(session, 'next');
+        expect(kernel.sentTurns, hasLength(2));
+        expect(kernel.sentTurns[1].notes, contains(ReplySuggestions.on));
+        expect(
+          kernel.sentTurns[1].notes,
+          isNot(contains(ReplySuggestions.stillOn)),
+        );
+      },
+    );
+
+    test('another kernel is told in full', () async {
+      final (:session, kernels: map, descriptors: descriptors) = start([
+        'claude-code',
+        'gemini',
+      ]);
+      final first = map['claude-code']!;
+      await send(session, 'hi');
+      first.fail(first.sentTurns[0].id);
+      await pumpEventQueue();
+      session.setKernel(descriptors['gemini']!);
+      await send(session, 'again');
+      final second = map['gemini']!;
+      expect(second.sentTurns, hasLength(1));
+      expect(second.sentTurns.single.notes, contains(ReplySuggestions.on));
+      expect(
+        second.sentTurns.single.notes,
+        isNot(contains(ReplySuggestions.stillOn)),
+      );
+    });
+
+    test('a run of replies on one model is told in full once', () async {
+      final (:session, kernels: map, descriptors: _) = start(['claude-code']);
+      final kernel = map['claude-code']!;
+      await send(session, 'hi');
+      kernel.reply(kernel.sentTurns[0].id);
+      await pumpEventQueue();
+      await send(session, 'more');
+      kernel.reply(kernel.sentTurns[1].id);
+      await pumpEventQueue();
+      await send(session, 'yet more');
+      expect(kernel.sentTurns, hasLength(3));
+      expect(kernel.sentTurns[0].notes, contains(ReplySuggestions.on));
+      expect(kernel.sentTurns[1].notes, contains(ReplySuggestions.stillOn));
+      expect(kernel.sentTurns[2].notes, contains(ReplySuggestions.stillOn));
+    });
+
+    test('off is still said after a failed round', () async {
+      final (:session, kernels: map, descriptors: _) = start(['claude-code']);
+      final kernel = map['claude-code']!;
+      await send(session, 'hi');
+      kernel.reply(kernel.sentTurns[0].id);
+      await pumpEventQueue();
+      await send(session, 'two');
+      kernel.fail(kernel.sentTurns[1].id);
+      await pumpEventQueue();
+      PromptSuggestions.current = () => false;
+      await send(session, 'three');
+      expect(kernel.sentTurns[2].notes, contains(ReplySuggestions.off));
+    });
+
+    test('off is still said after a model switch', () async {
+      final (:session, kernels: map, descriptors: _) = start(['claude-code']);
+      final kernel = map['claude-code']!;
+      await send(session, 'hi');
+      kernel.reply(kernel.sentTurns[0].id);
+      await pumpEventQueue();
+      kernel.selectModel('m2');
+      PromptSuggestions.current = () => false;
+      await send(session, 'two');
+      expect(kernel.sentTurns[1].notes, contains(ReplySuggestions.off));
+    });
+
+    test('a send that fails before TurnStarted is retold', () async {
+      final (:session, kernels: map, descriptors: _) = start(['claude-code']);
+      final kernel = map['claude-code']!;
+      await send(session, 'hi');
+      kernel.reply(kernel.sentTurns[0].id);
+      await pumpEventQueue();
+      kernel.selectModel('m2');
+      await send(session, 'two');
+      expect(kernel.sentTurns[1].notes, contains(ReplySuggestions.on));
+      kernel.failUnstarted(kernel.sentTurns[1].id);
+      await pumpEventQueue();
+      await send(session, 'three');
+      expect(kernel.sentTurns[2].notes, contains(ReplySuggestions.on));
+    });
+  });
+}
+
+/// A kernel that records what it is sent, with a model pick the test
+/// drives: enough of [AgentKernel] for [_suggestionNotes].
+class _SuggestTestKernel implements AgentKernel, SelectsModel {
+  _SuggestTestKernel(this.descriptor, {required String model})
+    : _choice = _FakeModelChoice(model);
+
+  @override
+  final KernelDescriptor descriptor;
+
+  final _FakeModelChoice _choice;
+
+  @override
+  KernelChoiceSource get model => _choice;
+
+  void selectModel(String id) => _choice.select(id);
+
+  final StreamController<KernelEvent> _events =
+      StreamController<KernelEvent>.broadcast();
+  final List<KernelTurn> sentTurns = [];
+  int _seq = 0;
+
+  @override
+  Stream<KernelEvent> get events => _events.stream;
+
+  @override
+  KernelHealth get health => KernelHealth.ready;
+
+  @override
+  String? get sessionId => 'fake-session';
+
+  @override
+  void send(KernelTurn turn) => sentTurns.add(turn);
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void cancel() {}
+
+  @override
+  void restart() {}
+
+  @override
+  void prepare() {}
+
+  @override
+  void release({bool force = false}) {}
+
+  @override
+  void dispose() => unawaited(_events.close());
+
+  @override
+  Future<void> get stopped => Future.value();
+
+  /// A turn with a reply.
+  void reply(String turnId, [String text = 'ok']) => _events
+    ..add(TurnStarted(++_seq, turnId))
+    ..add(ItemUpserted(++_seq, 'a$_seq', AssistantTextItem(text)))
+    ..add(TurnEnded(++_seq, turnId));
+
+  /// A turn that ends without a reply.
+  void fail(String turnId) => _events
+    ..add(TurnStarted(++_seq, turnId))
+    ..add(TurnEnded(++_seq, turnId));
+
+  /// A send that fails before the turn even started.
+  void failUnstarted(String turnId) =>
+      _events.add(TurnEnded(++_seq, turnId, interrupted: true));
+}
+
+class _FakeModelChoice implements KernelChoiceSource {
+  _FakeModelChoice(String initial)
+    : options = [KernelOption(initial, initial, Icons.memory_outlined, '')],
+      _selected = initial;
+
+  @override
+  final List<KernelOption> options;
+
+  String _selected;
+
+  @override
+  String? get selected => _selected;
+
+  @override
+  void select(String id) => _selected = id;
 }

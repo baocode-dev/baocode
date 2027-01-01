@@ -64,7 +64,8 @@ abstract final class ReplySuggestions {
       'are done, end your final message with two to four short ones in the '
       "user's voice as plain text on the very last line — nothing else on "
       'the line, never in the middle, no Markdown links, and NO text after '
-      'them: […] […].</system-reminder>';
+      'them: […] […]. All on that one line, each in brackets, exactly like: '
+      '[Run the tests] [Commit it]</system-reminder>';
 
   /// Once, when they turn them off.
   static const off =
