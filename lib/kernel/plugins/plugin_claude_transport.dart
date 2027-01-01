@@ -4663,7 +4663,11 @@ class PluginClaudeTransport
       });
       return;
     }
-    if (_pendingStoreNoteOp != null || _hydratingStore != null) {
+    // Appending while the lazy store is still unloaded would write
+    // `parentUuid: null` (issue #2023), so route through the load queue.
+    if (_pendingStoreNoteOp != null ||
+        _hydratingStore != null ||
+        _pendingStoreFile != null) {
       final copy = Map<String, Object?>.of(entry);
       _enqueueStoreNoteOp(() async {
         if (_closed) return;
@@ -4761,7 +4765,9 @@ class PluginClaudeTransport
       } else {
         toStore = out;
       }
-      if (_pendingStoreNoteOp != null || _hydratingStore != null) {
+      if (_pendingStoreNoteOp != null ||
+          _hydratingStore != null ||
+          _pendingStoreFile != null) {
         final assignedUuid = toStore['uuid'] is String
             ? toStore['uuid']! as String
             : newUuid();
@@ -5050,14 +5056,31 @@ class PluginClaudeTransport
                 (event['name']! as String).trim().isNotEmpty
             ? (event['name']! as String).trim()
             : null;
-        final entry = _store.append({
+        final entry = <String, Object?>{
           'type': 'system',
           'subtype': 'account_switch',
           'kernel': pluginId,
           'kernel_name': name ?? label,
           'account': ?account,
           'from_account': ?fromAccount,
-        });
+          'uuid': newUuid(),
+        };
+        // The lazy store may not have hydrated its `.jsonl` yet (issue #2023):
+        // appending now would write `parentUuid: null` and cut the whole
+        // history chain. Queue the write behind the load instead; the switch
+        // notice still goes out immediately.
+        if (_pendingStoreFile != null ||
+            _hydratingStore != null ||
+            _pendingStoreNoteOp != null) {
+          _enqueueStoreNoteOp(() async {
+            if (_closed) return;
+            await _ensureStoreLoaded();
+            if (_closed) return;
+            _store.append(entry);
+          });
+        } else {
+          _store.append(entry);
+        }
         _emit({
           'type': 'system',
           'subtype': 'account_switch',
@@ -5065,7 +5088,7 @@ class PluginClaudeTransport
           'kernel_name': name ?? label,
           'account': ?account,
           'from_account': ?fromAccount,
-          'uuid': entry['uuid'] as String? ?? newUuid(),
+          'uuid': entry['uuid'] as String,
         });
       case 'compactionRecorded':
         final trigger = event['trigger'] == 'auto' ? 'auto' : 'manual';
@@ -5077,29 +5100,46 @@ class PluginClaudeTransport
                 (event['summary']! as String).isNotEmpty
             ? event['summary']! as String
             : null;
-        String? boundaryUuid;
-        if (summary != null) {
-          final boundary = _store.append({
+        final boundaryUuid = newUuid();
+        void writeCompaction(SessionStore store) {
+          if (summary == null) return;
+          store.append({
             'type': 'system',
             'subtype': 'compact_boundary',
             'content': 'Conversation compacted',
             'isMeta': false,
             'level': 'info',
             'parentUuid': null,
-            'logicalParentUuid': _store.leaf,
+            'logicalParentUuid': store.leaf,
             'compactMetadata': {
               'trigger': trigger,
               if (beforeUsed != null && beforeUsed > 0) 'preTokens': beforeUsed,
               if (_contextWindow > 0) 'contextWindow': _contextWindow,
             },
+            'uuid': boundaryUuid,
           });
-          boundaryUuid = boundary['uuid'] as String?;
-          _store.append({
+          store.append({
             'type': 'user',
             'message': {'role': 'user', 'content': summary},
             'isCompactSummary': true,
             'isVisibleInTranscriptOnly': true,
           });
+        }
+
+        // Same lazy-store hazard as `accountSwitched` above (issue #2023):
+        // with `_store.leaf` still null the boundary would be written
+        // unlinked. Queue the writes behind the load.
+        if (_pendingStoreFile != null ||
+            _hydratingStore != null ||
+            _pendingStoreNoteOp != null) {
+          _enqueueStoreNoteOp(() async {
+            if (_closed) return;
+            await _ensureStoreLoaded();
+            if (_closed) return;
+            writeCompaction(_store);
+          });
+        } else {
+          writeCompaction(_store);
         }
         _emit({
           'type': 'system',
@@ -5109,7 +5149,7 @@ class PluginClaudeTransport
             if (beforeUsed != null && beforeUsed > 0) 'pre_tokens': beforeUsed,
             if (_contextWindow > 0) 'context_window': _contextWindow,
           },
-          'uuid': boundaryUuid ?? newUuid(),
+          'uuid': summary != null ? boundaryUuid : newUuid(),
         });
     }
   }
