@@ -64,6 +64,64 @@
         "byok",
         "multi-account"
       ]
+    },
+    {
+      "id": "kimi",
+      "name": "baocode-plugin-kimi",
+      "label": "Kimi Code",
+      "description": {
+        "en": "Moonshot AI Kimi Code CLI over ACP with one-click sign-in, live membership quota, API Key gateway, and direct proxy routing",
+        "zh": "通过 ACP 接入月之暗面 Kimi Code CLI，支持一键登录、会员额度与加油包监控、自定义 API Key 网关及国内直连代理"
+      },
+      "author": "xgboo5t",
+      "authorUrl": "https://github.com/xgboo5t",
+      "repository": "https://github.com/xgboo5t/baocode-plugin-kimi",
+      "commit": "12e32af48e50981beaca4a4e3c6e954951b3bfa1",
+      "source": "github:xgboo5t/baocode-plugin-kimi#12e32af48e50981beaca4a4e3c6e954951b3bfa1",
+      "version": "0.1.0",
+      "platforms": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "protocolMode": "events",
+      "supportsRemote": false,
+      "icon": {
+        "svg": "icons/kimi.svg",
+        "svgDark": "icons/kimi-dark.svg"
+      },
+      "readme": {
+        "en": "docs/kimi.en.md",
+        "zh": "docs/kimi.zh.md"
+      },
+      "feedbackIssue": {
+        "owner": "xgboo5t",
+        "repo": "baocode-plugin-kimi",
+        "number": 1
+      },
+      "capabilities": [
+        "model",
+        "mode",
+        "effort",
+        "commands",
+        "context",
+        "usage",
+        "watchEdits",
+        "images",
+        "mcp",
+        "catalog",
+        "auth",
+        "quota",
+        "actions",
+        "statusPanel"
+      ],
+      "tags": [
+        "acp",
+        "kimi",
+        "moonshot",
+        "coding",
+        "cli"
+      ]
     }
   ]
 }
