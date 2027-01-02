@@ -445,6 +445,42 @@ void main() {
         expect(payload.get('error.message').string, 'context_length_exceeded');
       },
     );
+
+    test(
+      'response.failed rate_limit_exceeded code maps to rate_limit_error',
+      () {
+        final out = translate([
+          'data: {"type":"response.created","response":{"id":"resp_rl","model":"m"}}',
+          'data: {"type":"response.failed","response":{"id":"resp_rl","status":"failed","error":{"code":"rate_limit_exceeded","message":"Rate limit reached for gpt-5"}}}',
+        ]);
+        final payload = firstPayloadForEvent(out.last, 'error')!;
+        expect(payload.get('error.type').string, 'rate_limit_error');
+        expect(
+          payload.get('error.message').string,
+          'Rate limit reached for gpt-5',
+        );
+      },
+    );
+
+    test('response.failed rate_limit_error type maps to rate_limit_error', () {
+      final out = translate([
+        'data: {"type":"response.created","response":{"id":"resp_rl2","model":"m"}}',
+        'data: {"type":"response.failed","response":{"id":"resp_rl2","status":"failed","error":{"type":"rate_limit_error","message":"Too many requests"}}}',
+      ]);
+      final payload = firstPayloadForEvent(out.last, 'error')!;
+      expect(payload.get('error.type').string, 'rate_limit_error');
+      expect(payload.get('error.message').string, 'Too many requests');
+    });
+
+    test('response.failed server_error stays api_error', () {
+      final out = translate([
+        'data: {"type":"response.created","response":{"id":"resp_se","model":"m"}}',
+        'data: {"type":"response.failed","response":{"id":"resp_se","status":"failed","error":{"code":"server_error","message":"upstream boom"}}}',
+      ]);
+      final payload = firstPayloadForEvent(out.last, 'error')!;
+      expect(payload.get('error.type').string, 'api_error');
+      expect(payload.get('error.message').string, 'upstream boom');
+    });
   });
 
   group('function calls', () {

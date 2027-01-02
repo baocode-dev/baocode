@@ -2936,9 +2936,15 @@ class ModelProxy {
         {'code': final String code} when code.trim().isNotEmpty => code.trim(),
         _ => 'The upstream failed to answer',
       };
-      final status =
-          error['type'] == 'invalid_request_error' ||
-              error['code'] == 'context_length_exceeded'
+      final rateLimited =
+          error['type'] == 'rate_limit_error' ||
+          error['type'] == 'rate_limit_exceeded' ||
+          error['code'] == 'rate_limit_exceeded' ||
+          error['code'] == 'rate_limit_error';
+      final status = rateLimited
+          ? 429
+          : error['type'] == 'invalid_request_error' ||
+                error['code'] == 'context_length_exceeded'
           ? 400
           : 502;
       return (status, message);

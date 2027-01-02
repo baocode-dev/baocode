@@ -749,6 +749,81 @@ void main() {
     expect(failure.status, 502);
   });
 
+  test('Responses maps non-stream rate_limit_exceeded to 429 and keeps '
+      'server_error at 502 and context_length_exceeded at 400', () async {
+    provider = provider.copyWith(protocol: ProviderProtocol.openaiResponses);
+    upstream.reply = (_) => (
+      200,
+      const [
+        'data: {"type":"response.failed","response":{"id":"resp_rl","status":"failed","error":{"code":"rate_limit_exceeded","message":"Rate limit reached for gpt-5"}}}',
+        '',
+      ],
+    );
+    final limited = await post(
+      await messages(),
+      {
+        'model': 'gpt-5',
+        'stream': false,
+        'messages': [
+          {'role': 'user', 'content': 'hi'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect(limited.status, 429);
+    final error = (jsonDecode(limited.text) as Map)['error'] as Map;
+    expect(error['type'], 'rate_limit_error');
+    expect(error['message'], 'Rate limit reached for gpt-5');
+
+    upstream.reply = (_) => (
+      200,
+      const [
+        'data: {"type":"response.failed","response":{"id":"resp_err","status":"failed","error":{"code":"server_error","message":"upstream boom"}}}',
+        '',
+      ],
+    );
+    final failure = await post(
+      await messages(),
+      {
+        'model': 'gpt-5',
+        'stream': false,
+        'messages': [
+          {'role': 'user', 'content': 'hi'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect(failure.status, 502);
+    expect(
+      ((jsonDecode(failure.text) as Map)['error'] as Map)['type'],
+      'api_error',
+    );
+
+    upstream.reply = (_) => (
+      200,
+      const [
+        'data: {"type":"response.failed","response":{"id":"resp_ctx","status":"failed","error":{"code":"context_length_exceeded","message":"context_length_exceeded"}}}',
+        '',
+      ],
+    );
+    final tooLong = await post(
+      await messages(),
+      {
+        'model': 'gpt-5',
+        'stream': false,
+        'messages': [
+          {'role': 'user', 'content': 'hi'},
+        ],
+      },
+      headers: {'authorization': 'Bearer tok'},
+    );
+    expect(tooLong.status, 400);
+    expect(
+      ((jsonDecode(tooLong.text) as Map)['error'] as Map)['type'],
+      'invalid_request_error',
+    );
+  });
+
   test('Responses forwards max_tokens as max_output_tokens', () async {
     provider = provider.copyWith(protocol: ProviderProtocol.openaiResponses);
     upstream.reply = (_) => (200, const []);
