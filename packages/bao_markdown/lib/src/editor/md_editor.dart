@@ -1463,7 +1463,10 @@ class MarkdownEditorState extends State<MarkdownEditor>
               controller.lineStart(controller.lineAt(at)),
               controller.lineEnd(controller.lineAt(at)),
             );
-      controller.selection = at < from.start
+      final extendsBackward = _tapCount == 2
+          ? start < from.start
+          : at < from.start;
+      controller.selection = extendsBackward
           ? TextSelection(baseOffset: from.end, extentOffset: start)
           : TextSelection(
               baseOffset: from.start,
@@ -3275,13 +3278,19 @@ class _MouseSelect extends TapAndPanGestureRecognizer {
 
   @override
   void handleEvent(PointerEvent event) {
-    if (_downPointer == event.pointer && _downAt != null) {
+    final downAt = _downAt;
+    if (_downPointer == event.pointer && downAt != null) {
       if (event is PointerMoveEvent) {
-        if ((event.position - _downAt!).distance <= _mouseDrift) {
+        final displacement = event.position - downAt;
+        if (displacement.distance <= _mouseDrift) {
           return;
         }
         _downAt = null;
         _downPointer = null;
+        // Compensate for the absorbed drift so TapAndPanGestureRecognizer sees
+        // the full movement from pointer-down for pan slop and first drag point.
+        super.handleEvent(event.copyWith(delta: displacement));
+        return;
       } else if (event is PointerUpEvent || event is PointerCancelEvent) {
         _downAt = null;
         _downPointer = null;

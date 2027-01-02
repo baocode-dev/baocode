@@ -34,6 +34,8 @@ Future<MarkdownEditorState> _pump(
   ScrollController? scroll,
   MarkdownEditorStyle style = _style,
   MarkdownEmbeds embeds = const MarkdownEmbeds(),
+  bool revealsLinks = true,
+  bool readOnly = false,
 }) async {
   await tester.pumpWidget(
     WidgetsApp(
@@ -48,6 +50,8 @@ Future<MarkdownEditorState> _pump(
             style: style,
             scrollController: scroll,
             embeds: embeds,
+            revealsLinks: revealsLinks,
+            readOnly: readOnly,
             padding: const EdgeInsets.all(10),
           ),
         ),
@@ -287,6 +291,185 @@ void main() {
     await mouse.up();
     await tester.pump(const Duration(milliseconds: 500));
     expect(controller.selection, const TextSelection.collapsed(offset: 6));
+  });
+
+  testWidgets(
+    'slow mouse drag across the 3px drift threshold selects without losing delta',
+    (tester) async {
+      // Narrow characters ensure a 4px drag crosses at least one glyph, and
+      // a jump after 3px drift tests first-frame selection accuracy.
+      final controller = MarkdownController(text: 'iiiiiiiiiiii');
+      final state = await _pump(
+        tester,
+        controller,
+        style: const MarkdownEditorStyle(
+          text: TextStyle(fontSize: 6, height: 1.5, color: Color(0xFF000000)),
+        ),
+      );
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+
+      // Step 1px at a time past the 3px drift threshold (4px total) and release
+      // immediately: drag must still accept and select.
+      final start = state.caretRect(0)!.center;
+      await mouse.down(start);
+      for (var dx = 1.0; dx <= 4.0; dx += 1.0) {
+        await mouse.moveTo(start + Offset(dx, 0));
+        await tester.pump();
+      }
+      await mouse.up();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(controller.selection.isCollapsed, isFalse);
+      expect(controller.selection.start, 0);
+
+      // Absorb 1->2->3px drift, then jump to target (e.g. offset 5) and
+      // release immediately: first drag update must land on the actual pointer
+      // position rather than lagging behind by 3px.
+      final target = state.caretRect(5)!.center;
+      await mouse.down(start);
+      for (var dx = 1.0; dx <= 3.0; dx += 1.0) {
+        await mouse.moveTo(start + Offset(dx, 0));
+        await tester.pump();
+      }
+      await mouse.moveTo(target);
+      await tester.pump();
+      await mouse.up();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(
+        controller.selection,
+        const TextSelection(baseOffset: 0, extentOffset: 5),
+      );
+
+      // Drift right 2px, then reverse left across multiple characters: final
+      // selection must follow the true reversed displacement.
+      final mid = state.caretRect(6)!.center;
+      final back = state.caretRect(2)!.center;
+      await mouse.down(mid);
+      await mouse.moveTo(mid + const Offset(2, 0));
+      await tester.pump();
+      await mouse.moveTo(back);
+      await tester.pump();
+      await mouse.up();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(
+        controller.selection,
+        const TextSelection(baseOffset: 6, extentOffset: 2),
+      );
+    },
+  );
+
+  testWidgets(
+    'backward double-click drag extends to the previous word on its right half',
+    (tester) async {
+      final controller = MarkdownController(text: 'a,beta');
+      final state = await _pump(tester, controller);
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+
+      final onBeta = state.caretRect(4)!.center;
+      final commaRightHalf = state.caretRect(2)!.center - const Offset(1, 0);
+      await mouse.down(onBeta);
+      await mouse.up();
+      await tester.pump(const Duration(milliseconds: 50));
+      await mouse.down(onBeta);
+      await tester.pump();
+      expect(controller.selection.textInside(controller.text), 'beta');
+
+      // Moving onto the right half of ',' keeps caret offsetAt == 2 (from.start),
+      // yet the hit word is ',' (1..2) so backward drag must include ','.
+      await mouse.moveTo(commaRightHalf);
+      await tester.pump();
+      expect(controller.selection.textInside(controller.text), ',beta');
+
+      // Moving back onto 'beta' collapses selection back to 'beta'.
+      await mouse.moveTo(onBeta);
+      await tester.pump();
+      await mouse.up();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(controller.selection.textInside(controller.text), 'beta');
+    },
+  );
+
+  testWidgets(
+    'word selection inside hidden markdown links and bold excludes hidden marks',
+    (tester) async {
+      // Hidden link (revealsLinks: false, as in StashEditor / MarkdownPreview).
+      final linkController = MarkdownController(
+        text: 'a [one two](https://x.dev) b',
+      );
+      final linkState = await _pump(
+        tester,
+        linkController,
+        revealsLinks: false,
+      );
+      Future<void> doubleClick(Offset at) async {
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.down(at);
+        await mouse.up();
+        await tester.pump(const Duration(milliseconds: 50));
+        await mouse.down(at);
+        await mouse.up();
+        await tester.pump(const Duration(milliseconds: 500));
+        await mouse.removePointer();
+      }
+
+      final onOne = linkState
+          .caretRect(linkController.text.indexOf('one') + 1)!
+          .center;
+      await doubleClick(onOne);
+      expect(linkController.selection.textInside(linkController.text), 'one');
+
+      final onTwo = linkState
+          .caretRect(linkController.text.indexOf('two') + 1)!
+          .center;
+      await doubleClick(onTwo);
+      expect(linkController.selection.textInside(linkController.text), 'two');
+
+      // Replacing the selected word keeps the markdown link intact.
+      await _type(tester, 'three');
+      expect(linkController.text, 'a [one three](https://x.dev) b');
+
+      // Touch long-press on unfocused hidden bold text selects only the word,
+      // not the hidden "**" markers.
+      final boldController = MarkdownController(text: '**one two**');
+      final boldState = await _pump(tester, boldController);
+      final boldOne = boldState
+          .caretRect(boldController.text.indexOf('one') + 1)!
+          .center;
+      await tester.longPressAt(boldOne);
+      await tester.pump();
+      expect(boldController.selection.textInside(boldController.text), 'one');
+
+      // Read-only double-click on hidden bold also excludes "**".
+      final roController = MarkdownController(text: '**one two**');
+      final roState = await _pump(tester, roController, readOnly: true);
+      final roTwo = roState
+          .caretRect(roController.text.indexOf('two') + 1)!
+          .center;
+      await doubleClick(roTwo);
+      expect(roController.selection.textInside(roController.text), 'two');
+    },
+  );
+
+  test('MdOffsets.wordRangeToSource excludes hidden marks and keeps atoms', () {
+    // Source: `a [one](url) <atom:1234> ` + trailing extra \u200B.
+    const offsets = MdOffsets(
+      [
+        MdPiece(MdPieceKind.text, 0, 2, 0, 2),
+        MdPiece(MdPieceKind.opener, 2, 3, 2, 2),
+        MdPiece(MdPieceKind.text, 3, 6, 2, 5),
+        MdPiece(MdPieceKind.closer, 6, 12, 5, 5),
+        MdPiece(MdPieceKind.text, 12, 13, 5, 6),
+        MdPiece(MdPieceKind.atomic, 13, 24, 6, 7),
+        MdPiece(MdPieceKind.extra, 24, 24, 7, 8),
+      ],
+      24,
+      8,
+    );
+    expect(offsets.wordRangeToSource(2, 5), (3, 6));
+    expect(offsets.wordRangeToSource(6, 7), (13, 24));
+    expect(offsets.wordRangeToSource(6, 8), (13, 24));
+    expect(offsets.wordRangeToSource(7, 8), (24, 24));
   });
 
   // The system's font, where it is: an empty paragraph's height is

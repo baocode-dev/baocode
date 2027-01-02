@@ -319,7 +319,7 @@ class RenderMdLine extends RenderProxyBox {
     if (paragraph == null) return (0, offsets.sourceLength);
     final shown = offsets.toShown(column);
     final range = paragraph.getWordBoundary(TextPosition(offset: shown));
-    return (offsets.toSource(range.start), _sourceEnd(range.end));
+    return offsets.wordRangeToSource(range.start, range.end);
   }
 
   /// The line as it is laid out (wrapped) at [column] (from, to).
