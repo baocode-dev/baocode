@@ -537,7 +537,6 @@ class ChatComposerState extends State<ChatComposer>
     widget.draft?.removeListener(_handleDraftChanged);
     ComposerPolishSetting.changes?.removeListener(_handleSettingsChanged);
     FloatingRegistry.closePopover(_menuOwner);
-    _clickWindow?.cancel();
     _controller.dispose();
     _focusNode.dispose();
     _scrollController.dispose();
@@ -2611,15 +2610,10 @@ class ChatComposerState extends State<ChatComposer>
         child: ComposerCaret(
           editorKey: _editorKey,
           child: Listener(
-            onPointerDown: _handleClickDown,
-            onPointerUp: _handleClickUp,
-            onPointerCancel: (_) => _clickDownAt = null,
-            child: Listener(
-              onPointerDown: _handleMenuPointerDown,
-              onPointerUp: _handleMenuPointerUp,
-              onPointerCancel: (_) => _menuPressAt = null,
-              child: _buildMarkdownEditor(context),
-            ),
+            onPointerDown: _handleMenuPointerDown,
+            onPointerUp: _handleMenuPointerUp,
+            onPointerCancel: (_) => _menuPressAt = null,
+            child: _buildMarkdownEditor(context),
           ),
         ),
       ),
@@ -2697,67 +2691,6 @@ class ChatComposerState extends State<ChatComposer>
     baseOffset: 0,
     extentOffset: _controller.length,
   );
-
-  // --- Double-click -------------------------------------------------------
-  //
-  // A double-click with nothing selected selects everything; with text
-  // selected it selects a word, as the editor does. Told apart here rather
-  // than by the editor: a real click often moves the pointer a pixel or
-  // two, past where a drag starts, and then it sees no double-click at all.
-
-  /// How far a press may move and still be a click.
-  static const _clickSlop = 6.0;
-
-  /// Where the current plain press came down; null for other presses.
-  Offset? _clickDownAt;
-
-  /// Open from a click's up while a press near it is that click's double.
-  Timer? _clickWindow;
-  Offset? _clickUpAt;
-
-  /// Whether text was selected when the last first click came down.
-  bool _clickOnSelection = false;
-
-  /// Whether the current press is a double-click's second.
-  bool _secondClick = false;
-
-  void _handleClickDown(PointerDownEvent event) {
-    final plainPress =
-        event.kind == PointerDeviceKind.mouse &&
-        event.buttons == kPrimaryMouseButton &&
-        !HardwareKeyboard.instance.isShiftPressed;
-    final upAt = _clickUpAt;
-    _clickDownAt = plainPress ? event.position : null;
-    _secondClick =
-        plainPress &&
-        _clickWindow?.isActive == true &&
-        upAt != null &&
-        (event.position - upAt).distance <= kDoubleTapSlop;
-    _clickWindow?.cancel();
-    _clickWindow = null;
-    // The first click puts any selection away, so ask before it.
-    if (!_secondClick) _clickOnSelection = !_controller.selection.isCollapsed;
-  }
-
-  void _handleClickUp(PointerUpEvent event) {
-    final downAt = _clickDownAt;
-    _clickDownAt = null;
-    if (downAt == null || (event.position - downAt).distance > _clickSlop) {
-      return;
-    }
-    // A third click is a click again (no window after a second).
-    if (_secondClick) {
-      if (_clickOnSelection) return;
-      // After the editor's handling of the up, which comes after this:
-      // whatever it made of the press (a word, a caret, a drag of a pixel).
-      scheduleMicrotask(() {
-        if (mounted) _selectAll();
-      });
-      return;
-    }
-    _clickUpAt = event.position;
-    _clickWindow = Timer(kDoubleTapTimeout, () => _clickWindow = null);
-  }
 
   /// Grows with content up to 10 lines, or a third of the window on short
   /// windows, then scrolls internally.

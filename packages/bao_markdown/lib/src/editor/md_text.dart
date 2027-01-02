@@ -298,13 +298,28 @@ class RenderMdLine extends RenderProxyBox {
     return offsets.toSource(position.offset);
   }
 
+  /// The source column of the character hit at [local] (this box's
+  /// coordinates), preserving [TextAffinity] so clicking the right half of a
+  /// character still targets that character rather than the following word.
+  int hitColumnAt(Offset local) {
+    final paragraph = this.paragraph;
+    if (paragraph == null) return 0;
+    final shift = paragraph.localToGlobal(Offset.zero, ancestor: this);
+    final position = paragraph.getPositionForOffset(local - shift);
+    final shown =
+        position.affinity == TextAffinity.upstream && position.offset > 0
+        ? position.offset - 1
+        : position.offset;
+    return offsets.hitSource(shown);
+  }
+
   /// The word at [column] (from, to).
   (int, int) wordAt(int column) {
     final paragraph = this.paragraph;
     if (paragraph == null) return (0, offsets.sourceLength);
     final shown = offsets.toShown(column);
     final range = paragraph.getWordBoundary(TextPosition(offset: shown));
-    return (offsets.toSource(range.start), _sourceEnd(range.end));
+    return offsets.wordRangeToSource(range.start, range.end);
   }
 
   /// The line as it is laid out (wrapped) at [column] (from, to).

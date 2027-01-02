@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 
 /// How a piece of a line's markdown shows.
@@ -122,6 +124,54 @@ class MdOffsets {
       column = piece.sourceEnd;
     }
     return column;
+  }
+
+  /// The source column of the visible character at [shown] (used when hit-
+  /// testing a character for word selection rather than placing a caret before
+  /// hidden opener marks).
+  int hitSource(int shown) {
+    for (final piece in pieces) {
+      if (shown >= piece.shownStart && shown < piece.shownEnd) {
+        return switch (piece.kind) {
+          MdPieceKind.text => piece.sourceStart + shown - piece.shownStart,
+          MdPieceKind.atomic => piece.sourceStart,
+          _ => toSource(shown),
+        };
+      }
+    }
+    return toSource(shown);
+  }
+
+  /// Maps a visible word range `[shownStart, shownEnd)` back to source columns
+  /// without pulling in adjacent hidden opener/closer marks (such as `**` or
+  /// `[](url)`), while still covering full atomic pieces.
+  (int, int) wordRangeToSource(int shownStart, int shownEnd) {
+    if (shownEnd <= shownStart) {
+      final at = toSource(shownStart);
+      return (at, at);
+    }
+    int? start;
+    int? end;
+    for (final piece in pieces) {
+      if (piece.shownEnd <= shownStart) continue;
+      if (piece.shownStart >= shownEnd) break;
+      if (piece.kind == MdPieceKind.text) {
+        final from = math.max(shownStart, piece.shownStart);
+        final to = math.min(shownEnd, piece.shownEnd);
+        if (to > from) {
+          start ??= piece.sourceStart + from - piece.shownStart;
+          end = piece.sourceStart + to - piece.shownStart;
+        }
+      } else if (piece.kind == MdPieceKind.atomic) {
+        start ??= piece.sourceStart;
+        end = piece.sourceEnd;
+      }
+    }
+    if (start == null || end == null) {
+      final at = toSource(shownStart);
+      return (at, at);
+    }
+    return (start, end);
   }
 
   /// The columns [start] to [end] show as.
