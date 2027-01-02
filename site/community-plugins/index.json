@@ -64,6 +64,69 @@
         "byok",
         "multi-account"
       ]
+    },
+    {
+      "id": "codebuddy-code",
+      "name": "baocode-plugin-codebuddy-code",
+      "label": "CodeBuddy Code",
+      "description": {
+        "en": "Tencent CodeBuddy Code CLI over native ACP with isolated multi-account OAuth, shared custom models, Credits quota, daily check-in, and cat travel",
+        "zh": "通过原生 ACP 接入腾讯 CodeBuddy Code CLI，支持独立多账号 OAuth、共享自定义模型表单、Credits 额度追踪、每日签到与猫猫旅行",
+        "vi": "Kết nối Tencent CodeBuddy Code CLI qua ACP gốc với đa tài khoản OAuth cô lập, mô hình tùy chỉnh dùng chung, hạn mức Credits và điểm danh hằng ngày"
+      },
+      "author": "hulisang",
+      "authorUrl": "https://github.com/hulisang",
+      "repository": "https://github.com/hulisang/baocode-plugin-codebuddy-code",
+      "commit": "3d9934b0e5bdfdc56bfd38e2ef86743a849cd65e",
+      "source": "github:hulisang/baocode-plugin-codebuddy-code#3d9934b0e5bdfdc56bfd38e2ef86743a849cd65e",
+      "version": "0.10.2",
+      "platforms": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "protocolMode": "events",
+      "supportsRemote": false,
+      "icon": {
+        "svg": "icons/codebuddy-code.svg",
+        "svgDark": "icons/codebuddy-code-dark.svg"
+      },
+      "readme": {
+        "en": "docs/codebuddy-code.en.md",
+        "zh": "docs/codebuddy-code.zh.md"
+      },
+      "feedbackIssue": {
+        "owner": "hulisang",
+        "repo": "baocode-plugin-codebuddy-code",
+        "number": 1
+      },
+      "capabilities": [
+        "model",
+        "mode",
+        "permission",
+        "effort",
+        "contextSize",
+        "commands",
+        "context",
+        "usage",
+        "images",
+        "watchEdits",
+        "mcp",
+        "catalog",
+        "quota",
+        "accounts",
+        "auth",
+        "actions",
+        "statusPanel"
+      ],
+      "tags": [
+        "codebuddy",
+        "codebuddy-code",
+        "acp",
+        "tencent",
+        "multi-account",
+        "byok"
+      ]
     }
   ]
 }
