@@ -35,6 +35,7 @@ import '../kernel/claude_code/claude_haiku.dart';
 import '../kernel/claude_code/claude_storage_io.dart';
 import '../kernel/claude_code/dart_core_transport.dart';
 import '../kernel/claude_code/process_transport.dart';
+import '../kernel/claude_code/process_transport_io.dart' show ProcessTransport;
 import '../kernel/plugins/kernel_plugin_manager.dart' show KernelPluginManager;
 import '../kernel/plugins/kernel_plugin_manager_io.dart'
     show IoKernelPluginManager;
@@ -47,6 +48,8 @@ import '../models/model_providers.dart';
 import '../network/network_proxy_io.dart';
 import '../network/tls.dart' show nodeCertificatesEnvironment;
 import '../platform/data_dir.dart' show DataDirectory;
+import '../scheduler/builtin_scheduler.dart'
+    show BuiltinScheduler, ScheduleEnvironmentVariables;
 import 'local_tools.dart';
 import 'remote_claude_install.dart';
 import 'remote_host_settings.dart';
@@ -100,6 +103,7 @@ Future<ClaudeCodeTransport> startClaude(ClaudeLaunch launch) async {
 @visibleForTesting
 Future<Map<String, String>> buildCliMcpHubEnvironment(
   ClaudeLaunch launch, {
+  String? sessionId,
   Map<String, String>? baseEnvironment,
   Map<String, String>? proxyEnvironment,
   Map<String, String>? certificatesEnvironment,
@@ -112,7 +116,7 @@ Future<Map<String, String>> buildCliMcpHubEnvironment(
   final bash =
       bashEnvironment ??
       BaoBash.cliEnvironment({...Platform.environment, ...base});
-  return {
+  final environment = <String, String>{
     if ((base['API_TIMEOUT_MS'] ?? '').isEmpty) 'API_TIMEOUT_MS': '360000',
     ...base,
     ...proxy,
@@ -123,6 +127,19 @@ Future<Map<String, String>> buildCliMcpHubEnvironment(
     ...ClaudeLaunch.environmentFor(base),
     ...ClaudeEntrypoint.of(launch.env, base),
     ...ClaudeEnvironment.stateDirectory(base),
+  };
+  final resolvedSessionId = sessionId?.trim();
+  if (resolvedSessionId == null || resolvedSessionId.isEmpty) {
+    return environment;
+  }
+  return {
+    ...environment,
+    ...BuiltinScheduler.environmentOverlay(
+      baseEnvironment: environment,
+      sessionId: resolvedSessionId,
+    ),
+    ScheduleEnvironmentVariables.sessionId: resolvedSessionId,
+    'CLAUDE_CODE_SESSION_ID': resolvedSessionId,
   };
 }
 
@@ -190,8 +207,16 @@ Future<ClaudeCodeTransport> _startCliWithMcpHub(ClaudeLaunch launch) async {
     ...McpBridge.deniedRulesFromSettings(launch.settings),
     ...launch.switches.denyRules,
   };
+  final prepared = ProcessTransport.prepareScheduleLaunch(
+    launch,
+    schedulerAvailable: true,
+  );
+  final launchWithSession = prepared.launch;
   try {
-    final merged = await buildCliMcpHubEnvironment(launch);
+    final merged = await buildCliMcpHubEnvironment(
+      launchWithSession,
+      sessionId: prepared.sessionId,
+    );
     final strict = launch.tools != null && !launch.userServers;
     reg = await DesktopMcpHub.registerLocalSession(
       environment: merged,
@@ -210,7 +235,7 @@ Future<ClaudeCodeTransport> _startCliWithMcpHub(ClaudeLaunch launch) async {
   }
   final lease = reg?.lease;
   if (lease == null || lease.hubServerConfigs.isEmpty) {
-    return startClaudeProcess(launch);
+    return startClaudeProcess(launchWithSession);
   }
   final servers = buildCliMcpConfigServers(
     remoteServers: reg!.remoteServers,
@@ -221,7 +246,7 @@ Future<ClaudeCodeTransport> _startCliWithMcpHub(ClaudeLaunch launch) async {
   try {
     configPath = await ClaudeSettingsFile.write({'mcpServers': servers});
     final inner = await startClaudeProcess(
-      launch.withMcpConfigFile(configPath),
+      launchWithSession.withMcpConfigFile(configPath),
     );
     return _HubLeasedClaudeTransport(
       inner,
@@ -1115,10 +1140,7 @@ class RemoteClaudeTransport
   factory RemoteClaudeTransport.forProcess(
     RemoteProcess process, {
     String? pendingSessionId,
-  }) => RemoteClaudeTransport._(
-    process,
-    pendingSessionId: pendingSessionId,
-  );
+  }) => RemoteClaudeTransport._(process, pendingSessionId: pendingSessionId);
 
   /// Those running, for the quit confirmation's count and to end them.
   static final Set<RemoteClaudeTransport> _live = {};
@@ -1184,8 +1206,7 @@ class RemoteClaudeTransport
       final hasResume = resumed != null && resumed.isNotEmpty;
       return RemoteClaudeTransport._(
         process,
-        pendingSessionId:
-            !hasResume && explicit != null && explicit.isNotEmpty
+        pendingSessionId: !hasResume && explicit != null && explicit.isNotEmpty
             ? explicit
             : null,
       );
