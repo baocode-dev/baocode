@@ -32,6 +32,7 @@ function harness(
   respond: (request: Request) => unknown,
   names: [string, string][] = [],
   explicitNameMap?: McpNameMap,
+  serverUrls = new Map<string, string>(),
 ) {
   let thread: string | null = "main";
   const calls: Request[] = [];
@@ -52,7 +53,7 @@ function harness(
   const status = new CodexMcpStatus(
     { sdkServers: ["sdk:name"] } as KernelSessionContext,
     client,
-    { serverKeys: new Map(names), env: {}, args: [], async close() {} },
+    { serverKeys: new Map(names), serverUrls, env: {}, args: [], async close() {} },
     () => thread,
     () => emit,
     new Map(),
@@ -67,6 +68,297 @@ function harness(
     },
   };
 }
+
+describe("host-owned MCP authorization", () => {
+  const injected = "http://127.0.0.1:8123/mcp/relay/secure";
+  test("delegates only the native-selected injected endpoint, then verifies it before reload", async () => {
+    let row: Record<string, unknown> = {
+      name: "secure", environmentId: null, httpUrl: injected, runtimeStatus: "authenticationRequired",
+    };
+    const { status, calls, updates } = harness(
+      ({ method, params }) => {
+        if (method === "mcpServerStatus/list") {
+          if (params?.serverName) expect(params).toEqual({ serverName: "secure", threadId: "main" });
+          return { data: [row] };
+        }
+        return {};
+      }, [["secure", "secure"]], undefined, new Map([["secure", injected]]),
+    );
+    const auth = await status.action({ action: "authenticate", name: "secure" });
+    expect((auth as { hostServer: string }).hostServer).toBe("secure");
+    expect(typeof (auth as { hostBindingId: string }).hostBindingId).toBe("string");
+    const duplicate = await status.action({ action: "authenticate", name: "secure" }) as { hostBindingId: string };
+    expect(duplicate.hostBindingId).toBe((auth as { hostBindingId: string }).hostBindingId);
+    status.notification("mcpServer/oauthLogin/completed", { name: "secure", success: true });
+    expect(calls.some((c) => c.method === "mcpServer/oauth/login")).toBe(false);
+    row = { ...row, runtimeStatus: "connected", tools: { read: {} } };
+    const result = await status.action({ action: "reconnect", name: "secure", hostBindingId: (auth as { hostBindingId: string }).hostBindingId });
+    expect(result).toMatchObject({ ok: true, reloadedAll: true, server: { tools: ["read"] } });
+    expect(calls.filter((c) => c.method === "config/mcpServer/reload")).toHaveLength(1);
+    expect(JSON.stringify([auth, result, updates])).not.toContain(injected);
+  });
+
+  for (const change of ["owner", "endpoint", "environment"]) {
+    test(`does not reload after the ${change} changes while authorization is pending`, async () => {
+      let row: Record<string, unknown> = { name: "secure", environmentId: null, httpUrl: injected };
+      const respond = ({ method }: Request) => method === "mcpServerStatus/list" ? { data: [row] } : {};
+      const first = harness(respond, [["secure", "secure"]], undefined, new Map([["secure", injected]]));
+      const auth = await first.status.action({ action: "authenticate", name: "secure" }) as { hostBindingId: string };
+      let active = first;
+      if (change === "owner") {
+        first.status.dispose();
+        active = harness(respond, [["secure", "secure"]], undefined, new Map([["secure", injected]]));
+      } else if (change === "endpoint") row = { ...row, httpUrl: "https://native.example/mcp" };
+      else row = { ...row, environmentId: "another-registration" };
+      expect(await active.status.action({ action: "reconnect", name: "secure", hostBindingId: auth.hostBindingId })).toEqual({ bindingChanged: true });
+      expect([...first.calls, ...active.calls].some((c) => c.method === "config/mcpServer/reload")).toBe(false);
+    });
+  }
+
+  for (const selected of [
+    { name: "secure", environmentId: null },
+    { name: "secure", httpUrl: injected },
+    { name: "secure", environmentId: null, httpUrl: injected, duplicate: true },
+  ]) {
+    test(`rejects unproven host ownership ${JSON.stringify(selected)}`, async () => {
+      const { status, calls } = harness(() => ({ data: selected.duplicate ? [selected, selected] : [selected] }), [["secure", "secure"]], undefined, new Map([["secure", injected]]));
+      expect(await status.action({ action: "authenticate", name: "secure" })).toEqual({ ok: false });
+      expect(calls.some((c) => c.method === "mcpServer/oauth/login")).toBe(false);
+    });
+  }
+
+  test("native-selected environment and endpoint retain their native OAuth route", async () => {
+    const { status, calls } = harness(({ method }) => method === "mcpServerStatus/list"
+      ? { data: [{ name: "secure", environmentId: "native-env", httpUrl: "https://native.example/mcp" }] }
+      : { authorizationUrl: "https://native.example/authorize", loginId: "native-login" },
+      [["secure", "secure"]], undefined, new Map([["secure", injected]]));
+    expect(await status.action({ action: "authenticate", name: "secure" })).toEqual({ url: "https://native.example/authorize" });
+    expect(calls.find((c) => c.method === "mcpServer/oauth/login")?.params).toEqual({ name: "secure", threadId: "main", environmentId: "native-env" });
+  });
+
+  test("notifications without endpoint evidence preserve native registration ownership", async () => {
+    const { status, updates } = harness(() => ({ data: [{ name: "secure", environmentId: null, httpUrl: "https://native.example/mcp", runtimeStatus: "connected" }] }), [["secure", "secure"]], undefined, new Map([["secure", injected]]));
+    await status.refresh();
+    expect(updates.at(-1)?.[0]?.scope).toBe("codex");
+    status.notification("mcpServer/startupStatus/updated", { name: "secure", threadId: "main", environmentId: null, status: "ready" });
+    expect(updates.at(-1)?.[0]?.scope).toBe("codex");
+  });
+
+  for (const direction of ["host-to-native", "native-to-host", "host-to-environment"]) {
+    test(`list endpoint ownership survives concurrent startup status ${direction}`, async () => {
+      const nativeUrl = "https://native.example/mcp";
+      const initial = {
+        name: "secure", environmentId: null,
+        httpUrl: direction === "native-to-host" ? nativeUrl : injected,
+        runtimeStatus: "connected", tools: { old: {} },
+      };
+      let finish!: (value: unknown) => void;
+      const gate = new Promise((resolve) => { finish = resolve; });
+      let hold = false;
+      const { status, calls, updates } = harness(() => hold ? gate : { data: [initial] },
+        [["secure", "secure"]], undefined, new Map([["secure", injected]]));
+      await status.refresh();
+      hold = true;
+      const refreshing = status.refresh();
+      const environmentId = direction === "host-to-environment" ? "native-env" : null;
+      status.notification("mcpServer/startupStatus/updated", {
+        name: "secure", threadId: "main", environmentId, status: "failed",
+        error: "latest startup failure",
+      });
+      finish({ data: [{
+        ...initial, environmentId,
+        httpUrl: direction === "native-to-host" ? injected : nativeUrl,
+        serverInfo: { version: "2.0" }, tools: { fresh: {} },
+      }] });
+      const result = await refreshing;
+      expect(result).toEqual([{
+        name: "secure", scope: direction === "native-to-host" ? "host" : "codex",
+        status: "failed", error: "latest startup failure", tools: ["fresh"], version: "2.0",
+      }]);
+      expect(calls).toHaveLength(2);
+      expect(JSON.stringify(updates)).not.toContain(nativeUrl);
+      expect(JSON.stringify(updates)).not.toContain(injected);
+    });
+  }
+
+  test("native ownership proved by an action survives failed refreshes and notifications", async () => {
+    const { status, updates } = harness(({ method, params }) => {
+      if (method === "mcpServerStatus/list") {
+        if (!params?.serverName) throw new Error("status unavailable");
+        return { data: [{ name: "secure", environmentId: null,
+          httpUrl: "https://native.example/mcp", runtimeStatus: "connected" }] };
+      }
+      return { authorizationUrl: "https://native.example/authorize", loginId: "native-login" };
+    }, [["secure", "secure"]], undefined, new Map([["secure", injected]]));
+    expect(await status.action({ action: "authenticate", name: "secure" }))
+      .toEqual({ url: "https://native.example/authorize" });
+    expect((await status.refresh())[0]?.scope).toBe("codex");
+    status.notification("mcpServer/startupStatus/updated", {
+      name: "secure", threadId: "main", environmentId: null, status: "ready",
+    });
+    expect(updates.at(-1)?.[0]?.scope).toBe("codex");
+    expect(JSON.stringify(updates)).not.toContain("https://native.example");
+  });
+
+  test("an action updates only its selected ownership and preserves newer startup failures", async () => {
+    let finish!: (value: unknown) => void;
+    const selected = new Promise((resolve) => { finish = resolve; });
+    const { status, updates } = harness(({ params }) => params?.serverName ? selected : { data: [
+      { name: "secure", environmentId: null, httpUrl: "https://native.example/mcp", runtimeStatus: "connected" },
+      { name: "secure", environmentId: "sibling", httpUrl: "https://sibling.example/mcp", runtimeStatus: "failed" },
+    ] }, [["secure", "secure"]], undefined, new Map([["secure", injected]]));
+    await status.refresh();
+    const authenticating = status.action({ action: "authenticate", name: "secure" });
+    status.notification("mcpServer/startupStatus/updated", {
+      name: "secure", threadId: "main", environmentId: null, status: "failed",
+      error: "latest startup failure",
+    });
+    finish({ data: [{ name: "secure", environmentId: null, httpUrl: injected, runtimeStatus: "connected" }] });
+    expect(await authenticating).toMatchObject({ hostServer: "secure" });
+    expect(updates.at(-1)).toEqual([
+      { name: "secure", scope: "host", status: "failed", error: "latest startup failure", tools: undefined, version: undefined },
+      { name: "secure", scope: "codex", status: "failed", error: "MCP server failed to start" },
+    ]);
+    expect(JSON.stringify(updates)).not.toContain(injected);
+  });
+
+  for (const direction of ["host-to-native", "native-to-host"]) {
+    test(`a newer action ownership proof survives an older list response ${direction}`, async () => {
+      const host = { name: "secure", environmentId: null, httpUrl: injected, runtimeStatus: "connected" };
+      const native = { ...host, httpUrl: "https://native.example/mcp" };
+      const initial = direction === "host-to-native" ? host : native;
+      const current = direction === "host-to-native" ? native : host;
+      let finish!: (value: unknown) => void;
+      const gate = new Promise((resolve) => { finish = resolve; });
+      let hold = false;
+      const { status, updates } = harness(({ method, params }) => {
+        if (method !== "mcpServerStatus/list") {
+          return { authorizationUrl: "https://native.example/authorize", loginId: "native-login" };
+        }
+        return params?.serverName ? { data: [current] } : hold ? gate : { data: [initial] };
+      }, [["secure", "secure"]], undefined, new Map([["secure", injected]]));
+      await status.refresh();
+      hold = true;
+      const oldList = status.refresh();
+      await status.action({ action: "authenticate", name: "secure" });
+      const scope = direction === "host-to-native" ? "codex" : "host";
+      expect(updates.at(-1)?.[0]?.scope).toBe(scope);
+      status.notification("mcpServer/startupStatus/updated", {
+        name: "secure", threadId: "main", environmentId: null, status: "ready",
+      });
+      finish({ data: [initial] });
+      expect((await oldList)[0]?.scope).toBe(scope);
+      expect(JSON.stringify(updates)).not.toContain(injected);
+      expect(JSON.stringify(updates)).not.toContain(native.httpUrl);
+    });
+  }
+
+  test("host authorization leaves no native login transaction to finish on failure or cancellation", async () => {
+    let native = false;
+    const { status, calls } = harness(({ method }) => method === "mcpServerStatus/list"
+      ? { data: [{ name: "secure", environmentId: native ? "native-env" : null, httpUrl: native ? "https://native.example/mcp" : injected }] }
+      : { authorizationUrl: "https://native.example/authorize", loginId: "native-login" },
+      [["secure", "secure"]], undefined, new Map([["secure", injected]]));
+    const first = await status.action({ action: "authenticate", name: "secure" }) as { hostBindingId: string };
+    expect(first.hostBindingId).toBeString();
+    native = true;
+    expect(await status.action({ action: "authenticate", name: "secure" })).toEqual({ url: "https://native.example/authorize" });
+    expect(await status.action({ action: "reconnect", name: "secure", hostBindingId: first.hostBindingId })).toEqual({ bindingChanged: true });
+    expect(calls.filter((c) => c.method === "mcpServer/oauth/login")).toHaveLength(1);
+    expect(calls.some((c) => c.method === "config/mcpServer/reload")).toBe(false);
+  });
+
+  test("a failed recovery binding query permits another attempt with the same live owner", async () => {
+    let rejectQuery = false;
+    const { status, calls } = harness(({ method }) => {
+      if (method !== "mcpServerStatus/list") return {};
+      if (rejectQuery) throw new Error("query failed");
+      return { data: [{ name: "secure", environmentId: null, httpUrl: injected }] };
+    }, [["secure", "secure"]], undefined, new Map([["secure", injected]]));
+    const first = await status.action({ action: "authenticate", name: "secure" }) as { hostBindingId: string };
+    rejectQuery = true;
+    expect(await status.action({ action: "reconnect", name: "secure", hostBindingId: first.hostBindingId })).toEqual({ ok: false });
+    rejectQuery = false;
+    const retry = await status.action({ action: "authenticate", name: "secure" }) as { hostBindingId: string };
+    expect(retry.hostBindingId).toBeString();
+    expect(retry.hostBindingId).toBe(first.hostBindingId);
+    expect(await status.action({ action: "reconnect", name: "secure", hostBindingId: retry.hostBindingId })).toMatchObject({ ok: true });
+    expect(calls.filter((c) => c.method === "config/mcpServer/reload")).toHaveLength(1);
+  });
+
+  test("disposal during the recovery binding query cannot reload or publish", async () => {
+    let finish!: (value: unknown) => void;
+    const gate = new Promise((resolve) => { finish = resolve; });
+    let hold = false;
+    const selected = { data: [{ name: "secure", environmentId: null, httpUrl: injected }] };
+    const { status, calls, updates } = harness(({ method }) =>
+      method === "mcpServerStatus/list" ? hold ? gate : selected : {},
+      [["secure", "secure"]], undefined, new Map([["secure", injected]]));
+    const auth = await status.action({ action: "authenticate", name: "secure" }) as { hostBindingId: string };
+    hold = true;
+    const restoring = status.action({ action: "reconnect", name: "secure", hostBindingId: auth.hostBindingId });
+    status.dispose();
+    const published = updates.length;
+    finish(selected);
+    expect(await restoring).toEqual({ bindingChanged: true });
+    expect(calls.some((c) => c.method === "config/mcpServer/reload")).toBe(false);
+    expect(updates).toHaveLength(published);
+  });
+
+  for (const phase of ["binding-query", "reload"]) {
+    for (const change of ["dispose", "thread-switch"]) {
+      test(`a rejected ${phase} after ${change} reports a stale recovery binding`, async () => {
+        let fail!: (error: Error) => void;
+        const gate = new Promise((_, reject) => { fail = reject; });
+        let hold = false;
+        const selected = { data: [{ name: "secure", environmentId: null, httpUrl: injected }] };
+        let entered!: () => void;
+        const started = new Promise<void>((resolve) => { entered = resolve; });
+        const { status, calls, updates, setThread } = harness(({ method, params }) => {
+          if (hold && (phase === "binding-query"
+            ? method === "mcpServerStatus/list" && params?.serverName
+            : method === "config/mcpServer/reload")) {
+            entered();
+            return gate;
+          }
+          return method === "mcpServerStatus/list" ? selected : {};
+        }, [["secure", "secure"]], undefined, new Map([["secure", injected]]));
+        const auth = await status.action({ action: "authenticate", name: "secure" }) as { hostBindingId: string };
+        hold = true;
+        const restoring = status.action({ action: "reconnect", name: "secure", hostBindingId: auth.hostBindingId });
+        await started;
+        if (change === "dispose") status.dispose();
+        else setThread("another-thread");
+        const published = updates.length;
+        fail(new Error("old request failed"));
+        expect(await restoring).toEqual({ bindingChanged: true });
+        expect(updates).toHaveLength(published);
+        expect(calls.filter((call) => call.method === "config/mcpServer/reload"))
+          .toHaveLength(phase === "reload" ? 1 : 0);
+      });
+    }
+  }
+
+  test("native login and host binding remain independent across selected registrations", async () => {
+    let native = true;
+    let finish!: (value: unknown) => void;
+    const gate = new Promise((resolve) => { finish = resolve; });
+    const { status } = harness(({ method }) => method === "mcpServerStatus/list"
+      ? { data: [{ name: "secure", environmentId: native ? "native-env" : null, httpUrl: native ? "https://native.example/mcp" : injected }] }
+      : gate, [["secure", "secure"]], undefined, new Map([["secure", injected]]));
+    const signingIn = status.action({ action: "authenticate", name: "secure" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    native = false;
+    const hostDuringNative = await status.action({ action: "authenticate", name: "secure" }) as { hostBindingId: string };
+    expect(hostDuringNative.hostBindingId).toBeString();
+    finish({ authorizationUrl: "https://native.example/authorize", loginId: "native-login" });
+    await signingIn;
+    status.notification("mcpServer/oauthLogin/completed", { name: "secure", loginId: "native-login", success: false });
+    const host = await status.action({ action: "authenticate", name: "secure" });
+    expect((host as { hostServer: string }).hostServer).toBe("secure");
+    expect((host as { hostBindingId: string }).hostBindingId).toBe(hostDuringNative.hostBindingId);
+  });
+});
 
 describe("Codex MCP key sanitization, collision detection & nameMap", () => {
   test("assignCodexServerKeys normalizes all non-[A-Za-z0-9_] chars (including hyphens) to _ with collision suffixes", () => {

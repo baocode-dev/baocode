@@ -3,11 +3,168 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart';
+import 'package:bao_agent/src/mcp/oauth.dart';
 import 'package:bao_agent/src/mcp/transports.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 class _RealHttpOverrides extends HttpOverrides {}
+
+class _OAuthUpstream {
+  _OAuthUpstream(this.server);
+  final HttpServer server;
+  String get origin => 'http://127.0.0.1:${server.port}';
+  final paths = <String>[];
+  final accepted = <String>[];
+  final tokenRequested = Completer<void>();
+  Completer<void>? tokenGate;
+  final registrationRequested = Completer<void>();
+  Completer<void>? registrationGate;
+  Uri? registeredRedirect;
+  bool rejectRegistration = false;
+  bool rejectToken = false;
+  bool allowAnonymousInitialize = false;
+  bool sse = false;
+  HttpResponse? events;
+  String? authorizationEndpoint;
+  Map<String, String>? tokenForm;
+
+  static Future<_OAuthUpstream> start() async {
+    final fixture = _OAuthUpstream(
+      await HttpServer.bind(InternetAddress.loopbackIPv4, 0),
+    );
+    fixture.server.listen(fixture.handle);
+    return fixture;
+  }
+
+  Future<void> handle(HttpRequest request) async {
+    paths.add(request.uri.path);
+    final body = await utf8.decodeStream(request);
+    Object result;
+    switch (request.uri.path) {
+      case '/resource-discovery':
+        result = {
+          'resource': '$origin/mcp',
+          'authorization_servers': ['$origin/issuer'],
+        };
+      case '/.well-known/oauth-authorization-server/issuer':
+        result = {
+          'authorization_endpoint':
+              authorizationEndpoint ?? '$origin/issuer/authorize',
+          'token_endpoint': '$origin/token',
+          'registration_endpoint': '$origin/register',
+        };
+      case '/register':
+        registeredRedirect = Uri.parse(
+          ((jsonDecode(body) as Map)['redirect_uris'] as List).single as String,
+        );
+        if (!registrationRequested.isCompleted) {
+          registrationRequested.complete();
+        }
+        await registrationGate?.future;
+        if (rejectRegistration) request.response.statusCode = 400;
+        result = {'client_id': 'bridge-client'};
+      case '/token':
+        tokenForm = Uri.splitQueryString(body);
+        if (!tokenRequested.isCompleted) tokenRequested.complete();
+        await tokenGate?.future;
+        if (rejectToken) request.response.statusCode = 400;
+        result = {'access_token': 'bridge-token', 'expires_in': 3600};
+      case '/mcp':
+      case '/messages':
+        final message = body.isEmpty
+            ? <String, Object?>{}
+            : jsonDecode(body) as Map;
+        final method = message['method'];
+        if (request.headers.value(HttpHeaders.authorizationHeader) !=
+                'Bearer bridge-token' &&
+            !(allowAnonymousInitialize &&
+                (request.method == 'GET' ||
+                    method == 'initialize' ||
+                    method == 'notifications/initialized'))) {
+          request.response
+            ..statusCode = 401
+            ..headers.set(
+              HttpHeaders.wwwAuthenticateHeader,
+              'Bearer resource_metadata="$origin/resource-discovery"',
+            );
+          await request.response.close();
+          return;
+        }
+        if (sse && request.method == 'GET') {
+          events = request.response;
+          events!.headers.contentType = ContentType('text', 'event-stream');
+          events!.bufferOutput = false;
+          events!.write('event: endpoint\ndata: /messages\n\n');
+          await events!.flush();
+          return;
+        }
+        if (request.method == 'DELETE') {
+          await request.response.close();
+          return;
+        }
+        accepted.add(method as String);
+        if (!message.containsKey('id')) {
+          request.response.statusCode = 202;
+          await request.response.close();
+          return;
+        }
+        result = {
+          'jsonrpc': '2.0',
+          'id': message['id'],
+          'result': switch (method) {
+            'initialize' => {
+              'protocolVersion': '2025-06-18',
+              'serverInfo': {'name': 'secure'},
+              'capabilities': {'tools': <String, Object?>{}},
+            },
+            'tools/list' => {
+              'tools': [
+                {
+                  'name': 'read',
+                  'inputSchema': {'type': 'object'},
+                },
+              ],
+            },
+            'tools/call' => {
+              'content': [
+                {'type': 'text', 'text': 'authorized'},
+              ],
+            },
+            _ => <String, Object?>{},
+          },
+        };
+      default:
+        request.response.statusCode = 404;
+        result = <String, Object?>{};
+    }
+    if (sse && request.uri.path == '/messages') {
+      request.response.statusCode = 202;
+      await request.response.close();
+      events!.write('event: message\ndata: ${jsonEncode(result)}\n\n');
+      await events!.flush();
+      return;
+    }
+    request.response.headers.contentType = ContentType.json;
+    request.response.write(jsonEncode(result));
+    await request.response.close();
+  }
+
+  Future<void> callback(Uri url, {bool denied = false}) async {
+    final callback = Uri.parse(url.queryParameters['redirect_uri']!).replace(
+      queryParameters: {
+        if (denied) 'error': 'access_denied' else 'code': 'good-code',
+        'state': url.queryParameters['state'],
+      },
+    );
+    final client = HttpClient();
+    try {
+      await (await (await client.getUrl(callback)).close()).drain<void>();
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
 
 class _FakeTransport extends McpTransport {
   _FakeTransport({required this.onSend, this.onStart});
@@ -823,6 +980,459 @@ void main() {
       expect(capturedEnv!.containsKey('ANTHROPIC_API_KEY'), isFalse);
       expect(capturedCmdEnv!['USER_VAR'], 'hello');
     });
+
+    for (final (type, challenge) in [
+      ('http', 'initialize'),
+      ('http', 'tools/list'),
+      ('sse', 'initialize'),
+      ('sse', 'tools/list'),
+    ]) {
+      test(
+        'OAuth $type reconnects the active bridge after $challenge requires authorization',
+        () async {
+          final upstream = await _OAuthUpstream.start();
+          upstream.sse = type == 'sse';
+          upstream.allowAnonymousInitialize = challenge == 'tools/list';
+          addTearDown(() => upstream.server.close(force: true));
+          writeJson(p.join(cwd, '.mcp.json'), {
+            'mcpServers': {
+              'secure': {'type': type, 'url': '${upstream.origin}/mcp'},
+            },
+          });
+          final bridge = McpBridge.discover(environment: env, cwd: cwd);
+          addTearDown(bridge.close);
+          final unauthorized = await bridge.handleMessage('secure', {
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/list',
+          });
+          expect((unauthorized!['error'] as Map)['code'], 401);
+          final restored = Completer<void>();
+          final url = await bridge.authenticate(
+            'secure',
+            onComplete: (error, _) {
+              expect(error, isNull);
+              restored.complete();
+            },
+          );
+          expect(url.path, '/issuer/authorize');
+          expect(url.queryParameters['resource'], '${upstream.origin}/mcp');
+          await expectLater(
+            bridge.authenticate('secure', onComplete: (_, _) {}),
+            throwsStateError,
+          );
+          await upstream.callback(url);
+          await restored.future.timeout(const Duration(seconds: 5));
+          expect(upstream.paths, contains('/resource-discovery'));
+          expect(upstream.tokenForm!['resource'], '${upstream.origin}/mcp');
+          expect(upstream.tokenForm!['client_id'], 'bridge-client');
+          expect(upstream.tokenForm!['code_verifier'], isNotEmpty);
+          final listed = await bridge.handleMessage('secure', {
+            'jsonrpc': '2.0',
+            'id': 2,
+            'method': 'tools/list',
+          });
+          expect((listed!['result'] as Map)['tools'], [
+            containsPair('name', 'read'),
+          ]);
+          final called = await bridge.handleMessage('secure', {
+            'jsonrpc': '2.0',
+            'id': 3,
+            'method': 'tools/call',
+            'params': {'name': 'read', 'arguments': <String, Object?>{}},
+          });
+          expect((called!['result'] as Map)['content'], [
+            containsPair('text', 'authorized'),
+          ]);
+          expect(bridge.statuses().single['status'], 'connected');
+          expect(
+            upstream.accepted,
+            containsAll(['initialize', 'tools/list', 'tools/call']),
+          );
+        },
+      );
+    }
+
+    for (final endpoint in [
+      'fixture-login://localhost/authorize',
+      '/authorize',
+      'http:///authorize',
+      'https://user:password@issuer.example/authorize',
+    ]) {
+      test(
+        'OAuth rejects an invalid authorization endpoint $endpoint before registration and permits retry',
+        () async {
+          final upstream = await _OAuthUpstream.start();
+          upstream.authorizationEndpoint = endpoint;
+          addTearDown(() => upstream.server.close(force: true));
+          writeJson(p.join(cwd, '.mcp.json'), {
+            'mcpServers': {
+              'secure': {'type': 'http', 'url': '${upstream.origin}/mcp'},
+            },
+          });
+          final bridge = McpBridge.discover(environment: env, cwd: cwd);
+          addTearDown(bridge.close);
+          await bridge.handleMessage('secure', {
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/list',
+          });
+          final failed = Completer<Object?>();
+          Uri? unexpected;
+          try {
+            await expectLater(() async {
+              unexpected = await bridge.authenticate(
+                'secure',
+                onComplete: (error, _) {
+                  if (!failed.isCompleted) failed.complete(error);
+                },
+              );
+            }, throwsStateError);
+            expect(await failed.future, isNotNull);
+            expect(upstream.paths, isNot(contains('/register')));
+            expect(bridge.statuses().single['error'], 'MCP sign-in failed');
+          } finally {
+            if (unexpected != null) {
+              await upstream.callback(unexpected!, denied: true);
+            }
+          }
+          upstream.authorizationEndpoint = null;
+          final completed = Completer<void>();
+          final retry = await bridge.authenticate(
+            'secure',
+            onComplete: (error, _) {
+              expect(error, isNull);
+              completed.complete();
+            },
+          );
+          await upstream.callback(retry);
+          await completed.future.timeout(const Duration(seconds: 5));
+          expect(bridge.statuses().single['status'], 'connected');
+        },
+      );
+    }
+
+    test(
+      'OAuth provider closes the callback when invalidated during registration',
+      () async {
+        final upstream = await _OAuthUpstream.start();
+        upstream.registrationGate = Completer<void>();
+        addTearDown(() => upstream.server.close(force: true));
+        final store = File(p.join(root.path, 'registration-oauth.json'));
+        final provider = McpOAuth(storeFile: store.path, environment: env);
+        var current = true;
+        final starting = provider.begin(
+          'secure',
+          Uri.parse('${upstream.origin}/mcp'),
+          resourceMetadata: Uri.parse('${upstream.origin}/resource-discovery'),
+          isCurrent: () => current,
+          onSignedIn: (_) =>
+              fail('An invalidated startup must not deliver a callback'),
+        );
+        await upstream.registrationRequested.future.timeout(
+          const Duration(seconds: 5),
+        );
+        current = false;
+        final rejected = expectLater(starting, throwsStateError);
+        upstream.registrationGate!.complete();
+        await rejected;
+        expect(store.existsSync(), isFalse);
+        await expectLater(
+          Socket.connect(
+            InternetAddress.loopbackIPv4,
+            upstream.registeredRedirect!.port,
+          ).then((socket) => socket.destroy()),
+          throwsA(isA<SocketException>()),
+        );
+      },
+    );
+
+    for (final phase in ['before callback', 'during token exchange']) {
+      test(
+        'OAuth provider does not save an invalidated attempt $phase',
+        () async {
+          final upstream = await _OAuthUpstream.start();
+          addTearDown(() => upstream.server.close(force: true));
+          final store = File(p.join(root.path, 'cancelled-oauth.json'));
+          final provider = McpOAuth(storeFile: store.path, environment: env);
+          final resource = Uri.parse('${upstream.origin}/mcp');
+          var current = true;
+          final finished = Completer<Object?>();
+          final url = await provider.begin(
+            'secure',
+            resource,
+            resourceMetadata: Uri.parse(
+              '${upstream.origin}/resource-discovery',
+            ),
+            isCurrent: () => current,
+            onSignedIn: finished.complete,
+          );
+          if (phase == 'during token exchange') {
+            upstream.tokenGate = Completer<void>();
+            await upstream.callback(url);
+            await upstream.tokenRequested.future.timeout(
+              const Duration(seconds: 5),
+            );
+            current = false;
+            upstream.tokenGate!.complete();
+          } else {
+            current = false;
+            await upstream.callback(url);
+          }
+          expect(
+            await finished.future.timeout(const Duration(seconds: 5)),
+            isA<StateError>(),
+          );
+          expect(store.existsSync(), isFalse);
+          expect(
+            await provider.headers(McpOAuth.keyOf('secure', resource)),
+            isEmpty,
+          );
+          if (phase == 'before callback') {
+            expect(upstream.paths, isNot(contains('/token')));
+          }
+          current = true;
+          final retried = Completer<Object?>();
+          final retry = await provider.begin(
+            'secure',
+            resource,
+            resourceMetadata: Uri.parse(
+              '${upstream.origin}/resource-discovery',
+            ),
+            isCurrent: () => current,
+            onSignedIn: retried.complete,
+          );
+          await upstream.callback(retry);
+          expect(
+            await retried.future.timeout(const Duration(seconds: 5)),
+            isNull,
+          );
+          expect(await provider.headers(McpOAuth.keyOf('secure', resource)), {
+            'Authorization': 'Bearer bridge-token',
+          });
+        },
+      );
+    }
+
+    for (final failure in ['registration', 'denied', 'exchange']) {
+      test(
+        'OAuth $failure does not reconnect and permits another attempt',
+        () async {
+          final upstream = await _OAuthUpstream.start();
+          addTearDown(() => upstream.server.close(force: true));
+          writeJson(p.join(cwd, '.mcp.json'), {
+            'mcpServers': {
+              'secure': {'type': 'http', 'url': '${upstream.origin}/mcp'},
+            },
+          });
+          final bridge = McpBridge.discover(environment: env, cwd: cwd);
+          addTearDown(bridge.close);
+          await bridge.handleMessage('secure', {
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/list',
+          });
+          var restored = false;
+          final failed = Completer<Object?>();
+          upstream.rejectRegistration = failure == 'registration';
+          upstream.rejectToken = failure == 'exchange';
+          if (failure == 'registration') {
+            await expectLater(
+              bridge.authenticate(
+                'secure',
+                onComplete: (error, _) {
+                  restored = error == null;
+                  failed.complete(error);
+                },
+              ),
+              throwsA(isA<HttpException>()),
+            );
+          } else {
+            final url = await bridge.authenticate(
+              'secure',
+              onComplete: (error, _) {
+                restored = error == null;
+                failed.complete(error);
+              },
+            );
+            await upstream.callback(url, denied: failure == 'denied');
+          }
+          expect(
+            await failed.future.timeout(const Duration(seconds: 5)),
+            isNotNull,
+          );
+          expect(bridge.statuses().single['error'], 'MCP sign-in failed');
+          expect(restored, isFalse);
+          expect(upstream.accepted, isEmpty);
+          expect(bridge.statuses().single['status'], 'needs-auth');
+          await pumpEventQueue();
+          upstream.rejectRegistration = false;
+          upstream.rejectToken = false;
+          final completed = Completer<void>();
+          final retry = await bridge.authenticate(
+            'secure',
+            onComplete: (error, _) {
+              expect(error, isNull);
+              completed.complete();
+            },
+          );
+          await upstream.callback(retry);
+          await completed.future.timeout(const Duration(seconds: 5));
+          expect(bridge.statuses().single['status'], 'connected');
+        },
+      );
+    }
+
+    test(
+      'OAuth attempt stays active through asynchronous consumer recovery',
+      () async {
+        final upstream = await _OAuthUpstream.start();
+        addTearDown(() => upstream.server.close(force: true));
+        writeJson(p.join(cwd, '.mcp.json'), {
+          'mcpServers': {
+            'secure': {'type': 'http', 'url': '${upstream.origin}/mcp'},
+          },
+        });
+        final bridge = McpBridge.discover(environment: env, cwd: cwd);
+        addTearDown(bridge.close);
+        await bridge.handleMessage('secure', {
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'tools/list',
+        });
+        final recovering = Completer<void>();
+        final release = Completer<void>();
+        final url = await bridge.authenticate(
+          'secure',
+          onComplete: (error, _) async {
+            expect(error, isNull);
+            recovering.complete();
+            await release.future;
+          },
+        );
+        await upstream.callback(url);
+        await recovering.future.timeout(const Duration(seconds: 5));
+        await expectLater(
+          bridge.authenticate('secure', onComplete: (_, _) {}),
+          throwsStateError,
+        );
+        release.complete();
+        await pumpEventQueue();
+        final finished = Completer<void>();
+        final retry = await bridge.authenticate(
+          'secure',
+          onComplete: (_, _) => finished.complete(),
+        );
+        await upstream.callback(retry, denied: true);
+        await finished.future.timeout(const Duration(seconds: 5));
+      },
+    );
+
+    test('disable then enable discards the old OAuth attempt without cancelling the new one', () async {
+      final upstream = await _OAuthUpstream.start();
+      addTearDown(() => upstream.server.close(force: true));
+      writeJson(p.join(cwd, '.mcp.json'), {
+        'mcpServers': {
+          'secure': {'type': 'http', 'url': '${upstream.origin}/mcp'},
+        },
+      });
+      final bridge = McpBridge.discover(environment: env, cwd: cwd);
+      addTearDown(bridge.close);
+      await bridge.handleMessage('secure', {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/list',
+      });
+      var oldCompleted = false;
+      final old = await bridge.authenticate(
+        'secure',
+        onComplete: (_, _) {
+          oldCompleted = true;
+        },
+      );
+      bridge.updateDisabled(disabledServers: {'secure'});
+      bridge.updateDisabled(disabledServers: {});
+      final completed = Completer<void>();
+      final current = await bridge.authenticate(
+        'secure',
+        onComplete: (error, _) {
+          expect(error, isNull);
+          completed.complete();
+        },
+      );
+      await upstream.callback(old, denied: true);
+      await pumpEventQueue();
+      expect(oldCompleted, isFalse);
+      await expectLater(
+        bridge.authenticate('secure', onComplete: (_, _) {}),
+        throwsStateError,
+      );
+      await upstream.callback(current);
+      await completed.future.timeout(const Duration(seconds: 5));
+      expect(bridge.statuses().single['status'], 'connected');
+    });
+
+    for (final action in ['disable', 'close']) {
+      test(
+        'OAuth completion after $action cannot restore the bridge',
+        () async {
+          final upstream = await _OAuthUpstream.start();
+          addTearDown(() => upstream.server.close(force: true));
+          writeJson(p.join(cwd, '.mcp.json'), {
+            'mcpServers': {
+              'secure': {'type': 'http', 'url': '${upstream.origin}/mcp'},
+            },
+          });
+          final bridge = McpBridge.discover(environment: env, cwd: cwd);
+          addTearDown(bridge.close);
+          await bridge.handleMessage('secure', {
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/list',
+          });
+          var restored = false;
+          final url = await bridge.authenticate(
+            'secure',
+            onComplete: (_, _) {
+              restored = true;
+            },
+          );
+          upstream.tokenGate = Completer<void>();
+          await upstream.callback(url);
+          await upstream.tokenRequested.future.timeout(
+            const Duration(seconds: 5),
+          );
+          if (action == 'close') {
+            await bridge.close();
+          } else {
+            bridge.updateDisabled(disabledServers: {'secure'});
+          }
+          final callbackSocket = await Socket.connect(
+            InternetAddress.loopbackIPv4,
+            Uri.parse(url.queryParameters['redirect_uri']!).port,
+          );
+          addTearDown(callbackSocket.destroy);
+          callbackSocket.write(
+            'GET /pending HTTP/1.1\r\nHost: localhost\r\n\r\n',
+          );
+          final callbackClosed = callbackSocket.drain<void>();
+          upstream.tokenGate!.complete();
+          await callbackClosed.timeout(const Duration(seconds: 5));
+          await pumpEventQueue();
+          expect(restored, isFalse);
+          expect(upstream.accepted, isEmpty);
+          final result = await bridge.handleMessage('secure', {
+            'jsonrpc': '2.0',
+            'id': 2,
+            'method': 'tools/list',
+          });
+          expect(
+            (result!['error'] as Map)['message'],
+            contains(action == 'close' ? 'closed' : 'disabled'),
+          );
+        },
+      );
+    }
 
     test('bridges a real Streamable HTTP MCP server end-to-end', () async {
       await HttpOverrides.runWithHttpOverrides(() async {

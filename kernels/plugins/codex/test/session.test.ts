@@ -16,7 +16,7 @@ import { redactDiagnostics, safeResolveCodexAuthConfig } from "../src/connection
 import plugin, { setCodexSessionTimingsForTest } from "../src/index.ts";
 import { DEFAULT_MODELS, readCachedModels, setModelRetryDelaysForTest } from "../src/models.ts";
 import { BAOCODE_CUSTOM_PROVIDER_ID, CodexSessionStateStore, codexClientRegistry } from "../src/shared_contracts.ts";
-import { writeFakeExecutable } from "./harness.ts";
+import { createRpcLog, writeFakeExecutable } from "./harness.ts";
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -2421,14 +2421,12 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
 
   test("gateway switch A -> B blocks sendQueuedNow steering on A and refuses thread/resume after release() or rebuild", async () => {
     const dir = mkdtempSync(join(tmpdir(), "bao-codex-gw-steer-"));
-    const logPath = join(dir, "gw-steer.jsonl");
-    writeFileSync(logPath, "");
+    const rpcLog = createRpcLog<{ baseUrl: string; pid: number; method: string; params?: Record<string, unknown> }>(dir);
     const bin = writeFakeExecutable(
       dir,
       "fake-codex-gw-steer",
-      `import { appendFileSync } from "node:fs";
+      `${rpcLog.script}
 import { createInterface } from "node:readline";
-const logPath = ${JSON.stringify(logPath)};
 const argv = process.argv.slice(2);
 const baseUrlArg = argv.find((a) => a.includes("model_providers.baocode_custom.base_url=")) ?? "";
 const baseUrl = baseUrlArg.split("=").slice(1).join("=").replace(/^"|"$/g, "");
@@ -2439,7 +2437,7 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
   const line = raw.trim();
   if (!line) continue;
   const msg = JSON.parse(line);
-  appendFileSync(logPath, JSON.stringify({ baseUrl, pid: process.pid, method: msg.method, params: msg.params }) + "\\n");
+  recordRpc({ baseUrl, pid: process.pid, method: msg.method, params: msg.params });
   if (msg.method === "initialize") {
     send({ id: msg.id, result: { userAgent: "mock" } });
   } else if (msg.method === "model/list") {
@@ -2531,12 +2529,7 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
-    const readRows = () =>
-      readFileSync(logPath, "utf8")
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((l) => JSON.parse(l) as { baseUrl: string; pid: number; method: string; params?: Record<string, unknown> });
+    const readRows = rpcLog.read;
 
     // Scenario A: Active turn on gateway A -> switch config to B -> sendQueuedNow MUST NOT steer on A!
     const holdA = session.send({ id: "t-hold-a", text: "HOLD_A" }, emit);
@@ -3073,15 +3066,14 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
 
   test("in-flight turn/start on gateway A switching to B never writes {threadA: B}; fork() records fingerprint; unknown/unregistered thread fails closed in apiKey mode", async () => {
     const dir = mkdtempSync(join(tmpdir(), "bao-codex-gw-own-"));
-    const logPath = join(dir, "gw-own.jsonl");
+    const rpcLog = createRpcLog<{ baseUrl: string; method: string; params?: Record<string, unknown> }>(dir);
     const turnStartSeenFile = join(dir, "turn-start-seen.txt");
-    writeFileSync(logPath, "");
     const bin = writeFakeExecutable(
       dir,
       "fake-codex-gw-own",
-      `import { appendFileSync, writeFileSync } from "node:fs";
+      `${rpcLog.script}
+import { writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-const logPath = ${JSON.stringify(logPath)};
 const seenFile = ${JSON.stringify(turnStartSeenFile)};
 const argv = process.argv.slice(2);
 const baseUrlArg = argv.find((a) => a.includes("model_providers.baocode_custom.base_url=")) ?? "";
@@ -3093,7 +3085,7 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
   const line = raw.trim();
   if (!line) continue;
   const msg = JSON.parse(line);
-  appendFileSync(logPath, JSON.stringify({ baseUrl, pid: process.pid, method: msg.method, params: msg.params }) + "\\n");
+  recordRpc({ baseUrl, pid: process.pid, method: msg.method, params: msg.params });
   if (msg.method === "initialize") {
     send({ id: msg.id, result: { userAgent: "mock" } });
   } else if (msg.method === "model/list") {
@@ -3189,12 +3181,7 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
-    const readRows = () =>
-      readFileSync(logPath, "utf8")
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((l) => JSON.parse(l) as { baseUrl: string; method: string; params?: Record<string, unknown> });
+    const readRows = rpcLog.read;
 
     // 1) Normal turn on A + fork on A -> fork records gateway A's fingerprint!
     await session.send({ id: "t-a1", text: "hello A" }, emit);
@@ -3412,14 +3399,12 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
 
   test("onConfigUpdated gateway switch A -> B immediately voids active requestUserInput card, blocks late answer, ends old turn cleanly, and runs next turn on B", async () => {
     const dir = mkdtempSync(join(tmpdir(), "bao-codex-gw-card-"));
-    const logPath = join(dir, "gw-card.jsonl");
-    writeFileSync(logPath, "");
+    const rpcLog = createRpcLog<{ baseUrl: string; id?: number; method?: string; result?: unknown }>(dir);
     const bin = writeFakeExecutable(
       dir,
       "fake-codex-gw-card",
-      `import { appendFileSync } from "node:fs";
+      `${rpcLog.script}
 import { createInterface } from "node:readline";
-const logPath = ${JSON.stringify(logPath)};
 const argv = process.argv.slice(2);
 const baseUrlArg = argv.find((a) => a.includes("model_providers.baocode_custom.base_url=")) ?? "";
 const baseUrl = baseUrlArg.split("=").slice(1).join("=").replace(/^"|"$/g, "");
@@ -3430,7 +3415,7 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
   const line = raw.trim();
   if (!line) continue;
   const msg = JSON.parse(line);
-  appendFileSync(logPath, JSON.stringify({ baseUrl, pid: process.pid, method: msg.method, id: msg.id, params: msg.params, result: msg.result }) + "\\n");
+  recordRpc({ baseUrl, pid: process.pid, method: msg.method, id: msg.id, params: msg.params, result: msg.result });
   if (msg.method === "initialize") {
     send({ id: msg.id, result: { userAgent: "mock" } });
   } else if (msg.method === "model/list") {
@@ -3580,11 +3565,7 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
     ).toBe(true);
 
     // Verify gateway A NEVER received "after-B"!
-    const rows = readFileSync(logPath, "utf8")
-      .trim()
-      .split("\n")
-      .filter(Boolean)
-      .map((l) => JSON.parse(l) as { baseUrl: string; id?: number; method?: string; result?: unknown });
+    const rows = rpcLog.read();
     const gwARows = rows.filter((r) => r.baseUrl === "https://gw-a.local/v1");
     expect(JSON.stringify(gwARows)).not.toContain("after-B");
     expect(rows.some((r) => r.baseUrl === "https://gw-b.local/v1" && r.method === "turn/start")).toBe(true);
@@ -3592,14 +3573,12 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
 
   test("bypass call (mcp refresh / suggestFiles) during gateway A -> B switch cleanly ends active turn once without hanging queue and runs queued turn on B", async () => {
     const dir = mkdtempSync(join(tmpdir(), "bao-codex-gw-bypass-"));
-    const logPath = join(dir, "gw-bypass.jsonl");
-    writeFileSync(logPath, "");
+    const rpcLog = createRpcLog<{ baseUrl: string; method: string }>(dir);
     const bin = writeFakeExecutable(
       dir,
       "fake-codex-gw-bypass",
-      `import { appendFileSync } from "node:fs";
+      `${rpcLog.script}
 import { createInterface } from "node:readline";
-const logPath = ${JSON.stringify(logPath)};
 const argv = process.argv.slice(2);
 const baseUrlArg = argv.find((a) => a.includes("model_providers.baocode_custom.base_url=")) ?? "";
 const baseUrl = baseUrlArg.split("=").slice(1).join("=").replace(/^"|"$/g, "");
@@ -3610,7 +3589,7 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
   const line = raw.trim();
   if (!line) continue;
   const msg = JSON.parse(line);
-  appendFileSync(logPath, JSON.stringify({ baseUrl, pid: process.pid, method: msg.method }) + "\\n");
+  recordRpc({ baseUrl, pid: process.pid, method: msg.method });
   if (msg.method === "initialize") {
     send({ id: msg.id, result: { userAgent: "mock" } });
   } else if (msg.method === "model/list") {
@@ -3696,12 +3675,7 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
-    const readRows = () =>
-      readFileSync(logPath, "utf8")
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((l) => JSON.parse(l) as { baseUrl: string; method: string });
+    const readRows = rpcLog.read;
 
     // Hold active turn on A and enqueue turn 2.
     const t1 = session.send({ id: "by-a1", text: "hold on A" }, emit);
@@ -3738,14 +3712,12 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
     const dir = mkdtempSync(join(tmpdir(), "bao-codex-cmp-hang-"));
     const codexHome = join(dir, "codex-home");
     mkdirSync(codexHome, { recursive: true });
-    const logPath = join(dir, "rpc.jsonl");
-    writeFileSync(logPath, "");
+    const rpcLog = createRpcLog<{ pid: number; method?: string; params?: Record<string, unknown> }>(dir);
     const bin = writeFakeExecutable(
       dir,
       "fake-codex-cmp-hang",
-      `import { appendFileSync } from "node:fs";
+      `${rpcLog.script}
 import { createInterface } from "node:readline";
-const logPath = ${JSON.stringify(logPath)};
 const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
 let tid = "thr-cmp";
 let turnSeq = 0;
@@ -3753,7 +3725,7 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
   const line = raw.trim();
   if (!line) continue;
   const msg = JSON.parse(line);
-  appendFileSync(logPath, JSON.stringify({ pid: process.pid, method: msg.method, id: msg.id, params: msg.params }) + "\\n");
+  recordRpc({ pid: process.pid, method: msg.method, id: msg.id, params: msg.params });
   if (msg.method === "initialize") {
     send({ id: msg.id, result: { userAgent: "mock" } });
   } else if (msg.method === "model/list") {
@@ -3829,12 +3801,7 @@ for await (const raw of createInterface({ input: process.stdin, crlfDelay: Infin
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     });
 
-    const readRows = () =>
-      readFileSync(logPath, "utf8")
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((l) => JSON.parse(l) as { pid: number; method?: string; params?: Record<string, unknown> });
+    const readRows = rpcLog.read;
 
     const t1 = session.send({ id: "cmp-hang-1", text: "/compact" }, emit);
     await until(() => readRows().some((r) => r.method === "thread/compact/start"));

@@ -12,7 +12,13 @@ import { createMcpNameMap, type McpNameMap } from "./shared_contracts.ts";
 export const MCP_STATUS_TIMEOUT_MS = 10_000;
 
 type Fields = Record<string, unknown>;
-type Server = { key: string; environmentId?: string; info: McpServer };
+type Server = {
+  key: string;
+  environmentId?: string;
+  /** Retain the identity of a registration proof through metadata-free notifications. */
+  registration?: Readonly<Pick<McpServer, "scope">>;
+  info: McpServer;
+};
 
 interface PendingOAuthLogin {
   loginId: string;
@@ -73,6 +79,8 @@ export type CodexMcpStatusConfig = Pick<CodexMcpConfig, "serverKeys"> &
 export class CodexMcpStatus {
   private readonly nameMap: McpNameMap;
   private readonly names = new Map<string, string>();
+  private readonly serverUrls: ReadonlyMap<string, string>;
+  private readonly hostBindingId = crypto.randomUUID();
   private readonly logins = new Map<string, PendingOAuthLogin>();
   private servers = new Map<string, Server>();
   private disposed = false;
@@ -89,6 +97,7 @@ export class CodexMcpStatus {
     private readonly overrides: ReadonlyMap<string, boolean> = new Map(),
     explicitNameMap?: McpNameMap,
   ) {
+    this.serverUrls = config.serverUrls ?? new Map();
     this.nameMap =
       explicitNameMap ??
       config.nameMap ??
@@ -124,11 +133,21 @@ export class CodexMcpStatus {
     const name = this.displayNameFor(key);
     const status = this.overrides.get(key) === false ? "disabled" : statusOf(row);
     const knownMapped = this.names.has(key) || this.nameMap.toDisplayName(key) !== key;
-    const scope = knownMapped
+    const injectedUrl = this.serverUrls.get(key);
+    const replaced = injectedUrl !== undefined &&
+      (typeof row.environmentId === "string" ||
+        ("httpUrl" in row && row.httpUrl !== injectedUrl));
+    const previous = this.servers.get(slotKey(key,
+      typeof row.environmentId === "string" && row.environmentId ? row.environmentId : undefined));
+    const mappedScope = knownMapped && !replaced
       ? this.ctx.sdkServers?.includes(name)
         ? "sdk"
         : "host"
       : "codex";
+    const registration = "httpUrl" in row || typeof row.environmentId === "string"
+      ? { scope: mappedScope } as const
+      : previous?.registration;
+    const scope = registration?.scope ?? mappedScope;
     const version = record(row.serverInfo) ? row.serverInfo.version : undefined;
     const envId =
       typeof row.environmentId === "string" && row.environmentId ? row.environmentId : undefined;
@@ -150,6 +169,7 @@ export class CodexMcpStatus {
     return {
       key,
       ...(envId ? { environmentId: envId } : {}),
+      ...(registration ? { registration } : {}),
       info: {
         name,
         scope,
@@ -271,13 +291,18 @@ export class CodexMcpStatus {
               : slot;
             const mergedVersion = matchedListed?.info.version ?? current.info.version;
             const mergedTools = matchedListed?.info.tools ?? current.info.tools;
+            const registration = current.registration !== before.get(slot)?.registration
+              ? current.registration
+              : matchedListed?.registration ?? current.registration;
             const mergedInfo: McpServer = {
               ...current.info,
+              scope: registration?.scope ?? matchedListed?.info.scope ?? current.info.scope,
               ...(mergedVersion !== undefined ? { version: mergedVersion } : {}),
               ...(mergedTools !== undefined ? { tools: mergedTools } : {}),
             };
             next.set(targetSlot, {
               ...current,
+              registration,
               ...(matchedListed?.environmentId ?? current.environmentId
                 ? { environmentId: matchedListed?.environmentId ?? current.environmentId }
                 : {}),
@@ -302,7 +327,10 @@ export class CodexMcpStatus {
     return this.snapshot();
   }
 
-  async action(params: McpActionParams & { environmentId?: string }) {
+  async action(params: McpActionParams & { environmentId?: string; hostBindingId?: string }) {
+    if (params.hostBindingId && (params.action !== "reconnect" || this.disposed ||
+        this.client.isClosed || params.hostBindingId !== this.hostBindingId))
+      return { bindingChanged: true };
     if (this.disposed || this.client.isClosed) return { ok: false };
     if (params.action === "refresh") {
       const servers = await this.refresh();
@@ -314,17 +342,64 @@ export class CodexMcpStatus {
     }
     // Only the session owner can relaunch with a temporary CLI override.
     if (params.action === "setEnabled") return { ok: false, servers: this.snapshot() };
-    const server = params.name ? this.findServer(params.name, params.environmentId) : undefined;
-    if (!server) return { ok: false };
-    const { key, environmentId } = server;
+    let server = params.name ? this.findServer(params.name, params.environmentId) : undefined;
+    if (!server) return params.hostBindingId ? { bindingChanged: true } : { ok: false };
     const threadId = this.threadId();
+    const staleHostBinding = () => params.hostBindingId !== undefined &&
+      (this.disposed || this.client.isClosed || threadId !== this.threadId());
+    if (params.hostBindingId && !this.serverUrls.has(server.key))
+      return { bindingChanged: true };
+    if ((params.action === "authenticate" || params.hostBindingId) && this.serverUrls.has(server.key)) {
+      // Ask the app-server to choose the same registration as a name-only action.
+      // A display name or scope does not identify an environment's registration.
+      try {
+        const page = await this.client.request<Fields>(
+          "mcpServerStatus/list",
+          {
+            serverName: server.key,
+            ...(threadId ? { threadId } : {}),
+            ...(params.environmentId ? { environmentId: params.environmentId } : {}),
+          },
+          MCP_STATUS_TIMEOUT_MS,
+        );
+        if (staleHostBinding()) return { bindingChanged: true };
+        if (this.disposed || threadId !== this.threadId() ||
+          !Array.isArray(page.data) || page.data.length !== 1 || page.nextCursor)
+          return { ok: false };
+        const row: unknown = page.data[0];
+        if (
+          !record(row) || row.name !== server.key ||
+          !("environmentId" in row) || !("httpUrl" in row)
+        ) return { ok: false };
+        server = this.decode(server.key, row);
+        const slot = slotKey(server.key, server.environmentId);
+        const current = this.servers.get(slot);
+        this.servers.set(slot, current
+          ? { ...current, registration: server.registration, info: { ...current.info, scope: server.info.scope } }
+          : server);
+        this.publish();
+        if (row.environmentId === null && row.httpUrl === this.serverUrls.get(server.key)) {
+          if (!params.hostBindingId) {
+            return { hostServer: server.info.name, hostBindingId: this.hostBindingId };
+          }
+        } else if (params.hostBindingId) {
+          return { bindingChanged: true };
+        }
+      } catch {
+        return staleHostBinding() ? { bindingChanged: true } : { ok: false };
+      }
+    }
+    const { key, environmentId } = server;
     try {
       if (params.action === "reconnect") {
         // Codex exposes only a global reload (`config/mcpServer/reload` with `params: undefined`).
         // Honestly report global reload scope, then refresh targeted alias/environment state.
         await this.client.request("config/mcpServer/reload", undefined, MCP_STATUS_TIMEOUT_MS);
+        if (this.disposed || threadId !== this.threadId()) return { bindingChanged: true };
         if (this.pending) await this.pending.promise;
+        if (this.disposed || threadId !== this.threadId()) return { bindingChanged: true };
         const servers = await this.refresh();
+        if (this.disposed || threadId !== this.threadId()) return { bindingChanged: true };
         const refreshedTarget = this.findServer(server.info.name, environmentId)?.info;
         return {
           ok: true,
@@ -364,6 +439,7 @@ export class CodexMcpStatus {
         }
       }
     } catch {
+      if (staleHostBinding()) return { bindingChanged: true };
       // Failure details can include endpoint tokens. Return only the outcome.
     }
     return { ok: false };

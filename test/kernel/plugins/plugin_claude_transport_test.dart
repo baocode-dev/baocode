@@ -27,6 +27,40 @@ import 'package:flutter/material.dart' show Icons;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+class _RealHttpOverrides extends HttpOverrides {}
+
+class _ObservedPluginProcess extends PluginProcess {
+  _ObservedPluginProcess({
+    required super.pluginId,
+    required super.pluginDir,
+    required super.entryPath,
+    required super.pluginDataDir,
+    required super.logsDir,
+    required super.channelFactory,
+  });
+
+  Future<Object?>? firstRecovery;
+
+  @override
+  Future<Object?> request(
+    String method, [
+    Object? params,
+    Duration? timeout,
+    Future<void>? cancel,
+  ]) {
+    final response = super.request(method, params, timeout, cancel);
+    if (method == 'session/mcp') {
+      if (params case {
+        'action': 'reconnect',
+        'hostBindingId': final String _,
+      }) {
+        firstRecovery ??= response;
+      }
+    }
+    return response;
+  }
+}
+
 class _FakePluginKernel
     with KernelEventSource
     implements
@@ -81,6 +115,7 @@ class _FakePluginKernel
   final List<String> selectedModes = [];
   final List<(String, String)> selectedEfforts = [];
   final List<String> renamedTo = [];
+  final List<String> authenticatedMcpServers = [];
   bool cancelled = false;
   bool disposed = false;
   String? _sessionId;
@@ -201,7 +236,10 @@ class _FakePluginKernel
   @override
   void reconnectMcpServer(String name) {}
   @override
-  Future<Uri?> authenticateMcpServer(String name) async => null;
+  Future<Uri?> authenticateMcpServer(String name) async {
+    authenticatedMcpServers.add(name);
+    return null;
+  }
 }
 
 class _FakeModelSetting implements ModelSetting {
@@ -453,6 +491,677 @@ void main() {
   });
 
   group('PluginClaudeTransport', () {
+    for (final outcome in [
+      'success',
+      'recovering',
+      'cancelled-recovery-failed',
+      'cancelled-recovery-succeeded',
+      'owner-changed-recovery',
+      'denied',
+      'exchange',
+      'registration',
+      'reload',
+      'reload-toggle',
+      'reload-toggle-failed',
+      'reload-other',
+      'reload-denied',
+      'disable',
+      'close',
+      'native',
+      'native-only',
+    ]) {
+      test(
+        outcome == 'success'
+            ? 'authorizes a host-owned HTTP MCP at its upstream issuer'
+            : 'MCP authorization handles $outcome without changing ownership',
+        () => HttpOverrides.runWithHttpOverrides(() async {
+          final temp = Directory.systemTemp.createTempSync('plg-mcp-auth-');
+          addTearDown(() => temp.deleteSync(recursive: true));
+          final issuer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          addTearDown(() => issuer.close(force: true));
+          final origin = 'http://127.0.0.1:${issuer.port}';
+          if (outcome != 'native-only') {
+            File(p.join(temp.path, '.mcp.json')).writeAsStringSync(
+              jsonEncode({
+                'mcpServers': {
+                  'secure': {'type': 'http', 'url': '$origin/mcp'},
+                },
+              }),
+            );
+          }
+          final requestedPaths = <String>[];
+          final protectedCalls = <String>[];
+          final tokenRequested = Completer<void>();
+          final tokenGate = Completer<void>();
+          Map<String, String>? tokenForm;
+          issuer.listen((request) async {
+            requestedPaths.add(request.uri.path);
+            final body = await utf8.decodeStream(request);
+            Object result;
+            switch (request.uri.path) {
+              case '/resource-discovery':
+                result = {
+                  'resource': '$origin/mcp',
+                  'authorization_servers': ['$origin/issuer'],
+                };
+              case '/.well-known/oauth-authorization-server/issuer':
+                result = {
+                  'authorization_endpoint': '$origin/issuer/authorize',
+                  'token_endpoint': '$origin/token',
+                  'registration_endpoint': '$origin/register',
+                };
+              case '/register':
+                if (outcome == 'registration') {
+                  request.response.statusCode = 400;
+                }
+                result = {'client_id': 'bridge-client'};
+              case '/token':
+                tokenForm = Uri.splitQueryString(body);
+                if (!tokenRequested.isCompleted) tokenRequested.complete();
+                await tokenGate.future;
+                if (outcome == 'exchange') request.response.statusCode = 400;
+                result = {'access_token': 'fixture-token', 'expires_in': 3600};
+              case '/mcp':
+                if (request.headers.value(HttpHeaders.authorizationHeader) !=
+                    'Bearer fixture-token') {
+                  request.response.statusCode = 401;
+                  request.response.headers.set(
+                    HttpHeaders.wwwAuthenticateHeader,
+                    'Bearer resource_metadata="$origin/resource-discovery"',
+                  );
+                  await request.response.close();
+                  return;
+                }
+                if (request.method == 'DELETE') {
+                  await request.response.close();
+                  return;
+                }
+                final message = jsonDecode(body) as Map;
+                final method = message['method'] as String;
+                protectedCalls.add(method);
+                if (!message.containsKey('id')) {
+                  request.response.statusCode = 202;
+                  await request.response.close();
+                  return;
+                }
+                result = {
+                  'jsonrpc': '2.0',
+                  'id': message['id'],
+                  'result': switch (method) {
+                    'initialize' => {
+                      'protocolVersion': '2025-06-18',
+                      'serverInfo': {'name': 'secure'},
+                      'capabilities': {'tools': <String, Object?>{}},
+                    },
+                    'tools/list' => {
+                      'tools': [
+                        {
+                          'name': 'read',
+                          'inputSchema': {'type': 'object'},
+                        },
+                      ],
+                    },
+                    'tools/call' => {
+                      'content': [
+                        {'type': 'text', 'text': 'authorized'},
+                      ],
+                    },
+                    _ => <String, Object?>{},
+                  },
+                };
+              default:
+                request.response.statusCode = 404;
+                result = <String, Object?>{};
+            }
+            request.response.headers.contentType = ContentType.json;
+            request.response.write(jsonEncode(result));
+            await request.response.close();
+          });
+          final client = HttpClient();
+          addTearDown(() => client.close(force: true));
+          Map? endpoint;
+          var sequence = 0;
+          Future<Map> mcp(String method) async {
+            final request = await client.postUrl(
+              Uri.parse(endpoint!['url'] as String),
+            );
+            (endpoint!['headers'] as Map).forEach(
+              (key, value) => request.headers.set(key as String, value),
+            );
+            request.headers.contentType = ContentType.json;
+            request.write(
+              jsonEncode({
+                'jsonrpc': '2.0',
+                'id': ++sequence,
+                'method': method,
+                if (method == 'tools/call')
+                  'params': {'name': 'read', 'arguments': <String, Object?>{}},
+              }),
+            );
+            return jsonDecode(await utf8.decodeStream(await request.close()))
+                as Map;
+          }
+
+          final native = outcome.startsWith('native');
+          final actions = <String>[];
+          final consumerRestored = Completer<void>();
+          final recovering = Completer<void>();
+          final recoveryGate = Completer<void>();
+          var sessionCreates = 0;
+          var reconnectCalls = 0;
+          var consumerTools = <String>[];
+          var rejectReload = outcome.startsWith('reload');
+          Map<String, Object?> status() => {
+            'name': 'secure',
+            'scope': native ? 'codex' : 'host',
+            'status': consumerTools.isEmpty ? 'needsAuth' : 'connected',
+            'tools': [
+              for (final name in consumerTools) {'name': name},
+            ],
+          };
+          final process = _ObservedPluginProcess(
+            pluginId: 'codex',
+            pluginDir: temp.path,
+            entryPath: 'index.ts',
+            pluginDataDir: p.join(temp.path, 'data'),
+            logsDir: p.join(temp.path, 'logs'),
+            channelFactory: (_) async => _InMemChannel((ch, message) async {
+              final id = message['id'];
+              if (id == null) return;
+              final params = message['params'] as Map?;
+              switch (message['method']) {
+                case 'initialize':
+                  ch.sendResult(id, {
+                    'protocolVersion': 2,
+                    'capabilities': ['mcp', 'mcpServers'],
+                  });
+                case 'session/create':
+                  sessionCreates++;
+                  endpoint = (params?['mcpServers'] as List?)
+                      ?.cast<Map>()
+                      .where((e) => e['name'] == 'secure')
+                      .firstOrNull;
+                  if (!native) {
+                    final initial = await mcp('tools/list');
+                    expect(initial['error'], isNotNull);
+                  }
+                  ch.sendResult(id, {
+                    'sessionId': 'same-chat',
+                    'state': {
+                      'mcpServers': [status()],
+                    },
+                  });
+                case 'session/mcp':
+                  final action = params!['action'] as String;
+                  actions.add(action);
+                  if (action == 'authenticate') {
+                    ch.sendResult(
+                      id,
+                      native
+                          ? {
+                              'ok': true,
+                              'url': 'https://native.example/authorize',
+                              'result': {
+                                'url': 'https://native.example/authorize',
+                              },
+                            }
+                          : {
+                              'ok': true,
+                              'url': null,
+                              'result': {
+                                'hostServer': 'secure',
+                                'hostBindingId': 'host-binding',
+                              },
+                            },
+                    );
+                  } else if (action == 'setEnabled') {
+                    expect(params['name'], 'other-native');
+                    expect(params['enabled'], false);
+                    if (outcome == 'reload-toggle-failed') {
+                      ch.sendResult(id, {
+                        'ok': true,
+                        'result': {'ok': false},
+                      });
+                      return;
+                    }
+                    final list = await mcp('tools/list');
+                    consumerTools = [
+                      for (final tool
+                          in (list['result'] as Map)['tools'] as List)
+                        (tool as Map)['name'] as String,
+                    ];
+                    final call = await mcp('tools/call');
+                    expect((call['result'] as Map)['content'], [
+                      containsPair('text', 'authorized'),
+                    ]);
+                    ch.sendResult(id, {
+                      'ok': true,
+                      'servers': [status()],
+                      'result': {'ok': true},
+                    });
+                  } else if (action == 'reconnect') {
+                    final reconnectNumber = ++reconnectCalls;
+                    if (params.containsKey('hostBindingId')) {
+                      expect(params['hostBindingId'], 'host-binding');
+                    }
+                    if (outcome == 'owner-changed-recovery') {
+                      recovering.complete();
+                      await recoveryGate.future;
+                      ch.sendResult(id, {
+                        'ok': true,
+                        'result': {'bindingChanged': true},
+                      });
+                      return;
+                    }
+                    if (outcome == 'recovering' ||
+                        (outcome.startsWith('cancelled-') &&
+                            reconnectNumber == 1)) {
+                      recovering.complete();
+                      await recoveryGate.future;
+                    }
+                    if (outcome.startsWith('cancelled-')) {
+                      if (reconnectNumber == 1) {
+                        ch.sendResult(id, {
+                          'ok': true,
+                          'result': {
+                            'ok': outcome.endsWith('succeeded'),
+                            if (outcome.endsWith('succeeded')) ...{
+                              'scope': 'all',
+                              'reloadedAll': true,
+                            },
+                          },
+                        });
+                        return;
+                      }
+                      if (outcome.endsWith('succeeded')) {
+                        ch.sendResult(id, {
+                          'ok': true,
+                          'result': {'ok': false},
+                        });
+                        return;
+                      }
+                    }
+                    if (rejectReload) {
+                      rejectReload = false;
+                      ch.sendResult(id, {
+                        'ok': true,
+                        'result': {'ok': false},
+                      });
+                      return;
+                    }
+                    final list = await mcp('tools/list');
+                    consumerTools = [
+                      for (final tool
+                          in (list['result'] as Map)['tools'] as List)
+                        (tool as Map)['name'] as String,
+                    ];
+                    final call = await mcp('tools/call');
+                    expect((call['result'] as Map)['content'], [
+                      containsPair('text', 'authorized'),
+                    ]);
+                    consumerRestored.complete();
+                    ch.sendResult(id, {
+                      'ok': true,
+                      'servers': [status()],
+                      'result': {
+                        'ok': true,
+                        'scope': 'all',
+                        'reloadedAll': true,
+                      },
+                    });
+                  } else {
+                    ch.sendResult(id, {
+                      'ok': true,
+                      'servers': [status()],
+                    });
+                  }
+                default:
+                  ch.sendResult(id, <String, Object?>{});
+              }
+            }),
+          );
+          addTearDown(process.stop);
+          final transport = await PluginClaudeTransport.start(
+            ClaudeLaunch(cwd: temp.path, pluginId: 'codex'),
+            pluginId: 'codex',
+            label: 'Codex',
+            store: SessionStore(
+              sessionId: 'mcp-auth',
+              cwd: temp.path,
+              file: p.join(temp.path, 'session.jsonl'),
+            ),
+            environment: {
+              'HOME': temp.path,
+              'CLAUDE_CONFIG_DIR': p.join(temp.path, '.claude'),
+            },
+            createKernel: (ctx) => PluginKernel(
+              descriptor: KernelDescriptor(
+                id: 'codex',
+                label: 'Codex',
+                icon: Icons.terminal,
+                description: 'fixture',
+                create: (_) => throw UnimplementedError(),
+              ),
+              context: ctx,
+              process: process,
+              initialCapabilities: const {
+                KernelCapability.mcp,
+                KernelCapability.mcpServers,
+              },
+            ),
+          );
+          addTearDown(transport.close);
+          final statusEvents = <Map<String, Object?>>[];
+          final statusSub = transport.messages
+              .where(
+                (message) =>
+                    message['type'] == 'system' &&
+                    message['subtype'] == 'mcp_status',
+              )
+              .listen(statusEvents.add);
+          addTearDown(statusSub.cancel);
+          var controlId = 0;
+          Future<Map> control(
+            String subtype, [
+            Map<String, Object?> fields = const {},
+          ]) async {
+            final id = 'auth-${controlId++}';
+            final response = transport.messages.firstWhere(
+              (message) => (message['response'] as Map?)?['request_id'] == id,
+            );
+            transport.write({
+              'type': 'control_request',
+              'request_id': id,
+              'request': {'subtype': subtype, ...fields},
+            });
+            return (await response.timeout(
+                  const Duration(seconds: 5),
+                ))['response']
+                as Map;
+          }
+
+          await control('initialize');
+          final startupCompletion = outcome == 'registration'
+              ? transport.messages.firstWhere(
+                  (message) =>
+                      message['type'] == 'system' &&
+                      message['subtype'] == 'mcp_status',
+                )
+              : null;
+          final reply = await control('mcp_authenticate', {
+            'serverName': 'secure',
+          });
+          if (startupCompletion != null) {
+            expect(reply['subtype'], 'error');
+            final state = await startupCompletion.timeout(
+              const Duration(seconds: 5),
+            );
+            final server = (state['mcpServers'] as List).cast<Map>().single;
+            expect(server['status'], 'needs-auth');
+            expect(server['error'], 'MCP sign-in failed');
+            expect(actions.where((a) => a == 'reconnect'), isEmpty);
+            return;
+          }
+          expect(reply['subtype'], 'success');
+          final url = Uri.parse(
+            (reply['response'] as Map)['authUrl'] as String,
+          );
+          if (native) {
+            expect(url.toString(), 'https://native.example/authorize');
+            expect(requestedPaths, isEmpty);
+            expect(actions, ['authenticate']);
+            return;
+          }
+          expect(url.origin, origin);
+          expect(url.path, '/issuer/authorize');
+          expect(url.queryParameters['resource'], '$origin/mcp');
+          expect(requestedPaths, contains('/resource-discovery'));
+          expect(requestedPaths, contains('/register'));
+          if (outcome == 'success') {
+            final duplicate = await control('mcp_authenticate', {
+              'serverName': 'secure',
+            });
+            expect(duplicate['subtype'], 'error');
+          }
+          final completion =
+              outcome == 'disable' ||
+                  outcome == 'close' ||
+                  outcome == 'owner-changed-recovery'
+              ? null
+              : transport.messages.firstWhere(
+                  (message) =>
+                      message['type'] == 'system' &&
+                      message['subtype'] == 'mcp_status',
+                );
+          final callback = Uri.parse(url.queryParameters['redirect_uri']!)
+              .replace(
+                queryParameters: {
+                  if (outcome == 'denied')
+                    'error': 'access_denied'
+                  else
+                    'code': 'good-code',
+                  'state': url.queryParameters['state'],
+                },
+              );
+          await (await (await client.getUrl(callback)).close()).drain<void>();
+          if (outcome != 'denied') {
+            await tokenRequested.future.timeout(const Duration(seconds: 5));
+          }
+          Future<void>? callbackClosed;
+          if (outcome == 'close' || outcome == 'disable') {
+            final redirect = Uri.parse(url.queryParameters['redirect_uri']!);
+            final socket = await Socket.connect(redirect.host, redirect.port);
+            addTearDown(socket.destroy);
+            callbackClosed = socket.drain<void>().catchError((Object _) {});
+            socket.write(
+              'GET /completion-barrier HTTP/1.1\r\nHost: localhost\r\n\r\n',
+            );
+          }
+          if (outcome == 'close') {
+            transport.close();
+          } else if (outcome == 'disable') {
+            await control('apply_flag_settings', {
+              'settings': {
+                'claudeCode.disabledMcpServers': ['secure'],
+              },
+            });
+          }
+          tokenGate.complete();
+          if (outcome == 'owner-changed-recovery') {
+            await recovering.future.timeout(const Duration(seconds: 5));
+            final toggled = await control('mcp_toggle', {
+              'serverName': 'other-native',
+              'enabled': false,
+            });
+            expect(toggled['subtype'], 'success');
+            expect(consumerTools, ['read']);
+            final before = (await control('mcp_status'))['response'] as Map;
+            expect(
+              (before['mcpServers'] as List).cast<Map>().single['status'],
+              'connected',
+            );
+            final count = statusEvents.length;
+            recoveryGate.complete();
+            await process.firstRecovery!.timeout(const Duration(seconds: 5));
+            await Future<void>(() {});
+            expect(statusEvents, hasLength(count));
+            final after = (await control('mcp_status'))['response'] as Map;
+            final current = (after['mcpServers'] as List).cast<Map>().single;
+            expect(current['status'], 'connected');
+            expect(current['error'], isNull);
+            return;
+          }
+          if (outcome.startsWith('cancelled-')) {
+            await recovering.future.timeout(const Duration(seconds: 5));
+            await control('apply_flag_settings', {
+              'settings': {
+                'claudeCode.disabledMcpServers': ['secure'],
+              },
+            });
+            await control('apply_flag_settings', {
+              'settings': {'claudeCode.disabledMcpServers': <String>[]},
+            });
+            final retry = await control('mcp_authenticate', {
+              'serverName': 'secure',
+            });
+            expect(retry['subtype'], 'success');
+            final retryUrl = Uri.parse(
+              (retry['response'] as Map)['authUrl'] as String,
+            );
+            final callback =
+                Uri.parse(retryUrl.queryParameters['redirect_uri']!).replace(
+                  queryParameters: {
+                    'code': 'good-code',
+                    'state': retryUrl.queryParameters['state']!,
+                  },
+                );
+            await (await (await client.getUrl(callback)).close()).drain<void>();
+            final current =
+                (await completion!.timeout(
+                      const Duration(seconds: 5),
+                    ))['mcpServers']
+                    as List;
+            final currentServer = current.cast<Map>().single;
+            expect(
+              currentServer['status'],
+              outcome.endsWith('failed') ? 'connected' : 'failed',
+            );
+            if (outcome.endsWith('succeeded')) {
+              expect(currentServer['error'], 'MCP tool rediscovery failed');
+            }
+            final count = statusEvents.length;
+            recoveryGate.complete();
+            await process.firstRecovery!.timeout(const Duration(seconds: 5));
+            // The cancelled continuation only checks its attempt after this
+            // response. Drain that microtask chain before checking for events.
+            await Future<void>(() {});
+            expect(statusEvents, hasLength(count));
+            final refreshed = (await control('mcp_status'))['response'] as Map;
+            final currentState = (refreshed['mcpServers'] as List)
+                .cast<Map>()
+                .single;
+            expect(currentState['status'], currentServer['status']);
+            expect(currentState['error'], currentServer['error']);
+            return;
+          }
+          if (outcome == 'recovering') {
+            await recovering.future.timeout(const Duration(seconds: 5));
+            final duplicate = await control('mcp_authenticate', {
+              'serverName': 'secure',
+            });
+            expect(duplicate['subtype'], 'error');
+            recoveryGate.complete();
+          }
+          if (outcome == 'close' || outcome == 'disable') {
+            // The callback closes after consuming the token response and before
+            // notifying the bridge. Its closed socket is the terminal signal.
+            await callbackClosed!.timeout(const Duration(seconds: 5));
+            await Future<void>(() {});
+            expect(actions.where((a) => a == 'reconnect'), isEmpty);
+            expect(protectedCalls, isEmpty);
+            return;
+          }
+          final finalState = await completion!.timeout(
+            const Duration(seconds: 5),
+          );
+          final server = (finalState['mcpServers'] as List).cast<Map>().single;
+          if (outcome == 'success' || outcome == 'recovering') {
+            await consumerRestored.future.timeout(const Duration(seconds: 5));
+            expect(server['status'], 'connected');
+            expect(consumerTools, ['read']);
+            expect(
+              protectedCalls,
+              containsAll(['initialize', 'tools/list', 'tools/call']),
+            );
+            expect(tokenForm!['resource'], '$origin/mcp');
+            expect(tokenForm!['code_verifier'], isNotEmpty);
+            expect(sessionCreates, 1);
+          } else if (outcome.startsWith('reload')) {
+            expect(server['status'], 'failed');
+            expect(server['error'], 'MCP tool rediscovery failed');
+            expect(consumerTools, isEmpty);
+            expect(protectedCalls, contains('initialize'));
+            if (outcome.startsWith('reload-toggle') ||
+                outcome == 'reload-other') {
+              final failedToggle = outcome == 'reload-toggle-failed';
+              final reply = outcome == 'reload-other'
+                  ? await control('mcp_reconnect', {
+                      'serverName': 'other-native',
+                    })
+                  : await control('mcp_toggle', {
+                      'serverName': 'other-native',
+                      'enabled': false,
+                    });
+              expect(reply['subtype'], failedToggle ? 'error' : 'success');
+              final refreshed =
+                  (await control('mcp_status'))['response'] as Map;
+              final current = (refreshed['mcpServers'] as List)
+                  .cast<Map>()
+                  .single;
+              expect(current['status'], failedToggle ? 'failed' : 'connected');
+              expect(
+                current['error'],
+                failedToggle ? 'MCP tool rediscovery failed' : isNull,
+              );
+              expect(consumerTools, failedToggle ? isEmpty : ['read']);
+              return;
+            }
+            if (outcome == 'reload-denied') {
+              final retry = await control('mcp_authenticate', {
+                'serverName': 'secure',
+              });
+              expect(retry['subtype'], 'success');
+              final retryUrl = Uri.parse(
+                (retry['response'] as Map)['authUrl'] as String,
+              );
+              final denied = transport.messages.firstWhere(
+                (message) =>
+                    message['type'] == 'system' &&
+                    message['subtype'] == 'mcp_status',
+              );
+              final callback =
+                  Uri.parse(retryUrl.queryParameters['redirect_uri']!).replace(
+                    queryParameters: {
+                      'error': 'access_denied',
+                      'state': retryUrl.queryParameters['state']!,
+                    },
+                  );
+              await (await (await client.getUrl(
+                callback,
+              )).close()).drain<void>();
+              final deniedState = await denied.timeout(
+                const Duration(seconds: 5),
+              );
+              final failed = (deniedState['mcpServers'] as List)
+                  .cast<Map>()
+                  .single;
+              expect(failed['status'], 'needs-auth');
+              expect(failed['error'], 'MCP sign-in failed');
+              expect(actions.where((a) => a == 'reconnect'), hasLength(1));
+              return;
+            }
+            expect(
+              (await control('mcp_reconnect', {
+                'serverName': 'secure',
+              }))['subtype'],
+              'success',
+            );
+            final refreshed = (await control('mcp_status'))['response'] as Map;
+            final recovered = (refreshed['mcpServers'] as List)
+                .cast<Map>()
+                .single;
+            expect(recovered['error'], isNull);
+            expect(recovered['status'], 'connected');
+          } else {
+            expect(server['status'], 'needs-auth');
+            expect(server['error'], 'MCP sign-in failed');
+            expect(actions.where((a) => a == 'reconnect'), isEmpty);
+            expect(protectedCalls, isEmpty);
+          }
+        }, _RealHttpOverrides()),
+      );
+    }
+
     test('streams exact event sequence without duplicate ClaudeTranslator items, omits thinking from SessionStore, and writes sync marker', () async {
       final temp = Directory.systemTemp.createTempSync('plg-transport-');
       addTearDown(() => temp.deleteSync(recursive: true));

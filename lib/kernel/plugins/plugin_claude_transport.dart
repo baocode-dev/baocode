@@ -699,6 +699,7 @@ class PluginClaudeTransport
   Future<McpHttpServer?>? _openingMcpServer;
   HostMcpSessionLease? _mcpHubLease;
   McpBridge? _mcpBridge;
+  final Map<String, String> _mcpRecoveryErrors = {};
   Future<void>? _openingLocalMcp;
   bool _localMcpLoaded = false;
   Map<String, Object?> _flagSettings;
@@ -1146,6 +1147,7 @@ class PluginClaudeTransport
     String action, {
     String? name,
     bool? enabled,
+    String? hostBindingId,
   }) async {
     if (!await plugin.ensureCreated() ||
         _closed ||
@@ -1162,6 +1164,7 @@ class PluginClaudeTransport
       'action': action,
       'name': ?name,
       'enabled': ?enabled,
+      'hostBindingId': ?hostBindingId,
     }, timeout);
     if (_closed || !identical(plugin, _plugin)) {
       throw StateError('MCP session unavailable');
@@ -1169,6 +1172,15 @@ class PluginClaudeTransport
     // The host wraps the plugin's own result in a successful RPC response.
     if (reply case {'ok': false} || {'result': {'ok': false}}) {
       throw StateError('MCP operation failed');
+    }
+    if (pluginId == 'codex' && hostBindingId == null && reply is Map) {
+      final result = reply['result'];
+      if (result is Map &&
+          result['ok'] == true &&
+          (action == 'setEnabled' || result['reloadedAll'] == true)) {
+        // Codex restarts the consumer for toggles and only supports full reload.
+        _mcpRecoveryErrors.clear();
+      }
     }
     return reply;
   }
@@ -1257,8 +1269,38 @@ class PluginClaudeTransport
           name: name,
         );
         if (authenticate) {
-          if (reply case {'url': final String raw} || final String raw) {
-            url = Uri.parse(raw);
+          final result = reply is Map && reply.containsKey('result')
+              ? reply['result']
+              : reply;
+          if (result
+              case {
+                'hostServer': final String hostName,
+                'hostBindingId': final String hostBindingId,
+              }
+              when pluginId == 'codex') {
+            await _ensureLocalMcp();
+            final bridge = _mcpBridge;
+            if (_closed) return;
+            if (hostName != name ||
+                bridge == null ||
+                !bridge.serverNames.contains(name)) {
+              throw StateError('MCP server unavailable');
+            }
+            url = await bridge.authenticate(
+              name,
+              onComplete: (error, isCurrent) => _completeMcpAuthentication(
+                plugin,
+                bridge,
+                name,
+                hostBindingId,
+                isCurrent,
+                error,
+              ),
+            );
+          } else {
+            if (reply case {'url': final String raw} || final String raw) {
+              url = Uri.parse(raw);
+            }
           }
         }
       } else if (authenticate) {
@@ -1283,6 +1325,7 @@ class PluginClaudeTransport
         _respond(id, {if (url != null) 'authUrl': url.toString()});
         return;
       }
+      _mcpRecoveryErrors.remove(name);
       _respond(id);
     } on Object {
       if (hubReconnected && !_closed) {
@@ -1292,6 +1335,58 @@ class PluginClaudeTransport
       // OAuth and transport errors may contain sensitive URLs.
       if (!_closed) _refuse(id, 'MCP operation failed');
     }
+  }
+
+  Future<void> _completeMcpAuthentication(
+    PluginKernel plugin,
+    McpBridge bridge,
+    String name,
+    String hostBindingId,
+    bool Function() isCurrent,
+    Object? error,
+  ) async {
+    bool active() =>
+        isCurrent() &&
+        !_closed &&
+        identical(plugin, _plugin) &&
+        identical(bridge, _mcpBridge) &&
+        !bridge.isServerDisabled(name);
+    if (!active()) return;
+    if (error == null) {
+      try {
+        final reply = await _requestMcp(
+          plugin,
+          'reconnect',
+          name: name,
+          hostBindingId: hostBindingId,
+        );
+        if (!active()) return;
+        if (reply
+            case {'bindingChanged': true} ||
+                {'result': {'bindingChanged': true}}) {
+          return;
+        }
+        if (reply case {'result': {'ok': true, 'reloadedAll': true}}) {
+          _mcpRecoveryErrors.clear();
+        } else {
+          _mcpRecoveryErrors.remove(name);
+        }
+      } on Object {
+        if (!active()) return;
+        _mcpRecoveryErrors[name] = 'MCP tool rediscovery failed';
+      }
+    }
+    final pluginServers = await _serializedMcpServers();
+    if (!active()) return;
+    final bridged = await _bridgedMcpStatuses();
+    if (!active()) return;
+    _emit({
+      'type': 'system',
+      'subtype': 'mcp_status',
+      'mcpServers': _filterInternalMcpStatuses(
+        _mergeMcpStatuses(pluginServers, bridged, hubUrls: _activeHubUrls()),
+      ),
+    });
   }
 
   Future<Map<String, Object?>> _rewind(Map<String, Object?> request) async {
@@ -1812,6 +1907,7 @@ class PluginClaudeTransport
   }
 
   void _disposePlugin({bool deferDispose = false}) {
+    _mcpRecoveryErrors.clear();
     _clearBackgroundCommands();
     unawaited(_pluginSub?.cancel());
     _pluginSub = null;
@@ -3669,6 +3765,9 @@ class PluginClaudeTransport
         disabledTools: _disabledTools,
         deniedRules: _deniedRules,
       );
+      _mcpRecoveryErrors.removeWhere(
+        (name, _) => _mcpBridge?.isServerDisabled(name) ?? true,
+      );
       if (_mcpHubLease case final lease?) {
         await lease
             .updateFilters(
@@ -3848,7 +3947,7 @@ class PluginClaudeTransport
     return out;
   }
 
-  static List<Map<String, Object?>> _mergeMcpStatuses(
+  List<Map<String, Object?>> _mergeMcpStatuses(
     Object? pluginRaw,
     List<Map<String, Object?>> bridged, {
     Iterable<String> hubUrls = const [],
@@ -3886,6 +3985,7 @@ class PluginClaudeTransport
         continue;
       }
       final existing = out[existingIndex];
+      if (pluginId == 'codex' && existing['scope'] == 'codex') continue;
       final hostStatus = entry['status'];
       final pluginStatus = existing['status'];
       final merged = Map<String, Object?>.of(existing);
@@ -3916,6 +4016,11 @@ class PluginClaudeTransport
       }
       if (entry['config'] != null) {
         merged['config'] = entry['config'];
+      }
+      if (_mcpRecoveryErrors[name] case final error?
+          when hostStatus == 'connected') {
+        merged['status'] = 'failed';
+        merged['error'] = error;
       }
       if (merged['error'] case final String err) {
         merged['error'] = _redactHubError(err, hubUrls);
