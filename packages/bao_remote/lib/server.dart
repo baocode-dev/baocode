@@ -3,6 +3,7 @@ library;
 
 export 'protocol.dart';
 export 'src/claude/claude_settings_file.dart';
+export 'src/platform/oom_score.dart' show resetInheritedNegativeOomScoreAdj;
 export 'src/server/bash_exe.dart' show ServerBashExe, verifyAndUnpackBashGz;
 export 'src/server/remote_lsp_registry.dart';
 export 'src/server/remote_server.dart';

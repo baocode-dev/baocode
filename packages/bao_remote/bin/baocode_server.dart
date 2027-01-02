@@ -36,6 +36,7 @@ bool _isVmScript(String path) =>
     path.endsWith('.snapshot');
 
 Future<void> main(List<String> arguments) async {
+  final resetOomAdjFrom = resetInheritedNegativeOomScoreAdj();
   // `agent <claude's arguments>`: BaoCode's own core, run here as the CLI
   // would be (see ServerClaude.startBuiltin).
   if (arguments.firstOrNull == ServerClaude.agentCommand) {
@@ -110,6 +111,10 @@ Future<void> main(List<String> arguments) async {
         } on Object {
           // Gone with its file.
         }
+      }
+
+      if (resetOomAdjFrom != null) {
+        say('reset inherited oom_score_adj $resetOomAdjFrom -> 0');
       }
 
       var hadUncaught = false;
