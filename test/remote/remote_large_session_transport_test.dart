@@ -1184,5 +1184,96 @@ void main() {
       ]);
       expect(freshChain.last['parentUuid'], 'loc-0');
     });
+
+    test(
+      'storeNote drain settles without spinning on sync failure or close',
+      () async {
+        final temp = Directory.systemTemp.createTempSync(
+          'bao_store_note_drain_',
+        );
+        addTearDown(() {
+          if (temp.existsSync()) temp.deleteSync(recursive: true);
+        });
+        final cwd = p.join(temp.path, 'proj');
+        Directory(cwd).createSync(recursive: true);
+        final env = {
+          'HOME': temp.path,
+          'CLAUDE_CONFIG_DIR': p.join(temp.path, '.claude'),
+        };
+        final proc = makeProcess((ch, msg) {
+          final id = msg['id'];
+          if (id != null && msg['method'] != null) {
+            ch.sendResult(id, const <String, Object?>{});
+          }
+        });
+        addTearDown(proc.stop);
+
+        final transport = await PluginClaudeTransport.start(
+          ClaudeLaunch(cwd: cwd, persist: false),
+          pluginId: 'antigravity',
+          label: 'Antigravity',
+          protocolMode: 'claude-stream',
+          environment: env,
+          brief: const ForeignBrief(),
+          mcpServersLoader: () async => const [],
+          createKernel: (ctx) => makeKernel(ctx, proc),
+        );
+        addTearDown(() async {
+          transport.close();
+          await transport.exited;
+        });
+
+        // 1. A synchronously throwing op must not leave a completed Future
+        // stored in `_pendingStoreNoteOp` and spin `_drainPendingStoreNotes`.
+        transport.enqueueStoreNoteOpForTest(
+          () => throw StateError('sync storeNote boom'),
+        );
+        await transport.drainPendingStoreNotesForTest().timeout(
+          const Duration(seconds: 2),
+        );
+        expect(transport.lastStoreNoteError, contains('sync storeNote boom'));
+
+        // 2. Subsequent async ops still serialize cleanly in FIFO order.
+        final order = <int>[];
+        final firstGate = Completer<void>();
+        transport.enqueueStoreNoteOpForTest(() async {
+          order.add(1);
+          await firstGate.future;
+          order.add(2);
+        });
+        transport.enqueueStoreNoteOpForTest(() async {
+          order.add(3);
+        });
+        final drainAll = transport.drainPendingStoreNotesForTest();
+        await Future<void>.delayed(Duration.zero);
+        expect(order, [1]);
+        firstGate.complete();
+        await drainAll.timeout(const Duration(seconds: 2));
+        expect(order, [1, 2, 3]);
+
+        // 3. Closing mid-drain clears queued ops and settles pending waiters;
+        // enqueueing after close is a no-op.
+        final closeGate = Completer<void>();
+        var ranAfterClose = false;
+        transport.enqueueStoreNoteOpForTest(() => closeGate.future);
+        transport.enqueueStoreNoteOpForTest(() async {
+          ranAfterClose = true;
+        });
+        final drainOnClose = transport.drainPendingStoreNotesForTest();
+        await Future<void>.delayed(Duration.zero);
+        transport.close();
+        closeGate.complete();
+        await drainOnClose.timeout(const Duration(seconds: 2));
+        expect(ranAfterClose, isFalse);
+
+        transport.enqueueStoreNoteOpForTest(() async {
+          ranAfterClose = true;
+        });
+        await transport.drainPendingStoreNotesForTest().timeout(
+          const Duration(seconds: 2),
+        );
+        expect(ranAfterClose, isFalse);
+      },
+    );
   });
 }
