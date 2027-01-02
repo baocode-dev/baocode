@@ -27,13 +27,8 @@ import 'claude_settings_file.dart';
 import 'local_claude_io.dart';
 
 /// Claude Code as a child process, over its stdin and stdout.
-class ProcessTransport
-    implements ClaudeCodeTransport, ReportsPendingSessionId {
-  ProcessTransport._(
-    this._process, {
-    this.executable,
-    this.pendingSessionId,
-  }) {
+class ProcessTransport implements ClaudeCodeTransport, ReportsPendingSessionId {
+  ProcessTransport._(this._process, {this.executable, this.pendingSessionId}) {
     _live.add(this);
     if (_process is! IsolateProcess) {
       _childJob = WindowsChildJob.attach(_process.pid);
@@ -166,7 +161,6 @@ class ProcessTransport
   /// Pre-allocates a valid UUID for a brand-new local Claude Code CLI session
   /// when BaoCode's built-in scheduler is running so `--session-id` and
   /// `BAOCODE_SESSION_ID` are bound identically from Turn 1.
-  @visibleForTesting
   static ({ClaudeLaunch launch, String? sessionId}) prepareScheduleLaunch(
     ClaudeLaunch launch, {
     bool? schedulerAvailable,

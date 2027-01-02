@@ -158,6 +158,7 @@ class McpPool {
   /// fingerprint.
   static const _volatileEnvKeys = {
     'baocode_session_id',
+    'claude_code_session_id',
     'baocode_schedule_url',
     'baocode_schedule_token',
     'shlvl',
@@ -1618,6 +1619,7 @@ class McpPool {
     bool matches(Object? value) {
       if (value is String) {
         return value.contains(r'${BAOCODE_SESSION_ID') ||
+            value.contains(r'${CLAUDE_CODE_SESSION_ID') ||
             value.contains(r'${BAOCODE_SCHEDULE_') ||
             value.contains(r'${BAOCODE_SCHEDULER_');
       }
