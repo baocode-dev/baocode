@@ -1294,6 +1294,10 @@ abstract final class SessionTools {
                       final model? => ' | $model',
                       null => '',
                     }}'
+                    '${switch (thread.isOpen ? thread.session.queued.where((e) => e.$2.held).length : 0) {
+                      > 0 && final held => ' | $held held (not auto-sent)',
+                      _ => '',
+                    }}'
                     '${yours.contains(thread) ? ' | yours' : ''}'
                     '${inOrchestration && !isSameOrchestrationThread(call.sessionId, thread) ? ' | external (read-only)' : ''}',
           ];
@@ -1360,6 +1364,9 @@ abstract final class SessionTools {
               'Goal (${goal.state.name}): ${goal.condition}',
             if (_waitsFor(session) case final asked?)
               '$asked Only the user can answer it.',
+            if (BotTools.heldQueueNote(session) case final held
+                when held.isNotEmpty)
+              held,
             for (final (_, message) in session.queued)
               message.held
                   ? 'Held (not auto-sent): ${message.text.trim()}'
@@ -3404,7 +3411,8 @@ abstract final class SessionTools {
       final reply? => '\nIts reply:\n\n${_clip(reply, _whole)}',
       null => '\nIt said nothing since it was last written to.',
     };
-    return switch (_stateOf(thread)) {
+    final state = _stateOf(thread);
+    final standing = switch (state) {
       _State.sent || _State.running => '$name is still working.',
       _State.waiting =>
         '$name waits on the user. ${_waitsFor(session) ?? ''} Only they '
@@ -3420,6 +3428,11 @@ abstract final class SessionTools {
       }(),
       _State.done => '$name is done.${reply()}',
     };
+    final held = state == _State.running || state == _State.sent
+        ? ''
+        : BotTools.heldQueueNote(session);
+    if (held.isEmpty) return standing;
+    return standing.contains('\n') ? '$standing\n\n$held' : '$standing $held';
   }
 
   /// [thread]'s report back, once it stopped: [text] as the user reads it
@@ -3436,7 +3449,8 @@ abstract final class SessionTools {
       final reply? => _clip(reply, _whole),
       null => null,
     };
-    return switch (_stateOf(thread)) {
+    final state = _stateOf(thread);
+    final report = switch (state) {
       _State.waiting => (
         text: _asked(session) ?? thread.title,
         note:
@@ -3464,6 +3478,11 @@ abstract final class SessionTools {
             : '$name is done: the message is its whole reply.',
       ),
     };
+    final held = state == _State.running || state == _State.sent
+        ? ''
+        : BotTools.heldQueueNote(session);
+    if (held.isEmpty) return report;
+    return (text: report.text, note: '${report.note} $held');
   }
 
   /// What [session] asks the user, as they would read it: its questions
