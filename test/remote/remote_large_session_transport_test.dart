@@ -1184,5 +1184,175 @@ void main() {
       ]);
       expect(freshChain.last['parentUuid'], 'loc-0');
     });
+
+    test('tail-hydrated >16 MiB local transcript recovers pre-tail custom-title and ai-title into extras without rewriting disk', () async {
+      Future<({Map<String, Object?> initRes, int beforeLen, int afterLen})>
+      runTailCase({
+        required String sid,
+        required Map<String, Object?> firstLine,
+        Map<String, Object?>? tailNote,
+      }) async {
+        final sessionPath = AgentPaths.from(env).sessionFile(cwd, sid);
+        final file = File(sessionPath);
+        file.parent.createSync(recursive: true);
+        final sink = file.openSync(mode: FileMode.write);
+        final pad = 'T' * 100000;
+        try {
+          sink.writeStringSync('${jsonEncode(firstLine)}\n');
+          String? prev;
+          for (var i = 0; i < 175; i++) {
+            final uuid = 't-$i';
+            sink.writeStringSync(
+              '${jsonEncode({
+                'type': i.isEven ? 'user' : 'assistant',
+                'uuid': uuid,
+                'parentUuid': prev,
+                'cwd': cwd,
+                'sessionId': sid,
+                'message': {
+                  'role': i.isEven ? 'user' : 'assistant',
+                  'content': [
+                    {'type': 'text', 'text': 'turn-$i-$pad'},
+                  ],
+                },
+              })}\n',
+            );
+            prev = uuid;
+          }
+          if (tailNote != null) {
+            sink.writeStringSync('${jsonEncode(tailNote)}\n');
+          }
+        } finally {
+          sink.closeSync();
+        }
+        final beforeLen = file.lengthSync();
+        expect(beforeLen, greaterThan(16 * 1024 * 1024));
+
+        final responses = <Object, Completer<Map<String, Object?>>>{};
+        Map<String, Object?>? initRes;
+        final proc = makeProcess((ch, msg) {
+          final id = msg['id'];
+          if (id == null) return;
+          if (msg['method'] == null) {
+            final pending = responses.remove(id);
+            if (pending != null) {
+              pending.complete((msg['result']! as Map).cast<String, Object?>());
+            }
+            return;
+          }
+          switch (msg['method']) {
+            case 'initialize':
+              ch.sendResult(id, {'protocolVersion': 2});
+            case 'session/create':
+              ch.sendResult(id, {'ok': true});
+            case 'session/rawControl':
+              final params = (msg['params']! as Map).cast<String, Object?>();
+              final instanceId = params['instanceId']! as String;
+              () async {
+                if (params['subtype'] == 'initialize') {
+                  final c = Completer<Map<String, Object?>>();
+                  responses['h-title-$sid'] = c;
+                  ch.sendRequest('h-title-$sid', 'host/readStoreChain', {
+                    'instanceId': instanceId,
+                  });
+                  initRes = await c.future;
+                  ch.sendResult(id, const <String, Object?>{
+                    'commands': <Object?>[],
+                    'models': <Object?>[],
+                  });
+                } else {
+                  ch.sendResult(id, const <String, Object?>{});
+                }
+              }();
+            case 'session/dispose':
+            case 'shutdown':
+              ch.sendResult(id, const <String, Object?>{});
+          }
+        });
+        addTearDown(proc.stop);
+
+        final transport = await PluginClaudeTransport.start(
+          ClaudeLaunch(cwd: cwd, resume: sid),
+          pluginId: 'antigravity',
+          label: 'Antigravity',
+          protocolMode: 'claude-stream',
+          environment: env,
+          brief: const ForeignBrief(),
+          mcpServersLoader: () async => const [],
+          createKernel: (ctx) => makeKernel(ctx, proc),
+        );
+        addTearDown(() async {
+          transport.close();
+          await transport.exited;
+        });
+
+        final done = transport.messages.firstWhere(
+          (m) =>
+              m['type'] == 'control_response' &&
+              (m['response']! as Map)['request_id'] == 'init-$sid',
+        );
+        transport.write({
+          'type': 'control_request',
+          'request_id': 'init-$sid',
+          'request': {'subtype': 'initialize'},
+        });
+        await done.timeout(const Duration(seconds: 20));
+        return (
+          initRes: initRes!,
+          beforeLen: beforeLen,
+          afterLen: file.lengthSync(),
+        );
+      }
+
+      // Case 1: custom-title at byte 0 survives even when an ai-title sits in
+      // the trailing 4 MiB window.
+      final customCase = await runTailCase(
+        sid: 'sess-local-17mb-custom-title',
+        firstLine: const {
+          'type': 'custom-title',
+          'customTitle': 'Pinned User Title',
+          'sessionId': 'sess-local-17mb-custom-title',
+        },
+        tailNote: const {
+          'type': 'ai-title',
+          'aiTitle': 'Late Tail Auto Title',
+          'sessionId': 'sess-local-17mb-custom-title',
+        },
+      );
+      expect((customCase.initRes['chain']! as List).length, lessThan(60));
+      final customExtras = (customCase.initRes['extras']! as List)
+          .cast<Map<String, Object?>>();
+      expect(
+        customExtras.any(
+          (e) =>
+              e['type'] == 'custom-title' &&
+              e['customTitle'] == 'Pinned User Title',
+        ),
+        isTrue,
+      );
+      expect(customCase.afterLen, customCase.beforeLen);
+
+      // Case 2: early ai-title at byte 0 is recovered when no title sits in
+      // the trailing 4 MiB window.
+      final aiCase = await runTailCase(
+        sid: 'sess-local-17mb-ai-title',
+        firstLine: const {
+          'type': 'ai-title',
+          'aiTitle': 'Original Auto Title',
+          'sessionId': 'sess-local-17mb-ai-title',
+        },
+      );
+      expect((aiCase.initRes['chain']! as List).length, lessThan(60));
+      final aiExtras = (aiCase.initRes['extras']! as List)
+          .cast<Map<String, Object?>>();
+      expect(
+        aiExtras.any(
+          (e) =>
+              e['type'] == 'ai-title' && e['aiTitle'] == 'Original Auto Title',
+        ),
+        isTrue,
+      );
+      expect(aiCase.afterLen, aiCase.beforeLen);
+    });
   });
 }

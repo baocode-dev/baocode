@@ -2277,6 +2277,7 @@ class PluginClaudeTransport
           'type': 'system',
           'subtype': 'session_title_changed',
           'title': title,
+          if (automatic) 'automatic': true,
         });
       case UsageReported(:final usage):
         final nextWindow = usage.window > 0 ? usage.window : _contextWindow;
@@ -6363,7 +6364,86 @@ Future<({SessionStore store, bool truncated})> _loadLocalTailStoreAsync({
       truncated: truncated,
     );
   }
+  if (truncated) _injectMissingTitleNotes(file, store);
   return (store: store, truncated: truncated);
+}
+
+final _customTitleMarker = utf8.encode('"custom-title"');
+final _aiTitleMarker = utf8.encode('"ai-title"');
+
+bool _bytesContain(Uint8List data, List<int> needle) {
+  for (
+    var i = data.indexOf(needle[0]);
+    i >= 0 && i <= data.length - needle.length;
+    i = data.indexOf(needle[0], i + 1)
+  ) {
+    var j = 1;
+    while (j < needle.length && data[i + j] == needle[j]) {
+      j++;
+    }
+    if (j == needle.length) return true;
+  }
+  return false;
+}
+
+/// Recovers pre-tail title notes into memory for tail-truncated local
+/// transcripts so plugins reading `extras` see the existing session title.
+void _injectMissingTitleNotes(String filePath, SessionStore store) {
+  bool ok(Object? v) => v is String && v.trim().isNotEmpty;
+  bool has(String t, String k) =>
+      store.extras.any((e) => e['type'] == t && ok(e[k]));
+  if (has('custom-title', 'customTitle')) return;
+  final needAi = !has('ai-title', 'aiTitle');
+  Map<String, Object?>? custom;
+  Map<String, Object?>? ai;
+  void inspect(Uint8List line) {
+    if (!_bytesContain(line, _customTitleMarker) &&
+        (!needAi || !_bytesContain(line, _aiTitleMarker))) {
+      return;
+    }
+    try {
+      final raw = jsonDecode(utf8.decode(line, allowMalformed: true));
+      if (raw is! Map) return;
+      final m = raw.cast<String, Object?>();
+      if (m['type'] == 'custom-title' && ok(m['customTitle'])) custom = m;
+      if (needAi && m['type'] == 'ai-title' && ok(m['aiTitle'])) ai = m;
+    } on FormatException {
+      // Ignore malformed JSONL line.
+    }
+  }
+
+  RandomAccessFile? raf;
+  try {
+    raf = File(filePath).openSync();
+    final carry = BytesBuilder(copy: false);
+    var skip = false;
+    for (Uint8List chunk; (chunk = raf.readSync(4 << 20)).isNotEmpty;) {
+      for (var pos = 0, nl = 0; pos < chunk.length; pos = nl + 1) {
+        nl = chunk.indexOf(0x0a, pos);
+        final end = nl < 0 ? chunk.length : nl;
+        if (!skip && carry.length + end - pos > 65536) {
+          skip = true;
+          carry.clear();
+        } else if (!skip) {
+          final slice = Uint8List.sublistView(chunk, pos, end);
+          if (nl < 0) {
+            carry.add(slice);
+          } else {
+            inspect(carry.isEmpty ? slice : (carry..add(slice)).takeBytes());
+          }
+        }
+        if (nl < 0) break;
+        skip = false;
+      }
+    }
+    if (!skip && carry.isNotEmpty) inspect(carry.takeBytes());
+  } on Object {
+    // Best-effort title recovery; never block tail hydration.
+  } finally {
+    raf?.closeSync();
+  }
+  if (ai case final a? when needAi) store.extras.insert(0, a);
+  if (custom case final c?) store.extras.insert(0, c);
 }
 
 List<String> _toolUseIdsOfEntry(Map<String, Object?> entry) {

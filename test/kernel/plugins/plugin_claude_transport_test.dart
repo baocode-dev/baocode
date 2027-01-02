@@ -672,6 +672,72 @@ void main() {
       expect(fake.sentTurns.single.notes, isEmpty);
     });
 
+    test('events-mode SessionRenamed preserves automatic flag and only persists manual renames', () async {
+      final temp = Directory.systemTemp.createTempSync('plg-rename-auto-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final sessionFile = p.join(temp.path, 'sess-rename.jsonl');
+      final store = SessionStore(
+        sessionId: 'sess-rename',
+        cwd: temp.path,
+        file: sessionFile,
+      );
+      final transport = await PluginClaudeTransport.start(
+        ClaudeLaunch(cwd: temp.path, resume: 'sess-rename', pluginId: 'demo'),
+        pluginId: 'demo',
+        label: 'Demo',
+        store: store,
+        createKernel: (ctx) => _FakePluginKernel(
+          ctx,
+          onSend: (k, turn) {
+            k.push(
+              SessionRenamed(k.nextSeq, 'Backend Auto Title', automatic: true),
+            );
+            k.push(SessionRenamed(k.nextSeq, 'Manual Plugin Title'));
+            k.push(TurnEnded(k.nextSeq, turn.id));
+          },
+        ),
+      );
+      addTearDown(transport.close);
+
+      final emitted = <Map<String, Object?>>[];
+      final sub = transport.messages.listen(emitted.add);
+      addTearDown(sub.cancel);
+
+      final done = transport.messages.firstWhere((m) => m['type'] == 'result');
+      transport.write({
+        'type': 'user',
+        'uuid': 'turn-rename-1',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'Hello'},
+          ],
+        },
+      });
+      await done;
+      await Future<void>.delayed(Duration.zero);
+
+      final titleEvents = emitted
+          .where(
+            (m) =>
+                m['type'] == 'system' &&
+                m['subtype'] == 'session_title_changed',
+          )
+          .toList();
+      expect(titleEvents, hasLength(2));
+      expect(titleEvents[0]['title'], 'Backend Auto Title');
+      expect(titleEvents[0]['automatic'], isTrue);
+      expect(titleEvents[1]['title'], 'Manual Plugin Title');
+      expect(titleEvents[1].containsKey('automatic'), isFalse);
+
+      final customTitles = [
+        for (final line in File(sessionFile).readAsLinesSync())
+          if ((jsonDecode(line) as Map)['type'] == 'custom-title')
+            (jsonDecode(line) as Map)['customTitle'],
+      ];
+      expect(customTitles, ['Manual Plugin Title']);
+    });
+
     test('plugin diffs keep numbered hunks live and on replay', () async {
       final temp = Directory.systemTemp.createTempSync('plg-diff-');
       addTearDown(() => temp.deleteSync(recursive: true));
