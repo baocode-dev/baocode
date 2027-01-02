@@ -1894,6 +1894,44 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarUnread => '未读';
 
   @override
+  String get sidebarPending => '未看完';
+
+  @override
+  String get sidebarPendingSection => '待处理';
+
+  @override
+  String get sidebarMarkPending => '标为未看完';
+
+  @override
+  String get sidebarUnmarkPending => '取消未看完标记';
+
+  @override
+  String sidebarMarkPendingCount(int count) {
+    return '将 $count 项标为未看完';
+  }
+
+  @override
+  String sidebarUnmarkPendingCount(int count) {
+    return '取消 $count 项未看完标记';
+  }
+
+  @override
+  String get sidebarPendingClearAll => '清除全部';
+
+  @override
+  String sidebarNavigateBackTo(String title) {
+    return '返回：$title';
+  }
+
+  @override
+  String sidebarNavigateForwardTo(String title) {
+    return '前进：$title';
+  }
+
+  @override
+  String get cmdChatTogglePending => '切换未看完标记';
+
+  @override
   String sidebarHoverModel(String model) {
     return '模型：$model';
   }

@@ -75,17 +75,45 @@ Future<void> press(
   }
 }
 
-/// The agents as the sidebar lists them (by project, the most recent
-/// first, pinned ones on top).
+/// The agents as the sidebar lists them (Pending on top, then Pinned, then by
+/// project with the most recent first).
 List<AgentThread> sidebarOrder(Workspace workspace) {
   final threads = [
     for (final thread in workspace.threads)
       if (!thread.archived) thread,
   ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+  int pendingRank(AgentThread thread) => switch (thread.indicator) {
+    ThreadIndicator.needsInput => 0,
+    ThreadIndicator.unread => 1,
+    ThreadIndicator.pending => 2,
+    _ => 3,
+  };
+  DateTime pendingAt(AgentThread thread) => switch (thread.indicator) {
+    ThreadIndicator.needsInput => thread.needsInputSince ?? thread.updatedAt,
+    ThreadIndicator.unread => thread.lastCompletedAt ?? thread.updatedAt,
+    ThreadIndicator.pending => thread.pendingSince ?? thread.updatedAt,
+    _ => thread.updatedAt,
+  };
+  final pending =
+      [
+        for (final thread in threads)
+          if (pendingRank(thread) < 3) thread,
+      ]..sort((a, b) {
+        final byRank = pendingRank(a).compareTo(pendingRank(b));
+        if (byRank != 0) return byRank;
+        return pendingAt(b).compareTo(pendingAt(a));
+      });
+  final pendingSet = pending.toSet();
   return [
-    ...threads.where((thread) => thread.pinned),
+    ...pending,
+    ...threads.where((thread) => thread.pinned && !pendingSet.contains(thread)),
     for (final project in workspace.projects)
-      ...threads.where((thread) => !thread.pinned && thread.project == project),
+      ...threads.where(
+        (thread) =>
+            !thread.pinned &&
+            !pendingSet.contains(thread) &&
+            thread.project == project,
+      ),
   ];
 }
 

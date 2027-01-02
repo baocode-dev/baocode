@@ -155,7 +155,7 @@ class AttentionService {
       // agent notifies once after truly settling (without blocking on
       // long-running background shell commands like dev servers).
       final status = switch (thread.status) {
-        ThreadStatus.unread || ThreadStatus.idle
+        ThreadStatus.unread || ThreadStatus.pending || ThreadStatus.idle
             when thread.hasRunningSubagents =>
           ThreadStatus.running,
         final status => status,
@@ -184,6 +184,7 @@ class AttentionService {
           if (!isWorker) badge++;
         case ThreadStatus.running:
           if (!isWorker) running++;
+        case ThreadStatus.pending:
         case ThreadStatus.idle:
       }
       final hasNewCoordinatorBlock =
@@ -215,7 +216,9 @@ class AttentionService {
         }
       } else if (!isChild &&
           before == ThreadStatus.running &&
-          (status == ThreadStatus.unread || status == ThreadStatus.idle) &&
+          (status == ThreadStatus.unread ||
+              status == ThreadStatus.pending ||
+              status == ThreadStatus.idle) &&
           isOpen) {
         if (currentBlock != null || hasNewCoordinatorBlock) {
           // Coordinator entered or remains in blocked state; suppress

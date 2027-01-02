@@ -966,6 +966,59 @@
   "sidebarRunning": "Running",
   "sidebarBackgroundCommand": "Background command running",
   "sidebarUnread": "Unread",
+  "sidebarPending": "Unfinished",
+  "@sidebarPending": {
+    "description": "Status label for a conversation manually marked by the user as unfinished."
+  },
+  "sidebarPendingSection": "Pending",
+  "@sidebarPendingSection": {
+    "description": "Top sidebar group heading aggregating conversations needing input, unread, or marked unfinished."
+  },
+  "sidebarMarkPending": "Mark as unfinished",
+  "@sidebarMarkPending": {
+    "description": "Action label and tooltip to bookmark a conversation as unfinished."
+  },
+  "sidebarUnmarkPending": "Clear unfinished mark",
+  "@sidebarUnmarkPending": {
+    "description": "Action label and tooltip to remove the unfinished bookmark from a conversation."
+  },
+  "sidebarMarkPendingCount": "Mark {count} as unfinished",
+  "@sidebarMarkPendingCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "sidebarUnmarkPendingCount": "Clear unfinished mark ({count})",
+  "@sidebarUnmarkPendingCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "sidebarPendingClearAll": "Clear all",
+  "@sidebarPendingClearAll": {
+    "description": "Tooltip to clear unread and manually unfinished marks in the Pending section without touching waiting prompts."
+  },
+  "sidebarNavigateBackTo": "Back: {title}",
+  "@sidebarNavigateBackTo": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "sidebarNavigateForwardTo": "Forward: {title}",
+  "@sidebarNavigateForwardTo": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "cmdChatTogglePending": "Toggle Unfinished Mark",
   "sidebarHoverModel": "Model: {model}",
   "@sidebarHoverModel": {
     "description": "A conversation's hover in the sidebar: the model it runs on.",

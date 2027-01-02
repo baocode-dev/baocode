@@ -992,4 +992,81 @@ void main() {
     expect(dismissed, isFalse);
     FloatingRegistry.closePopover(other);
   });
+
+  testWidgets(
+    'Windows wide and narrow (480px/520px) headers lay out without overflow and exclude nav and bookmark from hit-test',
+    (tester) async {
+      final (workspace, calls) = await pumpWindowsApp(tester);
+      final header = find.byType(WindowHeader);
+
+      List<Rect> reportedControls() {
+        final report = calls.lastWhere(
+          (call) => call.method == 'setHitTestAreas',
+        );
+        return [
+          for (final c in (report.arguments as Map)['controls'] as List)
+            Rect.fromLTWH(
+              (c as Map)['left'] as double,
+              c['top'] as double,
+              c['width'] as double,
+              c['height'] as double,
+            ),
+        ];
+      }
+
+      // Wide (1400px): IdeCommandCenter (containing back/forward) is reported.
+      final wideCenter = tester.getRect(
+        find.descendant(of: header, matching: find.byType(IdeCommandCenter)),
+      );
+      expect(reportedControls(), contains(rectMoreOrLessEquals(wideCenter)));
+
+      // Narrow (520px and 480px): nav, compact OpenInEditorButton, bookmark,
+      // and readable conversation title fit with zero overflow and report
+      // hit-test exclusion rects.
+      for (final width in [520.0, 480.0]) {
+        tester.view.physicalSize = Size(width, 760);
+        await tester.pump();
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final titleFinder = find.descendant(
+          of: header,
+          matching: find.text(workspace.current!.title),
+        );
+        expect(titleFinder, findsOneWidget);
+        expect(tester.getSize(titleFinder).width, greaterThan(40));
+
+        final navFinder = find.descendant(
+          of: header,
+          matching: find.byType(IdeNavigationButtons),
+        );
+        final bookmarkFinder = find.descendant(
+          of: header,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w.key is ValueKey<String> &&
+                (w.key as ValueKey<String>).value.startsWith(
+                  'chat-bookmark-button-',
+                ),
+          ),
+        );
+        expect(navFinder, findsOneWidget);
+        expect(bookmarkFinder, findsOneWidget);
+
+        final navRect = tester.getRect(navFinder);
+        final bookmarkRect = tester.getRect(bookmarkFinder);
+        final controls = reportedControls();
+        expect(controls, contains(rectMoreOrLessEquals(navRect)));
+        expect(
+          controls.any(
+            (c) =>
+                c.contains(bookmarkRect.topLeft) &&
+                c.contains(bookmarkRect.bottomRight - const Offset(0.5, 0.5)),
+          ),
+          isTrue,
+        );
+      }
+    },
+    variant: _windows,
+  );
 }

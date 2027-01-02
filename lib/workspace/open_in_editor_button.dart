@@ -33,6 +33,7 @@ class OpenInEditorButton extends StatefulWidget {
     required this.project,
     this.agent,
     this.onOpenIde,
+    this.compact = false,
   });
 
   final Workspace workspace;
@@ -45,6 +46,10 @@ class OpenInEditorButton extends StatefulWidget {
   /// Shows the IDE in place of the workspace's (an agent's window has its
   /// own: see Workbench); null, the workspace's.
   final VoidCallback? onOpenIde;
+
+  /// When true (narrow Windows/Linux header), shows only the editor icon and
+  /// chevron so the conversation title retains readable width.
+  final bool compact;
 
   /// Opens a project in an editor; replaceable under test.
   @visibleForTesting
@@ -123,14 +128,16 @@ class _OpenInEditorButtonState extends State<OpenInEditorButton> {
       ],
       builder: (context, menu) {
         final style = ThemeSurfaceStyle.current;
-        final width = titleBarSwitchWidth(context);
+        final width = widget.compact ? 0.0 : titleBarSwitchWidth(context);
         final row = Row(
           mainAxisSize: MainAxisSize.min,
           children: [
             ConstrainedBox(
               // The label's part fills what the chevron leaves.
               constraints: BoxConstraints(
-                minWidth: math.max(0, width - 2 - openInEditorChevronWidth),
+                minWidth: widget.compact
+                    ? 0
+                    : math.max(0, width - 2 - openInEditorChevronWidth),
               ),
               child: _Segment(
                 semanticsLabel: open,
@@ -147,7 +154,9 @@ class _OpenInEditorButtonState extends State<OpenInEditorButton> {
                 onPressedChanged: (pressed) =>
                     setState(() => _pressed = pressed),
                 hoverColor: hoverSurface,
-                padding: const EdgeInsets.only(left: 8, right: 6),
+                padding: widget.compact
+                    ? const EdgeInsets.symmetric(horizontal: 6)
+                    : const EdgeInsets.only(left: 8, right: 6),
                 borderRadius: const BorderRadius.horizontal(
                   left: Radius.circular(5),
                 ),
@@ -155,21 +164,21 @@ class _OpenInEditorButtonState extends State<OpenInEditorButton> {
                 childBuilder: (fg) => Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (editor == Editor.fastIde) ...[
-                      Icon(editor.icon, size: 16, color: fg),
-                      const SizedBox(width: 4),
-                    ] else ...[
+                    if (editor == Editor.fastIde)
+                      Icon(editor.icon, size: 16, color: fg)
+                    else
                       EditorIcon(editor, size: 15),
-                      const SizedBox(width: 5),
-                    ],
-                    Text(
-                      editor.localizedPlatformLabel(context.l10n),
-                      style: TextStyle(
-                        color: fg,
-                        fontSize: 12,
-                        height: 16 / 12,
+                    if (!widget.compact) ...[
+                      SizedBox(width: editor == Editor.fastIde ? 4 : 5),
+                      Text(
+                        editor.localizedPlatformLabel(context.l10n),
+                        style: TextStyle(
+                          color: fg,
+                          fontSize: 12,
+                          height: 16 / 12,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),
@@ -201,32 +210,33 @@ class _OpenInEditorButtonState extends State<OpenInEditorButton> {
         return MouseRegion(
           onEnter: (_) => setState(() => _hovered = true),
           onExit: (_) => setState(() => _hovered = false),
-          child: style != null
-              ? OpticalControlSurface(
-                  tier: OpticalControlTier.glass,
-                  hovered: _hovered || menu.isOpen,
-                  pressed: _pressed,
-                  height: 22,
-                  constraints: BoxConstraints(minWidth: width),
-                  child: row,
-                )
-              : AnimatedContainer(
-                  duration: const Duration(milliseconds: 120),
-                  transform: Matrix4.translationValues(
-                    0,
-                    _pressed ? 0.5 : 0,
-                    0,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: width),
+            child: style != null
+                ? OpticalControlSurface(
+                    tier: OpticalControlTier.glass,
+                    hovered: _hovered || menu.isOpen,
+                    pressed: _pressed,
+                    height: 22,
+                    child: row,
+                  )
+                : AnimatedContainer(
+                    duration: const Duration(milliseconds: 120),
+                    transform: Matrix4.translationValues(
+                      0,
+                      _pressed ? 0.5 : 0,
+                      0,
+                    ),
+                    height: 22,
+                    decoration: ThicknessBorderDecoration.fromSurface(
+                      color: baseSurface,
+                      borderRadius: 6,
+                      isDark: isDark,
+                      emphasized: _hovered || menu.isOpen,
+                    ),
+                    child: row,
                   ),
-                  height: 22,
-                  constraints: BoxConstraints(minWidth: width),
-                  decoration: ThicknessBorderDecoration.fromSurface(
-                    color: baseSurface,
-                    borderRadius: 6,
-                    isDark: isDark,
-                    emphasized: _hovered || menu.isOpen,
-                  ),
-                  child: row,
-                ),
+          ),
         );
       },
     );

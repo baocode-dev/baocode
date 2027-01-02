@@ -22,6 +22,7 @@ import '../theme/theme_optical_widgets.dart';
 import '../theme/theme_surface_style.dart';
 import '../theme/thickness_border.dart';
 import '../theme/workbench_theme.dart' show themeColors;
+import '../workspace/thread_status_mark.dart' show ThreadStatusMark;
 import '../workspace/workspace.dart';
 import 'sidebar.dart' show SidebarIconButton, StatusIndicator, relativeTime;
 import 'thread_tag_view.dart';
@@ -51,6 +52,7 @@ const _maxRecencyScore = 120.0;
 /// to rise naturally above older unpinned threads.
 const _baseNeedsInput = 1200.0;
 const _baseUnread = 700.0;
+const _basePending = 600.0;
 const _baseRunning = 550.0;
 const _baseRunCompleted = 260.0;
 const _baseRecentIdle = 120.0;
@@ -69,6 +71,9 @@ enum AttentionBucket {
   /// Finished unseen since the user last looked.
   unread,
 
+  /// Explicitly marked by the user as unfinished.
+  pending,
+
   /// Actively streaming or running background tasks.
   running,
 
@@ -80,7 +85,15 @@ enum AttentionBucket {
 }
 
 /// Specific reason shown on the row's subtitle badge.
-enum AttentionReason { approval, question, plan, unread, running, completed }
+enum AttentionReason {
+  approval,
+  question,
+  plan,
+  unread,
+  pending,
+  running,
+  completed,
+}
 
 @immutable
 class AttentionEntry {
@@ -103,6 +116,7 @@ class AttentionEntry {
   bool get isActive =>
       bucket == AttentionBucket.needsInput ||
       bucket == AttentionBucket.unread ||
+      bucket == AttentionBucket.pending ||
       bucket == AttentionBucket.running;
 }
 
@@ -146,6 +160,11 @@ class SidebarAttentionSnapshot {
 
   bool get hasUnread =>
       entries.any((entry) => entry.bucket == AttentionBucket.unread);
+
+  bool get hasPending =>
+      entries.any((entry) => entry.bucket == AttentionBucket.pending);
+
+  bool get hasClearable => hasUnread || hasPending;
 
   /// The badge dot on the bell button: amber when any conversation waits on
   /// the user, accent when any is unread, null otherwise. Intentionally
@@ -237,6 +256,18 @@ SidebarAttentionSnapshot collectSidebarAttention(
             pinned: pinned,
           ),
         );
+      case ThreadIndicator.pending:
+        final at = thread.pendingSince ?? thread.updatedAt;
+        active.add(
+          AttentionEntry(
+            thread: thread,
+            bucket: AttentionBucket.pending,
+            reason: AttentionReason.pending,
+            at: at,
+            score: _basePending + boosts + _recencyScore(at, clock),
+            pinned: pinned,
+          ),
+        );
       case ThreadIndicator.running || ThreadIndicator.command:
         final at = thread.runningSince ?? thread.updatedAt;
         active.add(
@@ -298,7 +329,11 @@ SidebarAttentionSnapshot collectSidebarAttention(
       case AttentionBucket.needsInput:
         projectBadge[path] = ThreadStatus.needsInput;
       case AttentionBucket.unread:
-        projectBadge.putIfAbsent(path, () => ThreadStatus.unread);
+        if (projectBadge[path] != ThreadStatus.needsInput) {
+          projectBadge[path] = ThreadStatus.unread;
+        }
+      case AttentionBucket.pending:
+        projectBadge.putIfAbsent(path, () => ThreadStatus.pending);
       case AttentionBucket.running:
         final indicator = entry.thread.indicator;
         if (indicator == ThreadIndicator.running) {
@@ -759,11 +794,20 @@ class _AttentionPopoverState extends State<_AttentionPopover> {
                             onKeyEvent: _handleSearchKey,
                           ),
                         ),
-                        if (snapshot.hasUnread) ...[
+                        if (snapshot.hasClearable) ...[
                           const SizedBox(width: 6),
                           _MarkAllReadButton(
-                            label: l10n.sidebarAttentionMarkAllRead,
-                            onTap: widget.workspace.markAllUnreadSeen,
+                            label: snapshot.hasPending && !snapshot.hasUnread
+                                ? l10n.sidebarPendingClearAll
+                                : l10n.sidebarAttentionMarkAllRead,
+                            onTap: () => widget.workspace.markAllPendingHandled(
+                              only: [
+                                for (final entry in snapshot.entries)
+                                  if (entry.bucket == AttentionBucket.unread ||
+                                      entry.bucket == AttentionBucket.pending)
+                                    entry.thread,
+                              ],
+                            ),
                           ),
                         ],
                       ],
@@ -1274,6 +1318,7 @@ class _AttentionRowState extends State<_AttentionRow> {
     AttentionReason.question => l10n.sidebarAttentionQuestion,
     AttentionReason.plan => l10n.sidebarAttentionPlan,
     AttentionReason.unread => l10n.sidebarAttentionNewReply,
+    AttentionReason.pending => l10n.sidebarPending,
     AttentionReason.running => widget.entry.thread.indicator.label(l10n),
     AttentionReason.completed => null,
   };
@@ -1283,6 +1328,7 @@ class _AttentionRowState extends State<_AttentionRow> {
     AttentionReason.question ||
     AttentionReason.plan => StatusIndicator.needsInputColor,
     AttentionReason.unread => AppColors.accent,
+    AttentionReason.pending => ThreadStatusMark.pendingRingColor,
     AttentionReason.running => AppColors.textMuted,
     AttentionReason.completed => AppColors.textFaint,
   };
@@ -1292,6 +1338,7 @@ class _AttentionRowState extends State<_AttentionRow> {
       ThreadStatus.needsInput,
     ),
     AttentionBucket.unread => const StatusIndicator(ThreadStatus.unread),
+    AttentionBucket.pending => const StatusIndicator(ThreadStatus.pending),
     AttentionBucket.running => StatusIndicator.from(
       widget.entry.thread.indicator,
     ),
@@ -1410,6 +1457,21 @@ class _AttentionRowState extends State<_AttentionRow> {
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          if (thread.canMarkPending)
+                            SidebarIconButton(
+                              icon: thread.pending
+                                  ? Icons.bookmark_rounded
+                                  : Icons.bookmark_border_rounded,
+                              tooltip: thread.pending
+                                  ? l10n.sidebarUnmarkPending
+                                  : l10n.sidebarMarkPending,
+                              color: thread.pending ? AppColors.accent : null,
+                              size: 20,
+                              onTap: () => widget.workspace.setPending(
+                                thread,
+                                !thread.pending,
+                              ),
+                            ),
                           if (canPin)
                             SidebarIconButton(
                               icon: thread.pinned

@@ -481,7 +481,9 @@ class _ChatTab extends StatelessWidget {
       renaming: renaming,
       onRenamed: onRename,
       mark: switch (indicator) {
-        ThreadIndicator.needsInput || ThreadIndicator.unread => (_) => Center(
+        ThreadIndicator.needsInput ||
+        ThreadIndicator.unread ||
+        ThreadIndicator.pending => (_) => Center(
           child: ThreadStatusMark.indicator(indicator),
         ),
         _ => null,

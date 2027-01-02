@@ -140,6 +140,7 @@ String localizedCommandLabel(AppLocalizations l10n, String id, String english) {
     ChatCommandIds.closePane => l10n.cmdChatClosePane,
     ChatCommandIds.nextAgent => l10n.cmdChatNextAgent,
     ChatCommandIds.previousAgent => l10n.cmdChatPreviousAgent,
+    ChatCommandIds.togglePending => l10n.cmdChatTogglePending,
     final String agent
         when ChatCommandIds.indexOf(agent, ChatCommandIds.openAgentAtIndex) !=
             null =>

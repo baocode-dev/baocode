@@ -131,6 +131,9 @@ enum ThreadStatus {
 
   /// Finished while the user was looking at another agent.
   unread,
+
+  /// Explicitly marked by the user as unfinished / to come back to.
+  pending,
   idle,
 }
 
@@ -140,6 +143,7 @@ enum ThreadIndicator {
   needsInput(ThreadStatus.needsInput),
   running(ThreadStatus.running),
   unread(ThreadStatus.unread),
+  pending(ThreadStatus.pending),
   command(ThreadStatus.running),
   idle(ThreadStatus.idle);
 
@@ -150,6 +154,7 @@ enum ThreadIndicator {
     needsInput => l10n.sidebarNeedsInput,
     running => l10n.sidebarRunning,
     unread => l10n.sidebarUnread,
+    pending => l10n.sidebarPending,
     command => l10n.sidebarBackgroundCommand,
     idle => null,
   };
@@ -233,9 +238,12 @@ class AgentThread {
     this.pinned = false,
     this.archived = false,
     bool unread = false,
+    DateTime? pendingSince,
   }) : _seenSeq = unread ? -1 : 0,
        _wantsTitle = record == null && _title.isEmpty,
-       _lastUserMessage = plainUserMessagePreview(record?.lastUserMessage);
+       _lastUserMessage = plainUserMessagePreview(record?.lastUserMessage) {
+    _pendingSince = pendingSince;
+  }
 
   /// Its project: replaced by one of the new name when a workspace is
   /// renamed.
@@ -347,6 +355,22 @@ class AgentThread {
   /// The last turn end the user has seen (see [ChatSession.lastTurnEndSeq]).
   int _seenSeq;
 
+  /// When the user explicitly marked this conversation as unfinished
+  /// ([ThreadStatus.pending]); null when not marked.
+  DateTime? get pendingSince => _pendingSince;
+  DateTime? _pendingSince;
+
+  /// [ChatSession.userSendSeq] when [_pendingSince] was set, so sending a new
+  /// user message automatically clears the pending mark.
+  int _pendingUserSendSeq = 0;
+
+  /// Explicitly marked by the user as unfinished / to come back to.
+  bool get pending => _pendingSince != null;
+
+  /// Whether this thread can be manually marked as unfinished: neither
+  /// archived nor an untouched empty draft.
+  bool get canMarkPending => !archived && !untouched;
+
   /// A turn ended since the user last looked.
   bool get unread => (_session?.lastTurnEndSeq ?? 0) > _seenSeq;
 
@@ -367,6 +391,7 @@ class AgentThread {
     }
     if (session?.isStreaming ?? false) return ThreadStatus.running;
     if (unread) return ThreadStatus.unread;
+    if (pending) return ThreadStatus.pending;
     return ThreadStatus.idle;
   }
 
@@ -410,6 +435,7 @@ class AgentThread {
     final status => switch (_backgroundKind) {
       KernelTaskKind.agent || KernelTaskKind.other => ThreadIndicator.running,
       _ when status == ThreadStatus.unread => ThreadIndicator.unread,
+      _ when status == ThreadStatus.pending => ThreadIndicator.pending,
       KernelTaskKind.command => ThreadIndicator.command,
       null => ThreadIndicator.idle,
     },
@@ -420,6 +446,7 @@ class AgentThread {
   /// notification, the window's attention) goes by [status].
   ThreadStatus get shownStatus => switch (status) {
     ThreadStatus.unread ||
+    ThreadStatus.pending ||
     ThreadStatus.idle when runsInBackground => ThreadStatus.running,
     final status => status,
   };
@@ -466,6 +493,7 @@ class AgentThread {
   _Snapshot get _snapshot => (
     sessionId: isOpen ? _session?.sessionId?.trim() : record?.id.trim(),
     status: status,
+    pending: pending,
     background: _backgroundKind,
     lastCompletedSeq: _completedSeq,
     title: title,
@@ -485,6 +513,7 @@ class AgentThread {
 typedef _Snapshot = ({
   String? sessionId,
   ThreadStatus status,
+  bool pending,
   KernelTaskKind? background,
   int lastCompletedSeq,
   String title,
@@ -947,6 +976,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       was.removeListener(listener);
     }
     thread._session = null;
+    thread._pendingUserSendSeq = 0;
     thread._goneOnElsewhere = false;
     // Opened anew, and listened to (see [_listen]).
     thread.session;
@@ -1166,6 +1196,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         updatedAt: session.updatedAt,
         pinned: _pinned.contains(id),
         archived: _archived.contains(id),
+        pendingSince: _archived.contains(id) ? null : _pending[id],
         open: () {
           final chat = ChatSession(
             kernel: kernel,
@@ -2000,6 +2031,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// Sessions pinned, by id, in the order the sidebar lists them; and
   /// archived. Claude Code keeps neither.
   final Set<String> _pinned = {}, _archived = {};
+  final Map<String, DateTime> _pending = {};
 
   /// Session ids created internally by cross-agent orchestration workers:
   /// persisted so catalog refreshes / restarts never pull internal worker
@@ -2191,15 +2223,55 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     ];
   }
 
-  /// Pins what of [ordered] is not, and has them listed in that order.
+  /// Pins what of [ordered] is not, and has them listed in that order while
+  /// preserving the relative positions of pinned threads not shown in the
+  /// Pinned group (e.g. promoted to Pending or on another host).
   void reorderPinned(List<AgentThread> ordered) {
+    final existing = _pinned.toList();
     for (final thread in ordered) {
       thread.pinned = true;
       _keepMarks(thread, save: false);
     }
     final ids = [for (final thread in ordered) ?thread.id];
-    // Those not listed (e.g. of a project taken off the list) after.
-    _setPinnedIds([...ids, ..._pinned]);
+    final moved = ids.toSet();
+    final existingSet = existing.toSet();
+    final hasHidden = existing.any((id) => !moved.contains(id));
+    if (!hasHidden) {
+      _setPinnedIds([...ids, ..._pinned]);
+    } else if (ids.every(existingSet.contains)) {
+      // Pure reorder among visible pinned threads: keep hidden pinned threads
+      // at their exact slots and fill the visible slots in the new order.
+      final next = ids.iterator;
+      final merged = <String>[];
+      for (final id in existing) {
+        if (!moved.contains(id)) {
+          merged.add(id);
+        } else if (next.moveNext()) {
+          merged.add(next.current);
+        }
+      }
+      _setPinnedIds([...merged, ..._pinned]);
+    } else {
+      // Includes newly pinned threads: anchor each hidden pinned thread after
+      // the preceding visible pinned thread it originally followed.
+      final afterAnchor = <String?, List<String>>{};
+      String? lastVisible;
+      for (final id in existing) {
+        if (moved.contains(id)) {
+          lastVisible = id;
+        } else {
+          (afterAnchor[lastVisible] ??= []).add(id);
+        }
+      }
+      final merged = <String>[
+        ...?afterAnchor[null],
+        for (final id in ids) ...[
+          id,
+          if (existingSet.contains(id)) ...?afterAnchor[id],
+        ],
+      ];
+      _setPinnedIds([...merged, ..._pinned]);
+    }
     _save();
     notifyListeners();
   }
@@ -3795,10 +3867,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       for (final thread in _threads)
         if (thread.record case final record?) record.id: record.title,
     };
-    final count = _pinned.length + _archived.length + _folders.length;
+    final count =
+        _pinned.length + _archived.length + _pending.length + _folders.length;
     final names = _names.length;
     _pinned.retainAll(titles.keys);
     _archived.retainAll(titles.keys);
+    _pending.removeWhere((id, _) => !titles.containsKey(id));
     // A name the catalog lists is the CLI's now.
     _names.removeWhere((id, name) => titles[id] == null || titles[id] == name);
     // Not one in the temporary folder: listed only for being kept here
@@ -3869,7 +3943,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _ideChatShown.removeWhere(
       (_, tab) => tab is String && !titles.containsKey(tab),
     );
-    if (_pinned.length + _archived.length + _folders.length != count ||
+    if (_pinned.length + _archived.length + _pending.length + _folders.length !=
+            count ||
         _names.length != names ||
         asides ||
         _threadTagLinks.length != tagLinks ||
@@ -4312,6 +4387,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _showArchived = sidebar['showArchived'] == true;
       _pinned.addAll(list('pinned'));
       _archived.addAll(list('archived'));
+      for (final MapEntry(:key, :value) in strings(
+        sidebar['pending'],
+      ).entries) {
+        if (key.isEmpty || _archived.contains(key)) continue;
+        if (DateTime.tryParse(value) case final at?) {
+          _pending[key] = at;
+        }
+      }
       _names.addAll(strings(sidebar['names']));
       _folders.addAll(list('folders'));
       _expandedGroups.addAll(list('expanded'));
@@ -4515,6 +4598,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         'showArchived': _showArchived,
         'pinned': [..._pinned],
         'archived': [..._archived],
+        if (_pending.isNotEmpty)
+          'pending': {
+            for (final MapEntry(:key, :value) in _pending.entries)
+              key: value.toIso8601String(),
+          },
         'names': {..._names},
         'folders': [..._folders],
         'expanded': [..._expandedGroups],
@@ -4838,7 +4926,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       }
       _deleting.remove(other);
       _deferredShadowConverge.remove(other);
-      _deferredShadowConverge.removeWhere((_, owner) => identical(owner, other));
+      _deferredShadowConverge.removeWhere(
+        (_, owner) => identical(owner, other),
+      );
       _snapshots.remove(other);
       _turnsRun.remove(other);
       _ideChatsUnkept.remove(other);
@@ -4971,6 +5061,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _ideChatsUnkept.remove(thread);
       _save();
     }
+    // Sending a new user message automatically clears a manual pending mark,
+    // while background completions / unread updates preserve it.
+    if (thread.pending && session.userSendSeq > thread._pendingUserSendSeq) {
+      thread._pendingSince = null;
+      _keepMarks(thread);
+    }
     // What ends in view is seen, while the window is in front.
     if (_windowActive && isShown(thread)) thread._markSeen();
     if (session.lastTurnEndSeq > thread._completedSeq) {
@@ -4989,8 +5085,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     } else {
       thread._runningSince = null;
     }
-    // Pinned or archived before its first message gave it an id.
-    if (thread.pinned || thread.archived) _keepMarks(thread);
+    // Pinned, archived or pending before its first message gave it an id.
+    if (thread.pinned || thread.archived || thread.pending) _keepMarks(thread);
     // Attached under a parent before its first message gave it an id.
     _keepAside(thread);
     // Tagged before its first message gave it an id.
@@ -5117,6 +5213,95 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       changed = true;
     }
     if (changed) notifyListeners();
+  }
+
+  /// Marks or clears [thread] as manually unfinished ([ThreadStatus.pending]).
+  /// Ignored for archived or untouched empty conversations when setting true.
+  void setPending(AgentThread thread, bool pending) {
+    if (!_setPending(thread, pending)) return;
+    notifyListeners();
+  }
+
+  /// Marks or clears [threads] as manually unfinished, saving and notifying once.
+  void setPendingAll(Iterable<AgentThread> threads, bool pending) {
+    var changed = false;
+    var saved = false;
+    for (final thread in threads) {
+      final result = _setPendingResult(thread, pending, save: false);
+      changed = result.changed || changed;
+      saved = result.saved || saved;
+    }
+    if (!changed && !saved) return;
+    if (saved) _save();
+    notifyListeners();
+  }
+
+  /// Marks every unread or manually pending agent listed in the sidebar as
+  /// handled without touching those waiting on the user
+  /// ([ThreadStatus.needsInput]) or actively running. When [only] is given,
+  /// nested child conversations ([asidesOf]) are expanded automatically so
+  /// clearing a parent promoted for a folded aside clears that aside too.
+  void markAllPendingHandled({Iterable<AgentThread>? only}) {
+    final targets = only == null
+        ? _threads
+        : {
+            for (final thread in only) ...[thread, ...asidesOf(thread)],
+          };
+    var changed = false;
+    var saved = false;
+    for (final thread in targets) {
+      if (thread.archived || !isVisibleInSidebar(thread)) continue;
+      final indicator = thread.indicator;
+      if (indicator == ThreadIndicator.needsInput ||
+          indicator == ThreadIndicator.running) {
+        continue;
+      }
+      var touched = false;
+      if (thread.unread) {
+        thread._markSeen();
+        touched = true;
+      }
+      if (thread.pending) {
+        final result = _setPendingResult(thread, false, save: false);
+        touched = result.changed || touched;
+        saved = result.saved || saved;
+      }
+      if (touched) {
+        _snapshots[thread] = thread._snapshot;
+        changed = true;
+      }
+    }
+    if (!changed && !saved) return;
+    if (saved) _save();
+    notifyListeners();
+  }
+
+  bool _setPending(AgentThread thread, bool pending, {bool save = true}) {
+    final result = _setPendingResult(thread, pending, save: save);
+    return result.changed || result.saved;
+  }
+
+  ({bool changed, bool saved}) _setPendingResult(
+    AgentThread thread,
+    bool pending, {
+    bool save = true,
+  }) {
+    if (pending && !thread.canMarkPending) {
+      return (changed: false, saved: false);
+    }
+    final changed = thread.pending != pending;
+    if (!changed) return (changed: false, saved: false);
+    if (pending) {
+      thread._pendingSince = DateTime.now();
+      thread._pendingUserSendSeq = thread.isOpen
+          ? thread.session.userSendSeq
+          : 0;
+    } else {
+      thread._pendingSince = null;
+    }
+    _snapshots[thread] = thread._snapshot;
+    final kept = _keepMarks(thread, save: save);
+    return (changed: true, saved: kept);
   }
 
   /// Marks what shows as seen, while the window is in front; whether any
@@ -5263,7 +5448,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   void select(AgentThread thread) {
     // A bot's: the phone's, never shown here.
     if (isAppFolder(thread.project.path)) return;
-    if (_selected case final before? when !identical(before, thread)) {
+    if (_selected case final before?
+        when !identical(before, thread) && !before.untouched) {
       if (!identical(_agentsBack.lastOrNull, before)) _agentsBack.add(before);
       if (_agentsBack.length > _agentsKept) _agentsBack.removeAt(0);
       _agentsForward.clear();
@@ -5283,14 +5469,31 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   bool _navigable(AgentThread thread) =>
       !identical(thread, _selected) &&
       !thread.archived &&
+      !thread.untouched &&
+      !_deleting.contains(thread) &&
       _threads.contains(thread) &&
-      _projects.contains(thread.project);
+      _projects.contains(thread.project) &&
+      isVisibleInSidebar(thread);
+
+  AgentThread? _peekNavigable(List<AgentThread> stack) {
+    for (var i = stack.length - 1; i >= 0; i--) {
+      final candidate = stack[i];
+      if (_navigable(candidate)) return candidate;
+    }
+    return null;
+  }
+
+  /// The agent [navigate] with `back: true` would jump to, or null when none.
+  AgentThread? get navigateBackTarget => _peekNavigable(_agentsBack);
+
+  /// The agent [navigate] with `back: false` would jump to, or null when none.
+  AgentThread? get navigateForwardTarget => _peekNavigable(_agentsForward);
 
   /// Whether [navigate] with `back: true` has an agent to go back to.
-  bool get canNavigateBack => _agentsBack.any(_navigable);
+  bool get canNavigateBack => navigateBackTarget != null;
 
   /// Whether [navigate] with `back: false` has an agent to go forward to.
-  bool get canNavigateForward => _agentsForward.any(_navigable);
+  bool get canNavigateForward => navigateForwardTarget != null;
 
   /// Selects the agent before, or (not [back]) the one gone back from; not
   /// those archived or deleted since. Whether there was one.
@@ -6582,9 +6785,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     bool leave = true,
     bool save = true,
   }) {
-    final changed = thread.archived != archived || (archived && thread.pinned);
+    final changed =
+        thread.archived != archived ||
+        (archived && (thread.pinned || thread.pending));
     thread.archived = archived;
-    if (archived) thread.pinned = false;
+    if (archived) {
+      thread.pinned = false;
+      thread._pendingSince = null;
+    }
     // Its folder, archived with it, back on the sidebar with it.
     if (!archived && changed) _unhide(thread.project.path);
     final kept = _keepMarks(thread, save: save);
@@ -6592,19 +6800,27 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     return changed || kept;
   }
 
-  /// Keeps whether [thread] is pinned and archived for the next run, once
-  /// its session has an id (see [_sync] for a new agent's).
+  /// Keeps whether [thread] is pinned, archived and pending for the next run,
+  /// once its session has an id (see [_sync] for a new agent's).
   bool _keepMarks(AgentThread thread, {bool save = true}) {
     final id = thread._id;
     if (id == null) return false;
     bool mark(Set<String> ids, bool on) => on ? ids.add(id) : ids.remove(id);
-    // Both, not only the first that changed.
+    // All of them, not only the first that changed.
     final pinned = mark(_pinned, thread.pinned);
     final archived = mark(_archived, thread.archived);
+    bool pendingChanged;
+    if (thread.pendingSince case final at?) {
+      final previous = _pending[id];
+      _pending[id] = at;
+      pendingChanged = previous != at;
+    } else {
+      pendingChanged = _pending.remove(id) != null;
+    }
     // Pinned last, it is on top (see [inPinnedOrder]).
     if (pinned && thread.pinned) _setPinnedIds([id, ..._pinned]);
-    if (save && (pinned || archived)) _save();
-    return pinned || archived;
+    if (save && (pinned || archived || pendingChanged)) _save();
+    return pinned || archived || pendingChanged;
   }
 
   /// Deletes [thread]: stops its agent, and once it has stopped, deletes
@@ -6637,11 +6853,17 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _forgetDraft(id);
       resumes.remove(id);
       ChatMessageMarks.removeSession(id);
-      final kept = [_pinned.remove(id), _archived.remove(id)];
+      final kept = [
+        _pinned.remove(id),
+        _archived.remove(id),
+        _pending.remove(id) != null,
+      ];
       final named = _names.remove(id) != null;
       final tagged = _threadTagLinks.remove(id) != null;
       if (save && (named || tagged || kept.contains(true))) _save();
     }
+    _agentsBack.removeWhere((t) => identical(t, thread));
+    _agentsForward.removeWhere((t) => identical(t, thread));
     // The demo's file is the app's, not one the kernel keeps.
     final catalog = id == WelcomeDemo.sessionId ? null : thread.kernel.catalog;
     final listener = _listeners.remove(thread);

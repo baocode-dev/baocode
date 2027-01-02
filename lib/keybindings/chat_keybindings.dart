@@ -65,6 +65,10 @@ abstract final class ChatCommandIds {
   static const nextAgent = 'baocode.chat.nextAgent';
   static const previousAgent = 'baocode.chat.previousAgent';
 
+  /// Toggles the manual "unfinished" ([ThreadStatus.pending]) bookmark on the
+  /// focused agent conversation.
+  static const togglePending = 'baocode.chat.togglePending';
+
   /// Followed by 1 to 9: the agent at that place in the sidebar.
   static const openAgentAtIndex = 'baocode.chat.openAgentAtIndex';
 
@@ -230,6 +234,7 @@ final List<CommandInfo> chatExtraCommands = [
     (ChatCommandIds.closePane, 'Close Pane'),
     (ChatCommandIds.nextAgent, 'Open Next Agent'),
     (ChatCommandIds.previousAgent, 'Open Previous Agent'),
+    (ChatCommandIds.togglePending, 'Toggle Unfinished Mark'),
     for (var i = 1; i <= ChatCommandIds.agentIndexes; i++)
       ('${ChatCommandIds.openAgentAtIndex}$i', 'Open Agent at Index $i'),
     for (var i = 1; i <= ChatCommandIds.paneIndexes; i++)
@@ -406,6 +411,45 @@ final List<KeybindingEntry> chatExtraKeybindings = [
     win: 'ctrl+pageup',
     linux: 'ctrl+pageup',
     command: ChatCommandIds.previousAgent,
+    when: _window,
+  ),
+  // Conversation navigation history (Go Back / Go Forward).
+  // Keep macOS's VS Code default `ctrl+-` / `ctrl+shift+-` last so global
+  // label lookups keep `⌃-` / `⌃⇧-`, while also allowing `cmd+[` / `cmd+]` in
+  // chat mode and `alt+left` / `alt+right` on Windows & Linux.
+  // Intentionally omits `canNavigateBack`/`canNavigateForward` from `when` so
+  // disabled navigation button tooltips still format the shortcut under static
+  // `ChatKeys.chatLayout`; runtime execution is gated by `canRun` in
+  // `_chatCommands()` so keys are never swallowed when history is empty.
+  const KeybindingEntry(
+    mac: 'cmd+[',
+    command: 'workbench.action.navigateBack',
+    when: '$_window && !terminalFocus',
+  ),
+  const KeybindingEntry(
+    win: 'alt+left',
+    linux: 'alt+left',
+    mac: 'ctrl+-',
+    command: 'workbench.action.navigateBack',
+    when: '$_window && !terminalFocus',
+  ),
+  const KeybindingEntry(
+    mac: 'cmd+]',
+    command: 'workbench.action.navigateForward',
+    when: '$_window && !terminalFocus',
+  ),
+  const KeybindingEntry(
+    win: 'alt+right',
+    linux: 'alt+right',
+    mac: 'ctrl+shift+-',
+    command: 'workbench.action.navigateForward',
+    when: '$_window && !terminalFocus',
+  ),
+  // Manual "unfinished" bookmark on the focused conversation.
+  const KeybindingEntry(
+    key: 'ctrl+shift+u',
+    mac: 'shift+cmd+u',
+    command: ChatCommandIds.togglePending,
     when: _window,
   ),
   // As IntelliJ's: the arrows go to the pane that way, with Shift through

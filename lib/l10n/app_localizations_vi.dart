@@ -1983,6 +1983,44 @@ class AppLocalizationsVi extends AppLocalizations {
   String get sidebarUnread => 'Chưa đọc';
 
   @override
+  String get sidebarPending => 'Chưa xem xong';
+
+  @override
+  String get sidebarPendingSection => 'Cần xử lý';
+
+  @override
+  String get sidebarMarkPending => 'Đánh dấu chưa xem xong';
+
+  @override
+  String get sidebarUnmarkPending => 'Bỏ đánh dấu chưa xem xong';
+
+  @override
+  String sidebarMarkPendingCount(int count) {
+    return 'Đánh dấu $count mục chưa xem xong';
+  }
+
+  @override
+  String sidebarUnmarkPendingCount(int count) {
+    return 'Bỏ đánh dấu chưa xem xong ($count)';
+  }
+
+  @override
+  String get sidebarPendingClearAll => 'Xóa tất cả';
+
+  @override
+  String sidebarNavigateBackTo(String title) {
+    return 'Quay lại: $title';
+  }
+
+  @override
+  String sidebarNavigateForwardTo(String title) {
+    return 'Tiến tới: $title';
+  }
+
+  @override
+  String get cmdChatTogglePending => 'Bật/tắt đánh dấu chưa xem xong';
+
+  @override
   String sidebarHoverModel(String model) {
     return 'Mô hình: $model';
   }

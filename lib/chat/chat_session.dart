@@ -1436,7 +1436,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   void startPlan(String text) {
     if (!canStartPlan) return;
     (_kernel as StartsPlans).startBuilding();
-    send(ComposerMessage(text: text));
+    send(ComposerMessage(text: text), fromUser: true);
   }
 
   /// Sequence of the last turn to end, to tell whether it was seen.

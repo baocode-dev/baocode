@@ -135,7 +135,8 @@ class _PaneTab extends StatelessWidget {
             // is waiting on, if anything.
             final mark = switch (indicator) {
               ThreadIndicator.needsInput ||
-              ThreadIndicator.unread => ThreadStatusMark.indicator(indicator),
+              ThreadIndicator.unread ||
+              ThreadIndicator.pending => ThreadStatusMark.indicator(indicator),
               _ => null,
             };
             final style = ThemeSurfaceStyle.current;
