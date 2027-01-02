@@ -1607,9 +1607,12 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
               detail: switch (kind) {
                 BotEventKind.waiting => _waitingDetail(thread, waitingWorkers),
                 BotEventKind.failed => _failureDetail(thread, block),
-                BotEventKind.done => BotTools.orchestratorEventSummary(
+                BotEventKind.done => _withHeldQueue(
                   thread,
-                  includeLatest: true,
+                  BotTools.orchestratorEventSummary(
+                    thread,
+                    includeLatest: true,
+                  ),
                 ),
                 BotEventKind.running => null,
               },
@@ -1699,11 +1702,35 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
     AgentThread thread,
     OrchestratorCoordinatorBlock? block,
   ) {
-    if (block != null) return _coordinatorBlockDetail(thread, block);
+    if (block != null) {
+      return _withHeldQueue(
+        thread,
+        _coordinatorBlockDetail(thread, block),
+        includeQueued: true,
+      );
+    }
     final err = _error(thread);
     final orch = BotTools.orchestratorEventSummary(thread);
-    if (orch == null) return err;
-    return err == null ? orch : '$err; $orch';
+    final base = orch == null ? err : (err == null ? orch : '$err; $orch');
+    return _withHeldQueue(thread, base, includeQueued: true);
+  }
+
+  /// Adds any undelivered held queued messages to [detail], so a bot told of
+  /// an agent stopping knows what is still on hold (#1623).
+  static String? _withHeldQueue(
+    AgentThread thread,
+    String? detail, {
+    bool includeQueued = false,
+  }) {
+    final held = thread.isOpen
+        ? BotTools.heldQueueNote(
+            thread.session,
+            forBot: true,
+            includeQueued: includeQueued,
+          )
+        : '';
+    if (held.isEmpty) return detail;
+    return detail == null || detail.isEmpty ? held : '$detail; $held';
   }
 
   static String _coordinatorBlockDetail(

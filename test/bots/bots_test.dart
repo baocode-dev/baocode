@@ -2221,6 +2221,270 @@ a note
       await Future<void>.delayed(Duration.zero);
     });
   });
+
+  group('bot_retry_chat with held queued messages', () {
+    late List<_RetryBotTransport> transports;
+    late KernelDescriptor retryKernel;
+    late Workspace workspace;
+    late Bots bots;
+    late DateTime now;
+    late String app;
+    late String assistantFolder;
+
+    setUp(() async {
+      app = Directory.systemTemp.createTempSync('bots-retry').path;
+      addTearDown(() => Directory(app).deleteSync(recursive: true));
+      transports = [];
+      now = DateTime(2026, 10, 29, 14);
+      QueuedMessages.current = () => QueuedMessages.afterTurn;
+      addTearDown(() => QueuedMessages.current = () => QueuedMessages.fallback);
+      retryKernel = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (context) => ClaudeCodeKernel(
+          retryKernel,
+          context,
+          start: (_) async {
+            final transport = _RetryBotTransport();
+            transports.add(transport);
+            return transport;
+          },
+        ),
+      );
+      workspace = Workspace(
+        kernels: [retryKernel],
+        projects: [Project('app', app)],
+      );
+      bots = Bots(
+        workspace: workspace,
+        folders: MemoryBotFolders(),
+        store: MemoryPreferenceStore(),
+        chinese: true,
+        clock: () => now,
+        computer: () async => 'Test computer',
+      );
+      await bots.start();
+      assistantFolder = bots.bots.single.folder;
+    });
+
+    tearDown(() {
+      bots.dispose();
+      workspace.dispose();
+    });
+
+    Future<void> untilTrue(bool Function() test) async {
+      for (var i = 0; i < 400 && !test(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(test(), isTrue);
+    }
+
+    Future<String> callToolText(String name, Map<String, Object?> input) async {
+      final answer = await ClaudeSdkTools.handle({
+        'jsonrpc': '2.0',
+        'id': 9,
+        'method': 'tools/call',
+        'params': {'name': name, 'arguments': input},
+      }, ClaudeSdkCall(cwd: assistantFolder));
+      final result = answer['result'] as Map;
+      final text = ((result['content'] as List).first as Map)['text'] as String;
+      if (result['isError'] == true) fail('Tool $name failed: $text');
+      return text;
+    }
+
+    Future<String> retry(String chat, {String? queued}) =>
+        callToolText('bot_retry_chat', {'chat': chat, 'queued': ?queued});
+
+    /// A failed (429) turn with two held queued prompts and none delivered.
+    Future<(AgentThread, _RetryBotTransport)> failedWithTwoHeld() async {
+      final beforeTransports = transports.length;
+      final thread = workspace.startAgent(workspace.projectAt(app));
+      final session = thread.session;
+      session.send(const ComposerMessage(text: 'initial task'));
+      await untilTrue(
+        () => session.isStreaming && transports.length > beforeTransports,
+      );
+      final transport = transports[beforeTransports];
+      await untilTrue(() => transport.userTexts.length == 1);
+      session.send(const ComposerMessage(text: 'follow up one'));
+      session.send(const ComposerMessage(text: 'follow up two'));
+      await untilTrue(() => session.queued.length == 2);
+      transport.failTurn('429 rate limit exceeded');
+      await untilTrue(
+        () =>
+            !session.isStreaming &&
+            session.queued.length == 2 &&
+            session.queued.every((e) => e.$2.held),
+      );
+      expect(BotTools.statusOf(thread), 'failed');
+      await pumpEventQueue();
+      expect(transport.userTexts, [
+        'initial task',
+      ], reason: 'No queued message may auto-start while the turn fails');
+      return (thread, transport);
+    }
+
+    test('keeps previous behavior and reply when there are no held messages '
+        'and queued is omitted', () async {
+      final thread = workspace.startAgent(workspace.projectAt(app));
+      thread.session.send(const ComposerMessage(text: 'initial task'));
+      await untilTrue(
+        () => thread.session.isStreaming && transports.isNotEmpty,
+      );
+      final transport = transports.last;
+      await untilTrue(() => transport.userTexts.length == 1);
+      transport.failTurn('temporary error');
+      await untilTrue(
+        () => !thread.session.isStreaming && thread.session.queued.isEmpty,
+      );
+
+      final answer = await retry(BotTools.idOf(thread));
+      expect(answer, 'Asked it to try again.');
+      await untilTrue(
+        () => transport.userTexts.contains('Try again from where you stopped.'),
+      );
+    });
+
+    test('default without queued keeps held messages held and says so; '
+        'explicit queued: keep also keeps them held after a clean retry', () async {
+      final (thread, transport) = await failedWithTwoHeld();
+      final chatId = BotTools.idOf(thread);
+
+      final defaultAnswer = await retry(chatId);
+      expect(defaultAnswer, startsWith('Asked it to try again.'));
+      expect(defaultAnswer, allOf(contains('2'), contains('held')));
+      expect(thread.session.queued.length, 2);
+      expect(thread.session.queued.every((e) => e.$2.held), isTrue);
+      await untilTrue(() => transport.userTexts.length >= 2);
+      expect(transport.userTexts, [
+        'initial task',
+        'Try again from where you stopped.',
+      ]);
+
+      // Resolve the still-streaming retry turn cleanly: held prompts must not
+      // sneak out behind an implicit release.
+      transport.finishTurn();
+      await pumpEventQueue();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(transport.userTexts.length, 2);
+      expect(thread.session.queued.length, 2);
+      expect(thread.session.queued.every((e) => e.$2.held), isTrue);
+
+      // For the running state check explicit queued: 'keep' on a stopped chat.
+      final (secondThread, secondTransport) = await failedWithTwoHeld();
+      final keepAnswer = await retry(
+        BotTools.idOf(secondThread),
+        queued: 'keep',
+      );
+      expect(keepAnswer, allOf(contains('queue'), contains('held')));
+      expect(secondThread.session.queued.every((e) => e.$2.held), isTrue);
+      await untilTrue(() => secondTransport.userTexts.length >= 2);
+      expect(secondTransport.userTexts.length, 2);
+    });
+
+    test('queued: resume sends retry first then delivers held messages in '
+        'original order after each clean turn', () async {
+      final (thread, transport) = await failedWithTwoHeld();
+      final chatId = BotTools.idOf(thread);
+      final answer = await retry(chatId, queued: 'resume');
+
+      expect(answer, allOf(contains('Asked it to try again'), contains('2')));
+      // Retry turn starts first; the released messages queue behind it
+      // (nothing else written to the CLI while the retry turn runs).
+      await untilTrue(() => thread.session.isStreaming);
+      await untilTrue(() => thread.session.queued.every((e) => !e.$2.held));
+      await untilTrue(() => transport.userTexts.length >= 2);
+      expect(transport.userTexts, [
+        'initial task',
+        'Try again from where you stopped.',
+      ]);
+
+      transport.finishTurn();
+      await untilTrue(() => transport.userTexts.length == 3);
+      expect(transport.userTexts.last, 'follow up one');
+      // The second follow-up stays behind the first turn, not parallel.
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(transport.userTexts.length, 3);
+
+      transport.finishTurn();
+      await untilTrue(() => transport.userTexts.length == 4);
+      expect(transport.userTexts, [
+        'initial task',
+        'Try again from where you stopped.',
+        'follow up one',
+        'follow up two',
+      ]);
+    });
+
+    test('queued: drop removes held messages before retrying and says how '
+        'many', () async {
+      final (thread, transport) = await failedWithTwoHeld();
+      final chatId = BotTools.idOf(thread);
+      final answer = await retry(chatId, queued: 'drop');
+
+      expect(answer, startsWith('Asked it to try again.'));
+      expect(answer, allOf(contains('Dropped 2'), contains('2')));
+      expect(thread.session.queued, isEmpty);
+      await untilTrue(
+        () => transport.userTexts.contains('Try again from where you stopped.'),
+      );
+      expect(transport.userTexts, [
+        'initial task',
+        'Try again from where you stopped.',
+      ]);
+      transport.finishTurn();
+      await pumpEventQueue();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+      expect(transport.userTexts.length, 2);
+    });
+
+    test('bot failure and clean-stop notifications mention held messages '
+        'when prompts remain un-delivered', () async {
+      final base = bots.bots.single;
+      final bot = bots.save(
+        id: base.id,
+        name: base.name,
+        identity: base.identity,
+        abilities: {...base.abilities, BotAbility.proactive},
+        by: base,
+      );
+      bots.hasPhone = () => true;
+
+      // #1: failure with held queue.
+      final (thread, transport) = await failedWithTwoHeld();
+      bots.watch(bot, thread);
+      workspace.notifyListeners();
+      await pumpEventQueue();
+      final events = bots.recentEvents(bot).where((l) => l.contains('failed:'));
+      expect(events, isNotEmpty);
+      expect(
+        events.last,
+        allOf(
+          contains('2 held'),
+          contains('undelivered'),
+          contains('bot_retry_chat'),
+        ),
+      );
+
+      // #2: clean completion (done) with still-held prompts.
+      final session = thread.session;
+      await retry(BotTools.idOf(thread), queued: 'keep');
+      workspace.notifyListeners();
+      now = now.add(const Duration(minutes: 2));
+      await untilTrue(() => session.isStreaming);
+      await pumpEventQueue();
+      transport.finishTurn();
+      await untilTrue(() => !session.isStreaming);
+      workspace.notifyListeners();
+      await pumpEventQueue();
+      final dones = bots.recentEvents(bot).where((l) => l.contains('done:'));
+      expect(dones, isNotEmpty);
+      expect(dones.last, contains('bot_retry_chat'));
+      expect(dones.last, contains('not auto-sent'));
+    });
+  });
 }
 
 class _StreamingBotTransport implements ClaudeCodeTransport {
@@ -2289,6 +2553,94 @@ class _StreamingBotTransport implements ClaudeCodeTransport {
       'session_id': 'bot-stream-session',
       'is_error': false,
     });
+  }
+
+  @override
+  void close() {
+    if (_closed) return;
+    _closed = true;
+    _messages.add(ClaudeExit.message(0, ''));
+    unawaited(_messages.close());
+    if (!_exited.isCompleted) _exited.complete();
+  }
+
+  @override
+  Future<void> get exited => _exited.future;
+}
+
+class _RetryBotTransport implements ClaudeCodeTransport {
+  static int _sessionSeq = 0;
+  final String sessionId = 'retry-session-${++_sessionSeq}';
+  final _messages = StreamController<Map<String, Object?>>.broadcast();
+  final _exited = Completer<void>();
+  bool _closed = false;
+  bool _started = false;
+  final userTexts = <String>[];
+
+  @override
+  Stream<Map<String, Object?>> get messages => _messages.stream;
+
+  @override
+  void write(Map<String, Object?> message) {
+    if (_closed) return;
+    if (message['type'] == 'control_request') {
+      final request = (message['request'] as Map).cast<String, Object?>();
+      final isCancel = request['subtype'] == 'cancel_async_message';
+      if (isCancel && request['message_uuid'] != null) {
+        _messages.add({
+          'type': 'command_lifecycle',
+          'command_uuid': request['message_uuid'],
+          'state': 'cancelled',
+        });
+      }
+      _messages.add({
+        'type': 'control_response',
+        'response': {
+          'subtype': 'success',
+          'request_id': message['request_id'],
+          'response': isCancel
+              ? const <String, Object?>{'cancelled': true}
+              : const <String, Object?>{},
+        },
+      });
+      return;
+    }
+    if (message['type'] == 'user') {
+      final content = ((message['message'] as Map)['content'] as List)
+          .whereType<Map<Object?, Object?>>()
+          .map((block) => '${block['text'] ?? ''}')
+          .join();
+      userTexts.add(content);
+      if (!_started) {
+        _started = true;
+        _messages.add({
+          'type': 'system',
+          'subtype': 'init',
+          'cwd': '/',
+          'session_id': sessionId,
+          'model': 'mock',
+        });
+      }
+      _messages.add({...message, 'session_id': sessionId, 'isReplay': true});
+      _messages.add({
+        'type': 'command_lifecycle',
+        'command_uuid': message['uuid'],
+        'state': 'started',
+      });
+    }
+  }
+
+  void failTurn([String message = '429 rate limit exceeded']) {
+    _messages.add({
+      'type': 'result',
+      'subtype': 'error_during_execution',
+      'is_error': true,
+      'result': message,
+    });
+  }
+
+  void finishTurn() {
+    _messages.add({'type': 'result', 'subtype': 'success', 'is_error': false});
   }
 
   @override

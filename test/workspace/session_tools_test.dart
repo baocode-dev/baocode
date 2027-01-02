@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:bao_remote/server.dart' show ServerClaude;
+import 'package:baocode/bots/bot_tools.dart';
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/panels/activity_strip.dart';
@@ -245,6 +246,28 @@ void main() {
     lead.session.send(const ComposerMessage(text: 'coordinate'));
     await settle(lead);
     return lead;
+  }
+
+  /// Runs a turn that fails with 429 while two follow-ups are queued, leaving
+  /// both held (not auto-sent) and the conversation in `failed`.
+  Future<String> failedWithTwoHeld(String title) async {
+    final target = workspace.startAgent(workspace.projectAt(app));
+    workspace.rename(target, title);
+    target.session.send(
+      const ComposerMessage(text: 'refactor everything (delayed rate-limit)'),
+    );
+    await until(() => target.session.isStreaming && target.id != null);
+    target.session.send(const ComposerMessage(text: 'apply migration one'));
+    target.session.send(const ComposerMessage(text: 'apply migration two'));
+    await until(() => target.session.queued.length == 2);
+    await until(
+      () =>
+          !target.session.isStreaming &&
+          target.session.queued.length == 2 &&
+          target.session.queued.every((e) => e.$2.held),
+    );
+    expect(BotTools.statusOf(target), 'failed');
+    return SessionTools.idOf(target);
   }
 
   AgentThread started(String answer) {
@@ -1534,6 +1557,82 @@ void main() {
     expect(userWritesContaining('manual todo'), manualBefore);
     await until(() => userWritesContaining('auto queued') > autoBefore);
     await settle(worker);
+  });
+
+  test('session_list, session_read and session_wait surface undelivered held '
+      'messages after a rate-limit failure', () async {
+    final boss = await lead();
+    final id = await failedWithTwoHeld('Held after 429');
+
+    final listed = await call('session_list', {}, from: boss.id);
+    final row = listed
+        .split('\n')
+        .firstWhere((line) => line.startsWith('$id |'));
+    expect(row, contains('| failed |'));
+    expect(row, contains('2 held (not auto-sent)'));
+
+    final read = await call('session_read', {
+      'session': id,
+      'count': 2,
+    }, from: boss.id);
+    expect(read, contains('failed'));
+    expect(
+      read,
+      allOf(contains('2'), contains('held'), contains('undelivered')),
+    );
+    // Per-message held lines stay intact alongside the summary.
+    expect(read, contains('Held (not auto-sent): apply migration one'));
+    expect(read, contains('Held (not auto-sent): apply migration two'));
+
+    final waited = await call('session_wait', {
+      'session': id,
+      'seconds': 10,
+    }, from: boss.id);
+    expect(waited, contains('stopped on an error'));
+    expect(
+      waited,
+      allOf(contains('2'), contains('held'), contains('undelivered')),
+    );
+    expect(waited, contains('apply migration one'));
+  });
+
+  test('session_list, session_read and session_wait surface held queue on '
+      'an idle/stopped session (not only failed ones)', () async {
+    final boss = await lead();
+    final target = workspace.startAgent(workspace.projectAt(app));
+    workspace.rename(target, 'Stopped with todo');
+    target.session.send(const ComposerMessage(text: 'first pass (quick)'));
+    await until(() => target.session.isStreaming);
+    target.session.send(const ComposerMessage(text: 'todo never sent'));
+    await until(() => target.session.queued.length == 1);
+    final todoId = target.session.queued.single.$1;
+    expect(await target.session.setQueuedHeld(todoId, held: true), isNotNull);
+    await call('session_stop', {
+      'session': SessionTools.idOf(target),
+    }, from: boss.id);
+    await until(() => !target.session.isStreaming);
+    expect(BotTools.statusOf(target), isNot('running'));
+
+    final id = SessionTools.idOf(target);
+    final listed = await call('session_list', {}, from: boss.id);
+    final row = listed
+        .split('\n')
+        .firstWhere((line) => line.startsWith('$id |'));
+    expect(row, contains('1 held (not auto-sent)'));
+
+    final read = await call('session_read', {
+      'session': id,
+      'count': 3,
+    }, from: boss.id);
+    expect(read, contains('todo never sent'));
+    expect(read, contains('1 held queued message'));
+
+    final waited = await call('session_wait', {
+      'session': id,
+      'seconds': 10,
+    }, from: boss.id);
+    expect(waited, contains('1 held queued message'));
+    expect(waited, allOf(contains('undelivered'), contains('not auto-sent')));
   });
 
   test('plain-mode rate-limit failure report includes actionable fallback '
@@ -2893,9 +2992,14 @@ class _OwnSession implements ClaudeCodeTransport {
         content.whereType<Map<Object?, Object?>>().map((b) => b['text']).join(),
       _ => '',
     };
+    final rateLimitMs = text.contains('(delayed rate-limit)')
+        ? 300
+        : text.contains('(rate-limit)')
+        ? 80
+        : null;
     if (text.contains('(quick)') ||
         text.contains('(ask)') ||
-        text.contains('(rate-limit)')) {
+        rateLimitMs != null) {
       final uuid = message['uuid'] as String;
       _running = true;
       _emit({'type': 'system', 'subtype': 'init', 'model': 'claude-opus-5-5'});
@@ -2905,8 +3009,8 @@ class _OwnSession implements ClaudeCodeTransport {
         'command_uuid': uuid,
         'state': 'started',
       });
-      if (text.contains('(rate-limit)')) {
-        Timer(const Duration(milliseconds: 80), () {
+      if (rateLimitMs != null) {
+        Timer(Duration(milliseconds: rateLimitMs), () {
           if (!_running) return;
           _running = false;
           _emit({

@@ -490,17 +490,89 @@ abstract final class BotTools {
       (
         tool(
           'bot_retry_chat',
-          'Has an agent that stopped (on an error, say) try again.',
-          {'chat': chatId},
+          'Has an agent that stopped (on an error, say) try again. Prompts '
+              'left held in its queue are not auto-sent; pass queued to keep, '
+              'resume (deliver after retry), or drop them.',
+          {
+            'chat': chatId,
+            'queued': {
+              'type': 'string',
+              'enum': ['keep', 'resume', 'drop'],
+              'description':
+                  'What to do with held (not auto-sent) queued messages: '
+                  '"keep" leaves them on hold while retrying (default), '
+                  '"resume" releases them to be delivered in order after '
+                  'the retry turn completes, "drop" discards them before '
+                  'retrying.',
+            },
+          },
           (input, call) async {
             final session = chat(input).session;
             if (session.isStreaming || session.hasRunningOrchestratorMembers) {
               return 'It is still working.';
             }
-            session.send(
-              const ComposerMessage(text: 'Try again from where you stopped.'),
+            final mode = switch (input['queued']) {
+              null || 'keep' => 'keep',
+              'resume' => 'resume',
+              'drop' => 'drop',
+              final other => throw ArgumentError(
+                'queued must be "keep", "resume" or "drop", not $other.',
+              ),
+            };
+            final heldIds = [
+              for (final (id, message) in session.queued)
+                if (message.held) id,
+            ];
+            const retryPrompt = ComposerMessage(
+              text: 'Try again from where you stopped.',
             );
-            return 'Asked it to try again.';
+
+            if (mode == 'drop') {
+              var dropped = 0;
+              for (final id in heldIds) {
+                if (await session.cancelQueued(id)) dropped++;
+              }
+              session.send(retryPrompt);
+              if (dropped == 0) return 'Asked it to try again.';
+              return 'Asked it to try again. Dropped $dropped held queued '
+                  '${dropped == 1 ? 'message' : 'messages'} before retrying.';
+            }
+
+            session.send(retryPrompt);
+            if (heldIds.isEmpty) return 'Asked it to try again.';
+
+            if (mode == 'keep') {
+              final count = heldIds.length;
+              return 'Asked it to try again. Kept $count queued '
+                  '${count == 1 ? 'message' : 'messages'} held '
+                  '(not auto-sent; to deliver them after the retry pass '
+                  'queued: "resume", to discard them pass queued: "drop").';
+            }
+
+            // Release into the running retry turn's queue, never while idle
+            // (setQueuedHeld starts a held item right away when idle).
+            for (var i = 0; i < 50 && !session.isStreaming; i++) {
+              await Future<void>.delayed(const Duration(milliseconds: 10));
+            }
+            if (!session.isStreaming) {
+              final count = heldIds.length;
+              return 'Asked it to try again, but it has not started running '
+                  'yet, so kept $count queued '
+                  '${count == 1 ? 'message' : 'messages'} on hold.';
+            }
+
+            var resumed = 0;
+            for (final id in heldIds) {
+              if (!session.isStreaming) break;
+              if (await session.setQueuedHeld(id, held: false) != null) {
+                resumed++;
+              }
+            }
+            final left = session.queued.where((e) => e.$2.held).length;
+            final stillHeld = left == 0 ? '' : ' $left still held.';
+            return 'Asked it to try again. Released $resumed held queued '
+                '${resumed == 1 ? 'message' : 'messages'} to be delivered after '
+                'the retry turn.$stillHeld';
           },
           required: ['chat'],
           summary: titled,
@@ -1588,6 +1660,35 @@ abstract final class BotTools {
       }
     }
     return out.join('\n');
+  }
+
+  /// Explicit notice when [session] has held queued messages that were not
+  /// delivered and will not auto-send; `''` when none are held.
+  static String heldQueueNote(
+    ChatSession session, {
+    bool forBot = false,
+    bool includeQueued = false,
+  }) {
+    var count = 0;
+    String? first;
+    for (final (_, message) in session.queued) {
+      // Right when a turn ends in error, its queued prompts are still listed
+      // in `session.queued` before the kernel moves them into composer hold.
+      if (!message.held && !(includeQueued && !session.isStreaming)) continue;
+      count++;
+      first ??= message.text;
+    }
+    if (count == 0) return '';
+    final noun = count == 1 ? 'message' : 'messages';
+    final preview = first;
+    final summary = preview == null || preview.trim().isEmpty
+        ? ''
+        : ' Next: "${_clip(preview.replaceAll('\n', ' '), 80)}".';
+    final hint = forBot
+        ? ' Handle with bot_retry_chat (queued: "keep", "resume" to deliver '
+              'after retry, or "drop").'
+        : ' They stay on hold until explicitly resumed or removed.';
+    return '$count held queued $noun (not auto-sent, undelivered).$summary$hint';
   }
 
   /// [thread] in a word: waiting, running, failed or idle.
