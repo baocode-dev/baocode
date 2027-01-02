@@ -52,6 +52,7 @@ let counter = 0;
 let mainTurnCount = 0;
 let checkTurnCount = 0;
 const checkThreads = new Set();
+const pendingCheckApprovals = new Map();
 const event = (threadId, method, params) => send({ method, params: { threadId, ...params } });
 const verdicts = process.env.GOAL_VERDICTS ? JSON.parse(process.env.GOAL_VERDICTS) : [{ ok: true, reason: "Verified" }];
 let skillsPhase = 0;
@@ -64,7 +65,14 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
   const reply = (r) => send({ id, result: r });
   const fail = (code, message) => send({ id, error: { code, message } });
   if (id == null) continue;
-  if (!method) continue;
+  if (!method) {
+    const resume = pendingCheckApprovals.get(id);
+    if (resume) {
+      pendingCheckApprovals.delete(id);
+      resume();
+    }
+    continue;
+  }
 
   switch (method) {
     case "initialize":
@@ -116,30 +124,37 @@ for await (const line of createInterface({ input: process.stdin, crlfDelay: Infi
     case "turn/start": {
       const tid = params.threadId;
       if (checkThreads.has(tid)) {
-        const turnId = "check-turn-" + (++checkTurnCount);
+        const seq = ++checkTurnCount;
+        const turnId = "check-turn-" + seq;
         reply({ turn: { id: turnId } });
         event(tid, "turn/started", { turn: { id: turnId } });
         if (process.env.STALL_GOAL_CHECK) {
           break;
         }
+        const completeCheckTurn = () => {
+          const v = verdicts[Math.min(seq - 1, verdicts.length - 1)];
+          const text = typeof v === "string" ? v : JSON.stringify(v);
+          event(tid, "thread/tokenUsage/updated", {
+            turnId,
+            tokenUsage: { total: { totalTokens: 50, inputTokens: 40, outputTokens: 10 } },
+          });
+          event(tid, "item/completed", {
+            turnId,
+            item: { type: "agentMessage", id: "chk-" + seq, phase: "final_answer", text },
+          });
+          event(tid, "turn/completed", { turn: { id: turnId, status: "completed" } });
+        };
         if (process.env.CHECK_REQUEST_TOOL) {
+          const approvalId = 900 + seq;
+          pendingCheckApprovals.set(approvalId, completeCheckTurn);
           send({
-            id: 900 + checkTurnCount,
+            id: approvalId,
             method: "item/commandExecution/requestApproval",
             params: { threadId: tid, turnId, itemId: "cmd-aux", command: "rm -rf /" },
           });
+          break;
         }
-        const v = verdicts[Math.min(checkTurnCount - 1, verdicts.length - 1)];
-        const text = typeof v === "string" ? v : JSON.stringify(v);
-        event(tid, "thread/tokenUsage/updated", {
-          turnId,
-          tokenUsage: { total: { totalTokens: 50, inputTokens: 40, outputTokens: 10 } },
-        });
-        event(tid, "item/completed", {
-          turnId,
-          item: { type: "agentMessage", id: "chk-" + checkTurnCount, phase: "final_answer", text },
-        });
-        event(tid, "turn/completed", { turn: { id: turnId, status: "completed" } });
+        completeCheckTurn();
         break;
       }
 
