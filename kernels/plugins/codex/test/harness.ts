@@ -1,5 +1,5 @@
 import { afterEach } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -22,6 +22,27 @@ export async function until(condition: () => boolean, ms = 3500) {
     if (Date.now() > deadline) throw new Error("Timed out waiting for " + condition);
     await Bun.sleep(10);
   }
+}
+
+/** Publish immutable RPC records before replying, including across processes. */
+export function createRpcLog<T>(dir: string) {
+  const logDir = join(dir, "rpc-log");
+  mkdirSync(logDir);
+  return {
+    script: `import { writeFileSync as writeRpcLog, renameSync as commitRpcLog } from "node:fs";
+const rpcLogPrefix = ${JSON.stringify(logDir)} + "/" + crypto.randomUUID();
+let rpcLogSequence = 0;
+const recordRpc = (row) => {
+  const rpcLogFile = rpcLogPrefix + "-" + String(++rpcLogSequence).padStart(8, "0") + ".json";
+  writeRpcLog(rpcLogFile + ".tmp", JSON.stringify(row));
+  commitRpcLog(rpcLogFile + ".tmp", rpcLogFile);
+};
+`,
+    read: (): T[] => readdirSync(logDir)
+      .filter((name) => name.endsWith(".json"))
+      .sort()
+      .map((name) => JSON.parse(readFileSync(join(logDir, name), "utf8")) as T),
+  };
 }
 
 function posixShellQuote(value: string): string {

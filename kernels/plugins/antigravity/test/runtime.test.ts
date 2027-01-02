@@ -3202,7 +3202,7 @@ if (process.argv.includes("--version")) {
   console.log("antigravity 1.2.3");
   process.exit(0);
 }
-fs.appendFileSync(${JSON.stringify(envLog)}, (process.env.BAOCODE_SESSION_ID || "NONE") + "\\n");
+fs.appendFileSync(${JSON.stringify(envLog)}, JSON.stringify({ pid: process.pid, sessionId: process.env.BAOCODE_SESSION_ID || "NONE" }) + "\\n");
 process.stderr.write("debug BAOCODE_SCHEDULE_TOKEN=" + (process.env.BAOCODE_SCHEDULE_TOKEN || "") + " raw=" + ${JSON.stringify(secretToken)} + "\\n");
 const rl = require("node:readline").createInterface({ input: process.stdin });
 rl.on("line", (line) => {
@@ -3238,7 +3238,11 @@ rl.on("line", (line) => {
     await runtime.warmAndWait();
     const t1 = await runtime.start(workDir, { sessionId: "agy-sess-1" });
     const t2 = await runtime.start(workDir, { sessionId: "agy-sess-2" });
-    await Bun.sleep(100);
+    const stderrDeadline = Date.now() + 3000;
+    while (!t1.getStderr().includes("[REDACTED]") || !t2.getStderr().includes("[REDACTED]")) {
+      if (Date.now() >= stderrDeadline) throw new Error("Timed out waiting for child diagnostics");
+      await Bun.sleep(5);
+    }
 
     const stderr1 = t1.getStderr();
     expect(stderr1).not.toContain(secretToken);
@@ -3254,7 +3258,11 @@ rl.on("line", (line) => {
     await t2.close();
     await runtime.stopAll();
 
-    const lines = readFileSync(envLog, "utf8").trim().split("\n");
-    expect(lines).toEqual(["NONE", "agy-sess-1", "agy-sess-2"]);
+    const rows = readFileSync(envLog, "utf8").trim().split("\n")
+      .map((line) => JSON.parse(line) as { pid: number; sessionId: string });
+    // Independent child processes may write their environment in either order.
+    expect(rows.map((row) => row.sessionId).toSorted()).toEqual(["NONE", "agy-sess-1", "agy-sess-2"]);
+    expect(rows.find((row) => row.pid === t1.pid)?.sessionId).toBe("agy-sess-1");
+    expect(rows.find((row) => row.pid === t2.pid)?.sessionId).toBe("agy-sess-2");
   });
 });
