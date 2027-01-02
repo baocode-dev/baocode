@@ -514,6 +514,13 @@ class PluginClaudeTransport
   @visibleForTesting
   String? get lastStoreNoteError => _lastStoreNoteError;
 
+  @visibleForTesting
+  void enqueueStoreNoteOpForTest(Future<void> Function() op) =>
+      _enqueueStoreNoteOp(op);
+
+  @visibleForTesting
+  Future<void> drainPendingStoreNotesForTest() => _drainPendingStoreNotes();
+
   Future<void> _drainPendingStoreNotes() async {
     while (_pendingStoreNoteOp != null) {
       await _pendingStoreNoteOp;
@@ -521,25 +528,50 @@ class PluginClaudeTransport
   }
 
   void _enqueueStoreNoteOp(Future<void> Function() op) {
+    if (_closed) {
+      _queuedStoreNoteOps.clear();
+      return;
+    }
     _queuedStoreNoteOps.add(op);
-    _pendingStoreNoteOp ??= _drainStoreNoteQueue();
+    _scheduleStoreNoteDrain();
+  }
+
+  void _scheduleStoreNoteDrain() {
+    if (_pendingStoreNoteOp != null || _closed) return;
+    final done = Completer<void>();
+    _pendingStoreNoteOp = done.future;
+    // Clear `_pendingStoreNoteOp` before completing `done`, and always outside
+    // `_drainStoreNoteQueue` itself: if the drain ever returns before its
+    // first `await`, an inline `finally` would run before `_pendingStoreNoteOp`
+    // was assigned and leave a completed future stored forever, making
+    // `_drainPendingStoreNotes()` spin in the microtask loop.
+    unawaited(
+      _drainStoreNoteQueue().whenComplete(() {
+        if (identical(_pendingStoreNoteOp, done.future)) {
+          _pendingStoreNoteOp = null;
+        }
+        if (_queuedStoreNoteOps.isNotEmpty && !_closed) {
+          _scheduleStoreNoteDrain();
+        } else if (_closed) {
+          _queuedStoreNoteOps.clear();
+        }
+        done.complete();
+      }),
+    );
   }
 
   Future<void> _drainStoreNoteQueue() async {
-    try {
-      while (_queuedStoreNoteOps.isNotEmpty) {
-        final next = _queuedStoreNoteOps.removeAt(0);
-        try {
-          await next();
-        } on Object catch (error) {
-          _lastStoreNoteError = 'storeNote operation failed: $error';
-          debugPrint('PluginClaudeTransport($pluginId): $_lastStoreNoteError');
-        }
+    while (_queuedStoreNoteOps.isNotEmpty) {
+      if (_closed) {
+        _queuedStoreNoteOps.clear();
+        return;
       }
-    } finally {
-      _pendingStoreNoteOp = null;
-      if (_queuedStoreNoteOps.isNotEmpty && !_closed) {
-        _pendingStoreNoteOp = _drainStoreNoteQueue();
+      final next = _queuedStoreNoteOps.removeAt(0);
+      try {
+        await next();
+      } on Object catch (error) {
+        _lastStoreNoteError = 'storeNote operation failed: $error';
+        debugPrint('PluginClaudeTransport($pluginId): $_lastStoreNoteError');
       }
     }
   }
@@ -6030,6 +6062,7 @@ class PluginClaudeTransport
     if (_closed) return;
     _closed = true;
     _queue.clear();
+    _queuedStoreNoteOps.clear();
     _hostControlIds.clear();
     _pluginControlIds.clear();
     _cancelRemoteWorkspace();
