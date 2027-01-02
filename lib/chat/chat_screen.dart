@@ -1486,7 +1486,7 @@ class _ChatScreenState extends State<ChatScreen>
     final key = (swarmId: swarm.swarmId, headSeq: swarm.headSeq);
     if (_resumingSwarmStall == key) return;
     _resumingSwarmStall = key;
-    final sent = _session.send(ComposerMessage(text: trimmed));
+    final sent = _session.send(ComposerMessage(text: trimmed), fromUser: true);
     if (sent == null) {
       _resumingSwarmStall = null;
       return;

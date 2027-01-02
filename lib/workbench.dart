@@ -1299,11 +1299,22 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   final ValueNotifier<({bool back, bool forward})> _chatNavigation =
       ValueNotifier((back: false, forward: false));
+  final ValueNotifier<({String? back, String? forward})>
+  _chatNavigationTargets = ValueNotifier((back: null, forward: null));
 
   void _syncChatNavigation() {
+    final backTarget = _workspace.navigateBackTarget;
+    final forwardTarget = _workspace.navigateForwardTarget;
+    final l10n = _attentionStarted && mounted
+        ? (AppLocalizations.of(context) ?? englishLocalizations)
+        : englishLocalizations;
     _chatNavigation.value = (
-      back: _workspace.canNavigateBack,
-      forward: _workspace.canNavigateForward,
+      back: backTarget != null,
+      forward: forwardTarget != null,
+    );
+    _chatNavigationTargets.value = (
+      back: backTarget?.localizedTitle(l10n),
+      forward: forwardTarget?.localizedTitle(l10n),
     );
   }
 
@@ -1319,6 +1330,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       shortcutKeys: ideUsesMacKeys ? const ['⌘', 'P'] : const ['Ctrl', 'P'],
       onSearch: () => unawaited(_openPalette()),
       navigation: _chatNavigation,
+      navigationTargets: _chatNavigationTargets,
+      navigationKeyContext: ChatKeys.chatLayout,
       onNavigate: (back) => _workspace.navigate(back: back),
     );
   }
@@ -1636,6 +1649,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       _attentionStarted = true;
       _attention?.start();
     }
+    _syncChatNavigation();
   }
 
   /// What the app asks once it shows: whether to remove what a move of
@@ -1844,6 +1858,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _workspace.removeListener(_syncOrchestratorAutoOpenWatch);
     _workspace.removeListener(_syncChatNavigation);
     _chatNavigation.dispose();
+    _chatNavigationTargets.dispose();
     _givingWayTimer?.cancel();
     _sidePanel
       ..removeListener(_sidePanelChanged)
@@ -2012,6 +2027,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         ChatCommandIds.nextAgent: () => _openAgentBy(1),
         ChatCommandIds.previousAgent: () => _openAgentBy(-1),
       },
+      if (_workspace.canNavigateBack)
+        IdeCommandCenter.backCommand: () => _workspace.navigate(back: true),
+      if (_workspace.canNavigateForward)
+        IdeCommandCenter.forwardCommand: () => _workspace.navigate(back: false),
+      if (current != null && current.canMarkPending)
+        ChatCommandIds.togglePending: () =>
+            _workspace.setPending(current, !current.pending),
       for (final (index, thread)
           in agents.take(ChatCommandIds.agentIndexes).indexed)
         '${ChatCommandIds.openAgentAtIndex}${index + 1}': () =>
@@ -2204,17 +2226,47 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// Reaches the sidebar, for the agents it lists and its search.
   final SidebarLink _sidebarLink = SidebarLink();
 
-  /// The agents as the sidebar lists them, top to bottom; without it, as it
-  /// would by date (pinned ones first, no archived ones).
+  /// The agents as the sidebar lists them, top to bottom; without it, matches
+  /// the sidebar's fallback order (Pending first, then Pinned, then by date,
+  /// excluding archived ones).
   List<AgentThread> _agentsInOrder() {
     if (_sidebarLink.visibleThreads case final threads?) return threads;
     final threads = [
       for (final thread in _workspace.threads)
         if (!thread.archived && _workspace.listsInSidebar(thread)) thread,
     ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    int pendingRank(AgentThread thread) => switch (thread.indicator) {
+      ThreadIndicator.needsInput => 0,
+      ThreadIndicator.unread => 1,
+      ThreadIndicator.pending => 2,
+      _ => 3,
+    };
+    DateTime pendingAt(AgentThread thread) => switch (thread.indicator) {
+      ThreadIndicator.needsInput => thread.needsInputSince ?? thread.updatedAt,
+      ThreadIndicator.unread => thread.lastCompletedAt ?? thread.updatedAt,
+      ThreadIndicator.pending => thread.pendingSince ?? thread.updatedAt,
+      _ => thread.updatedAt,
+    };
+    final pending =
+        [
+          for (final thread in threads)
+            if (pendingRank(thread) < 3) thread,
+        ]..sort((a, b) {
+          final byRank = pendingRank(a).compareTo(pendingRank(b));
+          if (byRank != 0) return byRank;
+          return pendingAt(b).compareTo(pendingAt(a));
+        });
+    final pendingSet = pending.toSet();
+    final pinned = _workspace.inPinnedOrder([
+      for (final thread in threads)
+        if (thread.pinned && !pendingSet.contains(thread)) thread,
+    ]);
     return [
-      ...threads.where((thread) => thread.pinned),
-      ...threads.where((thread) => !thread.pinned),
+      ...pending,
+      ...pinned,
+      ...threads.where(
+        (thread) => !thread.pinned && !pendingSet.contains(thread),
+      ),
     ];
   }
 
@@ -3119,6 +3171,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       'terminalIsOpen' || 'terminalHasBeenCreated' =>
         _terminals?.current?.instances.isNotEmpty ?? false,
       'terminalCount' => _terminals?.current?.instances.length ?? 0,
+      'canNavigateBack' => _workspace.canNavigateBack,
+      'canNavigateForward' => _workspace.canNavigateForward,
       _ => null,
     };
   }
@@ -4732,6 +4786,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ideLayout: ide ? _ideSpace(_ideFolder).layout : null,
       ideNavigation: ide ? _ideSpace(_ideFolder).navigation : null,
       chatNavigation: !ide && agent == null ? _chatNavigation : null,
+      chatNavigationTargets: !ide && agent == null
+          ? _chatNavigationTargets
+          : null,
       onChatNavigate: !ide && agent == null
           ? (back) => _workspace.navigate(back: back)
           : null,
@@ -4742,6 +4799,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       onTogglePin: _setPinned,
       reloadChat: switch (agent ?? _workspace.current) {
         final thread? when !ide && _reloadable(thread) => _reloadButton(thread),
+        _ => null,
+      },
+      bookmarkChat: switch (agent ?? _workspace.current) {
+        final thread? when !ide && thread.canMarkPending => _bookmarkButton(
+          thread,
+        ),
         _ => null,
       },
       terminalShown: _terminals?.shown ?? false,
@@ -6405,6 +6468,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     // edge, over its rail.
     final atStart = !embedded && _sidePanel.atLeft;
     final own = [
+      if (!embedded && thread.canMarkPending)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          child: _bookmarkButton(thread),
+        ),
       if (cardTools) ...[
         // Only once it was talked in elsewhere: nothing new to read before.
         if (_reloadable(thread))
@@ -6712,6 +6780,22 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     size: 22,
   );
 
+  Widget _bookmarkButton(AgentThread thread) => SidebarIconButton(
+    key: ValueKey(
+      'chat-bookmark-button-${thread.id ?? identityHashCode(thread)}',
+    ),
+    icon: thread.pending
+        ? Icons.bookmark_rounded
+        : Icons.bookmark_border_rounded,
+    tooltip: thread.pending
+        ? context.l10n.sidebarUnmarkPending
+        : context.l10n.sidebarMarkPending,
+    command: ChatCommandIds.togglePending,
+    color: thread.pending ? AppColors.accent : null,
+    onTap: () => _workspace.setPending(thread, !thread.pending),
+    size: 22,
+  );
+
   /// Reads [thread]'s kept session anew, its chat and side panel as they
   /// were. What a reload swaps under the thread — by hand here, by itself
   /// in the workspace (see [_reloadedElsewhere]) — is carried over there.
@@ -6729,7 +6813,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// nothing to copy.
   void _askBeside(AgentThread thread, ComposerMessage question) {
     if (!_workspace.canAskBeside(thread)) {
-      thread.session.send(question);
+      thread.session.send(question, fromUser: true);
       return;
     }
     unawaited(_workspace.askBeside(thread, question));

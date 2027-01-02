@@ -3514,6 +3514,66 @@ abstract class AppLocalizations {
   /// **'Unread'**
   String get sidebarUnread;
 
+  /// Status label for a conversation manually marked by the user as unfinished.
+  ///
+  /// In en, this message translates to:
+  /// **'Unfinished'**
+  String get sidebarPending;
+
+  /// Top sidebar group heading aggregating conversations needing input, unread, or marked unfinished.
+  ///
+  /// In en, this message translates to:
+  /// **'Pending'**
+  String get sidebarPendingSection;
+
+  /// Action label and tooltip to bookmark a conversation as unfinished.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark as unfinished'**
+  String get sidebarMarkPending;
+
+  /// Action label and tooltip to remove the unfinished bookmark from a conversation.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear unfinished mark'**
+  String get sidebarUnmarkPending;
+
+  /// No description provided for @sidebarMarkPendingCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark {count} as unfinished'**
+  String sidebarMarkPendingCount(int count);
+
+  /// No description provided for @sidebarUnmarkPendingCount.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear unfinished mark ({count})'**
+  String sidebarUnmarkPendingCount(int count);
+
+  /// Tooltip to clear unread and manually unfinished marks in the Pending section without touching waiting prompts.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear all'**
+  String get sidebarPendingClearAll;
+
+  /// No description provided for @sidebarNavigateBackTo.
+  ///
+  /// In en, this message translates to:
+  /// **'Back: {title}'**
+  String sidebarNavigateBackTo(String title);
+
+  /// No description provided for @sidebarNavigateForwardTo.
+  ///
+  /// In en, this message translates to:
+  /// **'Forward: {title}'**
+  String sidebarNavigateForwardTo(String title);
+
+  /// No description provided for @cmdChatTogglePending.
+  ///
+  /// In en, this message translates to:
+  /// **'Toggle Unfinished Mark'**
+  String get cmdChatTogglePending;
+
   /// A conversation's hover in the sidebar: the model it runs on.
   ///
   /// In en, this message translates to:

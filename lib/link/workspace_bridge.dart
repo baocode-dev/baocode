@@ -777,7 +777,9 @@ class WorkspaceBridge {
       switch (thread.shownStatus) {
         ThreadStatus.needsInput => LinkSessionStatus.needsInput,
         ThreadStatus.running => LinkSessionStatus.running,
-        ThreadStatus.unread || ThreadStatus.idle => LinkSessionStatus.idle,
+        ThreadStatus.unread ||
+        ThreadStatus.pending ||
+        ThreadStatus.idle => LinkSessionStatus.idle,
       };
 
   /// Maps a [ScreenHostService] capability snapshot to its v3 catalog summary.
@@ -1011,6 +1013,7 @@ class WorkspaceBridge {
               ThreadStatus.needsInput => LinkSessionStatus.needsInput,
               ThreadStatus.running => LinkSessionStatus.running,
               ThreadStatus.unread ||
+              ThreadStatus.pending ||
               ThreadStatus.idle => LinkSessionStatus.idle,
             },
             unread: thread.status == ThreadStatus.unread,

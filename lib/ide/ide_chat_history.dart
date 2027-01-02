@@ -577,7 +577,9 @@ class _HistoryRowState extends State<_HistoryRow> {
         ThreadStatusBuilder(
           thread,
           (context, indicator) => switch (indicator) {
-            ThreadIndicator.needsInput || ThreadIndicator.unread => Padding(
+            ThreadIndicator.needsInput ||
+            ThreadIndicator.unread ||
+            ThreadIndicator.pending => Padding(
               padding: const EdgeInsetsDirectional.only(start: 6),
               child: ThreadStatusMark.indicator(indicator),
             ),

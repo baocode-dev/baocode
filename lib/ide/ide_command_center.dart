@@ -11,6 +11,81 @@ import '../theme/thickness_border.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import 'ide_hover.dart';
 
+/// Static Go Back / Go Forward navigation buttons, reused by both the centred
+/// [IdeCommandCenter] and compact headers so navigation remains reachable in
+/// wide and narrow layouts alike.
+class IdeNavigationButtons extends StatelessWidget {
+  const IdeNavigationButtons({
+    super.key,
+    required this.navigation,
+    required this.onNavigate,
+    this.targets,
+    this.keyContext,
+  });
+
+  final ValueListenable<({bool back, bool forward})> navigation;
+  final ValueChanged<bool> onNavigate;
+
+  /// Optional target labels (e.g. conversation titles) shown in the button
+  /// tooltips when navigation is available.
+  final ValueListenable<({String? back, String? forward})>? targets;
+
+  /// Optional context keys used when formatting the shortcut in tooltips.
+  final Map<String, Object>? keyContext;
+
+  static const backButtonKey = Key('navigation-back-button');
+  static const forwardButtonKey = Key('navigation-forward-button');
+
+  @override
+  Widget build(BuildContext context) {
+    final keys = KeybindingService.instance;
+    final l10n = context.l10n;
+    final ctx = keyContext;
+    final listenable = targets == null
+        ? navigation
+        : Listenable.merge([navigation, targets!]);
+    return ListenableBuilder(
+      listenable: listenable,
+      builder: (context, _) {
+        final can = navigation.value;
+        final labels = targets?.value;
+        final backBase = can.back && labels?.back != null
+            ? l10n.sidebarNavigateBackTo(labels!.back!)
+            : l10n.cmdGoBack;
+        final forwardBase = can.forward && labels?.forward != null
+            ? l10n.sidebarNavigateForwardTo(labels!.forward!)
+            : l10n.cmdGoForward;
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IdeActionButton(
+              key: backButtonKey,
+              icon: Codicons.arrowLeft,
+              tooltip: keys.titleWithKeybinding(
+                backBase,
+                IdeCommandCenter.backCommand,
+                context: ctx == null ? null : (key) => ctx[key],
+              ),
+              onPressed: can.back ? () => onNavigate(true) : null,
+            ),
+            const SizedBox(width: 2),
+            IdeActionButton(
+              key: forwardButtonKey,
+              icon: Codicons.arrowRight,
+              tooltip: keys.titleWithKeybinding(
+                forwardBase,
+                IdeCommandCenter.forwardCommand,
+                context: ctx == null ? null : (key) => ctx[key],
+              ),
+              onPressed: can.forward ? () => onNavigate(false) : null,
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 /// VS Code's command center, in the middle of the title bar: Go Back and
 /// Go Forward (#539), then the search box that opens Quick Open. The IDE's
 /// own title bar has it, and Windows' header over the IDE.
@@ -21,6 +96,8 @@ class IdeCommandCenter extends StatelessWidget {
     required this.tooltip,
     required this.onSearch,
     this.navigation,
+    this.navigationTargets,
+    this.navigationKeyContext,
     this.onNavigate,
     this.shortcutKeys,
   });
@@ -40,6 +117,12 @@ class IdeCommandCenter extends StatelessWidget {
   /// Whether Go Back and Go Forward have somewhere to go; omitted when null.
   final ValueListenable<({bool back, bool forward})>? navigation;
 
+  /// Optional target titles shown in the Go Back / Go Forward tooltips.
+  final ValueListenable<({String? back, String? forward})>? navigationTargets;
+
+  /// Optional context keys used when formatting Go Back / Go Forward shortcuts.
+  final Map<String, Object>? navigationKeyContext;
+
   /// Goes back, or (false) forward; omitted when null.
   final ValueChanged<bool>? onNavigate;
 
@@ -48,38 +131,17 @@ class IdeCommandCenter extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final keys = KeybindingService.instance;
-    final l10n = context.l10n;
     final navigation = this.navigation;
     final onNavigate = this.onNavigate;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         if (navigation != null && onNavigate != null) ...[
-          ValueListenableBuilder(
-            valueListenable: navigation,
-            builder: (context, can, _) => Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IdeActionButton(
-                  icon: Codicons.arrowLeft,
-                  tooltip: keys.titleWithKeybinding(
-                    l10n.cmdGoBack,
-                    backCommand,
-                  ),
-                  onPressed: can.back ? () => onNavigate(true) : null,
-                ),
-                const SizedBox(width: 2),
-                IdeActionButton(
-                  icon: Codicons.arrowRight,
-                  tooltip: keys.titleWithKeybinding(
-                    l10n.cmdGoForward,
-                    forwardCommand,
-                  ),
-                  onPressed: can.forward ? () => onNavigate(false) : null,
-                ),
-              ],
-            ),
+          IdeNavigationButtons(
+            navigation: navigation,
+            targets: navigationTargets,
+            keyContext: navigationKeyContext,
+            onNavigate: onNavigate,
           ),
           const SizedBox(width: 6),
         ],

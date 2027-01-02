@@ -60,6 +60,7 @@ class WindowHeader extends StatefulWidget {
     required this.onOpenFolder,
     required this.onToggleContextPanel,
     this.reloadChat,
+    this.bookmarkChat,
     this.terminalShown = false,
     this.onToggleTerminal,
     this.sidePanelShown = false,
@@ -73,6 +74,7 @@ class WindowHeader extends StatefulWidget {
     this.ideLayout,
     this.ideNavigation,
     this.chatNavigation,
+    this.chatNavigationTargets,
     this.onChatNavigate,
     this.onChatSearch,
     this.ide,
@@ -116,6 +118,8 @@ class WindowHeader extends StatefulWidget {
   /// paired with [onChatNavigate] and [onChatSearch] for the centred command
   /// center.
   final ValueListenable<({bool back, bool forward})>? chatNavigation;
+  final ValueListenable<({String? back, String? forward})>?
+  chatNavigationTargets;
   final ValueChanged<bool>? onChatNavigate;
   final VoidCallback? onChatSearch;
 
@@ -191,6 +195,10 @@ class WindowHeader extends StatefulWidget {
   /// terminal's.
   final Widget? reloadChat;
 
+  /// Over the chat, the manual unfinished bookmark toggle for the current
+  /// conversation when the card renders without its own header.
+  final Widget? bookmarkChat;
+
   /// Whether the strip has the chat's terminal and side panel buttons: only
   /// where it has the conversation's title, the card having no row of its
   /// own for them; else the card's row has them, as on macOS (the menus
@@ -229,9 +237,11 @@ class _WindowHeaderState extends State<WindowHeader> {
   /// The controls the window leaves to Flutter, read back as rectangles
   /// after each layout (see [_report]).
   final _toggle = GlobalKey(debugLabel: 'header sidebar');
+  final _nav = GlobalKey(debugLabel: 'header navigation');
   final _panel = GlobalKey(debugLabel: 'header panel');
   final _chat = GlobalKey(debugLabel: 'header chat');
   final _menus = GlobalKey(debugLabel: 'header menus');
+  final _bookmark = GlobalKey(debugLabel: 'header bookmark');
   final _pin = GlobalKey(debugLabel: 'header pin');
   final _terminal = GlobalKey(debugLabel: 'header terminal');
   final _sidePanel = GlobalKey(debugLabel: 'header side panel');
@@ -352,11 +362,29 @@ class _WindowHeaderState extends State<WindowHeader> {
                 const SizedBox(width: 4),
                 toggle,
               ],
-              if (title != null)
+              if (title != null) ...[
+                if (!ide &&
+                    !settings &&
+                    widget.chatNavigation != null &&
+                    widget.onChatNavigate != null) ...[
+                  const SizedBox(width: 2),
+                  KeyedSubtree(
+                    key: _nav,
+                    child: IdeNavigationButtons(
+                      navigation: widget.chatNavigation!,
+                      targets: widget.chatNavigationTargets,
+                      keyContext: ChatKeys.chatLayout,
+                      onNavigate: widget.onChatNavigate!,
+                    ),
+                  ),
+                ],
                 // Its own pixels drag the window, as the rest of the strip.
                 Expanded(
                   child: Padding(
-                    padding: const EdgeInsets.only(left: 8, right: 12),
+                    padding: EdgeInsets.only(
+                      left: widget.compact ? 6 : 8,
+                      right: widget.compact ? 6 : 12,
+                    ),
                     child: Align(
                       alignment: Alignment.centerLeft,
                       child: ConstrainedBox(
@@ -377,8 +405,8 @@ class _WindowHeaderState extends State<WindowHeader> {
                       ),
                     ),
                   ),
-                )
-              else if (_commandCenter(ide: ide, shown: !settings)
+                ),
+              ] else if (_commandCenter(ide: ide, shown: !settings)
                   case final center?)
                 Expanded(
                   child: Center(
@@ -391,7 +419,7 @@ class _WindowHeaderState extends State<WindowHeader> {
               // window's buttons alone (#312), as macOS's settings cover the
               // title bar's.
               if (!settings) ..._tools(layout, ide),
-              const SizedBox(width: 10),
+              SizedBox(width: widget.compact ? 4 : 10),
               WindowButtons(
                 minimizeKey: _minimize,
                 maximizeKey: _maximize,
@@ -426,6 +454,8 @@ class _WindowHeaderState extends State<WindowHeader> {
         shortcutKeys: ideUsesMacKeys ? const ['⌘', 'P'] : const ['Ctrl', 'P'],
         onSearch: onSearch,
         navigation: navigation,
+        navigationTargets: widget.chatNavigationTargets,
+        navigationKeyContext: ChatKeys.chatLayout,
         onNavigate: onNavigate,
       );
     }
@@ -470,6 +500,14 @@ class _WindowHeaderState extends State<WindowHeader> {
         padding: const EdgeInsets.symmetric(horizontal: 2),
         child: reload,
       ),
+    if (widget.bookmarkChat case final bookmark? when !ide && widget.chatTools)
+      KeyedSubtree(
+        key: _bookmark,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          child: bookmark,
+        ),
+      ),
     if (widget.onToggleTerminal case final toggle?
         when !ide && widget.chatTools)
       KeyedSubtree(
@@ -506,13 +544,14 @@ class _WindowHeaderState extends State<WindowHeader> {
     ),
     // The chat's; the IDE is the editor there.
     if (widget.project case final project? when !ide) ...[
-      const SizedBox(width: 8),
+      SizedBox(width: widget.compact ? 4 : 8),
       KeyedSubtree(
         key: _open,
         child: OpenInEditorButton(
           workspace: widget.workspace,
           project: project,
           onOpenIde: widget.onOpenIde,
+          compact: widget.compact,
         ),
       ),
     ],
@@ -546,9 +585,11 @@ class _WindowHeaderState extends State<WindowHeader> {
     final controls = <Rect>[
       for (final key in [
         _toggle,
+        _nav,
         _menus,
         _panel,
         _chat,
+        _bookmark,
         _terminal,
         _sidePanel,
         _pin,

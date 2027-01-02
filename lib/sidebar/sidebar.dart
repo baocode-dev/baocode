@@ -55,6 +55,7 @@ import '../update/update_service.dart';
 import '../workspace/chat_drag.dart';
 import '../workspace/editor_launcher.dart';
 import '../workspace/islands.dart';
+import '../workspace/thread_status_mark.dart' show ThreadStatusMark;
 import '../workspace/thread_tag.dart';
 import '../workspace/title_bar_double_click.dart';
 import '../workspace/window_controls.dart';
@@ -140,6 +141,7 @@ class _Group {
   final Project? archivedOf;
 
   bool get pinned => id == _pinnedGroup;
+  bool get pending => id == _pendingGroup;
 }
 
 class _FolderNode {
@@ -215,6 +217,7 @@ List<_Group> _folderTree(List<_Group> projects, Workspace workspace) {
   return [...pinned, ...root.flatten(const [])];
 }
 
+const _pendingGroup = 'pending';
 const _pinnedGroup = 'pinned';
 
 /// How much further in an aside's row is than the one it was asked
@@ -1349,13 +1352,45 @@ class _SidebarState extends State<Sidebar>
       for (final thread in threads)
         if (!thread.archived) thread,
     ];
+    bool isPendingBucket(AgentThread thread) {
+      final ind = _indicatorOf(thread);
+      return ind == ThreadIndicator.needsInput ||
+          ind == ThreadIndicator.unread ||
+          ind == ThreadIndicator.pending;
+    }
+
+    int pendingRank(AgentThread thread) => switch (_indicatorOf(thread)) {
+      ThreadIndicator.needsInput => 0,
+      ThreadIndicator.unread => 1,
+      ThreadIndicator.pending => 2,
+      _ => 3,
+    };
+
+    DateTime pendingAt(AgentThread thread) => switch (_indicatorOf(thread)) {
+      ThreadIndicator.needsInput => thread.needsInputSince ?? thread.updatedAt,
+      ThreadIndicator.unread => thread.lastCompletedAt ?? thread.updatedAt,
+      ThreadIndicator.pending => thread.pendingSince ?? thread.updatedAt,
+      _ => thread.updatedAt,
+    };
+
+    final pendingThreads = _grouping == SidebarGrouping.status
+        ? const <AgentThread>[]
+        : ([
+            for (final thread in active)
+              if (isPendingBucket(thread)) thread,
+          ]..sort((a, b) {
+            final byRank = pendingRank(a).compareTo(pendingRank(b));
+            if (byRank != 0) return byRank;
+            return pendingAt(b).compareTo(pendingAt(a));
+          }));
+    final pendingSet = pendingThreads.toSet();
     final pinned = _workspace.inPinnedOrder([
       for (final thread in active)
-        if (thread.pinned) thread,
+        if (thread.pinned && !pendingSet.contains(thread)) thread,
     ]);
     final rest = [
       for (final thread in active)
-        if (!thread.pinned) thread,
+        if (!thread.pinned && !pendingSet.contains(thread)) thread,
     ];
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
@@ -1420,15 +1455,18 @@ class _SidebarState extends State<Sidebar>
           final needsInput = <AgentThread>[];
           final running = <AgentThread>[];
           final unread = <AgentThread>[];
+          final pending = <AgentThread>[];
           final idle = <AgentThread>[];
           for (final thread in rest) {
-            switch (thread.indicator.status) {
+            switch (_indicatorOf(thread).status) {
               case ThreadStatus.needsInput:
                 needsInput.add(thread);
               case ThreadStatus.running:
                 running.add(thread);
               case ThreadStatus.unread:
                 unread.add(thread);
+              case ThreadStatus.pending:
+                pending.add(thread);
               case ThreadStatus.idle:
                 idle.add(thread);
             }
@@ -1437,12 +1475,17 @@ class _SidebarState extends State<Sidebar>
             _Group('needsInput', l10n.sidebarNeedsInput, needsInput),
             _Group('running', l10n.sidebarRunning, running),
             _Group('unread', l10n.sidebarUnread, unread),
+            _Group('pending', l10n.sidebarPending, pending),
             _Group('idle', l10n.sidebarDone, idle),
           ];
       }
     }
 
     return [
+      // Top aggregated pending queue (needsInput, unread, manual pending),
+      // auto-hidden when empty and omitted in status grouping to avoid duplication.
+      if (pendingThreads.isNotEmpty)
+        _Group(_pendingGroup, l10n.sidebarPendingSection, pendingThreads),
       // While an agent is dragged, a place to pin it, if none is yet.
       if (pinned.isNotEmpty || _pinZone)
         _Group(_pinnedGroup, l10n.sidebarPinned, pinned),
@@ -3033,6 +3076,15 @@ class _SidebarState extends State<Sidebar>
   Widget _buildHeader(_Group group, List<Project> projects) {
     final project = group.project;
     final collapsible = _collapsible(group);
+    final hasClearablePending =
+        group.pending &&
+        [
+          for (final thread in group.threads) ...[thread, ...?_asides[thread]],
+        ].any((thread) {
+          final indicator = thread.indicator;
+          return indicator == ThreadIndicator.unread ||
+              indicator == ThreadIndicator.pending;
+        });
     final header = _GroupHeader(
       group: group,
       // Every host's together: how each remote project's host is, which
@@ -3044,6 +3096,13 @@ class _SidebarState extends State<Sidebar>
       collapsed: _collapsed(group),
       statuses: _collapsed(group) ? _groupStatuses(group) : const {},
       light: !collapsible,
+      showCountWhenExpanded: group.pending,
+      onClear: hasClearablePending
+          ? () => _workspace.markAllPendingHandled(only: group.threads)
+          : null,
+      clearTooltip: hasClearablePending
+          ? context.l10n.sidebarPendingClearAll
+          : null,
       // As a row clicked: the list has the keys then (its speed search).
       onToggle: collapsible
           ? () {
@@ -3228,16 +3287,20 @@ class _SidebarState extends State<Sidebar>
         focused: _listFocus.hasFocus,
         menuTargets: () => _targetsFor(thread),
         onPinAll: (threads, pinned) => _workspace.setPinnedAll(threads, pinned),
+        onPendingAll: (threads, pending) =>
+            _workspace.setPendingAll(threads, pending),
         onArchiveAll: (threads, archived) =>
             _workspace.setArchivedAll(threads, archived),
         onDeleteAll: _delete,
         dragThreads: () => _targetsFor(thread),
         drag: widget.drag,
-        // Archived ones are under a heading naming their folder. Cross-project
-        // sub-conversations keep their project label beside the title.
-        showProject:
-            (group.project == null && group.archivedOf == null) ||
-            (aside && _workspace.parentOf(thread)?.project != thread.project),
+        // Archived ones are under a heading naming their folder. Nested child
+        // conversations only show a project label when they cross projects,
+        // avoiding duplicate project labels inside the top Pending section.
+        showProject: aside
+            ? _workspace.parentOf(thread)?.project != thread.project
+            : (group.project == null && group.archivedOf == null),
+        showInlinePin: group.pending && thread.pinned,
         showTime: SidebarTimes.shown.value,
         projectIcon: projectIconData?.widget,
         projectIconSize: projectIconData?.size ?? 14.0,
@@ -3253,6 +3316,7 @@ class _SidebarState extends State<Sidebar>
         onRegenerateTitle: () => unawaited(_summarizeTitle(thread)),
         summarizingTitle: _summarizing.contains(thread),
         onPin: () => _workspace.setPinned(thread, !thread.pinned),
+        onTogglePending: () => _workspace.setPending(thread, !thread.pending),
         onArchive: () => _workspace.setArchived(thread, !thread.archived),
         onFork: () => unawaited(
           _workspace.fork(thread).then((forked) {
@@ -4218,6 +4282,9 @@ class _GroupHeader extends StatelessWidget {
     this.host,
     this.statuses = const {},
     this.light = false,
+    this.showCountWhenExpanded = false,
+    this.onClear,
+    this.clearTooltip,
     this.onCreate,
     this.dragNew,
     this.menu,
@@ -4232,6 +4299,9 @@ class _GroupHeader extends StatelessWidget {
 
   final _Group group;
   final bool collapsed;
+  final bool showCountWhenExpanded;
+  final VoidCallback? onClear;
+  final String? clearTooltip;
 
   /// The remote project's host, where the heading does not say how it is
   /// (All): its dot after the name while it is not connected, the name
@@ -4401,7 +4471,10 @@ class _GroupHeader extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (collapsed && !light && group.summaryThreads.isNotEmpty)
+                if ((collapsed || showCountWhenExpanded) &&
+                    !light &&
+                    group.summaryThreads.isNotEmpty &&
+                    !(active && onClear != null))
                   Padding(
                     padding: const EdgeInsets.only(right: 6),
                     child: Text(
@@ -4409,8 +4482,17 @@ class _GroupHeader extends StatelessWidget {
                       style: TextStyle(
                         color: AppColors.textFaint,
                         fontSize: 11,
+                        fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
+                  ),
+                if (active && onClear != null)
+                  SidebarIconButton(
+                    key: const ValueKey('sidebar-pending-clear-all'),
+                    icon: Icons.done_all_rounded,
+                    tooltip: clearTooltip ?? '',
+                    size: 20,
+                    onTap: onClear!,
                   ),
                 if (active && menu != null)
                   SidebarIconButton(
@@ -4448,6 +4530,7 @@ class _GroupHeader extends StatelessWidget {
         ThreadIndicator.command,
         ThreadIndicator.needsInput,
         ThreadIndicator.unread,
+        ThreadIndicator.pending,
       ])
         if (statuses[indicator] case final count?)
           '${indicator.label(l10n)} $count',
@@ -4459,6 +4542,7 @@ class _GroupHeader extends StatelessWidget {
     final dot = const [
       ThreadIndicator.needsInput,
       ThreadIndicator.unread,
+      ThreadIndicator.pending,
     ].where(statuses.containsKey).firstOrNull;
     return _RowHover(
       content: (context) => Text(told),
@@ -4994,6 +5078,7 @@ class _ThreadRow extends StatelessWidget {
     required this.focused,
     required this.drag,
     required this.showProject,
+    this.showInlinePin = false,
     required this.showTime,
     this.projectIcon,
     this.projectIconSize = 14.0,
@@ -5006,6 +5091,7 @@ class _ThreadRow extends StatelessWidget {
     this.onRegenerateTitle,
     this.summarizingTitle = false,
     required this.onPin,
+    required this.onTogglePending,
     required this.onArchive,
     required this.onFork,
     required this.onDelete,
@@ -5014,6 +5100,7 @@ class _ThreadRow extends StatelessWidget {
     this.asides,
     required this.menuTargets,
     required this.onPinAll,
+    required this.onPendingAll,
     required this.onArchiveAll,
     required this.onDeleteAll,
     required this.dragThreads,
@@ -5066,6 +5153,7 @@ class _ThreadRow extends StatelessWidget {
 
   final ChatDrag? drag;
   final bool showProject;
+  final bool showInlinePin;
 
   /// Whether the time it last did something shows at its end (its hover
   /// shows it either way).
@@ -5094,6 +5182,7 @@ class _ThreadRow extends StatelessWidget {
   /// Whether a title is being regenerated from the menu.
   final bool summarizingTitle;
   final VoidCallback onPin;
+  final VoidCallback onTogglePending;
   final VoidCallback onArchive;
 
   /// Copies the conversation into a new agent, shown.
@@ -5114,6 +5203,7 @@ class _ThreadRow extends StatelessWidget {
   final ({int count, bool folded, VoidCallback onToggle})? asides;
   final List<AgentThread> Function() menuTargets;
   final void Function(List<AgentThread>, bool) onPinAll;
+  final void Function(List<AgentThread>, bool) onPendingAll;
   final void Function(List<AgentThread>, bool) onArchiveAll;
   final ValueChanged<List<AgentThread>> onDeleteAll;
   final List<AgentThread> Function() dragThreads;
@@ -5176,10 +5266,26 @@ class _ThreadRow extends StatelessWidget {
     final targets = menuTargets();
     final pinned = targets.every((thread) => thread.pinned);
     final archived = targets.every((thread) => thread.archived);
+    final markableTargets = [
+      for (final t in targets)
+        if (t.canMarkPending) t,
+    ];
+    final allPending =
+        markableTargets.isNotEmpty && markableTargets.every((t) => t.pending);
     final count = targets.length;
     // Several: only what is done to them all, saying how many.
     if (count > 1) {
       return [
+        if (markableTargets.isNotEmpty)
+          SidebarMenuItem(
+            allPending
+                ? l10n.sidebarUnmarkPendingCount(markableTargets.length)
+                : l10n.sidebarMarkPendingCount(markableTargets.length),
+            icon: allPending
+                ? Icons.bookmark_rounded
+                : Icons.bookmark_border_rounded,
+            onSelected: () => onPendingAll(markableTargets, !allPending),
+          ),
         if (targets.every((thread) => !thread.archived))
           SidebarMenuItem(
             pinned
@@ -5236,6 +5342,14 @@ class _ThreadRow extends StatelessWidget {
                 )
               : null,
           onSelected: summarizingTitle ? () {} : regenerate,
+        ),
+      if (thread.canMarkPending)
+        SidebarMenuItem(
+          thread.pending ? l10n.sidebarUnmarkPending : l10n.sidebarMarkPending,
+          icon: thread.pending
+              ? Icons.bookmark_rounded
+              : Icons.bookmark_border_rounded,
+          onSelected: onTogglePending,
         ),
       if (!thread.archived && onDetach == null)
         SidebarMenuItem(
@@ -5508,9 +5622,11 @@ class _ThreadRow extends StatelessWidget {
     final style = TextStyle(
       color: foreground,
       fontSize: 12.5,
-      fontWeight: status == ThreadStatus.unread
-          ? FontWeight.w600
-          : FontWeight.normal,
+      fontWeight: switch (status) {
+        ThreadStatus.unread => FontWeight.w600,
+        ThreadStatus.pending => FontWeight.w500,
+        _ => FontWeight.normal,
+      },
     );
     if (!showProject) {
       return HoverScrollText(
@@ -5660,14 +5776,31 @@ class _ThreadRow extends StatelessWidget {
             ),
           ),
         ),
-      // The time; while hovered, pin and archive in its place (the rest is
-      // in the context menu), which never give way.
+      if (showInlinePin && !active)
+        GiveWay(
+          priority: 2,
+          gap(Icon(Icons.push_pin, size: 10.5, color: AppColors.textFaint)),
+        ),
+      // The time; while hovered, bookmark, pin and archive in its place (the
+      // rest is in the context menu), which never give way.
       if (active)
         GiveWay(
           gap(
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
+                if (thread.canMarkPending)
+                  SidebarIconButton(
+                    icon: thread.pending
+                        ? Icons.bookmark_rounded
+                        : Icons.bookmark_border_rounded,
+                    tooltip: thread.pending
+                        ? l10n.sidebarUnmarkPending
+                        : l10n.sidebarMarkPending,
+                    color: thread.pending ? AppColors.accent : null,
+                    size: 20,
+                    onTap: onTogglePending,
+                  ),
                 if (!thread.archived && onDetach == null)
                   SidebarIconButton(
                     icon: thread.pinned
@@ -6025,6 +6158,7 @@ class StatusIndicator extends StatelessWidget {
       ThreadStatus.running => const PixelLoader.agent(size: 12),
       ThreadStatus.needsInput => _Dot(needsInputColor),
       ThreadStatus.unread => _Dot(AppColors.accent),
+      ThreadStatus.pending => _Ring(ThreadStatusMark.pendingRingColor),
       ThreadStatus.idle => const SizedBox.shrink(),
     };
   }
@@ -6041,6 +6175,24 @@ class _Dot extends StatelessWidget {
       width: 7,
       height: 7,
       decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+    );
+  }
+}
+
+class _Ring extends StatelessWidget {
+  const _Ring(this.color);
+
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 7,
+      height: 7,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(color: color, width: 1.5),
+      ),
     );
   }
 }

@@ -1950,6 +1950,44 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarUnread => 'Unread';
 
   @override
+  String get sidebarPending => 'Unfinished';
+
+  @override
+  String get sidebarPendingSection => 'Pending';
+
+  @override
+  String get sidebarMarkPending => 'Mark as unfinished';
+
+  @override
+  String get sidebarUnmarkPending => 'Clear unfinished mark';
+
+  @override
+  String sidebarMarkPendingCount(int count) {
+    return 'Mark $count as unfinished';
+  }
+
+  @override
+  String sidebarUnmarkPendingCount(int count) {
+    return 'Clear unfinished mark ($count)';
+  }
+
+  @override
+  String get sidebarPendingClearAll => 'Clear all';
+
+  @override
+  String sidebarNavigateBackTo(String title) {
+    return 'Back: $title';
+  }
+
+  @override
+  String sidebarNavigateForwardTo(String title) {
+    return 'Forward: $title';
+  }
+
+  @override
+  String get cmdChatTogglePending => 'Toggle Unfinished Mark';
+
+  @override
   String sidebarHoverModel(String model) {
     return 'Model: $model';
   }

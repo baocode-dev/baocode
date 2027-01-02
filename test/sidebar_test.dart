@@ -1115,13 +1115,16 @@ void main() {
     await runUntilQuestion(tester, background.session);
     expect(background.status, ThreadStatus.needsInput);
 
-    // Folded away, its project's header shows its dot, after the name.
-    Finder dot() => told('Needs input 1');
+    // Waiting on user input, it is promoted into the top Pending section;
+    // folded away, the Pending header shows its dot after the name and its
+    // count at the end of the row.
+    Finder dot() => told('Needs input 1 · Unread 1');
+    expect(inSidebar(find.text('Pending')), findsOneWidget);
     expect(dot(), findsNothing);
-    await tester.tap(inSidebar(find.text('api-gateway')));
+    await tester.tap(inSidebar(find.text('Pending')));
     await tester.pump();
     expect(dot(), findsOneWidget);
-    final name = tester.getRect(inSidebar(find.text('api-gateway')));
+    final name = tester.getRect(inSidebar(find.text('Pending')));
     final at = tester.getRect(dot());
     expect(at.left, greaterThan(name.right));
     expect(at.left - name.right, lessThan(12));
@@ -1130,16 +1133,16 @@ void main() {
     // them not split with it.
     expect(
       tester.getRect(find.byType(Sidebar)).right -
-          tester.getRect(inSidebar(find.text('3'))).right,
+          tester.getRect(inSidebar(find.text('2'))).right,
       lessThan(20),
     );
     expect(
       tester
-          .renderObject<RenderParagraph>(inSidebar(find.text('api-gateway')))
+          .renderObject<RenderParagraph>(inSidebar(find.text('Pending')))
           .didExceedMaxLines,
       isFalse,
     );
-    await tester.tap(inSidebar(find.text('api-gateway')));
+    await tester.tap(inSidebar(find.text('Pending')));
     await tester.pump();
     expect(dot(), findsNothing);
 

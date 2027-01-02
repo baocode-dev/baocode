@@ -1588,10 +1588,16 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
       if (was != now) {
         final kind = switch ((was, now)) {
           (_, ThreadStatus.needsInput) => BotEventKind.waiting,
-          (ThreadStatus.running, ThreadStatus.idle || ThreadStatus.unread)
+          (
+            ThreadStatus.running,
+            ThreadStatus.idle || ThreadStatus.unread || ThreadStatus.pending,
+          )
               when _failed(thread) =>
             BotEventKind.failed,
-          (ThreadStatus.running, ThreadStatus.idle || ThreadStatus.unread) =>
+          (
+            ThreadStatus.running,
+            ThreadStatus.idle || ThreadStatus.unread || ThreadStatus.pending,
+          ) =>
             BotEventKind.done,
           _ => null,
         };
