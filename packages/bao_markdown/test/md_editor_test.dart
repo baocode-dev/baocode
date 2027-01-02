@@ -221,6 +221,74 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  testWidgets(
+    'double-clicking right half of a character or revealed bold text selects '
+    'the clicked word',
+    (tester) async {
+      final controller = MarkdownController(text: 'one **two** three');
+      final state = await _pump(tester, controller);
+      Future<void> doubleClick(Offset at) async {
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.down(at);
+        await mouse.up();
+        await tester.pump(const Duration(milliseconds: 50));
+        await mouse.down(at);
+        await mouse.up();
+        await tester.pump(const Duration(milliseconds: 500));
+        await mouse.removePointer();
+      }
+
+      // Click the right half of 'e' in "one" (before space): selects "one",
+      // not the following space.
+      final endOfOne = state.caretRect(3)!.center - const Offset(1, 0);
+      await doubleClick(endOfOne);
+      expect(controller.selection.textInside(controller.text), 'one');
+
+      // Click the 't' of "**two**" while marks are hidden: the first click
+      // reveals "**", shifting glyphs right, yet the double click still
+      // selects "two" rather than "*".
+      final startOfTwo = state.caretRect(6)!.center + const Offset(1, 0);
+      await doubleClick(startOfTwo);
+      expect(controller.selection.textInside(controller.text), 'two');
+
+      // Double-click and drag extends selection by whole words.
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
+      final onOne = state.caretRect(1)!.center;
+      final onThree = state.caretRect(14)!.center;
+      await mouse.down(onOne);
+      await mouse.up();
+      await tester.pump(const Duration(milliseconds: 50));
+      await mouse.down(onOne);
+      await tester.pump(const Duration(milliseconds: 50));
+      await mouse.moveTo(onThree);
+      await tester.pump();
+      await mouse.up();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(
+        controller.selection.textInside(controller.text),
+        'one **two** three',
+      );
+    },
+  );
+
+  testWidgets('double-clicking an empty line stays collapsed without error', (
+    tester,
+  ) async {
+    final controller = MarkdownController(text: 'first\n\nthird');
+    final state = await _pump(tester, controller);
+    final emptyPos = state.caretRect(6)!.center;
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    addTearDown(mouse.removePointer);
+    await mouse.down(emptyPos);
+    await mouse.up();
+    await tester.pump(const Duration(milliseconds: 50));
+    await mouse.down(emptyPos);
+    await mouse.up();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(controller.selection, const TextSelection.collapsed(offset: 6));
+  });
+
   // The system's font, where it is: an empty paragraph's height is
   // rounded unlike a line's of text in it.
   const system = '/System/Library/Fonts/SFNS.ttf';

@@ -124,6 +124,22 @@ class MdOffsets {
     return column;
   }
 
+  /// The source column of the visible character at [shown] (used when hit-
+  /// testing a character for word selection rather than placing a caret before
+  /// hidden opener marks).
+  int hitSource(int shown) {
+    for (final piece in pieces) {
+      if (shown >= piece.shownStart && shown < piece.shownEnd) {
+        return switch (piece.kind) {
+          MdPieceKind.text => piece.sourceStart + shown - piece.shownStart,
+          MdPieceKind.atomic => piece.sourceStart,
+          _ => toSource(shown),
+        };
+      }
+    }
+    return toSource(shown);
+  }
+
   /// The columns [start] to [end] show as.
   (int, int) rangeToShown(int start, int end) => (toShown(start), toShown(end));
 

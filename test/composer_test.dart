@@ -1166,49 +1166,89 @@ void main() {
   });
 
   testWidgets(
-    'double-clicking the composer with nothing selected selects all',
+    'double-clicking a word in the composer selects only that word and triple-clicking selects the line',
     (tester) async {
       await pumpScreen(tester);
-      await typeText(tester, 'hello world');
-      final editor = composerEditor();
-      final position = tester.getTopLeft(editor) + const Offset(95, 12);
+      await typeText(tester, '第123次打开GitHub看看foo_bar\n下一行hello world');
+      final editor = tester.state<MarkdownEditorState>(composerEditor());
+      final controller = editor.controller;
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-      Future<void> doubleClick() async {
+      addTearDown(mouse.removePointer);
+      Future<void> click(Offset position) async {
         await mouse.down(position);
         await mouse.up();
         await tester.pump(const Duration(milliseconds: 100));
-        await mouse.down(position);
-        await mouse.up();
-        await tester.pump(const Duration(milliseconds: 500));
       }
 
-      final controller = composerController(tester);
       String selected() => controller.selection.textInside(controller.text);
-      await doubleClick();
-      expect(selected(), 'hello world');
-      // With text selected, a double-click selects a word as usual.
-      await doubleClick();
-      expect(selected(), 'world');
-      // A click puts the selection away; the next double-click selects all.
-      await mouse.down(position);
-      await mouse.up();
-      await tester.pump(const Duration(milliseconds: 500));
+      for (final word in ['123', 'GitHub', 'foo_bar', 'hello', 'world']) {
+        final start = controller.text.indexOf(word);
+        final position = editor.caretRect(start + 1)!.center;
+        await click(position);
+        expect(selected(), isEmpty, reason: 'single click on $word');
+        await click(position);
+        expect(selected(), word, reason: 'double click on $word');
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+      // Double-clicking a Chinese character selects that character (not the
+      // whole line), including when clicking its right half.
+      final hanStart = controller.text.indexOf('打');
+      final hanRightHalf =
+          editor.caretRect(hanStart + 1)!.center - const Offset(1, 0);
+      await click(hanRightHalf);
       expect(selected(), isEmpty);
-      await doubleClick();
-      expect(selected(), 'hello world');
+      await click(hanRightHalf);
+      expect(selected(), '打');
+      // With a selection already active, double-clicking another word selects
+      // that new word cleanly.
+      await tester.pump(const Duration(milliseconds: 500));
+      final githubPos = editor
+          .caretRect(controller.text.indexOf('GitHub') + 1)!
+          .center;
+      await click(githubPos);
+      await click(githubPos);
+      expect(selected(), 'GitHub');
+      // Clearing selection with a single click and double-clicking again still
+      // selects only the clicked word (never the whole draft).
+      await tester.pump(const Duration(milliseconds: 500));
+      await click(githubPos);
+      expect(selected(), isEmpty);
+      await tester.pump(const Duration(milliseconds: 500));
+      // Clicking the right half of the last digit in "123" still selects "123".
+      final lastDigit = editor.caretRect(4)!.center - const Offset(1, 0);
+      await click(lastDigit);
+      await click(lastDigit);
+      expect(selected(), '123');
+      // Triple-clicking selects only the current line (not the whole draft).
+      await click(lastDigit);
+      expect(selected(), '第123次打开GitHub看看foo_bar');
+      await tester.pump(const Duration(milliseconds: 500));
+      // Select-all shortcut (Ctrl+A on Windows/Linux, Cmd+A on macOS) still
+      // selects the entire draft.
+      final modifier = defaultTargetPlatform == TargetPlatform.macOS
+          ? LogicalKeyboardKey.metaLeft
+          : LogicalKeyboardKey.controlLeft;
+      await tester.sendKeyDownEvent(modifier);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await tester.sendKeyUpEvent(modifier);
+      await tester.pump();
+      expect(selected(), '第123次打开GitHub看看foo_bar\n下一行hello world');
     },
-    variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    variant: TargetPlatformVariant.desktop(),
   );
 
-  testWidgets('a double-click that moves a pixel or two still selects all', (
+  testWidgets('a double-click that moves a pixel or two still selects a word', (
     tester,
   ) async {
     await pumpScreen(tester);
     await typeText(tester, 'hello world');
-    final editor = composerEditor();
-    final position = tester.getTopLeft(editor) + const Offset(95, 12);
+    final editor = tester.state<MarkdownEditorState>(composerEditor());
+    final position = editor
+        .caretRect(editor.controller.text.indexOf('world') + 2)!
+        .center;
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
-    // Past where a drag starts.
+    addTearDown(mouse.removePointer);
+    // Past where a drag starts (> kPrecisePointerPanSlop = 2px).
     Future<void> click() async {
       await mouse.down(position);
       await tester.pump(const Duration(milliseconds: 40));
@@ -1222,8 +1262,8 @@ void main() {
     await click();
     await tester.pump(const Duration(milliseconds: 500));
     final controller = composerController(tester);
-    expect(controller.selection.textInside(controller.text), 'hello world');
-  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+    expect(controller.selection.textInside(controller.text), 'world');
+  }, variant: TargetPlatformVariant.desktop());
 
   testWidgets('a mouse drag selection follows every move, unthrottled', (
     tester,
@@ -1769,32 +1809,40 @@ void main() {
       expect(controller.shownText, 'h');
     }, variant: TargetPlatformVariant.desktop());
 
-    testWidgets('double-clicking in the message editor selects all', (
+    testWidgets('double-clicking in the message editor selects a word', (
       tester,
     ) async {
       await pumpScreen(tester);
       await reveal(tester, '第 2 轮');
       await tester.tap(bubble('第 2 轮'));
       await tester.pump();
-      final editor = editorInHistory();
+      final editorState = tester.state<MarkdownEditorState>(editorInHistory());
       final controller = editController(tester);
       controller.replace(
         0,
         controller.length,
-        'hello world',
+        'hello world\nsecond line',
         selection: const TextSelection.collapsed(offset: 0),
       );
       await tester.pump();
-      final position = tester.getTopLeft(editor) + const Offset(95, 12);
+      final position = editorState
+          .caretRect(controller.text.indexOf('world') + 2)!
+          .center;
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      addTearDown(mouse.removePointer);
       await mouse.down(position);
       await mouse.up();
       await tester.pump(const Duration(milliseconds: 100));
       await mouse.down(position);
       await mouse.up();
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(controller.selection.textInside(controller.text), 'world');
+      // Triple-clicking selects only the current line.
+      await mouse.down(position);
+      await mouse.up();
+      await tester.pump(const Duration(milliseconds: 500));
       expect(controller.selection.textInside(controller.text), 'hello world');
-    });
+    }, variant: TargetPlatformVariant.desktop());
 
     testWidgets(
       'inline edit composer mounts directly in focused state without a '

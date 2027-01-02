@@ -1065,7 +1065,11 @@ class MarkdownEditorState extends State<MarkdownEditor>
   /// The offset of the text at [global] (the nearest line's, nearest
   /// character's): of the lines below it only where [down], above it
   /// where not.
-  int? offsetAt(Offset global, {bool? down}) {
+  int? offsetAt(Offset global, {bool? down}) => _offsetAt(global, down: down);
+
+  int? _hitOffsetAt(Offset global) => _offsetAt(global, hitCharacter: true);
+
+  int? _offsetAt(Offset global, {bool? down, bool hitCharacter = false}) {
     RenderMdLine? best;
     var bestDistance = double.infinity;
     for (final box in _paint.boxes.values) {
@@ -1104,7 +1108,9 @@ class MarkdownEditorState extends State<MarkdownEditor>
       local.dx,
       local.dy.clamp(0, math.max(0, best.size.height - 0.5)),
     );
-    final column = best.columnAt(clamped);
+    final column = hitCharacter
+        ? best.hitColumnAt(clamped)
+        : best.columnAt(clamped);
     return start + column.clamp(0, controller.lines.content(line).length);
   }
 
@@ -1313,8 +1319,11 @@ class MarkdownEditorState extends State<MarkdownEditor>
   /// A click's or drag's selecting (the caret not scrolled to as it moves).
   bool _pointerSelecting = false;
 
-  /// Where a click put the caret: a double click's word is that one's.
+  /// Where a click put the caret, and the character it actually hit: a double
+  /// click selects that character's word even if the first click revealed
+  /// markdown marks or landed on a character's right half.
   int? _tapOffset;
+  int? _tapWordOffset;
 
   /// Where the last click went down (the window's), and the recognizer's
   /// count of the click its run of clicks started with, less one.
@@ -1361,10 +1370,12 @@ class MarkdownEditorState extends State<MarkdownEditor>
     final selection = controller.selection;
     if (count == 1) {
       _tapOffset = at;
+      _tapWordOffset = _hitOffsetAt(details.globalPosition) ?? at;
       if (!HardwareKeyboard.instance.isShiftPressed &&
           (widget.onClick?.call(at) ?? false)) {
         _pointerSelecting = false;
         _tapOffset = null;
+        _tapWordOffset = null;
         _clickTaken = true;
         return;
       }
@@ -1376,7 +1387,9 @@ class MarkdownEditorState extends State<MarkdownEditor>
         controller.selection = TextSelection.collapsed(offset: at);
       }
     } else if (count == 2) {
-      final (start, end) = _wordAt(at);
+      final wordOffset =
+          _tapWordOffset ?? _hitOffsetAt(details.globalPosition) ?? at;
+      final (start, end) = _wordAt(wordOffset);
       _dragFrom = TextSelection(baseOffset: start, extentOffset: end);
       controller.selection = _dragFrom;
     } else {
@@ -1445,7 +1458,7 @@ class MarkdownEditorState extends State<MarkdownEditor>
     if (_tapCount >= 2 && !from.isCollapsed) {
       // By words (or lines), the first one's kept.
       final (start, end) = _tapCount == 2
-          ? _wordAt(at)
+          ? _wordAt(_hitOffsetAt(global) ?? at)
           : (
               controller.lineStart(controller.lineAt(at)),
               controller.lineEnd(controller.lineAt(at)),
@@ -2772,7 +2785,9 @@ class MarkdownEditorState extends State<MarkdownEditor>
                                 }
                                 final at = offsetAt(details.globalPosition);
                                 if (at == null) return;
-                                final (start, end) = _wordAt(at);
+                                final (start, end) = _wordAt(
+                                  _hitOffsetAt(details.globalPosition) ?? at,
+                                );
                                 _select(
                                   TextSelection(
                                     baseOffset: start,
@@ -3238,6 +3253,51 @@ class _MouseSelect extends TapAndPanGestureRecognizer {
       );
 
   final bool Function(PointerDownEvent event) _allows;
+
+  // Slight mouse drift during a click would otherwise exceed
+  // kPrecisePointerHitSlop (1px) and reset consecutive tap counting. Once a
+  // drag starts (movement past _mouseDrift), moves pass through unthrottled.
+  static const _mouseDrift = 3.0;
+  Offset? _downAt;
+  int? _downPointer;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    if (event.kind == PointerDeviceKind.mouse) {
+      _downAt = event.position;
+      _downPointer = event.pointer;
+    } else {
+      _downAt = null;
+      _downPointer = null;
+    }
+    super.addAllowedPointer(event);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (_downPointer == event.pointer && _downAt != null) {
+      if (event is PointerMoveEvent) {
+        if ((event.position - _downAt!).distance <= _mouseDrift) {
+          return;
+        }
+        _downAt = null;
+        _downPointer = null;
+      } else if (event is PointerUpEvent || event is PointerCancelEvent) {
+        _downAt = null;
+        _downPointer = null;
+      }
+    }
+    super.handleEvent(event);
+  }
+
+  @override
+  void rejectGesture(int pointer) {
+    if (_downPointer == pointer) {
+      _downAt = null;
+      _downPointer = null;
+    }
+    super.rejectGesture(pointer);
+  }
 
   @override
   bool isPointerAllowed(PointerEvent event) =>
